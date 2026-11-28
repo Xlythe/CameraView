@@ -171,6 +171,30 @@ public class MotionPhotoRecorderTest {
         assertTrue(clip.getPresentationTimestampUs() >= MotionPhotoRecorder.PRE_ROLL_US);
     }
 
+    /**
+     * A camera can stall its preview while it takes the picture. The clip's frames are kept
+     * through the stall rather than dropped as a new video, and closed up across it.
+     */
+    @Test
+    public void aCameraThatStallsForItsPictureStillGivesAClip() {
+        feedMonotonic(3 * SECOND_US);
+        long shutterUs = mClock.monotonicNanos / 1000;
+        mRecorder.capture(mListener);
+
+        mClock.advanceUs(800_000);
+        feedMonotonic(MotionPhotoRecorder.POST_ROLL_US + 2 * FRAME_US);
+        idle();
+
+        MotionPhotoRecorder.Clip clip = mClips.get(0);
+        assertNotNull("the stall did not cost the clip", clip);
+        assertEquals(shutterUs, clip.getShutterTimeUs());
+        assertTrue(clip.getPresentationTimestampUs() >= MotionPhotoRecorder.PRE_ROLL_US);
+        long afterUs = clip.getDurationUs() - clip.getPresentationTimestampUs();
+        assertTrue("about the post-roll after the still: " + afterUs,
+                afterUs >= MotionPhotoRecorder.POST_ROLL_US - 2 * FRAME_US
+                        && afterUs <= MotionPhotoRecorder.POST_ROLL_US);
+    }
+
     @Test
     public void theShutterIsPlacedOnTheClockTheFramesAreStampedWith() {
         long bootAheadUs = (mClock.bootNanos - mClock.monotonicNanos) / 1000;

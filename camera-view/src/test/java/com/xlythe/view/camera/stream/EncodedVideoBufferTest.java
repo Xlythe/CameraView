@@ -116,6 +116,34 @@ public class EncodedVideoBufferTest {
     }
 
     @Test
+    public void aCaptureKeepsItsFramesThroughAStall() {
+        EncodedVideoBuffer buffer = buffer();
+        feed(buffer, 0, SECOND);
+        buffer.hold(500_000);
+
+        assertTrue("the frame after the stall follows on",
+                buffer.add(new byte[10], 3_100_000, 0));
+        assertEquals(12, buffer.size());
+        assertEquals(0, buffer.oldestPresentationTimeUs());
+
+        buffer.release(500_000);
+        assertTrue("with nothing held, a gap starts again",
+                !buffer.add(new byte[10], 4_100_000, 0));
+        assertEquals(0, buffer.size());
+    }
+
+    @Test
+    public void aCaptureDoesNotKeepItsFramesThroughAPause() {
+        EncodedVideoBuffer buffer = buffer();
+        feed(buffer, 0, SECOND);
+        buffer.hold(500_000);
+
+        assertTrue("a new video", !buffer.add(new byte[10],
+                SECOND + EncodedVideoBuffer.MAX_HELD_GAP_US + FRAME, 0));
+        assertEquals(0, buffer.size());
+    }
+
+    @Test
     public void aLongerGapIsOneVideoWhenTheSourceSaysSo() {
         EncodedVideoBuffer buffer = new EncodedVideoBuffer(10 * SECOND, 500_000L, 1024 * 1024);
         buffer.setMaxGapUs(3 * SECOND);

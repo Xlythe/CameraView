@@ -4,6 +4,7 @@ import android.media.MediaCodec;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -24,6 +25,15 @@ import java.util.List;
  * before it, so that a long post-roll cannot trim away the pre-roll it was going to use.</p>
  */
 final class EncodedVideoBuffer {
+    /**
+     * The longest gap a capture's frames are kept through. A camera can stall its preview while it
+     * takes the picture, and that is still the one video: the clip is closed up across the stall
+     * rather than lost. A longer gap is the camera having stopped, a pause say, and the held frames
+     * go with the rest.
+     */
+    @VisibleForTesting
+    static final long MAX_HELD_GAP_US = 3_000_000L;
+
     /** One encoded frame. */
     static final class Sample {
         /** The frame's bytes, exactly as the encoder produced them. */
@@ -50,7 +60,8 @@ final class EncodedVideoBuffer {
     /**
      * The longest gap between two frames that is still one video. Longer means the camera stopped
      * and started again - a pause, or a session rebuilt - and a clip spanning the gap would jump
-     * from before it to after. Set per source, since the old camera API stops its preview for
+     * from before it to after, so the frames before it go, unless a capture holds them: see
+     * {@link #MAX_HELD_GAP_US}. Set per source, since the old camera API stops its preview for
      * every picture.
      */
     private long mMaxGapUs;
@@ -89,8 +100,8 @@ final class EncodedVideoBuffer {
             // dropped rather than left to fail the clip it lands in.
             return true;
         }
-        if (newest != null
-                && Math.abs(presentationTimeUs - newest.presentationTimeUs) > mMaxGapUs) {
+        long maxGapUs = mHolds.isEmpty() ? mMaxGapUs : Math.max(mMaxGapUs, MAX_HELD_GAP_US);
+        if (newest != null && Math.abs(presentationTimeUs - newest.presentationTimeUs) > maxGapUs) {
             dropAll();
         }
         Sample sample = new Sample(data, presentationTimeUs, flags);
