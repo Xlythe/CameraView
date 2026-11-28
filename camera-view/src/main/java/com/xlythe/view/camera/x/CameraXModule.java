@@ -268,6 +268,37 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * cannot make up for, so that its display stream goes to the TextureView instead.
      */
     private long mHdrRefusedGeneration = -1;
+    /** Lets each HDR display stream ask whether it is still wanted, and position itself. */
+    private final HdrDisplaySurface.Host mHdrDisplayHost = new HdrDisplaySurface.Host() {
+        @Override
+        public boolean isCurrent(long generation) {
+            return generation == mGeneration && mOpenRequested;
+        }
+
+        @Nullable
+        @Override
+        public HdrSurface.Lease getHdrLease() {
+            return mHdrLease;
+        }
+
+        @Override
+        public void setHdrLease(@Nullable HdrSurface.Lease lease) {
+            mHdrLease = lease;
+        }
+
+        @Override
+        public void refuseHdr(long generation) {
+            mHdrRefusedGeneration = generation;
+        }
+
+        @Override
+        public void onTransformationInfo(@NonNull Size resolution,
+                @NonNull SurfaceRequest.TransformationInfo information) {
+            mPreviewResolution = resolution;
+            mTransformationInfo = information;
+            applyPreviewTransform();
+        }
+    };
 
     /** Whether the bound configuration can take a still while it records. */
     private boolean mSnapshotWhileRecording;
@@ -2806,19 +2837,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    /** Whether a stream carries 10-bit HLG or PQ, which the HDR surface shows as HDR. */
-    private static boolean isTenBitHdr(@NonNull DynamicRange range) {
-        int encoding = range.getEncoding();
-        return range.getBitDepth() == DynamicRange.BIT_DEPTH_10_BIT
-                && encoding != DynamicRange.ENCODING_SDR
-                && encoding != DynamicRange.ENCODING_UNSPECIFIED
-                && encoding != DynamicRange.ENCODING_HDR_UNSPECIFIED;
-    }
-
     private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request) {
-        if (generation == mGeneration && mOpenRequested && isTenBitHdr(request.getDynamicRange())
-                && generation != mHdrRefusedGeneration && getHdrSurface().isAvailable()) {
-            new HdrDisplaySurface(generation, request).provide();
+        if (generation == mGeneration && mOpenRequested && HdrDisplaySurface.accepts(
+                request, generation == mHdrRefusedGeneration, getHdrSurface())) {
+            new HdrDisplaySurface(mHdrDisplayHost, getHdrSurface(), mMainExecutor, generation,
+                    request).provide();
             return;
         }
         SurfaceTexture texture = getSurfaceTexture();
@@ -2842,77 +2865,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             surface.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
-    }
-
-    /**
-     * Puts one HDR display stream on the HDR preview surface, from asking for the surface to
-     * giving it up once the camera is done with it.
-     */
-    private final class HdrDisplaySurface implements HdrSurface.Listener {
-        /** The bind the stream belongs to. */
-        private final long mStreamGeneration;
-        /** CameraX's request for the stream's surface. */
-        private final SurfaceRequest mRequest;
-        /** The claim on the HDR surface, held until the camera has finished with it. */
-        @Nullable private HdrSurface.Lease mLease;
-        /** Whether the surface has been handed to CameraX, which then says when it is done. */
-        private boolean mProvided;
-
-        HdrDisplaySurface(long generation, @NonNull SurfaceRequest request) {
-            mStreamGeneration = generation;
-            mRequest = request;
-        }
-
-        @MainThread
-        void provide() {
-            Size resolution = mRequest.getResolution();
-            HdrSurface.Lease lease = getHdrSurface().acquire(resolution.getWidth(), resolution.getHeight(), this);
-            mLease = lease;
-            mHdrLease = lease;
-            mRequest.addRequestCancellationListener(mMainExecutor, lease::release);
-            mRequest.setTransformationInfoListener(mMainExecutor, information -> {
-                if (mStreamGeneration != mGeneration || mHdrLease != lease) return;
-                if (!information.hasCameraTransform()) {
-                    // CameraX copied the stream through its own pipeline, so nothing turns it
-                    // upright on the way to the display, and a SurfaceView cannot be turned.
-                    Log.w(TAG, "Showing the HDR preview as SDR, because it arrived unrotated");
-                    mHdrRefusedGeneration = mStreamGeneration;
-                    mHdrLease = null;
-                    if (!mProvided) lease.release();
-                    mRequest.invalidate();
-                    return;
-                }
-                mPreviewResolution = resolution;
-                mTransformationInfo = information;
-                applyPreviewTransform();
-            });
-        }
-
-        @MainThread
-        @Override
-        public void onSurfaceReady(@NonNull Surface surface) {
-            HdrSurface.Lease lease = mLease;
-            if (lease == null) return;
-            if (mStreamGeneration != mGeneration || !mOpenRequested || mHdrLease != lease) {
-                lease.release();
-                mRequest.willNotProvideSurface();
-                return;
-            }
-            mProvided = true;
-            mRequest.provideSurface(surface, mMainExecutor, result -> {
-                mRequest.clearTransformationInfoListener();
-                lease.release();
-                if (DEBUG) Log.d(TAG, "HDR display surface released with result "
-                        + result.getResultCode());
-            });
-        }
-
-        @MainThread
-        @Override
-        public void onSurfaceLost() {
-            // Asks CameraX for a new request, which is given the surface once it exists again.
-            mRequest.invalidate();
-        }
     }
 
     /** @param drawing whether the bind puts frames through GL, which makes every still a JPEG */

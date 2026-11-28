@@ -86,7 +86,7 @@ public final class HdrDeviceEvidence {
      * its buffers, or "none" for a layer without one.
      */
     @NonNull
-    static Map<String, String> composedDataspaces(@NonNull String dump) {
+    public static Map<String, String> composedDataspaces(@NonNull String dump) {
         String[] lines = dump.split("\n");
         Map<String, String> composed = new LinkedHashMap<>();
         for (String line : lines) {

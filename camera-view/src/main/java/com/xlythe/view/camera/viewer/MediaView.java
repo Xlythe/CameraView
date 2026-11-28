@@ -547,21 +547,29 @@ public class MediaView extends FrameLayout {
             @NonNull MediaDetector.Detection detection) {
         PhotosphereView sphere = new PhotosphereView(getContext());
         sphere.setGyroscopeEnabled(mGyroscopeEnabled);
+        sphere.setHdrEnabled(mHdrEnabled);
         setContent(sphere);
         float[] eye = detection.eye;
         final int generation = mGeneration;
-        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], surface -> {
-            if (generation != mGeneration) {
-                surface.release();
-                return;
-            }
-            if (mPlayer != null) {
-                mPlayer.setSurface(surface);
-                surface.release();
-                return;
-            }
-            preparePlayer(location, -1, -1, surface, true);
-        });
+        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], detection.transfer,
+                surface -> {
+                    if (generation != mGeneration) {
+                        surface.release();
+                        return;
+                    }
+                    MediaPlayer player = mPlayer;
+                    if (player != null && mPlayerPrepared) {
+                        // A new surface for a prepared player, as after the view came back: it
+                        // carries on from where it was.
+                        player.setSurface(surface);
+                        surface.release();
+                        return;
+                    }
+                    // A player still being prepared may hold a surface that has already gone,
+                    // as when the sphere moves onto the HDR surface just after it starts, so it
+                    // is prepared again with this one.
+                    preparePlayer(location, -1, -1, surface, true);
+                });
     }
 
     @MainThread
@@ -1193,6 +1201,8 @@ public class MediaView extends FrameLayout {
         mHdrEnabled = enabled;
         if (mContent instanceof VideoView) {
             ((VideoView) mContent).setHdrEnabled(enabled);
+        } else if (mContent instanceof PhotosphereView) {
+            ((PhotosphereView) mContent).setHdrEnabled(enabled);
         }
         holdHdr(mDetection != null && mDetection.hdr && mType != AUDIO);
     }

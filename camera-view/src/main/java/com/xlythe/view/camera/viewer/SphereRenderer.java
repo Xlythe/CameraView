@@ -6,16 +6,21 @@ import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
-import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
 import android.opengl.Matrix;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
+
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrYuv;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,8 +35,11 @@ import javax.microedition.khronos.opengles.GL10;
  * <p>Textures arrive as bitmaps from a worker and are uploaded at the start of the next frame,
  * then recycled, so a bitmap lives only from its decode to its upload. The low-resolution copy
  * is drawn first and the tiles over it, until every tile is in and the copy is let go.</p>
+ *
+ * <p>A video drawn into an HDR surface is sampled as raw Y'CbCr and turned into R'G'B' with the
+ * matrix and range each frame's dataspace names; see {@link HdrYuv}.</p>
  */
-final class SphereRenderer implements GLSurfaceView.Renderer {
+final class SphereRenderer implements GlTextureView.Renderer {
     /** Hears when a GL context is ready for textures, on the GL thread. */
     interface Callback {
         /**
@@ -60,6 +68,13 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
          */
         @AnyThread
         void onVideoTexture(@NonNull SurfaceTexture texture);
+
+        /**
+         * The dataspace of the frames drawn into an HDR surface, once the first arrives and again
+         * whenever it changes. Only told while drawing in HDR.
+         */
+        @AnyThread
+        default void onVideoDataspace(int dataspace) {}
     }
 
     /** Sees each patch with a texture, for tests that draw them without a GPU. */
@@ -109,6 +124,33 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
             + "varying vec2 vTexCoord;\n"
             + "void main() {\n"
             + "  gl_FragColor = texture2D(uTexture, vTexCoord);\n"
+            + "}\n";
+
+    private static final String HDR_VIDEO_VERTEX_SHADER =
+            "#version 300 es\n"
+            + "uniform mat4 uMvp;\n"
+            + "uniform mat4 uTexMatrix;\n"
+            + "in vec4 aPosition;\n"
+            + "in vec2 aTexCoord;\n"
+            + "out vec2 vTexCoord;\n"
+            + "void main() {\n"
+            + "  gl_Position = uMvp * aPosition;\n"
+            + "  vTexCoord = (uTexMatrix * vec4(aTexCoord.x, 1.0 - aTexCoord.y, 0.0, 1.0)).xy;\n"
+            + "}\n";
+
+    /**
+     * Samples the frame's Y'CbCr as it is stored, through GL_EXT_YUV_target, and turns it into
+     * R'G'B' itself. The transfer is left as it is: the surface's colour space is the video's.
+     */
+    private static final String HDR_VIDEO_FRAGMENT_SHADER =
+            "#version 300 es\n"
+            + "#extension GL_EXT_YUV_target : require\n"
+            + "precision highp float;\n"
+            + HdrYuv.SAMPLE_FUNCTION
+            + "in vec2 vTexCoord;\n"
+            + "out vec4 outColor;\n"
+            + "void main() {\n"
+            + "  outColor = vec4(sampleHdr(vTexCoord), 1.0);\n"
             + "}\n";
 
     /** Bytes in a float, for strides. */
@@ -179,6 +221,38 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
 
     /** The video frame's own transform, read each frame. */
     private final float[] mVideoTexMatrix = new float[16];
+
+    /** What the surface is drawn in. Only the GL thread uses this and those after it. */
+    @HdrEglSurface.ColorSpace
+    private int mColorMode = HdrEglSurface.NONE;
+
+    /** The HDR video program, or 0 outside HDR or if it did not build. */
+    private int mHdrVideoProgram;
+
+    /** Where the HDR video's matrix goes. */
+    private int mHdrVideoMvpHandle;
+
+    /** Where the HDR video frame's own transform goes. */
+    private int mHdrVideoTexMatrixHandle;
+
+    /** Where the HDR video's Y'CbCr to R'G'B' matrix goes. */
+    private int mHdrVideoYuvToRgbHandle;
+
+    /** Where the HDR video's Y'CbCr offset goes. */
+    private int mHdrVideoYuvOffsetHandle;
+
+    /** Where each HDR video vertex's position goes. */
+    private int mHdrVideoPositionHandle;
+
+    /** Where each HDR video vertex's texture coordinate goes. */
+    private int mHdrVideoTexCoordHandle;
+
+    /** The dataspace of the last frame drawn in HDR, or -1 before the first. */
+    private int mVideoDataspace = -1;
+
+    /** The Y'CbCr to R'G'B' conversion for {@link #mVideoDataspace}. */
+    @NonNull
+    private float[] mYuvToRgb = HdrYuv.yuvToRgb(0);
 
     /** The matrix, copied out under the lock for each frame. Only the GL thread uses it. */
     private final float[] mFrameMvp = new float[16];
@@ -384,6 +458,25 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    @WorkerThread
+    @Override
+    public void setColorMode(@HdrEglSurface.ColorSpace int mode) {
+        mColorMode = mode;
+    }
+
+    @WorkerThread
+    @Override
+    public boolean canDrawColorMode() {
+        return mColorMode == HdrEglSurface.NONE || mHdrVideoProgram != 0;
+    }
+
+    /** What the surface is drawn in, for tests. */
+    @VisibleForTesting
+    @HdrEglSurface.ColorSpace
+    int getColorMode() {
+        return mColorMode;
+    }
+
     @Override
     public void onSurfaceCreated(@Nullable GL10 unused, @Nullable EGLConfig config) {
         // Whatever textures there were went with the old context.
@@ -403,6 +496,11 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
             mVideoTexMatrixHandle = GLES20.glGetUniformLocation(mVideoProgram, "uTexMatrix");
             mVideoPositionHandle = GLES20.glGetAttribLocation(mVideoProgram, "aPosition");
             mVideoTexCoordHandle = GLES20.glGetAttribLocation(mVideoProgram, "aTexCoord");
+        }
+        mHdrVideoProgram = 0;
+        mVideoDataspace = -1;
+        if (mColorMode != HdrEglSurface.NONE) {
+            linkHdrVideo();
         }
         int[] maxTextureSize = new int[1];
         GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTextureSize, 0);
@@ -478,7 +576,11 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
             videoListener = mVideoListener;
         }
         if (videoMesh != null && videoListener != null) {
-            drawVideo(videoMesh, videoListener);
+            if (mColorMode != HdrEglSurface.NONE && mHdrVideoProgram != 0) {
+                drawHdrVideo(videoMesh, videoListener);
+            } else {
+                drawVideo(videoMesh, videoListener);
+            }
             return;
         }
         releaseVideo();
@@ -507,11 +609,70 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(mTexCoordHandle);
     }
 
-    /** Draws the latest video frame on its patch, making its surface first if need be. */
-    private void drawVideo(@NonNull SphereMesh mesh, @NonNull VideoListener listener) {
-        if (mVideoProgram == 0) {
+    /**
+     * Builds the HDR video program, where the GPU samples raw Y'CbCr; otherwise leaves it 0, so
+     * that the HDR surface is given up.
+     */
+    @WorkerThread
+    private void linkHdrVideo() {
+        String extensions = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+        if (!HdrYuv.canSample(extensions)) {
+            Log.w(TAG, "This GPU cannot sample a video's Y'CbCr, so it is drawn in SDR");
             return;
         }
+        mHdrVideoProgram = link(HDR_VIDEO_VERTEX_SHADER, HDR_VIDEO_FRAGMENT_SHADER);
+        if (mHdrVideoProgram != 0) {
+            mHdrVideoMvpHandle = GLES20.glGetUniformLocation(mHdrVideoProgram, "uMvp");
+            mHdrVideoTexMatrixHandle = GLES20.glGetUniformLocation(mHdrVideoProgram,
+                    "uTexMatrix");
+            mHdrVideoYuvToRgbHandle = GLES20.glGetUniformLocation(mHdrVideoProgram,
+                    "uYuvToRgb");
+            mHdrVideoYuvOffsetHandle = GLES20.glGetUniformLocation(mHdrVideoProgram,
+                    "uYuvOffset");
+            mHdrVideoPositionHandle = GLES20.glGetAttribLocation(mHdrVideoProgram, "aPosition");
+            mHdrVideoTexCoordHandle = GLES20.glGetAttribLocation(mHdrVideoProgram, "aTexCoord");
+        }
+    }
+
+    /**
+     * Draws the latest frame into an HDR surface, converting its Y'CbCr as its dataspace says,
+     * and tells the listener that dataspace when it changes.
+     */
+    @WorkerThread
+    private void drawHdrVideo(@NonNull SphereMesh mesh, @NonNull VideoListener listener) {
+        SurfaceTexture surface = latchVideo(listener);
+        if (surface == null) {
+            return;
+        }
+        int dataspace = Build.VERSION.SDK_INT >= HdrYuv.MIN_SDK ? dataspace(surface) : 0;
+        if (dataspace != mVideoDataspace) {
+            mVideoDataspace = dataspace;
+            mYuvToRgb = HdrYuv.yuvToRgb(dataspace);
+            listener.onVideoDataspace(dataspace);
+        }
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glUseProgram(mHdrVideoProgram);
+        GLES20.glUniformMatrix4fv(mHdrVideoMvpHandle, 1, false, mFrameMvp, 0);
+        GLES20.glUniformMatrix4fv(mHdrVideoTexMatrixHandle, 1, false, mVideoTexMatrix, 0);
+        GLES20.glUniformMatrix3fv(mHdrVideoYuvToRgbHandle, 1, false, mYuvToRgb, 0);
+        GLES20.glUniform3fv(mHdrVideoYuvOffsetHandle, 1, mYuvToRgb, 9);
+        drawVideoMesh(mesh, mHdrVideoPositionHandle, mHdrVideoTexCoordHandle);
+    }
+
+    /** The dataspace of the frame a surface last latched. */
+    @RequiresApi(HdrYuv.MIN_SDK)
+    private static int dataspace(@NonNull SurfaceTexture surface) {
+        return surface.getDataSpace();
+    }
+
+    /**
+     * Makes the video's surface if there is none, and otherwise latches its latest frame. Returns
+     * the surface if there is a frame to draw, or null.
+     */
+    @WorkerThread
+    @Nullable
+    private SurfaceTexture latchVideo(@NonNull VideoListener listener) {
         if (mVideoSurface == null) {
             int[] names = new int[1];
             GLES20.glGenTextures(1, names, 0);
@@ -525,35 +686,52 @@ final class SphereRenderer implements GLSurfaceView.Renderer {
                     GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
                     GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-            mVideoSurface = new SurfaceTexture(mVideoTexture);
-            listener.onVideoTexture(mVideoSurface);
-            return;
+            SurfaceTexture created = new SurfaceTexture(mVideoTexture);
+            mVideoSurface = created;
+            listener.onVideoTexture(created);
+            return null;
         }
+        SurfaceTexture surface = mVideoSurface;
         try {
-            mVideoSurface.updateTexImage();
+            surface.updateTexImage();
         } catch (RuntimeException abandoned) {
             Log.w(TAG, "The video's surface was abandoned", abandoned);
+            return null;
+        }
+        surface.getTransformMatrix(mVideoTexMatrix);
+        return surface;
+    }
+
+    /** Draws the latest video frame on its patch, making its surface first if need be. */
+    @WorkerThread
+    private void drawVideo(@NonNull SphereMesh mesh, @NonNull VideoListener listener) {
+        if (mVideoProgram == 0 || latchVideo(listener) == null) {
             return;
         }
-        mVideoSurface.getTransformMatrix(mVideoTexMatrix);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_CULL_FACE);
         GLES20.glUseProgram(mVideoProgram);
         GLES20.glUniformMatrix4fv(mVideoMvpHandle, 1, false, mFrameMvp, 0);
         GLES20.glUniformMatrix4fv(mVideoTexMatrixHandle, 1, false, mVideoTexMatrix, 0);
+        drawVideoMesh(mesh, mVideoPositionHandle, mVideoTexCoordHandle);
+    }
+
+    /** Draws the video's patch with the program in use, its texture bound to unit 0. */
+    @WorkerThread
+    private void drawVideoMesh(@NonNull SphereMesh mesh, int positionHandle, int texCoordHandle) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mVideoTexture);
-        GLES20.glEnableVertexAttribArray(mVideoPositionHandle);
-        GLES20.glEnableVertexAttribArray(mVideoTexCoordHandle);
+        GLES20.glEnableVertexAttribArray(positionHandle);
+        GLES20.glEnableVertexAttribArray(texCoordHandle);
         mesh.vertices.position(0);
-        GLES20.glVertexAttribPointer(mVideoPositionHandle, 3, GLES20.GL_FLOAT, false,
+        GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false,
                 SphereMesh.FLOATS_PER_VERTEX * BYTES_PER_FLOAT, mesh.vertices);
         mesh.vertices.position(3);
-        GLES20.glVertexAttribPointer(mVideoTexCoordHandle, 2, GLES20.GL_FLOAT, false,
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false,
                 SphereMesh.FLOATS_PER_VERTEX * BYTES_PER_FLOAT, mesh.vertices);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount);
-        GLES20.glDisableVertexAttribArray(mVideoPositionHandle);
-        GLES20.glDisableVertexAttribArray(mVideoTexCoordHandle);
+        GLES20.glDisableVertexAttribArray(positionHandle);
+        GLES20.glDisableVertexAttribArray(texCoordHandle);
     }
 
     /** Lets go of the video's surface and texture, if there are any. */
