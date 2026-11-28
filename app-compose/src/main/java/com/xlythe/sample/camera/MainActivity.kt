@@ -255,8 +255,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // A DNG beside each JPEG, where the camera can write one.
     var raw by remember { mutableStateOf(false) }
     val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
-    // Ultra HDR pictures, framed in HDR where the display can show it. The rounded corners go
-    // meanwhile, because an HDR preview follows no clip but its bounds.
+    // HDR, as in the Java sample: captures in HDR, which here, a screen that records no video,
+    // means Ultra HDR pictures, framed in HDR where the display can show it. The rounded corners
+    // go meanwhile, because an HDR preview follows no clip but its bounds.
     var hdr by remember { mutableStateOf(false) }
     val hdrSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
     val hdrPreview = hdr && hdrSupported && cameraState.value?.isHdrPreviewSupported == true

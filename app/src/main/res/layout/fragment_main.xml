@@ -52,7 +52,8 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- HDR video, shown by MainFragment where the camera can record it -->
+        <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or record
+             HDR video -->
         <CheckBox
             android:id="@+id/hdr"
             android:layout_width="wrap_content"
