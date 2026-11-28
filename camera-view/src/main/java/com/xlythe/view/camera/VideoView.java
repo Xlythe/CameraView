@@ -22,6 +22,7 @@ import android.view.Display;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
@@ -80,14 +81,25 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /** Hears whether a file or uri is ready to play. */
     @Nullable private PrepareListener mPrepareListener;
     /** Shows an HDR file as HDR, where the display can, in place of the TextureView. */
-    private final HdrSurface mHdrSurface = new HdrSurface(this, () -> mTextureView);
-    /** Whether an HDR file may play on {@link #mHdrSurface}. */
-    private boolean mHdrEnabled = true;
+    private final HdrSurface mHdrSurface = new HdrSurface(this, new HdrSurface.Host() {
+        @Override
+        public View getSdrView() {
+            return mTextureView;
+        }
+
+        @Override
+        public void onAvailabilityChanged() {
+            onHdrAvailabilityChanged();
+        }
+    });
+    /** What the file playing was found to be, or null before one is prepared. */
+    @Nullable private VideoMetadata mMetadata;
     /** The current file's claim on the HDR surface, or null while it plays on the TextureView. */
     @Nullable private HdrSurface.Lease mHdrLease;
     /**
-     * Where to pick up again once the HDR surface is back, in ms, after the window hiding it took
-     * the player down; or -1 to start from the first frame.
+     * Where to pick up again once the player is prepared anew, in ms: after the window hiding the
+     * HDR surface took it down, or after it moved between the HDR surface and the TextureView; or
+     * -1 to start from the first frame.
      */
     private int mResumePositionMs = -1;
 
@@ -525,7 +537,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      */
     @MainThread
     private boolean playsOnHdrSurface(@NonNull VideoMetadata metadata) {
-        return metadata.hdr && mHdrEnabled && !isMirrored() && mHdrSurface.isAvailable();
+        return metadata.hdr && !isMirrored() && mHdrSurface.isAvailable();
     }
 
     /**
@@ -536,6 +548,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private void startPreparing(@Nullable File file, @Nullable Uri uri,
             @NonNull SurfaceTexture surfaceTexture, @NonNull VideoMetadata metadata,
             int generation) {
+        mMetadata = metadata;
         if (!playsOnHdrSurface(metadata)) {
             releaseHdrLease();
             mHdrSurface.showSdr();
@@ -548,7 +561,6 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             return;
         }
         releaseHdrLease();
-        mResumePositionMs = -1;
         final HdrSurface.Lease[] holder = new HdrSurface.Lease[1];
         holder[0] = mHdrSurface.acquire(0, 0, new HdrSurface.Listener() {
             /** The generation the surface prepares; a lost surface prepares a new one. */
@@ -973,28 +985,31 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /**
-     * Whether an HDR video shows as HDR on a display that can show it. On by default; off, it is
-     * tone-mapped like any other video, and follows every transform the view is given.
+     * Moves an HDR file onto the surface it belongs on now, the HDR surface or the TextureView,
+     * from where it was: the view was turned, mirrored or faded in a way the HDR surface cannot
+     * follow, or stopped being. It carries on from where it was.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public void setHdrEnabled(boolean enabled) {
-        if (mHdrEnabled == enabled) {
+    private void onHdrAvailabilityChanged() {
+        VideoMetadata metadata = mMetadata;
+        if (mInputType != InputType.FILE || (mFile == null && mUri == null) || !mIsAvailable
+                || metadata == null || !metadata.hdr
+                || (mHdrLease != null) == playsOnHdrSurface(metadata)) {
             return;
         }
-        mHdrEnabled = enabled;
-        if (mInputType == InputType.FILE && (mFile != null || mUri != null) && mIsAvailable) {
-            // Prepared again, onto whichever surface it belongs on now.
-            releaseMediaPlayer();
-            mHdrSurface.showSdr();
-            prepare();
+        int position = -1;
+        MediaPlayer player = mMediaPlayer;
+        if (player != null) {
+            try {
+                position = player.getCurrentPosition();
+            } catch (IllegalStateException notPrepared) {
+                // Prepared from the start again.
+            }
         }
-    }
-
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    public boolean isHdrEnabled() {
-        return mHdrEnabled;
+        releaseMediaPlayer();
+        mHdrSurface.showSdr();
+        mResumePositionMs = position;
+        prepare();
     }
 
     /** Whether the video is showing on the HDR surface, for tests. */

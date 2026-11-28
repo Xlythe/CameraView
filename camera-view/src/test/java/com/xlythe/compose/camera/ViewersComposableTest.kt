@@ -176,7 +176,6 @@ class ViewersComposableTest {
                 tapToPlay = on.value,
                 holdToPlay = on.value,
                 showProgress = on.value,
-                hdr = on.value,
             )
         }
         compose.waitForIdle()
@@ -184,14 +183,12 @@ class ViewersComposableTest {
         assertFalse(view.isTapToPlayEnabled)
         assertFalse(view.isHoldToPlayEnabled)
         assertFalse(view.isProgressVisible)
-        assertFalse(view.isHdrEnabled)
 
         on.value = true
         compose.waitForIdle()
         assertTrue(view.isTapToPlayEnabled)
         assertTrue(view.isHoldToPlayEnabled)
         assertTrue(view.isProgressVisible)
-        assertTrue(view.isHdrEnabled)
     }
 
     @Test

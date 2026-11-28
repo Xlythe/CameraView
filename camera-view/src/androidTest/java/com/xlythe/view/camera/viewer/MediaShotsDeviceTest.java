@@ -56,8 +56,6 @@ public class MediaShotsDeviceTest {
     /** Shoot it a moment after it first shows, so an animation has moved on. */
     private static final int LATER = 3;
 
-    /** Show it with HDR turned off. */
-    private static final int NO_HDR = 4;
 
     /** Each shot: its name, the corpus file, and what to do. */
     private static final Object[][] SHOTS = {
@@ -78,7 +76,6 @@ public class MediaShotsDeviceTest {
             {"animation-webp-first", "stills/webp_animated_clock.webp", STILL},
             {"animation-webp-later", "stills/webp_animated_clock.webp", LATER},
             {"hdr-on", "pixel/androidx_ultraHDR.jpg", STILL},
-            {"hdr-off", "pixel/androidx_ultraHDR.jpg", NO_HDR},
             {"quicktime-without-ftyp", "apple/mxi_apple-livephoto-quicktime.mov", PLAY},
             {"raw-cr2", "raw/pixls_canon_eos_350d.cr2", STILL},
             {"raw-cr3", "raw/pixls_canon_eos_r100.cr3", STILL},
@@ -114,7 +111,6 @@ public class MediaShotsDeviceTest {
             AtomicReference<MediaView> made = new AtomicReference<>();
             mActivity.getScenario().onActivity(activity -> {
                 MediaView view = new MediaView(activity);
-                view.setHdrEnabled(action != NO_HDR);
                 view.setMediaListener(new MediaListener() {
                     @Override
                     public void onMediaLoaded(int loaded) {

@@ -10,6 +10,8 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.widget.FrameLayout;
 
@@ -18,6 +20,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.view.ViewCompat;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -32,10 +35,15 @@ import java.util.Set;
  * on. So while an HDR stream plays, it is drawn on a SurfaceView beneath the TextureView, and the
  * TextureView is hidden; when it stops, the TextureView comes back.</p>
  *
- * <p>The compositor positions a SurfaceView by the rectangle the view covers, so of the view's
- * transforms only scaling and translation reach it. A mirror, a rotation, or alpha do not, and a
- * stream that needs one of those stays on the TextureView, as SDR. A camera mirrors and turns its
- * own buffers, so a preview needs none of them.</p>
+ * <p>The view's clip reaches the SurfaceView: the window draws over it everywhere the view's
+ * clip leaves out, so rounded corners from an outline, a Compose clip, or a parent's clip show
+ * as they do on the TextureView. So does the view's alpha, from Android 10, where a SurfaceView
+ * is given the alpha the view and its parents add up to. A rotation or a mirror of the view, or
+ * of a parent, does not: the compositor positions a SurfaceView by the rectangle it covers. While
+ * the view is turned or mirrored, or faded before Android 10, the surface is not available, and
+ * {@link Host#onAvailabilityChanged()} says so whenever that changes, so that a stream moves to
+ * the TextureView, tone-mapped, and back. A camera mirrors and turns its own buffers, so a preview
+ * needs none of this for itself.</p>
  *
  * <p>The window is held in HDR colour mode, through {@link HdrColorMode}, for as long as the
  * SurfaceView shows a stream: the SurfaceView does not need it, but whatever the window draws
@@ -51,6 +59,12 @@ public final class HdrSurface {
     /** The first release whose displays say whether they show HDR, and whose windows go HDR. */
     private static final int MIN_SDK = 26;
 
+    /** The first release that gives a SurfaceView's layer the view's alpha. */
+    private static final int LAYER_ALPHA_SDK = 29;
+
+    /** How far from zero a matrix entry may be and still count as zero. */
+    private static final float EPSILON = 1e-4f;
+
     /**
      * How long the surface stays after the last stream lets go, for the next one to take it.
      * A camera builds its next session a few frames after closing the last, and switching the
@@ -64,6 +78,14 @@ public final class HdrSurface {
         @MainThread
         @Nullable
         View getSdrView();
+
+        /**
+         * {@link #isAvailable()} has changed, because the view was turned, mirrored or faded in
+         * a way the HDR surface cannot follow, or stopped being. A stream moves to wherever it
+         * belongs now.
+         */
+        @MainThread
+        default void onAvailabilityChanged() {}
     }
 
     /** Hears from the surface on behalf of one stream. */
@@ -196,6 +218,13 @@ public final class HdrSurface {
     private Window mHdrWindow;
     /** Whether a stream has been handed the surface since the SDR view last showed. */
     private boolean mShowing;
+    /** Whether the view could be followed when last looked at, before each frame. */
+    private boolean mFollowable = true;
+    /** Looks at the view before each frame, for a change the HDR surface has to follow. */
+    private final ViewTreeObserver.OnPreDrawListener mPreDraw = () -> {
+        onPreDraw();
+        return true;
+    };
 
     /**
      * @param host the view the SurfaceView is added to, beneath its other children
@@ -204,6 +233,25 @@ public final class HdrSurface {
     public HdrSurface(@NonNull ViewGroup host, @NonNull Host sdrViews) {
         mHost = host;
         mSdrViews = sdrViews;
+        if (Build.VERSION.SDK_INT < MIN_SDK) {
+            return;
+        }
+        host.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View view) {
+                mFollowable = isFollowable(mHost);
+                view.getViewTreeObserver().addOnPreDrawListener(mPreDraw);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View view) {
+                view.getViewTreeObserver().removeOnPreDrawListener(mPreDraw);
+            }
+        });
+        if (ViewCompat.isAttachedToWindow(host)) {
+            mFollowable = isFollowable(host);
+            host.getViewTreeObserver().addOnPreDrawListener(mPreDraw);
+        }
     }
 
     /**
@@ -215,11 +263,80 @@ public final class HdrSurface {
      */
     @MainThread
     public boolean isAvailable() {
-        if (Build.VERSION.SDK_INT < MIN_SDK || mHost.getWindowToken() == null) {
+        if (Build.VERSION.SDK_INT < MIN_SDK || mHost.getWindowToken() == null
+                || !isFollowable(mHost)) {
             return false;
         }
         Display display = mHost.getDisplay();
         return display != null && display.isHdr();
+    }
+
+    /**
+     * Whether a SurfaceView can follow how a view is shown: neither it nor a parent turned or
+     * mirrored, and, before Android 10, none faded.
+     */
+    @MainThread
+    @VisibleForTesting
+    static boolean isFollowable(@NonNull View view) {
+        View at = view;
+        while (at != null) {
+            if (!isScaleAndTranslation(at.getMatrix())
+                    || (Build.VERSION.SDK_INT < LAYER_ALPHA_SDK && at.getAlpha() < 1f)) {
+                return false;
+            }
+            ViewParent parent = at.getParent();
+            at = parent instanceof View ? (View) parent : null;
+        }
+        return true;
+    }
+
+    /** Whether a matrix only scales, by positive amounts, and moves. */
+    @VisibleForTesting
+    static boolean isScaleAndTranslation(@NonNull Matrix matrix) {
+        if (matrix.isIdentity()) {
+            return true;
+        }
+        float[] values = new float[9];
+        matrix.getValues(values);
+        return Math.abs(values[Matrix.MSKEW_X]) < EPSILON
+                && Math.abs(values[Matrix.MSKEW_Y]) < EPSILON
+                && values[Matrix.MSCALE_X] > 0f && values[Matrix.MSCALE_Y] > 0f
+                && Math.abs(values[Matrix.MPERSP_0]) < EPSILON
+                && Math.abs(values[Matrix.MPERSP_1]) < EPSILON;
+    }
+
+    /** The alpha a view is shown with: its own times every parent's. */
+    @MainThread
+    @VisibleForTesting
+    static float effectiveAlpha(@NonNull View view) {
+        float alpha = 1f;
+        View at = view;
+        while (at != null) {
+            alpha *= at.getAlpha();
+            ViewParent parent = at.getParent();
+            at = parent instanceof View ? (View) parent : null;
+        }
+        return alpha;
+    }
+
+    /**
+     * Before each frame: gives the SurfaceView the alpha the view is shown with, and says when
+     * the view stops or starts being something the SurfaceView can follow.
+     */
+    @MainThread
+    private void onPreDraw() {
+        SurfaceView surfaceView = mSurfaceView;
+        if (surfaceView != null && Build.VERSION.SDK_INT >= LAYER_ALPHA_SDK) {
+            float alpha = effectiveAlpha(mHost);
+            if (surfaceView.getAlpha() != alpha) {
+                surfaceView.setAlpha(alpha);
+            }
+        }
+        boolean followable = isFollowable(mHost);
+        if (followable != mFollowable) {
+            mFollowable = followable;
+            mSdrViews.onAvailabilityChanged();
+        }
     }
 
     /**

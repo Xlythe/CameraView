@@ -144,14 +144,16 @@ public class VideoViewHdrTest {
     }
 
     @Test
-    public void turningHdrOffAndOnMovesTheVideo() throws InterruptedException {
+    public void aMirroredViewMovesTheVideoToTheTextureViewAndBack()
+            throws InterruptedException {
         makeTheDisplayHdr();
         videoView.setUri(HLG);
         MediaPlayer first = awaitPlayerFor(hlgSource);
         assertTrue(videoView.isShowingHdr());
 
-        videoView.setHdrEnabled(false);
-        assertFalse(videoView.isHdrEnabled());
+        // Mirrored by a parent's transform, which a SurfaceView cannot follow.
+        ((View) videoView.getParent()).setScaleX(-1f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
         MediaPlayer second = awaitPlayerFor(hlgSource);
         settle();
         assertFalse(videoView.isShowingHdr());
@@ -159,7 +161,8 @@ public class VideoViewHdrTest {
         assertEquals(View.VISIBLE, textureView().getVisibility());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
 
-        videoView.setHdrEnabled(true);
+        ((View) videoView.getParent()).setScaleX(1f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
         awaitPlayerFor(hlgSource);
         idle();
         assertTrue(videoView.isShowingHdr());

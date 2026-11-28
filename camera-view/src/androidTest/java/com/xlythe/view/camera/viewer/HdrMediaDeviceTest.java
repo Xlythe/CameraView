@@ -106,8 +106,8 @@ public class HdrMediaDeviceTest {
             assertTrue(name + " shows no HLG or PQ layer", HdrDeviceEvidence.showsHdr(after));
             HdrDeviceEvidence.screenshot("video-" + name + "-surfaceview");
 
-            // What MediaView did before: the window in HDR, the video on the TextureView.
-            onMain(() -> video.setHdrEnabled(false));
+            // Turned, which a SurfaceView cannot follow: the video goes to the TextureView.
+            onMain(() -> view.setRotation(10f));
             assertTrue(name + " did not go back to the TextureView",
                     waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
             onMain(view::play);
@@ -118,7 +118,7 @@ public class HdrMediaDeviceTest {
                     HdrDeviceEvidence.showsHdr(before));
             HdrDeviceEvidence.screenshot("video-" + name + "-textureview");
 
-            onMain(() -> video.setHdrEnabled(true));
+            onMain(() -> view.setRotation(0f));
             assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)));
             remove(view);
             Thread.sleep(500);
@@ -145,9 +145,10 @@ public class HdrMediaDeviceTest {
             if (file == null) {
                 continue;
             }
-            for (boolean hdr : new boolean[] {false, true}) {
-                String label = name + (hdr ? "-hdr" : "-sdr");
-                MediaView view = show(file, hdr);
+            {
+                boolean hdr = true;
+                String label = name + "-hdr";
+                MediaView view = show(file);
                 assertTrue(name + " did not load", waitFor(() ->
                         view.getContentView() instanceof LargeImageView
                                 && ((LargeImageView) view.getContentView()).getBase() != null));
@@ -214,14 +215,9 @@ public class HdrMediaDeviceTest {
     }
 
     private MediaView show(File file) throws InterruptedException {
-        return show(file, true);
-    }
-
-    private MediaView show(File file, boolean hdr) throws InterruptedException {
         AtomicReference<MediaView> created = new AtomicReference<>();
         onMain(() -> {
             MediaView view = new MediaView(activity());
-            view.setHdrEnabled(hdr);
             activity().getRoot().addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             view.setFile(file);

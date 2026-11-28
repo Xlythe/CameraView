@@ -180,7 +180,6 @@ public class MediaView extends FrameLayout {
     private boolean mHoldToPlay = true;
 
     /** Whether HDR content puts the window in HDR colour mode. */
-    private boolean mHdrEnabled = true;
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
@@ -284,7 +283,6 @@ public class MediaView extends FrameLayout {
                 mHoldToPlay = a.getBoolean(R.styleable.MediaView_holdToPlay, true);
                 mProgressVisible = a.getBoolean(R.styleable.MediaView_mediaProgressVisible,
                         true);
-                mHdrEnabled = a.getBoolean(R.styleable.MediaView_hdrEnabled, true);
                 mGyroscopeEnabled = a.getBoolean(R.styleable.MediaView_gyroscopeEnabled, false);
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
@@ -499,7 +497,6 @@ public class MediaView extends FrameLayout {
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
         video.setFitsInside(true);
-        video.setHdrEnabled(mHdrEnabled);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
         ViewCompat.setImportantForAccessibility(video,
@@ -1099,7 +1096,7 @@ public class MediaView extends FrameLayout {
     /** Holds the window in HDR colour mode, or lets go of it. */
     @MainThread
     private void holdHdr(boolean hdr) {
-        boolean want = hdr && mHdrEnabled && mAttached;
+        boolean want = hdr && mAttached;
         if (want && mHdrWindow == null) {
             Window window = HdrColorMode.windowOf(this);
             if (window != null) {
@@ -1182,24 +1179,6 @@ public class MediaView extends FrameLayout {
                 || mDetection.coverArt == null)) {
             ((ImageView) mContent).setImageDrawable(placeholder);
         }
-    }
-
-    /**
-     * Whether HDR pictures and videos show in HDR, putting the window in HDR colour mode while
-     * they show. On by default; off, they are tone-mapped like everything else.
-     */
-    @MainThread
-    public void setHdrEnabled(boolean enabled) {
-        mHdrEnabled = enabled;
-        if (mContent instanceof VideoView) {
-            ((VideoView) mContent).setHdrEnabled(enabled);
-        }
-        holdHdr(mDetection != null && mDetection.hdr && mType != AUDIO);
-    }
-
-    @MainThread
-    public boolean isHdrEnabled() {
-        return mHdrEnabled;
     }
 
     /**

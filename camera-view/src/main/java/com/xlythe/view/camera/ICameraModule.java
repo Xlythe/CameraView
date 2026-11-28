@@ -62,8 +62,6 @@ public abstract class ICameraModule {
     private CameraView.Flash mFlash = CameraView.Flash.AUTO;
     /** Requested capture dynamic range. */
     private CameraView.DynamicRange mDynamicRange = CameraView.DynamicRange.SDR;
-    /** Whether the preview may show in HDR while HDR is being captured. */
-    private boolean mHdrPreviewEnabled = true;
     /** Requested CameraX photo extension. */
     private CameraView.Extension mExtension = CameraView.Extension.NONE;
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
@@ -571,18 +569,12 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Lets the preview show in HDR while an HDR recording or Ultra HDR pictures are framed, where
-     * {@link #isHdrPreviewSupported()}.
+     * The HDR surface has become available, or stopped being: the view was turned, mirrored or
+     * faded in a way it cannot follow, or stopped being. A backend whose preview streams HDR
+     * moves it to wherever it belongs now.
      */
     @MainThread
-    public void setHdrPreviewEnabled(boolean enabled) {
-        mHdrPreviewEnabled = enabled;
-    }
-
-    @MainThread
-    public boolean isHdrPreviewEnabled() {
-        return mHdrPreviewEnabled;
-    }
+    public void onHdrSurfaceAvailabilityChanged() {}
 
     /**
      * Whether the camera now open can show its preview in HDR on this display. A camera that

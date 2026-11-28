@@ -124,7 +124,6 @@ fun Photosphere(
  * @param tapToPlay Whether a tap plays and pauses.
  * @param holdToPlay Whether holding a motion photo plays its clip.
  * @param showProgress Whether a thin line shows how far playback has got.
- * @param hdr Whether HDR content puts the window in HDR colour mode.
  * @param onLoaded Called once the file is showing, with what it shows as.
  * @param onFailed Called if it cannot be shown.
  */
@@ -138,7 +137,6 @@ fun Media(
     tapToPlay: Boolean = true,
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
-    hdr: Boolean = true,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
@@ -161,7 +159,6 @@ fun Media(
             view.isTapToPlayEnabled = tapToPlay
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
-            view.isHdrEnabled = hdr
             if (file != null) view.setFile(file) else view.setUri(uri)
         },
     )

@@ -220,21 +220,6 @@ public class MediaViewTest {
         assertFalse(mView.isPlaying());
     }
 
-    /** Turning HDR off reaches the video, which then plays tone-mapped; so does a later video. */
-    @Test
-    public void hdrOffReachesTheVideo() throws IOException {
-        File movie = file(MediaTestFiles.movie(), ".mp4");
-        show(movie);
-        VideoView video = (VideoView) mView.getContentView();
-        assertTrue(video.isHdrEnabled());
-
-        mView.setHdrEnabled(false);
-        assertFalse(video.isHdrEnabled());
-
-        show(file(MediaTestFiles.movie(), ".mp4"));
-        assertFalse(((VideoView) mView.getContentView()).isHdrEnabled());
-    }
-
     @Test
     public void aSphericalVideoIsDrawnOnTheSphere() throws IOException {
         show(file(MediaTestFiles.sphericalMovie(), ".mp4"));
@@ -328,12 +313,6 @@ public class MediaViewTest {
         assertTrue(mView.isHoldingHdr());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
-        mView.setHdrEnabled(false);
-        assertFalse(mView.isHdrEnabled());
-        assertEquals(before, mActivity.getWindow().getColorMode());
-        mView.setHdrEnabled(true);
-        assertTrue(mView.isHoldingHdr());
-
         // Off the screen, the window goes back.
         ((ViewGroup) mView.getParent()).removeView(mView);
         assertFalse(mView.isHoldingHdr());
@@ -369,7 +348,6 @@ public class MediaViewTest {
                 .addAttribute(com.xlythe.view.camera.R.attr.tapToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.holdToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressVisible, "false")
-                .addAttribute(com.xlythe.view.camera.R.attr.hdrEnabled, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.gyroscopeEnabled, "true")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressColor, "#ff00ff00")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressHeight, "4dp")
@@ -379,7 +357,6 @@ public class MediaViewTest {
         assertFalse(view.isTapToPlayEnabled());
         assertFalse(view.isHoldToPlayEnabled());
         assertFalse(view.isProgressVisible());
-        assertFalse(view.isHdrEnabled());
         assertTrue(view.isGyroscopeEnabled());
     }
 

@@ -2538,7 +2538,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
         // Frames drawn through GL are 8-bit by the time they reach the view.
-        if (!isHdrPreviewEnabled() || !getHdrSurface().isAvailable()
+        if (!getHdrSurface().isAvailable()
                 || getFrameRenderer() != null || getCameraTextureProvider() != null) {
             return null;
         }
@@ -2556,12 +2556,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return null;
     }
 
-    @Override public void setHdrPreviewEnabled(boolean enabled) {
-        boolean before = isHdrPreviewEnabled();
-        super.setHdrPreviewEnabled(enabled);
-        if (enabled != before) {
-            rebindConfiguration();
-        }
+    @Override public void onHdrSurfaceAvailabilityChanged() {
+        rebindConfiguration();
     }
 
     @Override public boolean isHdrPreviewSupported() {

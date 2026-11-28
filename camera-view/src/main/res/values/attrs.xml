@@ -74,7 +74,6 @@
         <attr name="mediaProgressHeight" format="dimension" />
         <!-- What shows for sound with no cover; @null for nothing. -->
         <attr name="audioPlaceholder" format="reference" />
-        <attr name="hdrEnabled" format="boolean" />
         <attr name="gyroscopeEnabled" format="boolean" />
     </declare-styleable>
 </resources>

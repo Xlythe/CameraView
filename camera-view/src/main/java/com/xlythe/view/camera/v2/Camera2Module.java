@@ -1157,12 +1157,8 @@ public class Camera2Module extends ICameraModule {
     }
 
     @Override
-    public void setHdrPreviewEnabled(boolean enabled) {
-        boolean before = isHdrPreviewEnabled();
-        super.setHdrPreviewEnabled(enabled);
-        if (enabled != before) {
-            restartActiveSession();
-        }
+    public void onHdrSurfaceAvailabilityChanged() {
+        restartActiveSession();
     }
 
     @Override
@@ -1175,7 +1171,7 @@ public class Camera2Module extends ICameraModule {
     /** Whether a preview that streams HDR is to be shown as HDR, on the HDR surface. */
     @MainThread
     boolean showsHdrPreview() {
-        return isHdrPreviewEnabled() && getHdrSurface().isAvailable();
+        return getHdrSurface().isAvailable();
     }
 
     /** Where a preview that streams HDR is shown as HDR. */

@@ -255,12 +255,10 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // A DNG beside each JPEG, where the camera can write one.
     var raw by remember { mutableStateOf(false) }
     val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
-    // HDR, as in the Java sample: captures in HDR, which here, a screen that records no video,
-    // means Ultra HDR pictures, framed in HDR where the display can show it. The rounded corners
-    // go meanwhile, because an HDR preview follows no clip but its bounds.
+    // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
+    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
     var hdr by remember { mutableStateOf(false) }
     val hdrSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
-    val hdrPreview = hdr && hdrSupported && cameraState.value?.isHdrPreviewSupported == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -300,7 +298,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .then(if (hdrPreview) Modifier else Modifier.clip(RoundedCornerShape(24.dp)))
+                    .clip(RoundedCornerShape(24.dp))
             ) {
                 Camera(
                     modifier = Modifier.fillMaxSize(),
@@ -310,7 +308,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         raw && rawSupported -> PictureFormat.RAW_JPEG
                         else -> PictureFormat.JPEG
                     },
-                    hdrPreviewEnabled = hdrPreview,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
