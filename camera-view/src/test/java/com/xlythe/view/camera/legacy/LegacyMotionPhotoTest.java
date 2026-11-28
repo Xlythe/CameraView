@@ -136,4 +136,21 @@ public class LegacyMotionPhotoTest {
         module.setMotionPhotoEnabled(false);
         assertNull(previewCallback());
     }
+
+    /**
+     * A frame queued before close() is still handled after it, and the camera would re-arm a
+     * callback still on it, which throws once the camera is released.
+     */
+    @Test
+    public void closingTakesTheCallbackOffBeforeTheCameraGoes() {
+        addByteEncoder();
+        module.setMotionPhotoEnabled(true);
+        module.open();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertNotNull(previewCallback());
+
+        module.close();
+
+        assertNull(ReflectionHelpers.getField(Shadows.shadowOf(camera), "previewCallback"));
+    }
 }

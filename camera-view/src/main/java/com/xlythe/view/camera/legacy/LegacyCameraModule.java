@@ -564,6 +564,10 @@ public class LegacyCameraModule extends ICameraModule {
             stopRecording();
         }
         if (mCamera != null) {
+            // Frames already queued for the preview callback are still handled after release(),
+            // and for a callback set without buffers the camera re-arms it on each one, which
+            // throws on a released camera. With the callback taken off first, they're dropped.
+            mCamera.setPreviewCallback(null);
             mCamera.stopPreview();
             mCamera.release();
             mCamera = null;
