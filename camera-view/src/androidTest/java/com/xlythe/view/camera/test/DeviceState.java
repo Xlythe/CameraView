@@ -23,6 +23,11 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -200,22 +205,63 @@ public final class DeviceState {
     /** What the camera HAL logged of a stall at or after the given epoch time, or null. */
     @Nullable
     private static String theCameraHalStallSince(long sinceMillis) throws IOException {
-        for (String line : shell("logcat -d -v epoch -s " + CAMERA_HAL_TAG + ":E").split("\n")) {
+        // Epoch stamps arrived with Android 7.0. Before it, logcat turns that format down and
+        // prints nothing, so the time format is read instead.
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E")
+                .split("\n")) {
             String stall = stallIn(line);
             if (stall == null) {
                 continue;
             }
-            try {
-                // An epoch-format line starts with the seconds since 1970, to the millisecond.
-                double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
-                if ((long) (seconds * 1000) >= sinceMillis) {
-                    return stall;
-                }
-            } catch (NumberFormatException notAStamp) {
-                // A line logcat wrapped, which carries no time of its own.
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                return stall;
             }
         }
         return null;
+    }
+
+    /** When an epoch-format line was logged, or null for a line logcat wrapped. */
+    @Nullable
+    private static Long epochMillisOf(@NonNull String line) {
+        try {
+            // It starts with the seconds since 1970, to the millisecond.
+            double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
+            return (long) (seconds * 1000);
+        } catch (NumberFormatException notAStamp) {
+            return null;
+        }
+    }
+
+    /**
+     * When a time-format line was logged, or null for a line logcat wrapped. It starts with the
+     * month, day and local time to the millisecond, but no year: this year, unless that puts it
+     * in the future, as it would a line from late December read in January.
+     */
+    @Nullable
+    private static Long timeMillisOf(@NonNull String line) {
+        String[] parts = line.trim().split("\\s+", 3);
+        if (parts.length < 2) {
+            return null;
+        }
+        Calendar now = Calendar.getInstance();
+        SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+        try {
+            Date logged = stamp.parse(now.get(Calendar.YEAR) + "-" + parts[0] + " " + parts[1]);
+            if (logged == null) {
+                return null;
+            }
+            Calendar at = Calendar.getInstance();
+            at.setTime(logged);
+            if (at.after(now)) {
+                at.add(Calendar.YEAR, -1);
+            }
+            return at.getTimeInMillis();
+        } catch (ParseException notAStamp) {
+            return null;
+        }
     }
 
     /** Which of {@link #CAMERA_HAL_STALLS} a log line reports, or null. */
