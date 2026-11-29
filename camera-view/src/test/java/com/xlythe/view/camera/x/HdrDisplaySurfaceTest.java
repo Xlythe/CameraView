@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat;
 import com.xlythe.view.camera.HdrSurface;
 import com.xlythe.view.camera.shadow.ShadowSizedSurfaceView;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -43,6 +44,8 @@ import org.robolectric.shadows.ShadowLooper;
 import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * One CameraX HDR display stream on the HDR surface: which streams go there, handing the surface
@@ -69,6 +72,13 @@ public class HdrDisplaySurfaceTest {
     private FakeHost host;
     /** How many times CameraX has been asked for a new request. */
     private int invalidations;
+
+    /**
+     * Every request a test made. Each is ended after the test: a request dropped with its session
+     * still open is found by the garbage collector later, and CameraX then throws on the main
+     * thread of whichever test is running.
+     */
+    private final List<SurfaceRequest> requests = new ArrayList<>();
 
     @Before
     public void setUp() {
@@ -343,8 +353,21 @@ public class HdrDisplaySurfaceTest {
     }
 
     private SurfaceRequest request(DynamicRange range) {
-        return new SurfaceRequest(STREAM, mock(CameraInternal.class), range,
+        SurfaceRequest request = new SurfaceRequest(STREAM, mock(CameraInternal.class), range,
                 SurfaceRequest.FRAME_RATE_RANGE_UNSPECIFIED, () -> invalidations++);
+        requests.add(request);
+        return request;
+    }
+
+    /** Ends every request's session, as CameraX does once it is done with them. */
+    @After
+    public void endRequests() {
+        for (SurfaceRequest request : requests) {
+            request.willNotProvideSurface();
+            request.getDeferrableSurface().close();
+        }
+        idle();
+        requests.clear();
     }
 
     private static SurfaceRequest.TransformationInfo information(boolean cameraTransform) {

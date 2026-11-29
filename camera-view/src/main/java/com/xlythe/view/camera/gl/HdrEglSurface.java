@@ -99,8 +99,8 @@ public final class HdrEglSurface {
     private final EGLContext mContext;
     /** What the surface draws into: a Surface, SurfaceHolder or SurfaceTexture. */
     private final Object mWindow;
-    /** The window surface. */
-    private EGLSurface mSurface = EGL14.EGL_NO_SURFACE;
+    /** The window surface; EGL_NO_SURFACE between surfaces, set in the constructor. */
+    private EGLSurface mSurface;
     /** Its colour space. */
     @ColorSpace
     private int mColorSpace = NONE;
@@ -114,6 +114,7 @@ public final class HdrEglSurface {
     @RequiresApi(17)
     public HdrEglSurface(@NonNull Object window, @ColorSpace int colorSpace) {
         mWindow = window;
+        mSurface = EGL14.EGL_NO_SURFACE;
         mDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         if (mDisplay == null || mDisplay == EGL14.EGL_NO_DISPLAY) {
             throw new IllegalStateException("EGL has no default display");
