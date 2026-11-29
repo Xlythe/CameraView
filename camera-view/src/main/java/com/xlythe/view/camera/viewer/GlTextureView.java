@@ -56,6 +56,13 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
         /** Whether a new context can draw in the mode it was told, asked after creating it. */
         @WorkerThread
         boolean canDrawColorMode();
+
+        /**
+         * The context is about to go, told while it is still current if it has a surface, so
+         * that what outlives it, such as a video's SurfaceTexture, can let go of it first.
+         */
+        @WorkerThread
+        void onContextReleasing();
     }
 
     /** Hears that an HDR surface cannot be drawn into here. */
@@ -495,6 +502,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
             SdrEglSurface sdr = mSdr;
             if (sdr != null) {
                 mSdr = null;
+                mRenderer.onContextReleasing();
                 sdr.release();
             }
         }
@@ -505,6 +513,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
             HdrEglSurface hdr = mHdr;
             if (hdr != null && Build.VERSION.SDK_INT >= 17) {
                 mHdr = null;
+                mRenderer.onContextReleasing();
                 hdr.release();
             }
         }

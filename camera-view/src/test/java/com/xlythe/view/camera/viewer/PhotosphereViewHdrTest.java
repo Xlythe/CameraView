@@ -244,6 +244,35 @@ public class PhotosphereViewHdrTest {
         awaitHdr(view, HdrEglSurface.HLG);
     }
 
+    /**
+     * The video keeps one surface as drawing moves from one GL context to the next: its
+     * SurfaceTexture is detached from the old context and attached to the new one, so the decoder
+     * is never handed a new surface, which it would have to be prepared again for.
+     */
+    @Test
+    public void theVideoKeepsItsSurfaceFromOneContextToTheNext() {
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
+        awaitHdr(view, HdrEglSurface.HLG);
+        await(() -> {
+            view.lookAt(10, 0);
+            return !mVideoSurfaces.isEmpty();
+        });
+
+        view.setRotation(20f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        assertSdr(view);
+        view.setRotation(0f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        awaitHdr(view, HdrEglSurface.HLG);
+        await(() -> {
+            view.lookAt(20, 0);
+            return ShadowDataSpaceSurfaceTexture.getAttaches() > 0;
+        });
+
+        assertEquals("handed one surface only", 1, mVideoSurfaces.size());
+        assertTrue(ShadowDataSpaceSurfaceTexture.getDetaches() > 0);
+    }
+
     @Test
     public void clearingTheVideoLetsTheWindowGo() {
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);

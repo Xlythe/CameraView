@@ -204,6 +204,13 @@ final class SphereRenderer implements GlTextureView.Renderer {
     @Nullable
     private SurfaceTexture mVideoSurface;
 
+    /**
+     * Whether the video's surface was detached from the last context, to be attached to the next
+     * one: the decoder keeps writing into the same surface as drawing moves between the TextureView
+     * and an HDR surface, rather than being handed a new one and prepared again.
+     */
+    private boolean mVideoDetached;
+
     /** The video program, or 0 if it did not build. */
     private int mVideoProgram;
 
@@ -488,8 +495,13 @@ final class SphereRenderer implements GlTextureView.Renderer {
             mMvpHandle = GLES20.glGetUniformLocation(mProgram, "uMvp");
             mTextureHandle = GLES20.glGetUniformLocation(mProgram, "uTexture");
         }
-        // The old video surface went with the old context; a new one is made when drawn.
-        releaseVideo();
+        // A video surface detached from the old context carries on in this one; one that could
+        // not be went with the old context, and a new one is made when drawn.
+        if (mVideoDetached) {
+            attachVideo();
+        } else {
+            releaseVideo();
+        }
         mVideoProgram = link(VIDEO_VERTEX_SHADER, VIDEO_FRAGMENT_SHADER);
         if (mVideoProgram != 0) {
             mVideoMvpHandle = GLES20.glGetUniformLocation(mVideoProgram, "uMvp");
@@ -674,18 +686,7 @@ final class SphereRenderer implements GlTextureView.Renderer {
     @Nullable
     private SurfaceTexture latchVideo(@NonNull VideoListener listener) {
         if (mVideoSurface == null) {
-            int[] names = new int[1];
-            GLES20.glGenTextures(1, names, 0);
-            mVideoTexture = names[0];
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mVideoTexture);
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                    GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                    GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                    GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                    GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            mVideoTexture = newVideoTexture();
             SurfaceTexture created = new SurfaceTexture(mVideoTexture);
             mVideoSurface = created;
             listener.onVideoTexture(created);
@@ -734,8 +735,62 @@ final class SphereRenderer implements GlTextureView.Renderer {
         GLES20.glDisableVertexAttribArray(texCoordHandle);
     }
 
+    @Override
+    public void onContextReleasing() {
+        SurfaceTexture surface = mVideoSurface;
+        if (surface == null || mVideoDetached) {
+            return;
+        }
+        try {
+            // Deletes the texture with it.
+            surface.detachFromGLContext();
+            mVideoDetached = true;
+            mVideoTexture = 0;
+        } catch (RuntimeException notCurrent) {
+            Log.w(TAG, "The video's surface could not be kept for the next context", notCurrent);
+            releaseVideo();
+        }
+    }
+
+    /** Attaches the video's surface, detached from the last context, to a new texture in this one. */
+    @WorkerThread
+    private void attachVideo() {
+        SurfaceTexture surface = mVideoSurface;
+        mVideoDetached = false;
+        if (surface == null) {
+            return;
+        }
+        int texture = newVideoTexture();
+        try {
+            surface.attachToGLContext(texture);
+            mVideoTexture = texture;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The video's surface could not be attached to the new context", e);
+            delete(texture);
+            releaseVideo();
+        }
+    }
+
+    /** Makes an external texture for the video's frames and returns its name. */
+    @WorkerThread
+    private static int newVideoTexture() {
+        int[] names = new int[1];
+        GLES20.glGenTextures(1, names, 0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, names[0]);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        return names[0];
+    }
+
     /** Lets go of the video's surface and texture, if there are any. */
     private void releaseVideo() {
+        mVideoDetached = false;
         if (mVideoSurface != null) {
             mVideoSurface.release();
             mVideoSurface = null;
