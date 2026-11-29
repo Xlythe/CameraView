@@ -33,7 +33,6 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
@@ -56,6 +55,8 @@ import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
 import com.xlythe.view.camera.v2.Camera2Module;
+import com.xlythe.view.camera.viewer.MediaListener;
+import com.xlythe.view.camera.viewer.MediaView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -236,6 +237,14 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
     private static final String EXTRA_SHUTTER_SOUND_RES = "shutter_sound_res";
+    /** Saved-state key for whether the recording awaiting confirmation is shown mirrored. */
+    private static final String EXTRA_PENDING_VIDEO_MIRRORED = "pending_video_mirrored";
+
+    /**
+     * How loud a recording awaiting confirmation plays: quietly, since it starts on its own and
+     * the phone is often still held up to the scene.
+     */
+    private static final float CONFIRMATION_VOLUME = 0.3f;
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -523,8 +532,11 @@ public class CameraView extends FrameLayout {
     private Burst mBurst;
 
     private TextureView mCameraView;
-    private ImageView mImagePreview;
-    private VideoView mVideoPreview;
+    /**
+     * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
+     * did; hidden while nothing waits.
+     */
+    private MediaView mConfirmationView;
 
     private File mImagePendingConfirmation;
     /**
@@ -533,6 +545,11 @@ public class CameraView extends FrameLayout {
      */
     private List<File> mImagePendingFiles = Collections.emptyList();
     private File mVideoPendingConfirmation;
+    /**
+     * Whether {@link #mVideoPendingConfirmation} is shown mirrored, because it came from the
+     * user-facing lens unmirrored while its preview was mirrored.
+     */
+    private boolean mVideoPendingMirrored;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -711,17 +728,23 @@ public class CameraView extends FrameLayout {
             return;
         }
         addView(mCameraView = new TextureView(getContext()));
-        addView(mImagePreview = new ImageView(getContext()));
-        addView(mVideoPreview = new VideoView(getContext()));
+        addView(mConfirmationView = new MediaView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
             mPanoramaGuide.setVisibility(View.GONE);
         }
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
-        mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        mImagePreview.setVisibility(View.GONE);
-        mVideoPreview.setVisibility(View.GONE);
+        // It opens cropped to the view as the preview was, so nothing moves when it replaces it.
+        mConfirmationView.setFitsInside(false);
+        // The confirmation has always looked like the preview, with nothing drawn over it.
+        mConfirmationView.setProgressVisible(false);
+        mConfirmationView.setMediaListener(mConfirmationListener);
+        // A tap reaches the app's own click listener, as it did when nothing sat over the preview,
+        // and makes the click sound there, once, only if the app listens.
+        mConfirmationView.setOnClickListener(view -> performClick());
+        mConfirmationView.setSoundEffectsEnabled(false);
+        mConfirmationView.setVisibility(View.GONE);
         mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
     }
 
@@ -764,6 +787,8 @@ public class CameraView extends FrameLayout {
         }
         if (mVideoPendingConfirmation != null) {
             state.putString(EXTRA_PENDING_VIDEO_FILE_PATH, mVideoPendingConfirmation.getAbsolutePath());
+            // The backend that knew whether the file is mirrored may not know after a restore.
+            state.putBoolean(EXTRA_PENDING_VIDEO_MIRRORED, mVideoPendingMirrored);
         }
         mHasSavedState = true;
         return state;
@@ -805,6 +830,11 @@ public class CameraView extends FrameLayout {
                 File file = new File(state.getString(EXTRA_PENDING_VIDEO_FILE_PATH));
                 if (file.exists()) {
                     showVideoConfirmation(file);
+                    if (mVideoPendingConfirmation != null) {
+                        mVideoPendingMirrored = state.getBoolean(EXTRA_PENDING_VIDEO_MIRRORED,
+                                mVideoPendingMirrored);
+                        showPendingConfirmation();
+                    }
                 }
             }
         } else {
@@ -996,8 +1026,10 @@ public class CameraView extends FrameLayout {
     /**
      * When enabled, requires images to be confirmed before
      * {@link OnImageCapturedListener#onImageCaptured(File)} or
-     * {@link OnImageCapturedListener#onImageSaved(Uri)} is triggered. A preview of the image will
-     * be displayed in CameraView's preview.
+     * {@link OnImageCapturedListener#onImageSaved(Uri)} is triggered. The picture shows in place
+     * of the preview, cropped to the view just as the preview was, and can be pinched to zoom
+     * in or out to all of it. HDR shows as HDR where the display can, and a motion photo plays
+     * its clip while it is held.
      */
     public void setImageConfirmationEnabled(boolean enabled) {
         mIsImageConfirmationEnabled = enabled;
@@ -1015,8 +1047,8 @@ public class CameraView extends FrameLayout {
     /**
      * When enabled, requires videos to be confirmed before
      * {@link OnVideoCapturedListener#onVideoCaptured(File)} or
-     * {@link OnVideoCapturedListener#onVideoSaved(Uri)} is triggered. A preview of the video will
-     * be displayed in CameraView's preview.
+     * {@link OnVideoCapturedListener#onVideoSaved(Uri)} is triggered. The video plays on a loop,
+     * quietly, in place of the preview, cropped to the view just as the preview was.
      */
     public void setVideoConfirmationEnabled(boolean enabled) {
         mIsVideoConfirmationEnabled = enabled;
@@ -1049,10 +1081,9 @@ public class CameraView extends FrameLayout {
         List<File> written = reportedFirst(file, files);
         if (isImageConfirmationEnabled()) {
             mCameraModule.pause();
-            mImagePreview.setVisibility(View.VISIBLE);
-            Image.with(getContext()).load(file).into(mImagePreview);
             mImagePendingConfirmation = file;
             mImagePendingFiles = written;
+            showPendingConfirmation();
 
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onImageConfirmation();
@@ -1061,6 +1092,44 @@ public class CameraView extends FrameLayout {
             deliverPicture(file, written);
         }
     }
+
+    /**
+     * Shows whatever waits to be confirmed, or hides the confirmation when nothing does. A video
+     * shows ahead of a picture taken while it recorded, and the picture shows once the video is
+     * dealt with.
+     */
+    @UiThread
+    private void showPendingConfirmation() {
+        if (mVideoPendingConfirmation != null) {
+            mConfirmationView.setVideoMirrored(mVideoPendingMirrored);
+            mConfirmationView.setLooping(true);
+            mConfirmationView.setVolume(CONFIRMATION_VOLUME);
+            mConfirmationView.setFile(mVideoPendingConfirmation);
+            mConfirmationView.setVisibility(View.VISIBLE);
+        } else if (mImagePendingConfirmation != null) {
+            mConfirmationView.setFile(mImagePendingConfirmation);
+            mConfirmationView.setVisibility(View.VISIBLE);
+        } else {
+            // Lets go of the file and every pixel decoded from it.
+            mConfirmationView.setFile(null);
+            mConfirmationView.setVisibility(View.GONE);
+        }
+    }
+
+    /** Plays a recording as soon as it is ready, as the confirmation always has. */
+    private final MediaListener mConfirmationListener = new MediaListener() {
+        @Override
+        public void onMediaLoaded(int type) {
+            if (mVideoPendingConfirmation != null && !mConfirmationView.play()) {
+                Log.w(TAG, "Failed to play the video awaiting confirmation");
+            }
+        }
+
+        @Override
+        public void onMediaFailed() {
+            Log.w(TAG, "Unable to show the capture awaiting confirmation");
+        }
+    };
 
     /** {@code files} with {@code file} at the front, once, so it is filed and reported first. */
     private static List<File> reportedFirst(File file, List<File> files) {
@@ -1122,20 +1191,12 @@ public class CameraView extends FrameLayout {
         Log.d(TAG, "Saved the video to " + file);
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
-
-            mVideoPreview.setVisibility(View.VISIBLE);
             // Mirrored for display only where the file is not, so the confirmation looks like
             // the preview either way.
-            mVideoPreview.setShouldMirror(
-                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored());
-            mVideoPreview.setShouldLoop(true);
-            mVideoPreview.setVolume(0.3f);
-            mVideoPreview.setFile(file);
-            if (!mVideoPreview.play()) {
-                Log.w(TAG, "Failed to play video preview");
-            }
-
+            mVideoPendingMirrored =
+                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored();
             mVideoPendingConfirmation = file;
+            showPendingConfirmation();
 
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
@@ -1580,11 +1641,12 @@ public class CameraView extends FrameLayout {
             mCameraModule.resume();
         }
 
-        Image.clear(mImagePreview);
-        mImagePreview.setVisibility(View.GONE);
-        deliverPicture(mImagePendingConfirmation, mImagePendingFiles);
+        File confirmed = mImagePendingConfirmation;
+        List<File> files = mImagePendingFiles;
         mImagePendingConfirmation = null;
         mImagePendingFiles = Collections.emptyList();
+        showPendingConfirmation();
+        deliverPicture(confirmed, files);
     }
 
     /**
@@ -1599,15 +1661,16 @@ public class CameraView extends FrameLayout {
             mCameraModule.resume();
         }
 
-        Image.clear(mImagePreview);
-        mImagePreview.setVisibility(View.GONE);
-        for (File file : mImagePendingFiles) {
+        List<File> files = mImagePendingFiles;
+        mImagePendingConfirmation = null;
+        mImagePendingFiles = Collections.emptyList();
+        // The confirmation lets go of the file first, so nothing goes on showing a deleted one.
+        showPendingConfirmation();
+        for (File file : files) {
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "Attempted to clean up pending image file " + file + ", but failed");
             }
         }
-        mImagePendingConfirmation = null;
-        mImagePendingFiles = Collections.emptyList();
     }
 
     /**
@@ -1677,10 +1740,10 @@ public class CameraView extends FrameLayout {
             mCameraModule.resume();
         }
 
-        mVideoPreview.pause();
-        mVideoPreview.setVisibility(View.GONE);
-        deliverVideo(mVideoPendingConfirmation);
+        File confirmed = mVideoPendingConfirmation;
         mVideoPendingConfirmation = null;
+        showPendingConfirmation();
+        deliverVideo(confirmed);
     }
 
     /**
@@ -1694,12 +1757,12 @@ public class CameraView extends FrameLayout {
             mCameraModule.resume();
         }
 
-        mVideoPreview.pause();
-        mVideoPreview.setVisibility(View.GONE);
-        if (!mVideoPendingConfirmation.delete()) {
+        File rejected = mVideoPendingConfirmation;
+        mVideoPendingConfirmation = null;
+        showPendingConfirmation();
+        if (!rejected.delete()) {
             Log.w(TAG, "Attempted to clean up pending video file, but failed");
         }
-        mVideoPendingConfirmation = null;
     }
 
     /**

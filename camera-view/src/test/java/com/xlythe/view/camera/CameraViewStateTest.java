@@ -12,6 +12,8 @@ import android.os.Parcelable;
 import android.util.SparseArray;
 import android.view.View;
 
+import com.xlythe.view.camera.viewer.MediaView;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -180,6 +182,91 @@ public class CameraViewStateTest {
                 IllegalStateException.class, cameraView::rejectPicture);
     }
 
+    /**
+     * A picture awaiting confirmation shows in the view, filling it as the preview did, with
+     * nothing drawn over it, and goes once it is confirmed or rejected.
+     */
+    @Test
+    public void aPictureAwaitingConfirmationFillsTheViewUntilDealtWith() throws IOException {
+        cameraView.setImageConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+        assertEquals(View.GONE, confirmation.getVisibility());
+        assertFalse("it opens cropped to the view, as the preview is",
+                confirmation.isFitsInside());
+        assertFalse(confirmation.isProgressVisible());
+
+        cameraView.showImageConfirmation(writeTempFile("shown.jpg"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        assertFalse("a picture is never shown mirrored", confirmation.isVideoMirrored());
+        cameraView.confirmPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+        assertEquals(MediaView.UNKNOWN, confirmation.getMediaType());
+
+        cameraView.showImageConfirmation(writeTempFile("shown-again.jpg"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        cameraView.rejectPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /** A recording awaiting confirmation plays round and round, quietly, in the same view. */
+    @Test
+    public void aRecordingAwaitingConfirmationLoopsQuietly() throws IOException {
+        cameraView.setVideoConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+
+        cameraView.showVideoConfirmation(writeTempFile("shown.mp4"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        assertTrue(confirmation.isLooping());
+        assertEquals(0.3f, confirmation.getVolume(), 1e-6f);
+        assertFalse("a back recording is shown as it is", confirmation.isVideoMirrored());
+
+        cameraView.rejectVideo();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /**
+     * A picture taken while recording waits behind the recording, and shows once the recording
+     * is dealt with.
+     */
+    @Test
+    public void aRecordingShowsAheadOfAPictureTakenWhileItRecorded() throws IOException {
+        cameraView.setImageConfirmationEnabled(true);
+        cameraView.setVideoConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+
+        cameraView.showImageConfirmation(writeTempFile("during.jpg"));
+        cameraView.showVideoConfirmation(writeTempFile("recording.mp4"));
+        cameraView.confirmVideo();
+        assertEquals("the picture still waits", View.VISIBLE, confirmation.getVisibility());
+        assertTrue(cameraView.isImageConfirmationPending());
+
+        cameraView.confirmPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /** A tap on a capture awaiting confirmation is still the view's click, for the app. */
+    @Test
+    public void aTapOnTheConfirmationReachesTheAppsClickListener() throws IOException {
+        AtomicInteger clicks = new AtomicInteger();
+        cameraView.setOnClickListener(view -> clicks.incrementAndGet());
+        cameraView.setImageConfirmationEnabled(true);
+        cameraView.showImageConfirmation(writeTempFile("tapped.jpg"));
+
+        confirmationView().performClick();
+
+        assertEquals(1, clicks.get());
+    }
+
+    /** The view that shows a capture awaiting confirmation. */
+    private MediaView confirmationView() {
+        for (int i = 0; i < cameraView.getChildCount(); i++) {
+            if (cameraView.getChildAt(i) instanceof MediaView) {
+                return (MediaView) cameraView.getChildAt(i);
+            }
+        }
+        throw new AssertionError("CameraView has no confirmation view");
+    }
+
     /** With confirmation off, a capture goes straight to the caller. */
     @Test
     public void withoutConfirmationAPictureIsReportedImmediately() throws IOException {
@@ -245,8 +332,8 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the two confirmation views, the sweep guide and the focus reticle.
-        assertEquals(5, cameraView.getChildCount());
+        // The preview, the confirmation view, the sweep guide and the focus reticle.
+        assertEquals(4, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }
