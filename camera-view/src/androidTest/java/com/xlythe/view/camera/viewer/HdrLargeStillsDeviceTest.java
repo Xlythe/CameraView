@@ -105,6 +105,7 @@ public class HdrLargeStillsDeviceTest {
         File picture = new File(mDirectory, "ultrahdr-max.jpg");
         boolean taken = takeUltraHdr(picture);
         assumeTrue("this camera takes no Ultra HDR pictures", taken);
+        keep(picture);
         BitmapFactory.Options bounds = bounds(picture);
         Log.i(TAG, "ultrahdr: " + picture.length() + " bytes, " + bounds.outWidth + "x"
                 + bounds.outHeight);
@@ -151,6 +152,7 @@ public class HdrLargeStillsDeviceTest {
         pan(image, name);
         verify(view, image, name + "-panned", ColorSpace.get(colorSpace), false);
         remove(view);
+        keep(heic);
         heic.delete();
     }
 
@@ -435,6 +437,21 @@ public class HdrLargeStillsDeviceTest {
                 return true;
             } finally {
                 scenario.onActivity(activity -> activity.getCameraView().close());
+            }
+        }
+    }
+
+    /** Copies a file made here to the test's external files, where the run script collects it. */
+    private void keep(File file) throws java.io.IOException {
+        File directory = new File(mContext.getExternalFilesDir(null), "hdr-stills");
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        try (java.io.InputStream in = new java.io.FileInputStream(file);
+                java.io.OutputStream out = new java.io.FileOutputStream(
+                        new File(directory, file.getName()))) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
             }
         }
     }
