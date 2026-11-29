@@ -119,6 +119,24 @@ public class PhotosphereViewHdrTest {
         assertEquals(HdrEglSurface.HLG, view.getRenderer().getColorMode());
     }
 
+    /**
+     * Until the video's surface has a frame it says nothing about the video, so the sphere stays
+     * in HDR, as the tags say, however often it is drawn.
+     */
+    @Test
+    public void noFrameYetKeepsTheVideoInHdr() throws InterruptedException {
+        ShadowDataSpaceSurfaceTexture.setDefaultDataSpace(0);
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
+        awaitHdr(view, HdrEglSurface.HLG);
+        for (int i = 0; i < 20; i++) {
+            view.lookAt(i, 0);
+            idle();
+            Thread.sleep(20);
+        }
+        assertEquals(HdrEglSurface.HLG, view.getHdrMode());
+        assertTrue(view.getHdrSurface().isShowing());
+    }
+
     /** The frames are converted with the matrix their dataspace picks. */
     @Test
     public void framesAreConvertedAsTheirDataspaceSays() {
@@ -126,6 +144,7 @@ public class PhotosphereViewHdrTest {
         awaitHdr(view, HdrEglSurface.HLG);
         // The first frame makes the video's surface; the next is drawn.
         await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
             view.lookAt(10, 0);
             return ShadowRecordingGles20.uniform("uYuvToRgb") != null;
         });
@@ -154,6 +173,7 @@ public class PhotosphereViewHdrTest {
         ShadowDataSpaceSurfaceTexture.setDefaultDataSpace(ITU_PQ);
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
             view.lookAt(10, 0);
             return view.getHdrMode() == HdrEglSurface.PQ && view.getHdrSurface().isShowing();
         });
@@ -182,6 +202,7 @@ public class PhotosphereViewHdrTest {
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         // Into HDR first, as the tags say, and out again at the first frame.
         await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
             view.lookAt(10, 0);
             return view.getHdrMode() == HdrEglSurface.NONE
                     && !ShadowConfiguredEgl14.getWindowSurfaces().isEmpty();
@@ -195,6 +216,7 @@ public class PhotosphereViewHdrTest {
         ShadowDataSpaceSurfaceTexture.setDefaultDataSpace(0);
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
             view.lookAt(10, 0);
             return view.getHdrMode() == HdrEglSurface.NONE
                     && !ShadowConfiguredEgl14.getWindowSurfaces().isEmpty();
@@ -242,6 +264,37 @@ public class PhotosphereViewHdrTest {
         view.setRotation(0f);
         view.getViewTreeObserver().dispatchOnPreDraw();
         awaitHdr(view, HdrEglSurface.HLG);
+    }
+
+    /**
+     * The video keeps one surface as drawing moves from one GL context to the next: its
+     * SurfaceTexture is detached from the old context and attached to the new one, so the decoder
+     * is never handed a new surface, which it would have to be prepared again for.
+     */
+    @Test
+    public void theVideoKeepsItsSurfaceFromOneContextToTheNext() {
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
+        awaitHdr(view, HdrEglSurface.HLG);
+        await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
+            view.lookAt(10, 0);
+            return !mVideoSurfaces.isEmpty();
+        });
+
+        view.setRotation(20f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        assertSdr(view);
+        view.setRotation(0f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        awaitHdr(view, HdrEglSurface.HLG);
+        await(() -> {
+            ShadowDataSpaceSurfaceTexture.deliverFrames();
+            view.lookAt(20, 0);
+            return ShadowDataSpaceSurfaceTexture.getAttaches() > 0;
+        });
+
+        assertEquals("handed one surface only", 1, mVideoSurfaces.size());
+        assertTrue(ShadowDataSpaceSurfaceTexture.getDetaches() > 0);
     }
 
     @Test

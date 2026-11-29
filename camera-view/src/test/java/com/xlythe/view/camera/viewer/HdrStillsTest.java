@@ -21,6 +21,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 /** Pictures whose own pixels are HDR: which colour space each names, and what it decodes into. */
 @RunWith(RobolectricTestRunner.class)
@@ -158,7 +159,107 @@ public class HdrStillsTest {
                 HdrStills.config(bounds(null, Bitmap.Config.RGBA_1010102)));
     }
 
+    // ---------- A HEIF's nclx colour box ----------
+
+    /** libavif's HDR test picture names BT.2020 PQ in nclx alone, which Android decodes as sRGB. */
+    @Test
+    public void anAvifWithOnlyAnNclxBoxDeclaresItsColourSpace() throws IOException {
+        try (InputStream avif = resource("libavif_colors_hdr_rec2020.avif")) {
+            assertArrayEquals(new int[] {9, 16}, HdrStills.readHeifNclx(avif));
+        }
+        try (InputStream avif = resource("libavif_colors_hdr_rec2020.avif")) {
+            assertEquals(ColorSpace.get(ColorSpace.Named.BT2020_PQ),
+                    HdrStills.declaredHdrColorSpace(avif));
+        }
+    }
+
+    /** An SDR HEIC's nclx box is read, and names no HDR colour space. */
+    @Test
+    public void anSdrHeicDeclaresNone() throws IOException {
+        try (InputStream heic = resource("androidx_sample_still_photo.heic")) {
+            assertArrayEquals(new int[] {2, 2}, HdrStills.readHeifNclx(heic));
+        }
+        try (InputStream heic = resource("androidx_sample_still_photo.heic")) {
+            assertNull(HdrStills.declaredHdrColorSpace(heic));
+        }
+    }
+
+    /**
+     * A picture with an ICC profile is decoded in it by the platform, so its nclx box is not
+     * used, nor the HLG one that belongs to its gain map.
+     */
+    @Test
+    public void aHeicWithAnIccProfileDeclaresNone() throws IOException {
+        try (InputStream heic = resource("libultrahdr_gainmap_hevc_16x16.heic")) {
+            assertNull(HdrStills.readHeifNclx(heic));
+        }
+    }
+
+    /** Only the primary item's colour counts, not another item's. */
+    @Test
+    public void onlyThePrimaryItemsColourCounts() throws IOException {
+        // Item 1 has the second property, item 2 the first.
+        byte[] heif = heif(1, new int[][] {{2}, {1}}, nclx(1, 13), nclx(9, 18));
+        assertArrayEquals(new int[] {9, 18}, HdrStills.readHeifNclx(stream(heif)));
+        byte[] other = heif(2, new int[][] {{2}, {1}}, nclx(1, 13), nclx(9, 18));
+        assertArrayEquals(new int[] {1, 13}, HdrStills.readHeifNclx(stream(other)));
+    }
+
+    /** meta can come after the picture's data; what comes before it is skipped. */
+    @Test
+    public void metaAfterTheDataIsFound() throws IOException {
+        byte[] heif = heif(1, new int[][] {{1, 1}}, nclx(9, 16));
+        byte[] ftyp = Arrays.copyOfRange(heif, 0, 16);
+        byte[] meta = Arrays.copyOfRange(heif, 16, heif.length);
+        byte[] mdat = box("mdat", new byte[1000]);
+        assertArrayEquals(new int[] {9, 16},
+                HdrStills.readHeifNclx(stream(concat(ftyp, mdat, meta))));
+    }
+
+    @Test
+    public void aHeifWithoutColourOrMetaDeclaresNone() throws IOException {
+        assertNull(HdrStills.readHeifNclx(stream(heif(1, new int[][] {{1}}, box("ispe",
+                new byte[12])))));
+        byte[] ftyp = Arrays.copyOfRange(heif(1, new int[][] {{1}}, nclx(9, 16)), 0, 16);
+        assertNull(HdrStills.readHeifNclx(stream(concat(ftyp, box("mdat", new byte[8])))));
+    }
+
+    /** A box claiming more than the file holds ends the search rather than reading on. */
+    @Test
+    public void aTruncatedHeifDeclaresNone() {
+        byte[] heif = heif(1, new int[][] {{1}}, nclx(9, 16));
+        assertNull(HdrStills.declaredHdrColorSpace(stream(Arrays.copyOf(heif, heif.length - 4))));
+    }
+
+    @Test
+    public void aDeclaredHdrPictureStoredWithTenBitsDecodesIntoTen() {
+        ColorSpace pq = ColorSpace.get(ColorSpace.Named.BT2020_PQ);
+        BitmapFactory.Options tenBit = bounds(ColorSpace.get(ColorSpace.Named.SRGB),
+                Bitmap.Config.RGBA_1010102);
+        assertEquals(Bitmap.Config.RGBA_1010102, HdrStills.config(tenBit, pq));
+        assertEquals(Bitmap.Config.ARGB_8888, HdrStills.config(tenBit, null));
+        assertEquals(Bitmap.Config.ARGB_8888, HdrStills.config(
+                bounds(ColorSpace.get(ColorSpace.Named.SRGB), Bitmap.Config.ARGB_8888), pq));
+    }
+
     // ---------- What it decodes into ----------
+
+    @Test
+    public void aDecodedPictureIsGivenTheColourSpaceItNames() {
+        Bitmap bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.RGBA_1010102, true,
+                ColorSpace.get(ColorSpace.Named.BT2020));
+        HdrStills.applyColorSpace(bitmap, ColorSpace.get(ColorSpace.Named.BT2020_PQ));
+        assertEquals(ColorSpace.get(ColorSpace.Named.BT2020_PQ), bitmap.getColorSpace());
+    }
+
+    /** One the decoder already took into an extended range, with the transfer applied, keeps it. */
+    @Test
+    public void anExtendedRangePictureKeepsItsColourSpace() {
+        ColorSpace extended = ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB);
+        Bitmap bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.RGBA_F16, true, extended);
+        HdrStills.applyColorSpace(bitmap, ColorSpace.get(ColorSpace.Named.BT2020_PQ));
+        assertEquals(extended, bitmap.getColorSpace());
+    }
 
     @Test
     public void theDecodersHdrColourSpacesAreHdr() {
@@ -217,6 +318,56 @@ public class HdrStillsTest {
         out.write(new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, 0, 8);
         for (byte[] chunk : chunks) {
             out.write(chunk, 0, chunk.length);
+        }
+        return out.toByteArray();
+    }
+
+    /** An nclx colour box: primaries and transfer, BT.2020's matrix, limited range. */
+    private static byte[] nclx(int primaries, int transfer) {
+        return box("colr", new byte[] {'n', 'c', 'l', 'x', 0, (byte) primaries, 0,
+                (byte) transfer, 0, 9, 0});
+    }
+
+    /**
+     * A HEIF of ftyp and meta, whose meta holds pitm naming the primary item, and iprp with the
+     * properties given and an ipma that gives item i + 1 the 1-based properties in items[i].
+     */
+    private static byte[] heif(int primary, int[][] items, byte[]... properties) {
+        byte[] ftyp = box("ftyp", new byte[] {'h', 'e', 'i', 'c', 0, 0, 0, 0});
+        byte[] pitm = box("pitm", new byte[] {0, 0, 0, 0, 0, (byte) primary});
+        ByteArrayOutputStream ipmaBody = new ByteArrayOutputStream();
+        ipmaBody.write(new byte[] {0, 0, 0, 0, 0, 0, 0, (byte) items.length}, 0, 8);
+        for (int i = 0; i < items.length; i++) {
+            ipmaBody.write(0);
+            ipmaBody.write(i + 1);
+            ipmaBody.write(items[i].length);
+            for (int index : items[i]) {
+                ipmaBody.write(index);
+            }
+        }
+        byte[] ipco = box("ipco", concat(properties));
+        byte[] iprp = box("iprp", concat(ipco, box("ipma", ipmaBody.toByteArray())));
+        byte[] meta = box("meta", concat(new byte[4], pitm, iprp));
+        return concat(ftyp, meta);
+    }
+
+    private static byte[] box(String type, byte[] body) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int size = 8 + body.length;
+        out.write(size >>> 24);
+        out.write(size >>> 16);
+        out.write(size >>> 8);
+        out.write(size);
+        byte[] name = type.getBytes(StandardCharsets.US_ASCII);
+        out.write(name, 0, name.length);
+        out.write(body, 0, body.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] part : parts) {
+            out.write(part, 0, part.length);
         }
         return out.toByteArray();
     }

@@ -9,9 +9,11 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.graphics.Gainmap;
+import android.graphics.Rect;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Debug;
@@ -39,6 +41,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -91,12 +98,19 @@ public class HdrLargeStillsDeviceTest {
 
     @Test
     public void aLargePqHeicTilesInPq() throws Exception {
-        tilesInItsColourSpace("pq", MediaFormat.COLOR_TRANSFER_ST2084, ColorSpace.Named.BT2020_PQ);
+        // Checked here: the named colour space below does not exist before Android 14.
+        assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
+        // Tagged by nclx alone, as most HDR HEICs are, which the library reads itself.
+        tilesInItsColourSpace("pq", MediaFormat.COLOR_TRANSFER_ST2084, ColorSpace.Named.BT2020_PQ,
+                HeifColour.Boxes.NCLX);
     }
 
     @Test
     public void aLargeHlgHeicTilesInHlg() throws Exception {
-        tilesInItsColourSpace("hlg", MediaFormat.COLOR_TRANSFER_HLG, ColorSpace.Named.BT2020_HLG);
+        assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
+        // With an ICC profile as well, which the platform's decoder applies.
+        tilesInItsColourSpace("hlg", MediaFormat.COLOR_TRANSFER_HLG, ColorSpace.Named.BT2020_HLG,
+                HeifColour.Boxes.BOTH);
     }
 
     @Test
@@ -116,24 +130,35 @@ public class HdrLargeStillsDeviceTest {
         }
         assertTrue("the camera's Ultra HDR picture has no gain map", gainmap);
 
-        MediaView view = show(picture);
-        LargeImageView image = imageOf(view);
-        zoomToTileCorner(image, "ultrahdr");
-        verify(view, image, "ultrahdr-zoomed", null, true);
-        pan(image, "ultrahdr");
-        verify(view, image, "ultrahdr-panned", null, true);
-        remove(view);
+        // Starting the camera's activity ended the viewer's, so it is started again.
+        try (ActivityScenario<ViewerTestActivity> viewer =
+                     ActivityScenario.launch(ViewerTestActivity.class)) {
+            mScenario = viewer;
+            MediaView view = show(picture);
+            LargeImageView image = imageOf(view);
+            zoomToTileCorner(image, "ultrahdr");
+            AtomicBoolean fits = new AtomicBoolean();
+            onMain(() -> fits.set(image.getBase() != null
+                    && image.getBase().getWidth() >= bounds.outWidth));
+            assumeTrue("this camera's largest picture fits in the base, so nothing is tiled",
+                    !fits.get());
+            verify(view, image, "ultrahdr-zoomed", null, true);
+            pan(image, "ultrahdr");
+            verify(view, image, "ultrahdr-panned", null, true);
+            remove(view);
+        }
     }
 
     @RequiresApi(34)
-    private void tilesInItsColourSpace(String name, int transfer, ColorSpace.Named colorSpace)
-            throws Exception {
+    private void tilesInItsColourSpace(String name, int transfer, ColorSpace.Named colorSpace,
+            HeifColour.Boxes boxes) throws Exception {
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
         assumeTrue("no HEVC encoder here codes Main 10 from P010",
                 HdrHeifWriter.encoder() != null);
+        logColourBoxes(name, transfer);
         File heic = new File(mDirectory, name + "-50mp.heic");
         long start = SystemClock.elapsedRealtime();
-        String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer);
+        String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer, boxes);
         BitmapFactory.Options bounds = bounds(heic);
         Log.i(TAG, name + ": wrote " + heic.length() + " bytes with " + encoder + " in "
                 + (SystemClock.elapsedRealtime() - start) + " ms; decodes as " + bounds.outWidth
@@ -141,8 +166,10 @@ public class HdrLargeStillsDeviceTest {
                 + " " + bounds.outMimeType);
         assertEquals(WIDTH, bounds.outWidth);
         assertEquals(HEIGHT, bounds.outHeight);
-        assertEquals(name + " does not decode in its colour space",
-                ColorSpace.get(colorSpace), bounds.outColorSpace);
+        if (boxes != HeifColour.Boxes.NCLX) {
+            assertEquals(name + " does not decode in its colour space",
+                    ColorSpace.get(colorSpace), bounds.outColorSpace);
+        }
 
         MediaView view = show(heic);
         LargeImageView image = imageOf(view);
@@ -154,6 +181,34 @@ public class HdrLargeStillsDeviceTest {
         remove(view);
         keep(heic);
         heic.delete();
+    }
+
+    /**
+     * Logs what a small HEIC decodes as with each set of colour boxes, which shows what Android
+     * reads a HEIF's colour from.
+     */
+    private void logColourBoxes(String name, int transfer) throws Exception {
+        for (HeifColour.Boxes boxes : HeifColour.Boxes.values()) {
+            File small = new File(mDirectory, name + "-" + boxes + ".heic");
+            HdrHeifWriter.write(small, 1024, 512, transfer, boxes);
+            BitmapFactory.Options bounds = bounds(small);
+            String region;
+            try {
+                BitmapRegionDecoder decoder =
+                        BitmapRegionDecoder.newInstance(small.getPath());
+                Bitmap tile = decoder.decodeRegion(new Rect(0, 0, 256, 256),
+                        null);
+                region = tile.getConfig() + " " + tile.getColorSpace();
+                tile.recycle();
+                decoder.recycle();
+            } catch (Exception e) {
+                region = "failed: " + e;
+            }
+            Log.i(TAG, name + " with " + boxes + ": " + small.length() + " bytes; decodes as "
+                    + bounds.outConfig + " " + bounds.outColorSpace + "; a region as " + region);
+            keep(small);
+            small.delete();
+        }
     }
 
     /**
@@ -275,11 +330,14 @@ public class HdrLargeStillsDeviceTest {
         awaitTiles(image, label);
     }
 
-    /** The stored pixel nearest the middle of the picture where four full-detail tiles meet. */
+    /**
+     * A stored pixel where four full-detail tiles meet: two tiles right of the one nearest the
+     * middle, since the picture's own quarters change colour across its middle.
+     */
     private static float[] tileCorner(LargeImageView image) {
         float span = Tiles.TILE_SIZE;
-        float x = Math.round(image.mViewport.scaledWidth() / image.mViewport.getScale() / 2 / span)
-                * span;
+        float x = (Math.round(image.mViewport.scaledWidth() / image.mViewport.getScale() / 2
+                / span) + 2) * span;
         float y = Math.round(image.mViewport.scaledHeight() / image.mViewport.getScale() / 2
                 / span) * span;
         return new float[] {x, y};
@@ -442,11 +500,11 @@ public class HdrLargeStillsDeviceTest {
     }
 
     /** Copies a file made here to the test's external files, where the run script collects it. */
-    private void keep(File file) throws java.io.IOException {
+    private void keep(File file) throws IOException {
         File directory = new File(mContext.getExternalFilesDir(null), "hdr-stills");
         assertTrue(directory.isDirectory() || directory.mkdirs());
-        try (java.io.InputStream in = new java.io.FileInputStream(file);
-                java.io.OutputStream out = new java.io.FileOutputStream(
+        try (InputStream in = new FileInputStream(file);
+                OutputStream out = new FileOutputStream(
                         new File(directory, file.getName()))) {
             byte[] buffer = new byte[64 * 1024];
             int read;

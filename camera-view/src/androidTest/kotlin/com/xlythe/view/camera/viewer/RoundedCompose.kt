@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.viewer
 
+import android.app.Activity
 import android.view.View
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Modifier
@@ -13,6 +14,14 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /**
  * A view inside a composition that clips it to a rounded rectangle, as Modifier.clip does, and
@@ -32,9 +41,16 @@ object RoundedCompose {
             Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(RADIUS)))
     }
 
-    /** Puts a view in the composition, clipped and faded. */
+    /**
+     * Puts a view in the composition, clipped and faded. The test activity is a plain Activity,
+     * so the window is given the lifecycle and saved state a composition looks up.
+     */
     @JvmStatic
     fun show(composeView: ComposeView, child: View) {
+        val decor = (composeView.context as Activity).window.decorView
+        val owner = ResumedOwner()
+        decor.setViewTreeLifecycleOwner(owner)
+        decor.setViewTreeSavedStateRegistryOwner(owner)
         composeView.setContent {
             AndroidView(factory = { child }, modifier = Modifier.graphicsLayer {
                 this.alpha = RoundedCompose.alpha.floatValue
@@ -43,4 +59,21 @@ object RoundedCompose {
             })
         }
     }
+}
+
+/** A lifecycle that is always resumed, with empty saved state. */
+private class ResumedOwner : LifecycleOwner, SavedStateRegistryOwner {
+    private val registry = LifecycleRegistry(this)
+    private val savedState = SavedStateRegistryController.create(this)
+
+    init {
+        savedState.performRestore(null)
+        registry.currentState = Lifecycle.State.RESUMED
+    }
+
+    override val lifecycle: Lifecycle
+        get() = registry
+
+    override val savedStateRegistry: SavedStateRegistry
+        get() = savedState.savedStateRegistry
 }
