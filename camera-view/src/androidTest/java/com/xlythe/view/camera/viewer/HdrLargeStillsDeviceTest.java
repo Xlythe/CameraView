@@ -9,9 +9,11 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.graphics.Gainmap;
+import android.graphics.Rect;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Debug;
@@ -39,6 +41,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -116,13 +123,18 @@ public class HdrLargeStillsDeviceTest {
         }
         assertTrue("the camera's Ultra HDR picture has no gain map", gainmap);
 
-        MediaView view = show(picture);
-        LargeImageView image = imageOf(view);
-        zoomToTileCorner(image, "ultrahdr");
-        verify(view, image, "ultrahdr-zoomed", null, true);
-        pan(image, "ultrahdr");
-        verify(view, image, "ultrahdr-panned", null, true);
-        remove(view);
+        // Starting the camera's activity ended the viewer's, so it is started again.
+        try (ActivityScenario<ViewerTestActivity> viewer =
+                     ActivityScenario.launch(ViewerTestActivity.class)) {
+            mScenario = viewer;
+            MediaView view = show(picture);
+            LargeImageView image = imageOf(view);
+            zoomToTileCorner(image, "ultrahdr");
+            verify(view, image, "ultrahdr-zoomed", null, true);
+            pan(image, "ultrahdr");
+            verify(view, image, "ultrahdr-panned", null, true);
+            remove(view);
+        }
     }
 
     @RequiresApi(34)
@@ -131,6 +143,7 @@ public class HdrLargeStillsDeviceTest {
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
         assumeTrue("no HEVC encoder here codes Main 10 from P010",
                 HdrHeifWriter.encoder() != null);
+        logColourBoxes(name, transfer);
         File heic = new File(mDirectory, name + "-50mp.heic");
         long start = SystemClock.elapsedRealtime();
         String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer);
@@ -154,6 +167,34 @@ public class HdrLargeStillsDeviceTest {
         remove(view);
         keep(heic);
         heic.delete();
+    }
+
+    /**
+     * Logs what a small HEIC decodes as with each set of colour boxes, which shows what Android
+     * reads a HEIF's colour from.
+     */
+    private void logColourBoxes(String name, int transfer) throws Exception {
+        for (HeifColour.Boxes boxes : HeifColour.Boxes.values()) {
+            File small = new File(mDirectory, name + "-" + boxes + ".heic");
+            HdrHeifWriter.write(small, 1024, 512, transfer, boxes);
+            BitmapFactory.Options bounds = bounds(small);
+            String region;
+            try {
+                BitmapRegionDecoder decoder =
+                        BitmapRegionDecoder.newInstance(small.getPath());
+                Bitmap tile = decoder.decodeRegion(new Rect(0, 0, 256, 256),
+                        null);
+                region = tile.getConfig() + " " + tile.getColorSpace();
+                tile.recycle();
+                decoder.recycle();
+            } catch (Exception e) {
+                region = "failed: " + e;
+            }
+            Log.i(TAG, name + " with " + boxes + ": " + small.length() + " bytes; decodes as "
+                    + bounds.outConfig + " " + bounds.outColorSpace + "; a region as " + region);
+            keep(small);
+            small.delete();
+        }
     }
 
     /**
@@ -442,11 +483,11 @@ public class HdrLargeStillsDeviceTest {
     }
 
     /** Copies a file made here to the test's external files, where the run script collects it. */
-    private void keep(File file) throws java.io.IOException {
+    private void keep(File file) throws IOException {
         File directory = new File(mContext.getExternalFilesDir(null), "hdr-stills");
         assertTrue(directory.isDirectory() || directory.mkdirs());
-        try (java.io.InputStream in = new java.io.FileInputStream(file);
-                java.io.OutputStream out = new java.io.FileOutputStream(
+        try (InputStream in = new FileInputStream(file);
+                OutputStream out = new FileOutputStream(
                         new File(directory, file.getName()))) {
             byte[] buffer = new byte[64 * 1024];
             int read;

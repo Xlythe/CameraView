@@ -22,6 +22,7 @@ import java.util.Arrays;
  * Writes a large 10-bit BT.2020 HLG or PQ HEIC with the platform's own encoders, as a phone's
  * camera does: an HEVC Main 10 encoder codes the picture as 512 x 512 tiles, one intra frame
  * each, and MediaMuxer files them as a HEIF grid. No gain map; the pixels are HDR themselves.
+ * MediaMuxer leaves the picture's colour out, so {@link HeifColour} adds it.
  *
  * <p>The picture: a band of R'G'B' 0.9 across the top eighth; below it four quarters, red
  * (0.7, 0.2, 0.2) top left, green top right, blue bottom left and yellow bottom right; and a
@@ -63,7 +64,7 @@ final class HdrHeifWriter {
     }
 
     /**
-     * Writes the picture.
+     * Writes the picture, with both of {@link HeifColour}'s colour boxes.
      *
      * @param transfer {@link MediaFormat#COLOR_TRANSFER_HLG} or
      *     {@link MediaFormat#COLOR_TRANSFER_ST2084}
@@ -72,6 +73,17 @@ final class HdrHeifWriter {
     @NonNull
     static String write(@NonNull File file, int width, int height, int transfer)
             throws IOException {
+        return write(file, width, height, transfer, HeifColour.Boxes.BOTH);
+    }
+
+    /**
+     * Writes the picture with some of {@link HeifColour}'s colour boxes.
+     *
+     * @return the encoder used
+     */
+    @NonNull
+    static String write(@NonNull File file, int width, int height, int transfer,
+            @NonNull HeifColour.Boxes boxes) throws IOException {
         if (width % TILE != 0 || height % TILE != 0) {
             throw new IllegalArgumentException("A whole number of tiles, please");
         }
@@ -161,6 +173,8 @@ final class HdrHeifWriter {
                 muxer.release();
             }
         }
+        HeifColour.tag(file, transfer == MediaFormat.COLOR_TRANSFER_HLG
+                ? HeifColour.TRANSFER_HLG : HeifColour.TRANSFER_PQ, boxes);
         return name;
     }
 
