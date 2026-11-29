@@ -8,6 +8,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
+import android.graphics.Color;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -33,8 +34,27 @@ public class AnimationsTest {
         assertFalse(Animations.isAnimatedWebp(resource("media/androidx_ic_launcher_round.webp")));
         assertTrue(Animations.isPng(resource("media/apng_bouncing_beach_ball.png")));
         assertFalse(Animations.isGif(new byte[] {'G', 'I', 'F'}));
-        assertNull("before Android 9 a GIF's frames wait for the shared decoder",
-                Animations.decodeLegacy(gif, Long.MAX_VALUE));
+    }
+
+    /** Two 8x4 frames: red on the left for 100 ms, then cleared and blue on the right. */
+    @Test
+    public void beforeAndroid9AGifIsComposedFrameByFrameHere() throws IOException {
+        byte[] gif = resource("editor/two_frames.gif");
+        Animation animation = Animations.decodeLegacy(gif, Long.MAX_VALUE);
+        assertNotNull(animation);
+        assertEquals(2, animation.frames.length);
+        assertEquals(8, animation.width());
+        assertEquals(100, animation.delays[0]);
+        assertEquals(300, animation.delays[1]);
+        assertEquals(Color.RED, animation.frames[0].getPixel(1, 1));
+        assertEquals(0, Color.alpha(animation.frames[0].getPixel(6, 1)));
+        assertEquals(Color.BLUE, animation.frames[1].getPixel(6, 1));
+        assertEquals("the first frame was cleared", 0,
+                Color.alpha(animation.frames[1].getPixel(1, 1)));
+        assertThrows(IOException.class, () -> Animations.decodeLegacy(gif, 40));
+        assertNull("a WebP's frames cannot be read before Android 9",
+                Animations.decodeLegacy(resource("media/skia_stoplight_animated.webp"),
+                        Long.MAX_VALUE));
     }
 
     @Test

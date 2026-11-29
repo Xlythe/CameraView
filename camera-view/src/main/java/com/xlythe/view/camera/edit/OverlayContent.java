@@ -33,9 +33,10 @@ import java.nio.ByteBuffer;
  * What an overlay item shows: a still picture, an animation, or laid-out text, drawn into the
  * item's own units and read for how opaque it is where a touch lands.
  *
- * <p>An animation is either frames the library decoded, an animated PNG on any release, shown
- * by the moment asked for; or, for an animated GIF or WebP from Android 9, the platform's
- * {@link AnimatedImageDrawable}, which plays on its own clock and shows the frame it is on.</p>
+ * <p>An animation is either frames the library decoded, an animated PNG on any release or a GIF
+ * before Android 9, shown by the moment asked for; or, for an animated GIF or WebP from
+ * Android 9, the platform's {@link AnimatedImageDrawable}, which plays on its own clock and
+ * shows the frame it is on.</p>
  */
 final class OverlayContent {
     /** The tag this logs under. */
@@ -89,7 +90,7 @@ final class OverlayContent {
 
     /**
      * Decodes a sticker: an animated PNG's frames, an animated GIF or WebP through the platform
-     * from Android 9, or a still at no more than a longest side.
+     * from Android 9, a GIF's frames before that, or a still at no more than a longest side.
      *
      * @return the content, or null if it cannot be read or decoded
      */

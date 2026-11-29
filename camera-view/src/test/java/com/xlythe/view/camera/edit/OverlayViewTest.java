@@ -237,14 +237,31 @@ public class OverlayViewTest {
 
     @Test
     @Config(sdk = 27)
-    public void beforeAndroid9AGifShowsStill() throws IOException {
+    public void beforeAndroid9AGifAnimatesFrameByFrame() throws IOException {
         addGif();
-        assertFalse(view.isAnimated());
+        assertTrue(view.isAnimated());
         Overlay overlay = view.getOverlays().get(0);
-        Bitmap shown = view.toBitmap(800, 400, 0);
+        Bitmap first = view.toBitmap(800, 400, 0);
+        Bitmap second = view.toBitmap(800, 400, 150);
         int y = Math.round(overlay.getCenterY());
         int left = Math.round(overlay.getCenterX() - overlay.getWidth() / 4);
-        assertEquals(Color.RED, shown.getPixel(left, y) | 0xFF000000);
+        int right = Math.round(overlay.getCenterX() + overlay.getWidth() / 4);
+        assertEquals(Color.RED, first.getPixel(left, y) | 0xFF000000);
+        assertEquals(0, Color.alpha(first.getPixel(right, y)));
+        assertEquals(Color.BLUE, second.getPixel(right, y) | 0xFF000000);
+    }
+
+    @Test
+    @Config(sdk = 27)
+    public void beforeAndroid9AnAnimatedWebpShowsStill() throws IOException {
+        File webp = folder.newFile("stoplight.webp");
+        try (OutputStream out = new FileOutputStream(webp)) {
+            out.write(AnimationsTest.resource("media/skia_stoplight_animated.webp"));
+        }
+        view.addImage(Uri.fromFile(webp), "image/webp", new PointF(400, 200));
+        awaitDecode();
+        assertEquals(1, view.getOverlays().size());
+        assertFalse(view.isAnimated());
     }
 
     private void addGif() throws IOException {

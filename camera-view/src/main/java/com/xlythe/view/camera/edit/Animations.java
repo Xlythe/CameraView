@@ -1,10 +1,13 @@
 package com.xlythe.view.camera.edit;
 
+import android.graphics.Bitmap;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.viewer.AnimatedPng;
+import com.xlythe.view.camera.viewer.GifDecoder;
 
 import java.io.IOException;
 
@@ -16,9 +19,9 @@ import java.io.IOException;
  *   <li>An animated PNG, on every release, through the viewers' own decoder.</li>
  *   <li>An animated GIF or WebP from Android 9 plays through the platform's
  *   {@code AnimatedImageDrawable}; see {@link OverlayContent}.</li>
- *   <li>Before Android 9 the platform hands over no frames of a GIF or WebP.
- *   {@link #decodeLegacy} is where the library's own frame decoder, shared with the viewers,
- *   plugs in; without it such a sticker shows its first frame, still.</li>
+ *   <li>An animated GIF before Android 9, whose platform hands over no frames, through the
+ *   viewers' own GIF decoder.</li>
+ *   <li>An animated WebP before Android 9 shows its first frame, still.</li>
  * </ul>
  */
 final class Animations {
@@ -68,16 +71,35 @@ final class Animations {
     }
 
     /**
-     * The frames of an animated GIF or WebP on a release before Android 9, from the library's
-     * own frame decoder shared with the viewers, which plugs in here. Until it does, there are
-     * none and the sticker shows still.
+     * The frames of an animated GIF or WebP on a release before Android 9, whose platform hands
+     * over none: a GIF's through the viewers' own decoder. A WebP's cannot be read here.
      *
-     * @return its frames, or null if they cannot be read here
+     * @return its frames, or null for a WebP, or a GIF of one frame
+     * @throws IOException if it is a GIF that cannot be decoded, or its frames together take
+     *     more pixels than allowed
      */
     @WorkerThread
     @Nullable
-    static Animation decodeLegacy(@NonNull byte[] data, long maxPixels) {
-        return null;
+    static Animation decodeLegacy(@NonNull byte[] data, long maxPixels) throws IOException {
+        if (!isGif(data)) {
+            return null;
+        }
+        GifDecoder decoder = GifDecoder.parse(data);
+        int count = decoder.getFrameCount();
+        int width = decoder.getWidth();
+        int height = decoder.getHeight();
+        if (count < 2) {
+            return null;
+        }
+        if ((long) width * height * count > maxPixels) {
+            throw new IOException("An animation of more than " + maxPixels + " pixels");
+        }
+        Bitmap[] frames = new Bitmap[count];
+        for (int i = 0; i < count; i++) {
+            frames[i] = Bitmap.createBitmap(decoder.advance(), width, height,
+                    Bitmap.Config.ARGB_8888);
+        }
+        return new Animation(frames, decoder.getDelays(), 0);
     }
 
     private static boolean ascii(@NonNull byte[] data, int offset, @NonNull String text) {

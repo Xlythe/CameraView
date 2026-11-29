@@ -56,7 +56,7 @@ import java.util.concurrent.TimeUnit;
  * transparent part of one, passes through to the views beneath, such as a
  * {@link DrawingView}.</p>
  *
- * <p>An animated PNG animates on every release. An animated GIF or WebP animates from
+ * <p>An animated PNG or GIF animates on every release. An animated WebP animates from
  * Android 9, through the platform's own decoder, and shows its first frame, still, before
  * that.</p>
  *
