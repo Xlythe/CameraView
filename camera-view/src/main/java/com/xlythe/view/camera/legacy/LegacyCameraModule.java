@@ -1258,6 +1258,10 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.Parameters parameters = mCamera.getParameters();
             if (applyExposureLock(parameters)) {
                 mCamera.setParameters(parameters);
+                // Read back, since a driver may take the parameters and not the lock.
+                Camera.Parameters applied = mCamera.getParameters();
+                Log.i(TAG, "The camera's exposure lock is " + applied.getAutoExposureLock()
+                        + ", its white balance lock " + applied.getAutoWhiteBalanceLock());
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "The camera would not hold its exposure", e);

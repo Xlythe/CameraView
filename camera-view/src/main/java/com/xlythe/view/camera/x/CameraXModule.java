@@ -1209,10 +1209,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }, mMainExecutor);
     }
 
-    @AnyThread
+    @MainThread
     @Override public void setExposureLocked(boolean locked) {
         super.setExposureLocked(locked);
-        runOnMainThread(this::applyExposureLockOnMainThread);
+        applyExposureLockOnMainThread();
     }
 
     /**
@@ -1238,6 +1238,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             result.addListener(() -> {
                 try {
                     result.get();
+                    Log.i(TAG, locked ? "The camera holds its exposure and white balance"
+                            : "The camera's exposure and white balance run again");
                 } catch (CancellationException | ExecutionException error) {
                     // A rebind cancels it, and applies it again once bound.
                     if (DEBUG) Log.d(TAG, "Exposure lock not applied", error);

@@ -1846,7 +1846,7 @@ public class Camera2Module extends ICameraModule {
     }
 
     /** Rebuilds the repeating request with auto-exposure and white balance held or freed. */
-    @AnyThread
+    @MainThread
     @Override
     public void setExposureLocked(boolean locked) {
         boolean changed = locked != isExposureLocked();

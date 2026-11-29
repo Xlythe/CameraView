@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.InputStream;
@@ -285,9 +286,16 @@ public class LegacyCameraModuleTest {
         parameters.set("auto-whitebalance-lock-supported", "false");
         openCamera().setParameters(parameters);
 
+        ShadowLog.reset();
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
         assertTrue(openCamera().getParameters().getAutoExposureLock());
+        boolean said = false;
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
+            said |= item.msg.equals(
+                    "The camera's exposure lock is true, its white balance lock false");
+        }
+        assertTrue("the log says what the camera took", said);
         assertNull("not asked of a camera that cannot",
                 openCamera().getParameters().get("auto-whitebalance-lock"));
 

@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
 
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 
@@ -19,6 +20,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 
 /**
  * Holding auto-exposure and auto white balance on the Camera2 backend, as a sweep does: both locks
@@ -36,6 +38,7 @@ public class ExposureLockTest {
     @Before
     public void setUp() {
         ShadowCallbackCameraCaptureSession.reset();
+        ShadowLog.reset();
         context = RuntimeEnvironment.getApplication();
         FakeCamera2.addBackAndFrontCameras(context);
         cameraView = FakeCamera2.laidOutCameraView(context, 1080, 1920);
@@ -75,6 +78,24 @@ public class ExposureLockTest {
         assertEquals(Boolean.TRUE, repeating().get(CaptureRequest.CONTROL_AWB_LOCK));
     }
 
+    /** Once a result says the camera holds its exposure, the log says so, once. */
+    @Test
+    public void theCameraHoldingItsExposureIsLoggedOnce() {
+        ShadowCallbackCameraCaptureSession.setAeState(CaptureResult.CONTROL_AE_STATE_LOCKED);
+        ShadowCallbackCameraCaptureSession.setResultValue(CaptureResult.CONTROL_AWB_STATE,
+                CaptureResult.CONTROL_AWB_STATE_LOCKED);
+        open();
+        assertEquals("nothing is said before the lock", 0, heldLines());
+
+        module.setExposureLocked(true);
+        FakeCamera2.idleMainLooper();
+        ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+        FakeCamera2.idleMainLooper();
+        ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+        FakeCamera2.idleMainLooper();
+        assertEquals(1, heldLines());
+    }
+
     /** A camera that publishes that it cannot hold white balance is asked only for exposure. */
     @Test
     @Config(sdk = 37)
@@ -87,6 +108,17 @@ public class ExposureLockTest {
         open();
         assertEquals(Boolean.TRUE, repeating().get(CaptureRequest.CONTROL_AE_LOCK));
         assertNull(repeating().get(CaptureRequest.CONTROL_AWB_LOCK));
+    }
+
+    /** How many times the log has said the camera holds its exposure and white balance. */
+    private static int heldLines() {
+        int count = 0;
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
+            if (item.msg.equals("The camera holds its exposure and white balance")) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private void open() {
