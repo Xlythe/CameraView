@@ -44,6 +44,7 @@ import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.StyleRes;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
@@ -236,6 +237,14 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
     private static final String EXTRA_SHUTTER_SOUND_RES = "shutter_sound_res";
+    /** Saved-state key for how long a capture counts down before it is taken. */
+    private static final String EXTRA_CAPTURE_DELAY = "capture_delay";
+
+    /** Above this many seconds left, the count shows only every {@value #COUNT_STEP_SECONDS}. */
+    private static final int COUNT_EVERY_SECOND_BELOW = 10;
+
+    /** How many seconds apart the count shows while more than ten are left. */
+    private static final int COUNT_STEP_SECONDS = 5;
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -486,6 +495,26 @@ public class CameraView extends FrameLayout {
     @ColorInt
     private int mFocusReticleLockedColor = FocusReticle.DEFAULT_LOCKED_COLOR;
 
+    /** How long a capture counts down on screen before it is taken, in ms; 0 for at once. */
+    private long mCaptureDelayMillis;
+    /** The capture waiting out its countdown, or null while none is. */
+    @Nullable
+    private Runnable mDelayedCapture;
+    /** Whether the capture waiting is a recording, which decides which listener hears it. */
+    private boolean mDelayedCaptureIsVideo;
+    /** When the capture waiting is taken, in {@link SystemClock#uptimeMillis()}. */
+    private long mCaptureAtMillis;
+    /** Whether the count has shown its first number yet, which it shows whatever it is. */
+    private boolean mShownFirstCount;
+    /** Counts down to the capture waiting, a second at a time. */
+    private final Runnable mCountdownTick = this::onCountdownTick;
+    /** Shows the count over the preview. */
+    @Nullable
+    private CountdownView mCountdown;
+    /** The count's text appearance from the layout, or 0 for the theme's. */
+    @StyleRes
+    private int mCountdownTextAppearance;
+
     // For pinch-to-zoom
     private PinchToZoomGestureDetector mScaleDetector;
     private boolean mIsPinchToZoomEnabled = true;
@@ -689,6 +718,9 @@ public class CameraView extends FrameLayout {
                     R.styleable.CameraView_focusReticleColor, FocusReticle.DEFAULT_FOCUSING_COLOR);
             mFocusReticleLockedColor = a.getColor(
                     R.styleable.CameraView_focusReticleLockedColor, FocusReticle.DEFAULT_LOCKED_COLOR);
+            setCaptureDelay(a.getInteger(R.styleable.CameraView_captureDelay, 0));
+            mCountdownTextAppearance = a.getResourceId(
+                    R.styleable.CameraView_countdownTextAppearance, 0);
             a.recycle();
         }
 
@@ -716,6 +748,10 @@ public class CameraView extends FrameLayout {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
             mPanoramaGuide.setVisibility(View.GONE);
+        }
+        addView(mCountdown = new CountdownView(getContext()));
+        if (mCountdownTextAppearance != 0) {
+            mCountdown.setTextAppearance(mCountdownTextAppearance);
         }
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
@@ -754,6 +790,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
+        state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -793,6 +830,7 @@ public class CameraView extends FrameLayout {
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
+            setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -913,6 +951,7 @@ public class CameraView extends FrameLayout {
         }
 
         setStatus(Status.CLOSING);
+        cancelCapture();
         try {
             onClose();
         } finally {
@@ -1388,9 +1427,22 @@ public class CameraView extends FrameLayout {
 
     /**
      * Takes a picture and calls {@link OnImageCapturedListener#onImageCaptured(File)} when done.
+     *
+     * <p>With a {@link #setCaptureDelay capture delay}, it counts down on screen first, and
+     * calling it again while it counts cancels the count instead.</p>
+     *
      * @param file The destination.
      */
     public void takePicture(File file) {
+        // A picture taken while recording is a snapshot of the recording, and is not delayed.
+        if (countDownFirst(false /* isVideo */, () -> takePictureNow(file))) {
+            return;
+        }
+        takePictureNow(file);
+    }
+
+    /** Takes a picture without counting down. */
+    private void takePictureNow(File file) {
         Log.v(TAG, "Taking a picture");
         if (mBurst != null) {
             Log.w(TAG, "Cannot take a picture while a burst is running");
@@ -1636,6 +1688,15 @@ public class CameraView extends FrameLayout {
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
+        if (countDownFirst(true /* isVideo */, () -> startRecordingNow(file))) {
+            return;
+        }
+        startRecordingNow(file);
+    }
+
+    /** Starts recording without counting down. */
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    private void startRecordingNow(File file) {
         Log.v(TAG, "Recording a video");
         if (mBurst != null) {
             Log.w(TAG, "Cannot record while a burst is running");
@@ -1648,9 +1709,13 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Stops an in progress video.
+     * Stops an in progress video. A recording still counting down is cancelled instead.
      */
     public void stopRecording() {
+        if (mDelayedCapture != null && mDelayedCaptureIsVideo) {
+            cancelCapture();
+            return;
+        }
         Log.v(TAG, "Stopped recording a video");
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
@@ -2558,6 +2623,127 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Delays every picture and recording by some milliseconds, counting down on screen, as a
+     * camera's self-timer does; 0, the default, takes them at once.
+     *
+     * <p>A large number counts the last ten seconds down, one a second, in the middle of the
+     * preview; a longer delay shows the seconds left every five seconds until then. The numbers
+     * take their typeface and colour from the theme's {@code textAppearanceLarge}, or the
+     * {@code countdownTextAppearance} attribute. With the shutter sound on, each second ticks.
+     * {@link OnImageCapturedListener#onCountdown} and {@link OnVideoCapturedListener#onCountdown}
+     * hear each second.</p>
+     *
+     * <p>A tap on the preview, {@link #cancelCapture()}, the camera closing or the view leaving
+     * the screen cancels the count, and the listener hears
+     * {@link OnImageCapturedListener#onCountdownCancelled()}. A picture taken while recording is
+     * a snapshot of the recording, and is taken at once.</p>
+     */
+    public void setCaptureDelay(long delayMillis) {
+        mCaptureDelayMillis = Math.max(0, delayMillis);
+    }
+
+    public long getCaptureDelay() {
+        return mCaptureDelayMillis;
+    }
+
+    /**
+     * Cancels a picture or recording that is counting down to its {@link #setCaptureDelay
+     * delay}, and tells its listener. Does nothing when nothing is counting down.
+     */
+    @UiThread
+    public void cancelCapture() {
+        if (mDelayedCapture == null) {
+            return;
+        }
+        boolean isVideo = mDelayedCaptureIsVideo;
+        mDelayedCapture = null;
+        mHandler.removeCallbacks(mCountdownTick);
+        if (mCountdown != null) {
+            mCountdown.clear();
+        }
+        Log.v(TAG, "Cancelled a delayed capture");
+        if (isVideo) {
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onCountdownCancelled();
+            }
+        } else if (getOnImageCapturedListener() != null) {
+            getOnImageCapturedListener().onCountdownCancelled();
+        }
+    }
+
+    /** Whether a capture is counting down to its delay. */
+    boolean isCountingDown() {
+        return mDelayedCapture != null;
+    }
+
+    /**
+     * Starts the countdown for a capture, when there is a delay, or cancels the one running.
+     *
+     * @return whether the capture is taken care of, so it is not to be taken now
+     */
+    private boolean countDownFirst(boolean isVideo, @NonNull Runnable capture) {
+        if (mDelayedCapture != null) {
+            // Asking again while it counts is how a self-timer is stopped.
+            cancelCapture();
+            return true;
+        }
+        if (mCaptureDelayMillis <= 0 || (!isVideo && isRecording())) {
+            return false;
+        }
+        mDelayedCapture = capture;
+        mDelayedCaptureIsVideo = isVideo;
+        mCaptureAtMillis = SystemClock.uptimeMillis() + mCaptureDelayMillis;
+        mShownFirstCount = false;
+        onCountdownTick();
+        return true;
+    }
+
+    /**
+     * Counts down one second: reports it, shows and ticks it where it is to be shown, and comes
+     * back at the next whole second left. At none left, takes the capture.
+     */
+    private void onCountdownTick() {
+        Runnable capture = mDelayedCapture;
+        if (capture == null) {
+            return;
+        }
+        long remaining = mCaptureAtMillis - SystemClock.uptimeMillis();
+        if (remaining <= 0) {
+            mDelayedCapture = null;
+            capture.run();
+            return;
+        }
+        int seconds = (int) ((remaining + 999) / 1000);
+        if (mDelayedCaptureIsVideo) {
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onCountdown(remaining);
+            }
+        } else if (getOnImageCapturedListener() != null) {
+            getOnImageCapturedListener().onCountdown(remaining);
+        }
+        if (mDelayedCapture != capture) {
+            // The listener cancelled it.
+            return;
+        }
+        if (isCountShown(seconds, !mShownFirstCount)) {
+            mShownFirstCount = true;
+            if (mCountdown != null) {
+                mCountdown.show(seconds);
+            }
+        }
+        mCameraModule.onCountdownTick();
+        mHandler.postDelayed(mCountdownTick, remaining - (seconds - 1) * 1000L);
+    }
+
+    /**
+     * Whether a number of seconds left is shown: every one of the last ten, every fifth before
+     * that, and the first, whatever it is, so the count starts on screen.
+     */
+    static boolean isCountShown(int seconds, boolean first) {
+        return first || seconds <= COUNT_EVERY_SECOND_BELOW || seconds % COUNT_STEP_SECONDS == 0;
+    }
+
+    /**
      * Plays the platform's camera sounds: a click as a picture is taken, and a tone as a
      * recording starts and stops. A burst plays its own: a click looped while it runs, and a tone
      * once it ends. On by default, as in the platform's own camera app.
@@ -2852,6 +3038,13 @@ public class CameraView extends FrameLayout {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
+        // The preview fills its texture view, cropped to it, so that is what the user sees of it.
+        if (mCountdown != null) {
+            mCountdown.setArea(mCameraView.getLeft() - mCountdown.getLeft(),
+                    mCameraView.getTop() - mCountdown.getTop(),
+                    mCameraView.getRight() - mCountdown.getLeft(),
+                    mCameraView.getBottom() - mCountdown.getTop());
+        }
         if (changed) {
             // The transform is re-aimed on every pass, so the preview keeps showing the scene at
             // the right shape throughout. Reconfiguring the camera waits: a resize arrives as a
@@ -2884,6 +3077,17 @@ public class CameraView extends FrameLayout {
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
+        cancelCapture();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        // Leaving the app hides the window, and a capture of a scene nobody is framing is not
+        // wanted.
+        if (visibility != VISIBLE) {
+            cancelCapture();
+        }
     }
 
     @Override
@@ -2922,7 +3126,11 @@ public class CameraView extends FrameLayout {
                 break;
             case MotionEvent.ACTION_UP:
                 mHandler.removeCallbacks(mLongPressRunnable);
-                if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent) {
+                if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent
+                        && isCountingDown()) {
+                    // While a capture counts down, a tap on the preview stops it.
+                    cancelCapture();
+                } else if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
@@ -3188,6 +3396,20 @@ public class CameraView extends FrameLayout {
         /** A picture is showing in the preview, waiting for confirmPicture or rejectPicture. */
         void onImageConfirmation();
 
+        /**
+         * A picture with a {@link CameraView#setCaptureDelay capture delay} is counting down:
+         * called as it starts and then once a second, with how long is left.
+         */
+        @UiThread
+        default void onCountdown(long remainingMillis) {}
+
+        /**
+         * A picture counting down was cancelled before it was taken, by a tap on the preview,
+         * {@link CameraView#cancelCapture()}, or the camera closing.
+         */
+        @UiThread
+        default void onCountdownCancelled() {}
+
         /** A picture from {@link CameraView#takePicture(File)} has been written to that file. */
         default void onImageCaptured(File file) {}
 
@@ -3235,6 +3457,21 @@ public class CameraView extends FrameLayout {
     public interface OnVideoCapturedListener {
         /** A video is playing in the preview, waiting for confirmVideo or rejectVideo. */
         void onVideoConfirmation();
+
+        /**
+         * A recording with a {@link CameraView#setCaptureDelay capture delay} is counting down
+         * to its start: called as it starts and then once a second, with how long is left.
+         */
+        @UiThread
+        default void onCountdown(long remainingMillis) {}
+
+        /**
+         * A recording counting down was cancelled before it started, by a tap on the preview,
+         * {@link CameraView#cancelCapture()}, {@link CameraView#stopRecording()}, or the camera
+         * closing.
+         */
+        @UiThread
+        default void onCountdownCancelled() {}
 
         /** A video from {@link CameraView#startRecording(File)} has been written to that file. */
         default void onVideoCaptured(File file) {}
