@@ -161,6 +161,23 @@ public class HdrStillsTest {
     // ---------- What it decodes into ----------
 
     @Test
+    public void aDecodedPictureIsGivenTheColourSpaceItNames() {
+        Bitmap bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.RGBA_1010102, true,
+                ColorSpace.get(ColorSpace.Named.BT2020));
+        HdrStills.applyColorSpace(bitmap, ColorSpace.get(ColorSpace.Named.BT2020_PQ));
+        assertEquals(ColorSpace.get(ColorSpace.Named.BT2020_PQ), bitmap.getColorSpace());
+    }
+
+    /** One the decoder already took into an extended range, with the transfer applied, keeps it. */
+    @Test
+    public void anExtendedRangePictureKeepsItsColourSpace() {
+        ColorSpace extended = ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB);
+        Bitmap bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.RGBA_F16, true, extended);
+        HdrStills.applyColorSpace(bitmap, ColorSpace.get(ColorSpace.Named.BT2020_PQ));
+        assertEquals(extended, bitmap.getColorSpace());
+    }
+
+    @Test
     public void theDecodersHdrColourSpacesAreHdr() {
         assertTrue(HdrStills.isHdr(ColorSpace.get(ColorSpace.Named.BT2020_HLG)));
         assertTrue(HdrStills.isHdr(ColorSpace.get(ColorSpace.Named.BT2020_PQ)));

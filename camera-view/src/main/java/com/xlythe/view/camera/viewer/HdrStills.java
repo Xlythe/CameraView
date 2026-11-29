@@ -157,9 +157,16 @@ final class HdrStills {
     /**
      * Gives a decoded bitmap the HDR colour space its picture names, where the decoder did not.
      * The pixels are the picture's own coded values either way; this says how to read them.
+     *
+     * <p>A decoder that did apply the picture's transfer, as Android 17's does for a PNG's cICP
+     * chunk, decodes into an extended range instead, and those values are left as they are.</p>
      */
     @RequiresApi(34)
     static void applyColorSpace(@NonNull Bitmap bitmap, @NonNull ColorSpace colorSpace) {
+        ColorSpace decoded = bitmap.getColorSpace();
+        if (decoded != null && decoded.getMaxValue(0) > 1f) {
+            return;
+        }
         try {
             bitmap.setColorSpace(colorSpace);
         } catch (IllegalArgumentException e) {
