@@ -2,7 +2,10 @@ package com.xlythe.sample.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -34,7 +37,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Transform
@@ -44,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -79,11 +85,18 @@ import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.CameraController
 import com.xlythe.compose.camera.CameraState
 import com.xlythe.compose.camera.PanoramaMode
+import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.VideoController
 import com.xlythe.sample.camera.ui.theme.CameraViewTheme
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import com.xlythe.compose.camera.Media
+import com.xlythe.view.camera.MediaTags
+import com.xlythe.view.camera.viewer.MediaView
 import java.io.File
 
 /** Where a held burst stops on its own, so a button held by accident does not fill the disk. */
@@ -94,7 +107,9 @@ enum class DemoScreen(val title: String) {
     STREAM("Stream Demo"),
     RESIZING("Resizing Demo"),
     PANORAMA("Panorama Demo"),
-    QR_CODE("QR Code Demo")
+    QR_CODE("QR Code Demo"),
+    VIEWER("Media Demo"),
+    EDITOR("Editor Demo")
 }
 
 /**
@@ -112,6 +127,8 @@ class MainActivity : ComponentActivity() {
                 val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                 val scope = rememberCoroutineScope()
                 var currentScreen by remember { mutableStateOf(DemoScreen.SIMPLE) }
+                // The picture the viewer opens on, from the simple demo's last capture.
+                var viewerUri by remember { mutableStateOf<Uri?>(null) }
 
                 ModalNavigationDrawer(
                     drawerState = drawerState,
@@ -143,6 +160,8 @@ class MainActivity : ComponentActivity() {
                                             DemoScreen.RESIZING -> Icon(Icons.Default.Transform, contentDescription = null)
                                             DemoScreen.PANORAMA -> Icon(Icons.Default.Panorama, contentDescription = null)
                                             DemoScreen.QR_CODE -> Icon(Icons.Default.QrCode, contentDescription = null)
+                                            DemoScreen.VIEWER -> Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                                            DemoScreen.EDITOR -> Icon(Icons.Default.Edit, contentDescription = null)
                                         }
                                     },
                                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
@@ -186,11 +205,16 @@ class MainActivity : ComponentActivity() {
                                 .padding(innerPadding)
                         ) {
                             when (currentScreen) {
-                                DemoScreen.SIMPLE -> SimpleDemoScreen()
+                                DemoScreen.SIMPLE -> SimpleDemoScreen(onView = { uri ->
+                                    viewerUri = uri
+                                    currentScreen = DemoScreen.VIEWER
+                                })
                                 DemoScreen.STREAM -> StreamDemoScreen()
                                 DemoScreen.RESIZING -> ResizingDemoScreen()
                                 DemoScreen.PANORAMA -> PanoramaDemoScreen()
                                 DemoScreen.QR_CODE -> QrCodeDemoScreen()
+                                DemoScreen.VIEWER -> ViewerDemoScreen(initialUri = viewerUri)
+                                DemoScreen.EDITOR -> EditorDemoScreen(initialUri = viewerUri)
                             }
                         }
                     }
@@ -202,9 +226,15 @@ class MainActivity : ComponentActivity() {
 
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
-fun SimpleDemoScreen() {
+fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
     val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraState = remember { mutableStateOf<CameraState?>(null) }
+    // A DNG beside each JPEG, where the camera can write one.
+    var raw by remember { mutableStateOf(false) }
+    val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
+    // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
+    var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
     var uiStatusText by remember { mutableStateOf("") }
 
@@ -268,9 +298,12 @@ fun SimpleDemoScreen() {
                 Camera(
                     modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
+                    pictureFormat = if (raw && rawSupported) PictureFormat.RAW_JPEG else PictureFormat.JPEG,
+                    state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
                         uiStatusText = "Saved: $uri"
+                        lastSaved = uri
                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                     },
                     onImageCaptureFailed = { uiStatusText = "Capture Failed" }
@@ -317,6 +350,30 @@ fun SimpleDemoScreen() {
                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Take Picture", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (rawSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = raw, onCheckedChange = { raw = it })
+                        Text("RAW", color = Color.White)
+                    }
+                }
+                Button(
+                    onClick = { lastSaved?.let(onView) },
+                    enabled = lastSaved != null,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("View", fontWeight = FontWeight.SemiBold)
                 }
             }
         } else {
@@ -659,4 +716,80 @@ fun QrCodeDemoScreen() {
             }
         }
     }
+}
+
+/**
+ * Shows any picture, video or recording in the library's [Media], which works out what it is,
+ * with a picker to open another.
+ */
+@Composable
+fun ViewerDemoScreen(initialUri: Uri?) {
+    val context = LocalContext.current
+    var uri by remember(initialUri) { mutableStateOf(initialUri) }
+    var shown by remember(uri) { mutableStateOf(MediaView.UNKNOWN) }
+    var gyroscope by remember { mutableStateOf(false) }
+    var status by remember(uri) {
+        mutableStateOf(if (uri == null) "Take a picture, or open any picture, video or recording" else "")
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
+        if (picked != null) {
+            uri = picked
+        }
+    }
+    val hasRotationSensor = remember { hasRotationSensor(context) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Media(
+                modifier = Modifier.fillMaxSize(),
+                uri = uri,
+                gyroscope = gyroscope,
+                onLoaded = { type -> shown = type; status = "" },
+                // Media shows that it failed itself.
+                onFailed = { status = "" }
+            )
+            if (status.isNotEmpty()) {
+                Text(status, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(onClick = { picker.launch(arrayOf("image/*", "video/*", "audio/*")) }) { Text("Open") }
+            if ((shown == MediaView.PHOTOSPHERE || shown == MediaView.SPHERICAL_VIDEO) && hasRotationSensor) {
+                Checkbox(checked = gyroscope, onCheckedChange = { gyroscope = it })
+                Text("Gyro", color = Color.White)
+            }
+        }
+    }
+}
+
+/** When, where, what and how special a file is, as its metadata says. */
+fun describeMedia(tags: MediaTags): String {
+    val parts = mutableListOf<String>()
+    tags.title?.let { parts += it }
+    listOfNotNull(tags.make, tags.model).joinToString(" ").takeIf { it.isNotEmpty() }?.let { parts += it }
+    if (tags.captureTime != -1L) {
+        parts += SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(tags.captureTime))
+    }
+    tags.location?.let { parts += String.format(Locale.US, "%.5f, %.5f", it.latitude, it.longitude) }
+    if (tags.gainMap != MediaTags.GAIN_MAP_NONE || tags.videoTransfer == MediaTags.TRANSFER_HLG
+        || tags.videoTransfer == MediaTags.TRANSFER_PQ) {
+        parts += "HDR"
+    }
+    if (tags.motionPhoto != null) {
+        parts += "Motion photo"
+    }
+    if (tags.isAnimated) {
+        parts += "Animated"
+    }
+    return if (parts.isEmpty()) "No metadata" else parts.joinToString(" · ")
+}
+
+private fun hasRotationSensor(context: Context): Boolean {
+    val sensors = context.getSystemService(SensorManager::class.java) ?: return false
+    return sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null
+        || sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
 }
