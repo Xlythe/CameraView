@@ -444,6 +444,10 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.onPreviewFrameShown();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
+                    && mPanoramaSession != null) {
+                mPanoramaSession.onPreviewFrame(texture.getTimestamp());
+            }
         }
     };
 
