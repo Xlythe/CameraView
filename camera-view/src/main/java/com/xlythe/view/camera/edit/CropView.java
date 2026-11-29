@@ -107,6 +107,8 @@ public class CropView extends View {
     private int mLastStep = STEP_OTHER;
     /** The crop, in the turned, flipped and straightened frame's units. */
     private final RectF mCrop = new RectF();
+    /** The crop where the finger has dragged it, before snapping, during a drag. */
+    private final RectF mRawCrop = new RectF();
     /** A fixed proportion, width over height, or 0 for any. */
     private float mAspect;
     /** When the grid is drawn. */
@@ -867,6 +869,7 @@ public class CropView extends View {
                 mLastX = x;
                 mLastY = y;
                 mSnappedTo = null;
+                mRawCrop.set(mCrop);
                 if (mDrag != DRAG_NONE) {
                     if (getParent() != null) {
                         getParent().requestDisallowInterceptTouchEvent(true);
@@ -997,49 +1000,43 @@ public class CropView extends View {
         }
     }
 
-    /** Moves the frame, or the edges being dragged, by a distance in the frame's units. */
+    /**
+     * Moves the frame, or the edges being dragged, by a distance in the frame's units. The
+     * finger's own frame moves freely; the frame shown is that, snapped, so a drag can always
+     * pull past something it snapped to.
+     */
     @VisibleForTesting
     void drag(float dx, float dy) {
         float[] frame = frameSize();
         float smallest = dp(MIN_FRAME_DP) / Math.max(1e-3f, mFrameToView.mapRadius(1f));
         RectF before = new RectF(mCrop);
-        Object[] target = {null};
+        RectF rawBefore = new RectF(mRawCrop);
+        RectF raw = mRawCrop;
         if (mDrag == DRAG_FRAME) {
-            float moveX = Math.max(-mCrop.left, Math.min(frame[0] - mCrop.right, dx));
-            float moveY = Math.max(-mCrop.top, Math.min(frame[1] - mCrop.bottom, dy));
-            mCrop.offset(moveX, moveY);
+            raw.offset(Math.max(-raw.left, Math.min(frame[0] - raw.right, dx)),
+                    Math.max(-raw.top, Math.min(frame[1] - raw.bottom, dy)));
         } else {
             if ((mDrag & DRAG_LEFT) != 0) {
-                float left = mCrop.left + dx;
-                if (mSnapping) {
-                    left = snapToLine(left, mSnapX, target);
-                }
-                mCrop.left = Math.max(0, Math.min(mCrop.right - smallest, left));
+                raw.left = Math.max(0, Math.min(raw.right - smallest, raw.left + dx));
             }
             if ((mDrag & DRAG_RIGHT) != 0) {
-                float right = mCrop.right + dx;
-                if (mSnapping) {
-                    right = snapToLine(right, mSnapX, target);
-                }
-                mCrop.right = Math.min(frame[0], Math.max(mCrop.left + smallest, right));
+                raw.right = Math.min(frame[0], Math.max(raw.left + smallest, raw.right + dx));
             }
             if ((mDrag & DRAG_TOP) != 0) {
-                float top = mCrop.top + dy;
-                if (mSnapping) {
-                    top = snapToLine(top, mSnapY, target);
-                }
-                mCrop.top = Math.max(0, Math.min(mCrop.bottom - smallest, top));
+                raw.top = Math.max(0, Math.min(raw.bottom - smallest, raw.top + dy));
             }
             if ((mDrag & DRAG_BOTTOM) != 0) {
-                float bottom = mCrop.bottom + dy;
-                if (mSnapping) {
-                    bottom = snapToLine(bottom, mSnapY, target);
-                }
-                mCrop.bottom = Math.min(frame[1], Math.max(mCrop.top + smallest, bottom));
+                raw.bottom = Math.min(frame[1], Math.max(raw.top + smallest, raw.bottom + dy));
             }
-            if (mAspect > 0) {
-                keepAspect(before);
-            } else if (mSnapping && target[0] == null) {
+            if (mAspect > 0 && !keepAspect(raw, rawBefore, frame)) {
+                raw.set(rawBefore);
+            }
+        }
+        mCrop.set(raw);
+        Object[] target = {null};
+        if (mSnapping && mDrag != DRAG_FRAME && mAspect <= 0) {
+            snapEdges(target, smallest, frame);
+            if (target[0] == null) {
                 target[0] = snapProportion(frame);
             }
         }
@@ -1047,15 +1044,41 @@ public class CropView extends View {
                 mCrop) < 1f) {
             // A drag never takes the frame past the straightened picture.
             mCrop.set(before);
+            raw.set(rawBefore);
             return;
         }
         snapped(target[0]);
     }
 
-    /** Keeps the fixed proportion while edges move, pivoting on the corner opposite. */
-    private void keepAspect(@NonNull RectF before) {
-        float width = mCrop.width();
-        float height = mCrop.height();
+    /** Pulls the dragged edges of the frame shown to lines within reach. */
+    private void snapEdges(@NonNull Object[] target, float smallest, @NonNull float[] frame) {
+        if ((mDrag & DRAG_LEFT) != 0) {
+            mCrop.left = Math.max(0, Math.min(mCrop.right - smallest,
+                    snapToLine(mCrop.left, mSnapX, target)));
+        }
+        if ((mDrag & DRAG_RIGHT) != 0) {
+            mCrop.right = Math.min(frame[0], Math.max(mCrop.left + smallest,
+                    snapToLine(mCrop.right, mSnapX, target)));
+        }
+        if ((mDrag & DRAG_TOP) != 0) {
+            mCrop.top = Math.max(0, Math.min(mCrop.bottom - smallest,
+                    snapToLine(mCrop.top, mSnapY, target)));
+        }
+        if ((mDrag & DRAG_BOTTOM) != 0) {
+            mCrop.bottom = Math.min(frame[1], Math.max(mCrop.top + smallest,
+                    snapToLine(mCrop.bottom, mSnapY, target)));
+        }
+    }
+
+    /**
+     * Keeps the fixed proportion while edges move, pivoting on the corner opposite.
+     *
+     * @return whether the frame still fits the picture
+     */
+    private boolean keepAspect(@NonNull RectF crop, @NonNull RectF before,
+            @NonNull float[] frame) {
+        float width = crop.width();
+        float height = crop.height();
         boolean horizontal = (mDrag & (DRAG_LEFT | DRAG_RIGHT)) != 0;
         boolean vertical = (mDrag & (DRAG_TOP | DRAG_BOTTOM)) != 0;
         if (horizontal && (!vertical || width / height > mAspect)) {
@@ -1071,12 +1094,11 @@ public class CropView extends View {
                 : (mDrag & DRAG_RIGHT) != 0 ? anchorX : anchorX - width / 2;
         float top = (mDrag & DRAG_TOP) != 0 ? anchorY - height
                 : (mDrag & DRAG_BOTTOM) != 0 ? anchorY : anchorY - height / 2;
-        float[] frame = frameSize();
         if (left < 0 || top < 0 || left + width > frame[0] || top + height > frame[1]) {
-            mCrop.set(before);
-            return;
+            return false;
         }
-        mCrop.set(left, top, left + width, top + height);
+        crop.set(left, top, left + width, top + height);
+        return true;
     }
 
     private static float lerp(float a, float b, float t) {

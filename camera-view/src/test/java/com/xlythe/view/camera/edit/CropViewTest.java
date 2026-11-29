@@ -176,6 +176,22 @@ public class CropViewTest {
     }
 
     @Test
+    public void aSlowDragPullsPastWhatItSnapsTo() {
+        // From the 2:1 picture's own proportion, a corner dragged in small steps leaves it.
+        float x = 424;
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, x, 224, 0));
+        for (int i = 1; i <= 40; i++) {
+            x -= 3;
+            view.dispatchTouchEvent(MotionEvent.obtain(0, i * 10, MotionEvent.ACTION_MOVE, x, 224,
+                    0));
+        }
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 500, MotionEvent.ACTION_UP, x, 224, 0));
+        RectF crop = view.getEdits().getCrop();
+        assertNotNull("the frame moved", crop);
+        assertEquals((x - 24) / 400f, crop.right, 0.01f);
+    }
+
+    @Test
     public void aCornerSnapsToASquare() {
         // Dragged to 202 by 200 on screen, the frame becomes square.
         drag(424, 224, 226, 224);
