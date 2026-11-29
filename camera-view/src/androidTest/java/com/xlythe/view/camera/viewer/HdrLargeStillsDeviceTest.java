@@ -448,7 +448,6 @@ public class HdrLargeStillsDeviceTest {
         AtomicReference<MediaView> created = new AtomicReference<>();
         onMain(() -> {
             MediaView view = new MediaView(activity());
-            view.setHdrEnabled(true);
             activity().getRoot().addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             view.setFile(file);

@@ -217,7 +217,7 @@ public class HdrCamera2Test {
     }
 
     @Test
-    public void turningHdrPreviewOffKeepsItSdr() {
+    public void aTurnedViewTakesThePreviewBackToSdrAndBack() {
         givenTenBitCameras();
         givenMain10Encoder();
         makeTheDisplayHdr();
@@ -227,14 +227,17 @@ public class HdrCamera2Test {
         settle();
         assertTrue(module.hdrSurface().isShowing());
 
-        module.setHdrPreviewEnabled(false);
+        // A SurfaceView cannot be turned, so a turned view's preview goes back to SDR. The view
+        // tells its own module; this test's module is told the same way.
+        cameraView.setRotation(30f);
+        module.onHdrSurfaceAvailabilityChanged();
         settle();
-        assertFalse(module.isHdrPreviewEnabled());
         assertFalse(module.hdrSurface().isShowing());
         assertNoTenBitOutput(lastSession());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
 
-        module.setHdrPreviewEnabled(true);
+        cameraView.setRotation(0f);
+        module.onHdrSurfaceAvailabilityChanged();
         settle();
         assertTrue(module.hdrSurface().isShowing());
     }

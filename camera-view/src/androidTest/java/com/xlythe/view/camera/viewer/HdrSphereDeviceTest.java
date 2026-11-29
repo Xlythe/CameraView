@@ -95,7 +95,7 @@ public class HdrSphereDeviceTest {
     @Test
     public void lookAroundForTheRecording() throws Exception {
         File video = spherical("hlg");
-        MediaView view = show(video, true);
+        MediaView view = show(video);
         PhotosphereView sphere = sphereOf(view);
         boolean hdr = isHdrDisplay();
         if (hdr) {
@@ -124,7 +124,7 @@ public class HdrSphereDeviceTest {
         assertNotNull("the writer's metadata is not read", tags.getSphericalVideo());
         assertEquals(transfer, tags.getVideoTransfer());
 
-        MediaView view = show(video, true);
+        MediaView view = show(video);
         PhotosphereView sphere = sphereOf(view);
         logWindow(name + "-before");
 
@@ -182,19 +182,20 @@ public class HdrSphereDeviceTest {
         HdrDeviceEvidence.screenshot("sphere-" + name + "-hdr-gyroscope");
         onMain(() -> view.setGyroscopeEnabled(false));
 
-        // HDR off: back to the TextureView, tone-mapped, with nothing HDR composed.
-        onMain(() -> view.setHdrEnabled(false));
+        // Turned a little, which a SurfaceView cannot follow: back to the TextureView,
+        // tone-mapped, with nothing HDR composed.
+        onMain(() -> view.setRotation(5f));
         assertTrue(name + " did not go back to the TextureView",
                 waitFor(() -> !isHdr(sphere) && !sphere.getHdrSurface().isShowing()));
         SystemClock.sleep(1500);
-        onMain(() -> logWindow(name + "-hdr-off"));
-        String off = HdrDeviceEvidence.compositor(TAG, name + "-hdr-off");
-        assertFalse(name + " kept an HDR layer with HDR off", HdrDeviceEvidence.showsHdr(off));
-        expect(sphere, 0, 0, 'R', name + "-hdr-off-ahead");
-        expect(sphere, 90, 0, 'G', name + "-hdr-off-right");
+        onMain(() -> logWindow(name + "-turned"));
+        String off = HdrDeviceEvidence.compositor(TAG, name + "-turned");
+        assertFalse(name + " kept an HDR layer while turned", HdrDeviceEvidence.showsHdr(off));
+        expect(sphere, 0, 0, 'R', name + "-turned-ahead");
+        expect(sphere, 90, 0, 'G', name + "-turned-right");
 
-        // And on again.
-        onMain(() -> view.setHdrEnabled(true));
+        // And upright again.
+        onMain(() -> view.setRotation(0f));
         assertTrue(waitFor(() -> isHdr(sphere)));
         SystemClock.sleep(1000);
         HdrDeviceEvidence.compositor(TAG, name + "-hdr-again");
@@ -250,11 +251,10 @@ public class HdrSphereDeviceTest {
         return file;
     }
 
-    private MediaView show(File file, boolean hdr) throws InterruptedException {
+    private MediaView show(File file) throws InterruptedException {
         AtomicReference<MediaView> created = new AtomicReference<>();
         onMain(() -> {
             MediaView view = new MediaView(activity());
-            view.setHdrEnabled(hdr);
             activity().getRoot().addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             view.setFile(file);

@@ -228,9 +228,6 @@ public class PhotosphereView extends FrameLayout {
     /** The SurfaceView an HLG or PQ video is drawn on in HDR, beneath the TextureView. */
     private final HdrSurface mHdrSurface;
 
-    /** Whether an HLG or PQ video may be drawn in HDR. */
-    private boolean mHdrEnabled = true;
-
     /** What the video asks to be drawn in: by its tags at first, then by its frames. */
     @HdrEglSurface.ColorSpace
     private int mVideoMode = HdrEglSurface.NONE;
@@ -286,7 +283,17 @@ public class PhotosphereView extends FrameLayout {
         mSurface.setHdrListener(this::onHdrUnavailable);
         addView(mSurface, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        mHdrSurface = new HdrSurface(this, () -> mSurface);
+        mHdrSurface = new HdrSurface(this, new HdrSurface.Host() {
+            @Override
+            public View getSdrView() {
+                return mSurface;
+            }
+
+            @Override
+            public void onAvailabilityChanged() {
+                updateHdr();
+            }
+        });
         mScroller = new OverScroller(context);
         mGestures = new GestureDetector(context, new GestureListener());
         mPinch = new ScaleGestureDetector(context, new PinchListener());
@@ -470,16 +477,6 @@ public class PhotosphereView extends FrameLayout {
         mSurface.requestRender();
     }
 
-    /**
-     * Whether an HLG or PQ video may be drawn in HDR, where the device can. On by default; off,
-     * it is drawn tone-mapped on the TextureView, which keeps every view transform.
-     */
-    @MainThread
-    void setHdrEnabled(boolean enabled) {
-        mHdrEnabled = enabled;
-        updateHdr();
-    }
-
     /** The HDR surface, for tests. */
     @VisibleForTesting
     @NonNull
@@ -511,7 +508,7 @@ public class PhotosphereView extends FrameLayout {
     @MainThread
     @HdrEglSurface.ColorSpace
     private int wantedHdrMode() {
-        if (mVideoListener == null || mVideoMode == HdrEglSurface.NONE || !mHdrEnabled || sHdrFailed
+        if (mVideoListener == null || mVideoMode == HdrEglSurface.NONE || sHdrFailed
                 || !mAttached) {
             return HdrEglSurface.NONE;
         }

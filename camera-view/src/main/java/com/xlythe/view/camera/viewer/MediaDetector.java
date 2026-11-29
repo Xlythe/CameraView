@@ -73,6 +73,12 @@ final class MediaDetector {
         @Nullable
         final ImageLocation playable;
 
+        /**
+         * Whether a decoder here takes the video, or a motion photo's clip; true for anything
+         * else, and wherever it cannot be told.
+         */
+        final boolean decodable;
+
         Detection(@MediaView.MediaType int type, boolean hdr,
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt) {
@@ -84,13 +90,13 @@ final class MediaDetector {
                 @NonNull float[] eye, @Nullable byte[] coverArt,
                 @Nullable ImageLocation playable) {
             this(type, hdr, MediaTags.TRANSFER_UNKNOWN, motionPhoto, sphere, eye, coverArt,
-                    playable);
+                    playable, true);
         }
 
         Detection(@MediaView.MediaType int type, boolean hdr, @MediaTags.Transfer int transfer,
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt,
-                @Nullable ImageLocation playable) {
+                @Nullable ImageLocation playable, boolean decodable) {
             this.type = type;
             this.hdr = hdr;
             this.transfer = transfer;
@@ -99,6 +105,7 @@ final class MediaDetector {
             this.eye = eye;
             this.coverArt = coverArt;
             this.playable = playable;
+            this.decodable = decodable;
         }
     }
 
@@ -135,8 +142,10 @@ final class MediaDetector {
                         || (bounds != null && bounds[2] != 0);
                 MediaTags.MotionPhoto motion = tags == null ? null : tags.getMotionPhoto();
                 if (motion != null) {
+                    boolean decodable = VideoDecoders.canDecode(context, location,
+                            motion.getVideoOffset(), motion.getVideoLength());
                     return new Detection(MediaView.MOTION_PHOTO, hdr, motion, null, wholeFrame,
-                            null);
+                            null, null, decodable);
                 }
                 if (tags != null && tags.isAnimated() && animatesHere(tags.getFormat())) {
                     return new Detection(MediaView.ANIMATION, false, null, null, wholeFrame,
@@ -156,13 +165,16 @@ final class MediaDetector {
                 MediaTags.SphericalVideo spherical =
                         tags == null ? null : tags.getSphericalVideo();
                 ImageLocation playable = playableCopy(context, location);
+                boolean decodable = VideoDecoders.canDecode(context,
+                        playable != null ? playable : location, -1, -1);
                 if (spherical != null && spherical.getProjection()
                         == MediaTags.SphericalVideo.PROJECTION_EQUIRECTANGULAR) {
                     return new Detection(MediaView.SPHERICAL_VIDEO, hdr, transfer, null,
-                            sphereOf(spherical), eyeOf(spherical.getStereoMode()), null, playable);
+                            sphereOf(spherical), eyeOf(spherical.getStereoMode()), null, playable,
+                            decodable);
                 }
                 return new Detection(MediaView.VIDEO, hdr, transfer, null, null, wholeFrame, null,
-                        playable);
+                        playable, decodable);
             }
             case MediaTags.KIND_AUDIO:
                 return new Detection(MediaView.AUDIO, false, null, null, wholeFrame,

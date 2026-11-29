@@ -162,17 +162,18 @@ public final class HdrPreviewDeviceTest {
             assertTrue("the preview did not come back onto the HDR surface after recording",
                     waitFor(scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
 
-            // Turned off and on again, which the app may do to animate the view.
-            scenario.onActivity(activity -> activity.getCameraView().setHdrPreviewEnabled(false));
-            assertTrue("turning HDR preview off left it on", waitFor(scenario,
+            // Turned and back, as an app may animate the view: a SurfaceView cannot be turned,
+            // so the preview goes to the TextureView, tone-mapped, and comes back.
+            scenario.onActivity(activity -> activity.getCameraView().setRotation(20f));
+            assertTrue("a turned view kept its HDR preview", waitFor(scenario,
                     activity -> !activity.getCameraView().getHdrSurface().isShowing()));
             scenario.onActivity(activity -> {
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
                 assertEquals(View.VISIBLE, activity.getCameraView().asTextureView().getVisibility());
             });
-            scenario.onActivity(activity -> activity.getCameraView().setHdrPreviewEnabled(true));
-            assertTrue("turning HDR preview on again did not show it", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            scenario.onActivity(activity -> activity.getCameraView().setRotation(0f));
+            assertTrue("the HDR preview did not come back once the view was upright", waitFor(
+                    scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
 
             // A preview smaller than the window: the overflow of the centre crop must not show.
             scenario.onActivity(activity -> {
@@ -359,8 +360,6 @@ public final class HdrPreviewDeviceTest {
             throws InterruptedException, IOException {
         scenario.onActivity(activity -> {
             CameraView camera = activity.getCameraView();
-            camera.setHdrPreviewEnabled(false);
-            camera.setHdrPreviewEnabled(true);
             if (camera.isDynamicRangeSupported(CameraView.DynamicRange.HDR)) {
                 camera.setDynamicRange(CameraView.DynamicRange.HDR);
             }

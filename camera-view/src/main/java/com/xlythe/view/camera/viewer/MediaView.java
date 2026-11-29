@@ -81,14 +81,20 @@ import java.util.concurrent.TimeUnit;
  *   <li>an animated GIF, WebP or PNG, which plays as soon as it shows and a tap pauses.</li>
  * </ul>
  *
+ * <p>A file it cannot show, it reports to {@link MediaListener#onMediaFailed()} and shows an
+ * error placeholder in place of. That includes a video this device has no decoder for, which
+ * would otherwise play its sound over nothing, and one whose decoder gives up while it plays.</p>
+ *
  * <p>HDR pictures and videos show in HDR on a display that can, with the window in HDR colour
- * mode while they do; it goes back once nothing in the window shows HDR. A video whose frames are
- * HLG or PQ is drawn in HDR, but a 360&deg; one is drawn tone-mapped to standard range.</p>
+ * mode while they do; it goes back once nothing in the window shows HDR. Whether something is
+ * HDR is the file's to say and the display's to show. A video whose frames are HLG or PQ is drawn
+ * in HDR, a 360&deg; one included where the device can draw it so; see {@link PhotosphereView}.</p>
  *
  * <h2>What each release shows</h2>
  * <ul>
  *   <li>JPEG, PNG, WebP, GIF and BMP pictures, animated GIFs and animated PNGs, on every
- *       release.</li>
+ *       release; before Android 9 an animated GIF plays through the library's own decoder, a
+ *       frame at a time.</li>
  *   <li>HEIF and HEIC pictures, and animated WebP and HEIF sequences, from Android 9. Before it,
  *       an animated WebP shows as a still only where the platform decodes its first frame, which
  *       Android 5 does not.</li>
@@ -102,18 +108,24 @@ import java.util.concurrent.TimeUnit;
  *   <li>Pictures that are HDR without a gain map - a 10-bit HEIF or AVIF in HLG or PQ, or a PNG
  *       whose cICP chunk names one - in HDR from Android 14. Before it they are tone-mapped.</li>
  *   <li>HLG and PQ videos in HDR from Android 8.0, on a display that can show HDR.</li>
- *   <li>Videos and sound in whichever codecs the device decodes. QuickTime movies that open
- *       without a file type, as older ones and some Live Photos do, play from a copy the
- *       platform recognises, kept in the app's cache.</li>
+ *   <li>Videos and sound in whichever codecs the device decodes. From Android 4.1 a video's
+ *       format, profile and level are checked against the device's decoders before it plays,
+ *       and one none of them takes fails. Android 4.0 lists no decoders, so there a video fails
+ *       when its decoder gives up on it. The decoders Android 5.1 and older come with take
+ *       H.264's Baseline profile and not its High, which most cameras record in; phones of those
+ *       years often decode High in hardware. QuickTime movies that open without a file
+ *       type, as older ones and some Live Photos do, play from a copy the platform recognises,
+ *       kept in the app's cache.</li>
  *   <li>TIFF, JPEG XL and AVI files fail on every release so far.</li>
  * </ul>
  *
  * <h2>Look</h2>
- * <p>The only thing it draws itself is a thin line along its bottom edge that shows how far a
- * video or recording has played, in the theme's {@code colorControlActivated}, and an icon for
- * sound with no cover, in {@code colorControlNormal}. Both can be restyled or turned off
- * through the {@code MediaView} attributes or the setters, as can tapping, holding and HDR. It
- * draws no text; give it a content description of your own.</p>
+ * <p>The only things it draws itself are a thin line along its bottom edge that shows how far a
+ * video or recording has played, in the theme's {@code colorControlActivated}; an icon for
+ * sound with no cover; and an icon of a struck-out picture for a file it cannot show. Both
+ * icons are in {@code colorControlNormal}. Each can be restyled, replaced or turned off through
+ * the {@code MediaView} attributes or the setters, as can tapping, holding and HDR. It draws no
+ * text; give it a content description of your own.</p>
  */
 public class MediaView extends FrameLayout {
     /** What a file is shown as. */
@@ -144,7 +156,7 @@ public class MediaView extends FrameLayout {
     /** The progress line's thickness when no style sets it, in dp. */
     private static final float DEFAULT_PROGRESS_DP = 2;
 
-    /** How large the sound icon is drawn, as a fraction of the view's shorter side. */
+    /** How large the library's icons are drawn, as a fraction of the view's shorter side. */
     private static final float PLACEHOLDER_FRACTION = 0.25f;
 
     /** Posts the worker's results back to the main thread. */
@@ -180,7 +192,6 @@ public class MediaView extends FrameLayout {
     private boolean mHoldToPlay = true;
 
     /** Whether HDR content puts the window in HDR colour mode. */
-    private boolean mHdrEnabled = true;
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
@@ -188,6 +199,13 @@ public class MediaView extends FrameLayout {
     /** What stands for sound with no cover, or null for nothing. */
     @Nullable
     private Drawable mAudioPlaceholder;
+
+    /** What shows in place of a file that cannot be shown, or null for nothing. */
+    @Nullable
+    private Drawable mErrorPlaceholder;
+
+    /** Whether the file failed, so the error placeholder shows. */
+    private boolean mFailed;
 
     /** Hears whether each file showed. */
     @Nullable
@@ -273,8 +291,9 @@ public class MediaView extends FrameLayout {
                 DEFAULT_PROGRESS_DP, getResources().getDisplayMetrics()));
         mProgressPaint.setColor(themeColor(context, android.R.attr.colorControlActivated,
                 themeColor(context, android.R.attr.colorAccent, 0xFFFFFFFF)));
-        mAudioPlaceholder = new NoteDrawable(themeColor(context,
-                android.R.attr.colorControlNormal, 0xB3FFFFFF));
+        int iconColor = themeColor(context, android.R.attr.colorControlNormal, 0xB3FFFFFF);
+        mAudioPlaceholder = new NoteDrawable(iconColor);
+        mErrorPlaceholder = new ErrorDrawable(iconColor);
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.MediaView,
                     defStyleAttr, 0);
@@ -284,21 +303,40 @@ public class MediaView extends FrameLayout {
                 mHoldToPlay = a.getBoolean(R.styleable.MediaView_holdToPlay, true);
                 mProgressVisible = a.getBoolean(R.styleable.MediaView_mediaProgressVisible,
                         true);
-                mHdrEnabled = a.getBoolean(R.styleable.MediaView_hdrEnabled, true);
                 mGyroscopeEnabled = a.getBoolean(R.styleable.MediaView_gyroscopeEnabled, false);
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
                 mProgressPaint.setColor(a.getColor(R.styleable.MediaView_mediaProgressColor,
                         mProgressPaint.getColor()));
-                if (a.hasValue(R.styleable.MediaView_audioPlaceholder)) {
-                    int placeholder = a.getResourceId(R.styleable.MediaView_audioPlaceholder, 0);
-                    mAudioPlaceholder = placeholder == 0 ? null
-                            : ContextCompat.getDrawable(context, placeholder);
-                }
+                mAudioPlaceholder = placeholder(context, a, attrs,
+                        R.styleable.MediaView_audioPlaceholder, R.attr.audioPlaceholder,
+                        mAudioPlaceholder);
+                mErrorPlaceholder = placeholder(context, a, attrs,
+                        R.styleable.MediaView_errorPlaceholder, R.attr.errorPlaceholder,
+                        mErrorPlaceholder);
             } finally {
                 a.recycle();
             }
         }
+    }
+
+    /**
+     * A placeholder set by an attribute: its drawable, null where it is {@code @null}, or the
+     * library's own where it is not set. A layout's {@code @null} reads back from the typed
+     * array as if it were not set at all, so the layout's own attributes are looked at too.
+     */
+    @Nullable
+    private static Drawable placeholder(@NonNull Context context, @NonNull TypedArray array,
+            @NonNull AttributeSet attrs, int index, int attribute, @Nullable Drawable library) {
+        boolean set = array.hasValue(index);
+        for (int i = 0; !set && i < attrs.getAttributeCount(); i++) {
+            set = attrs.getAttributeNameResource(i) == attribute;
+        }
+        if (!set) {
+            return library;
+        }
+        int id = array.getResourceId(index, 0);
+        return id == 0 ? null : ContextCompat.getDrawable(context, id);
     }
 
     /** A colour from the theme, or the fallback if the theme has none. */
@@ -372,6 +410,7 @@ public class MediaView extends FrameLayout {
         mDetection = null;
         mType = UNKNOWN;
         mReported = false;
+        mFailed = false;
         if (location == null) {
             return;
         }
@@ -414,6 +453,12 @@ public class MediaView extends FrameLayout {
         clearContent();
         mType = type;
         mReported = false;
+        mFailed = false;
+        if ((type == VIDEO || type == SPHERICAL_VIDEO) && !detection.decodable) {
+            // It would play its sound over nothing.
+            reportFailed();
+            return;
+        }
         switch (type) {
             case PICTURE:
             case MOTION_PHOTO:
@@ -499,7 +544,6 @@ public class MediaView extends FrameLayout {
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
         video.setFitsInside(true);
-        video.setHdrEnabled(mHdrEnabled);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
         ViewCompat.setImportantForAccessibility(video,
@@ -547,7 +591,6 @@ public class MediaView extends FrameLayout {
             @NonNull MediaDetector.Detection detection) {
         PhotosphereView sphere = new PhotosphereView(getContext());
         sphere.setGyroscopeEnabled(mGyroscopeEnabled);
-        sphere.setHdrEnabled(mHdrEnabled);
         setContent(sphere);
         float[] eye = detection.eye;
         final int generation = mGeneration;
@@ -633,12 +676,19 @@ public class MediaView extends FrameLayout {
         }
     }
 
+    /**
+     * Shows the error placeholder in place of the file and reports it once, whether or not it
+     * showed first: a video can show, then fail to play.
+     */
     @MainThread
     private void reportFailed() {
-        if (mReported) {
+        if (mFailed) {
             return;
         }
         mReported = true;
+        mFailed = true;
+        clearContent();
+        invalidate();
         if (mListener != null) {
             mListener.onMediaFailed();
         }
@@ -741,9 +791,17 @@ public class MediaView extends FrameLayout {
                 closeQuietly(held);
                 Log.w(TAG, "Unable to play " + location + " (" + what + ", " + extra + ")");
                 if (generation == mGeneration && failed == mPlayer) {
+                    // Once prepared, only the decoder or the media server giving up fails it.
+                    boolean fatal = !mPlayerPrepared || VideoView.isFatal(what);
                     releasePlayer();
+                    if (!fatal) {
+                        return true;
+                    }
                     if (report) {
                         reportFailed();
+                    } else {
+                        // A motion photo's clip: its still shows again.
+                        stopClip();
                     }
                 }
                 return true;
@@ -868,7 +926,8 @@ public class MediaView extends FrameLayout {
         MediaDetector.Detection detection = mDetection;
         ImageLocation location = mLocation;
         if (detection == null || detection.motionPhoto == null || location == null
-                || mHolding) {
+                || mHolding || !detection.decodable) {
+            // A clip no decoder here takes would hold a blank over the still.
             return;
         }
         mHolding = true;
@@ -1085,6 +1144,9 @@ public class MediaView extends FrameLayout {
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         super.dispatchDraw(canvas);
+        if (mFailed && mErrorPlaceholder != null) {
+            drawCentered(canvas, mErrorPlaceholder);
+        }
         if (!mProgressVisible || mDuration <= 0 || mProgressHeight <= 0) {
             return;
         }
@@ -1094,6 +1156,28 @@ public class MediaView extends FrameLayout {
         }
         canvas.drawRect(0, getHeight() - mProgressHeight, getWidth() * fraction, getHeight(),
                 mProgressPaint);
+    }
+
+    /**
+     * Draws a drawable in the middle of the view: at its own size, shrunk to fit if it is
+     * larger, or over the whole view if it has no size of its own, as the library's icons do.
+     */
+    @MainThread
+    private void drawCentered(@NonNull Canvas canvas, @NonNull Drawable drawable) {
+        int width = drawable.getIntrinsicWidth();
+        int height = drawable.getIntrinsicHeight();
+        if (width <= 0 || height <= 0) {
+            drawable.setBounds(0, 0, getWidth(), getHeight());
+        } else {
+            float scale = Math.min(1, Math.min((float) getWidth() / width,
+                    (float) getHeight() / height));
+            int shownWidth = Math.round(width * scale);
+            int shownHeight = Math.round(height * scale);
+            int left = (getWidth() - shownWidth) / 2;
+            int top = (getHeight() - shownHeight) / 2;
+            drawable.setBounds(left, top, left + shownWidth, top + shownHeight);
+        }
+        drawable.draw(canvas);
     }
 
     /** How far what plays has got, as a fraction, for tests. */
@@ -1107,7 +1191,7 @@ public class MediaView extends FrameLayout {
     /** Holds the window in HDR colour mode, or lets go of it. */
     @MainThread
     private void holdHdr(boolean hdr) {
-        boolean want = hdr && mHdrEnabled && mAttached;
+        boolean want = hdr && mAttached;
         if (want && mHdrWindow == null) {
             Window window = HdrColorMode.windowOf(this);
             if (window != null) {
@@ -1193,23 +1277,42 @@ public class MediaView extends FrameLayout {
     }
 
     /**
-     * Whether HDR pictures and videos show in HDR, putting the window in HDR colour mode while
-     * they show. On by default; off, they are tone-mapped like everything else.
+     * Sets what shows in place of a file that cannot be shown, instead of the library's icon,
+     * or nothing for null. It is drawn in the middle of the view, at its own size or smaller to
+     * fit; one with no size of its own is given the whole view.
      */
     @MainThread
-    public void setHdrEnabled(boolean enabled) {
-        mHdrEnabled = enabled;
-        if (mContent instanceof VideoView) {
-            ((VideoView) mContent).setHdrEnabled(enabled);
-        } else if (mContent instanceof PhotosphereView) {
-            ((PhotosphereView) mContent).setHdrEnabled(enabled);
-        }
-        holdHdr(mDetection != null && mDetection.hdr && mType != AUDIO);
+    public void setErrorPlaceholder(@Nullable Drawable placeholder) {
+        mErrorPlaceholder = placeholder;
+        invalidate();
     }
 
+    /** What shows in place of a file that cannot be shown, or null for nothing. */
+    @MainThread
+    @Nullable
+    public Drawable getErrorPlaceholder() {
+        return mErrorPlaceholder;
+    }
+
+    /**
+     * Does nothing: HDR pictures and videos show in HDR wherever the file is HDR and the display
+     * can show it.
+     *
+     * @deprecated Whether something shows in HDR is the media's and the display's to decide.
+     */
+    @Deprecated
+    @MainThread
+    public void setHdrEnabled(boolean enabled) {}
+
+    /**
+     * Always true: HDR content shows in HDR wherever the display can.
+     *
+     * @deprecated Whether something shows in HDR is the media's and the display's to decide.
+     */
+    @Deprecated
     @MainThread
     public boolean isHdrEnabled() {
-        return mHdrEnabled;
+        return true;
     }
 
     /**
@@ -1266,6 +1369,12 @@ public class MediaView extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
+    /** Whether the file could not be shown, so the error placeholder shows, for tests. */
+    @VisibleForTesting
+    boolean hasFailed() {
+        return mFailed;
+    }
+
     /** A note, the library's icon for sound with no cover picture. */
     private static final class NoteDrawable extends Drawable {
         /** Draws the note. */
@@ -1309,6 +1418,78 @@ public class MediaView extends FrameLayout {
         @Override
         public void setColorFilter(@Nullable ColorFilter filter) {
             mPaint.setColorFilter(filter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /**
+     * A picture struck out, the library's icon for a file that cannot be shown: a frame with a
+     * hill inside, and a line across it from corner to corner.
+     */
+    private static final class ErrorDrawable extends Drawable {
+        /** The hill's outline, as line segments in a 24-unit box. */
+        private static final float[] HILL = {6, 16, 10, 11, 10, 11, 13, 14.5f, 13, 14.5f, 15,
+                12.5f, 15, 12.5f, 18, 16};
+
+        /** Fills the frame. */
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        /** Draws the hill and the line across. */
+        private final Paint mLines = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        /** The hill, scaled to the bounds. */
+        private final float[] mHill = new float[HILL.length];
+
+        ErrorDrawable(@ColorInt int color) {
+            mPaint.setColor(color);
+            mLines.setColor(color);
+            mLines.setStyle(Paint.Style.STROKE);
+            mLines.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        public void draw(@NonNull Canvas canvas) {
+            // Rectangles and lines rather than a path, which Android 4.0's emulator leaves
+            // undrawn.
+            Rect bounds = getBounds();
+            float unit = Math.min(bounds.width(), bounds.height()) * PLACEHOLDER_FRACTION / 24;
+            float left = bounds.exactCenterX() - 12 * unit;
+            float top = bounds.exactCenterY() - 12 * unit;
+            // The frame, two units thick: its top, bottom, left and right sides.
+            canvas.drawRect(left + 3 * unit, top + 5 * unit, left + 21 * unit, top + 7 * unit,
+                    mPaint);
+            canvas.drawRect(left + 3 * unit, top + 17 * unit, left + 21 * unit, top + 19 * unit,
+                    mPaint);
+            canvas.drawRect(left + 3 * unit, top + 7 * unit, left + 5 * unit, top + 17 * unit,
+                    mPaint);
+            canvas.drawRect(left + 19 * unit, top + 7 * unit, left + 21 * unit, top + 17 * unit,
+                    mPaint);
+            for (int i = 0; i < HILL.length; i += 2) {
+                mHill[i] = left + HILL[i] * unit;
+                mHill[i + 1] = top + HILL[i + 1] * unit;
+            }
+            mLines.setStrokeWidth(1.5f * unit);
+            canvas.drawLines(mHill, mLines);
+            // The line across, from the top left corner to the bottom right.
+            mLines.setStrokeWidth(2 * unit);
+            canvas.drawLine(left + 3 * unit, top + 3 * unit, left + 21 * unit, top + 21 * unit,
+                    mLines);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            mPaint.setAlpha(alpha);
+            mLines.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(@Nullable ColorFilter filter) {
+            mPaint.setColorFilter(filter);
+            mLines.setColorFilter(filter);
         }
 
         @Override

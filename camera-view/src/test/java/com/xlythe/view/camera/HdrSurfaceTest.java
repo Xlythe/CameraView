@@ -419,6 +419,112 @@ public class HdrSurfaceTest {
         assertEquals(children + 1, cameraView.getChildCount());
     }
 
+    // ---------- Following the view ----------
+
+    @Test
+    public void onlyScalingAndMovingCanBeFollowed() {
+        assertTrue(HdrSurface.isScaleAndTranslation(new Matrix()));
+        assertTrue(HdrSurface.isScaleAndTranslation(scaleAndMove(2f, 0.5f, 30f, -40f)));
+        Matrix turned = new Matrix();
+        turned.setRotate(90f);
+        assertFalse(HdrSurface.isScaleAndTranslation(turned));
+        assertFalse(HdrSurface.isScaleAndTranslation(scaleAndMove(-1f, 1f, 0f, 0f)));
+        assertFalse(HdrSurface.isScaleAndTranslation(scaleAndMove(1f, -1f, 0f, 0f)));
+        Matrix skewed = new Matrix();
+        skewed.setSkew(0.2f, 0f);
+        assertFalse(HdrSurface.isScaleAndTranslation(skewed));
+        Matrix perspective = new Matrix();
+        perspective.setValues(new float[] {1, 0, 0, 0, 1, 0, 0.001f, 0, 1});
+        assertFalse(HdrSurface.isScaleAndTranslation(perspective));
+    }
+
+    /** A turn or a mirror, of the view or of a parent, is not something a SurfaceView follows. */
+    @Test
+    public void aTurnedOrMirroredViewHasNoHdrSurface() {
+        makeTheDisplayHdr();
+        cameraView.setScaleX(2f);
+        cameraView.setTranslationX(30f);
+        assertTrue("scaled and moved", hdrSurface.isAvailable());
+
+        cameraView.setRotation(10f);
+        assertFalse("turned", hdrSurface.isAvailable());
+        cameraView.setRotation(0f);
+
+        View parent = (View) cameraView.getParent();
+        parent.setScaleX(-1f);
+        assertFalse("mirrored by a parent", hdrSurface.isAvailable());
+        parent.setScaleX(1f);
+        assertTrue(hdrSurface.isAvailable());
+    }
+
+    /** From Android 10 the SurfaceView is given the alpha the view and its parents add up to. */
+    @Test
+    public void theSurfaceViewTakesTheViewsAlpha() {
+        makeTheDisplayHdr();
+        cameraView.setAlpha(0.5f);
+        ((View) cameraView.getParent()).setAlpha(0.5f);
+        assertTrue(hdrSurface.isAvailable());
+        assertEquals(0.25f, HdrSurface.effectiveAlpha(cameraView), 1e-6f);
+
+        hdrSurface.acquire(STREAM_WIDTH, STREAM_HEIGHT, new RecordingListener());
+        idle();
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals(0.25f, hdrSurface.getSurfaceView().getAlpha(), 1e-6f);
+
+        ((View) cameraView.getParent()).setAlpha(1f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals(0.5f, hdrSurface.getSurfaceView().getAlpha(), 1e-6f);
+    }
+
+    /** Before Android 10 a SurfaceView's layer has no alpha, so a faded view has no HDR surface. */
+    @Test
+    @Config(sdk = 28)
+    public void butNotBeforeAndroid10() {
+        makeTheDisplayHdr();
+        assertTrue(hdrSurface.isAvailable());
+        ((View) cameraView.getParent()).setAlpha(0.5f);
+        assertFalse(hdrSurface.isAvailable());
+    }
+
+    /** Whoever owns the surface hears when the view stops, or starts, being followable. */
+    @Test
+    public void theHostHearsWhenTheViewCanNoLongerBeFollowed() {
+        FrameLayout host = new FrameLayout(activity);
+        int[] heard = new int[1];
+        View sdr = new View(activity);
+        host.addView(sdr);
+        HdrSurface surface = new HdrSurface(host, new HdrSurface.Host() {
+            @Override
+            public View getSdrView() {
+                return sdr;
+            }
+
+            @Override
+            public void onAvailabilityChanged() {
+                heard[0]++;
+            }
+        });
+        activity.setContentView(host);
+        idle();
+        host.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals("nothing changed", 0, heard[0]);
+
+        host.setRotation(45f);
+        host.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals(1, heard[0]);
+        host.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals("only changes are heard", 1, heard[0]);
+
+        host.setRotation(0f);
+        host.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals(2, heard[0]);
+
+        // Off the window, nothing is listened to.
+        activity.setContentView(new FrameLayout(activity));
+        host.setRotation(45f);
+        assertEquals(2, heard[0]);
+    }
+
     private Window window() {
         return activity.getWindow();
     }

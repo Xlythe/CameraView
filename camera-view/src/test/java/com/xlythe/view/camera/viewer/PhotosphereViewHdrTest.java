@@ -228,16 +228,19 @@ public class PhotosphereViewHdrTest {
         assertSdr(view);
     }
 
+    /** A turned view is drawn on the TextureView, which a SurfaceView cannot be, and back. */
     @Test
-    public void turningHdrOffDrawsOnTheTextureViewAndOnAgainReturns() {
+    public void aTurnedViewIsDrawnOnTheTextureViewAndBack() {
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         awaitHdr(view, HdrEglSurface.HLG);
 
-        view.setHdrEnabled(false);
+        view.setRotation(20f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
         assertSdr(view);
         assertNull(view.getGlView().getHdrTarget());
 
-        view.setHdrEnabled(true);
+        view.setRotation(0f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
         awaitHdr(view, HdrEglSurface.HLG);
     }
 
@@ -302,9 +305,9 @@ public class PhotosphereViewHdrTest {
     }
 
     @Test
-    public void norWithHdrTurnedOffFirst() {
+    public void norInAMirroredView() {
         PhotosphereView view = attach();
-        view.setHdrEnabled(false);
+        mParent.setScaleX(-1f);
         show(view, MediaTags.TRANSFER_HLG);
         settle();
         assertNeverHdr(view);

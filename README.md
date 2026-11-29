@@ -14,11 +14,13 @@ Where to Download
 -----------------
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:2.0.8'
+  implementation 'com.xlythe:camera-view:3.0.0'
 }
 ```
 
-If your minSdk is below 24, build with `-Pcameraview.core=true`, which leaves out the parts that
+Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
+
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
 cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
 pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
 your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
@@ -34,7 +36,7 @@ The following permissions are required in your AndroidManfiest.xml
 ```xml
 <uses-permission android:name="android.permission.CAMERA" />
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
-<!-- Below API 29, takePicture(), startRecording() and startPanorama() need this to file captures in the gallery -->
+<!-- Below API 29, takePicture(), startBurst(), startRecording() and startPanorama() need this to file captures in the gallery -->
 <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
 <!-- Optional camera permissions -->
@@ -72,17 +74,15 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], frameRenderer [FrameRenderer, see
-Filters and masks below], cameraTextureProvider [CameraTextureProvider] and hdrPreviewEnabled
-[boolean]. Not every camera can do all of these, so CameraState below says which this one
-supports.
+Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can
+do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
-preview shows in HDR too, on a display that can show it and with a camera that can stream it
-(CameraState.isHdrPreviewSupported). The window is put into HDR colour mode meanwhile, and the
-mode it had before comes back when the HDR preview ends, the camera closes or the Camera leaves
-the composition. An HDR preview follows the scaling and translation of the modifiers around it,
-and is clipped to its bounds, but not to a rounded shape, and takes no alpha, rotation or mirror;
-set hdrPreviewEnabled to false for a preview that needs those, and it shows tone-mapped instead.
+preview shows in HDR too, on a display that can show it and with a camera that can stream it. The
+window is put into HDR colour mode meanwhile, and the mode it had before comes back when the HDR
+preview ends, the camera closes or the Camera leaves the composition. An HDR preview is clipped
+as the modifiers around it say, rounded shapes included, and follows their scaling and
+translation. While it is turned or mirrored, it shows tone-mapped.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -155,6 +155,12 @@ Camera(
 Stops recording
 ```kotlin
 cameraController.stopRecording()
+```
+Takes up to 50 pictures in quick succession, until stopBurst is called, filing each in the gallery.
+Given a directory first, startBurst writes the pictures there and reports each file instead.
+```kotlin
+cameraController.startBurst(50, onImageSaved = { uri -> ... }, onFinished = { count -> ... })
+cameraController.stopBurst()
 ```
 Returns a stream of bytes for both audio and video channels. These bytes can then be played with Video.
 ```kotlin
@@ -311,12 +317,12 @@ getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
-ULTRA_HDR, the preview shows in HDR too, where isHdrPreviewSupported() says the camera and the
-display can. CameraView puts its window into HDR colour mode meanwhile, and the mode the window
-had before comes back when the HDR preview ends, the camera closes or the view is removed from the
-window. An HDR preview follows this view's scaling and translation and is clipped to its bounds,
-but takes no alpha, rotation or mirror; for a preview that needs those,
-setHdrPreviewEnabled(false) keeps it tone-mapped instead.
+ULTRA_HDR, the preview shows in HDR too, where the camera and the display can. CameraView puts
+its window into HDR colour mode meanwhile, and the mode the window had before comes back when the
+HDR preview ends, the camera closes or the view is removed from the window. An HDR preview is
+clipped as the view and its parents are, rounded outlines included, and follows their scaling,
+translation and alpha. While the view or a parent is turned or mirrored, or faded where the
+display cannot fade it, the preview shows tone-mapped.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
@@ -379,6 +385,23 @@ mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
 ```
 
+
+Burst
+-----------------
+startBurst takes pictures in quick succession, as fast as the camera allows, until the count is
+reached or stopBurst is called. Like takePicture, it files each picture in the gallery, or writes
+it into a directory you pass first. The listener hears each one as it lands, then how many there
+were. Each picture is the one takePicture would take, except that the flash stays off and no
+picture clicks: where the shutter sound is on or required, the burst plays a click looped at its
+rate while it runs, and a tone when it ends. Confirmation does not apply, and a burst does not
+start while the picture format is RAW or RAW_JPEG.
+```java
+mCameraView.startBurst(50, new CameraView.OnBurstListener() {
+  @Override public void onBurstImageSaved(Uri uri) { ... }
+  @Override public void onBurstFinished(int count) { ... }
+});
+mCameraView.stopBurst();
+```
 
 Video snapshot
 -----------------
@@ -528,16 +551,16 @@ mCameraView.stopFrameAnalysis();
 Panoramas
 -----------------
 startPanorama sweeps a panorama or a photosphere. CameraView draws the guide over its own
-preview, with no words in it: for a panorama, a strip of what is taken so far, a line to keep
-level on and arrows the way to turn; for a photosphere, dots on everything still to take, each
+preview: for a panorama, a strip of what is taken so far, a line to keep level on and arrows
+the way to turn; for a photosphere, dots on everything still to take, each
 taken by holding the circle on it until it fills. A panorama finishes once it has gone all the way
 round, and a photosphere once every dot is taken, straight up and down included. stopPanorama
 saves what was covered so far, and cancelPanorama saves nothing. Once a sweep ends, its frames are
 aligned by what they show and blended into one picture, which takes several seconds before the
 listener hears of it.
 
-The picture is a JPEG with the same Exif as any other picture and photo sphere metadata, so
-galleries and panorama viewers show it as a panorama. Without a file it is filed in the gallery,
+The picture is a JPEG with photo sphere metadata, so galleries and panorama viewers show it as
+a panorama. Without a file it is filed in the gallery,
 under Pictures, and reported to onPanoramaSaved(Uri); given a file it is written there and
 reported to onPanoramaCaptured(File). startPanorama returns false on a device that cannot report
 which way it is pointing. While a sweep runs, lock the screen's orientation, or turning the phone
@@ -621,14 +644,16 @@ mVideoView.pause();
 ```
 
 An HDR video, one whose frames are HLG or PQ, plays in HDR on a display that can show it, and the
-window is in HDR colour mode while it does. It then follows the view's scaling and translation
-but not a mirror (setShouldMirror), alpha or rotation; a mirrored HDR video plays tone-mapped.
+window is in HDR colour mode while it does. It is clipped as the view and its parents are, rounded
+outlines included, and follows their scaling, translation and alpha. A video that is turned or
+mirrored, by the view, a parent or setShouldMirror, plays tone-mapped, as does one faded where the
+display cannot fade it.
 
 Viewing pictures
 -----------------
 Three views show the pictures the camera takes, from a file or from a uri such as the one
 onImageSaved(Uri) reports. None of them ever decodes a picture whole: each holds a bounded amount
-of memory however large the picture is.
+of memory however large the picture is. In Compose they are LargeImage, Panorama and Photosphere.
 
 LargeImageView shows any picture, a DNG included, and zooms in until its own pixels show: pinch or
 double-tap to zoom, drag or fling to pan. PanoramaView shows a panorama as a strip filling the
@@ -650,16 +675,14 @@ LargeImage(uri = uri, onFailed = { ... })
 Panorama(uri = uri)
 Photosphere(uri = uri, gyroscope = true)
 ```
-A DNG is shown on Android 7.0 and newer. The first time, it is decoded once and kept in the app's
-cache as a JPEG, so showing it again is as quick as any other picture.
 
 Viewing any media
 -----------------
 MediaView shows whatever a file turns out to be, worked out from its contents: a picture to zoom
 into, a panorama to pan along, a photo sphere to look around, a video, a motion photo whose clip
 plays while it is held, a 360° video, a recording, or an animated picture. A tap plays and pauses;
-a thin line along the bottom shows how far it has played. HDR pictures and videos show in HDR
-where the screen can, except a 360° video, which is drawn in standard range.
+a thin line along the bottom shows how far it has played. HDR pictures and videos, 360° videos
+included, show in HDR where the screen can.
 ```java
 mMediaView.setUri(uri);                  // or setFile(file)
 mMediaView.setMediaListener(new MediaListener() {
@@ -672,7 +695,9 @@ mMediaView.setMediaType(MediaView.PANORAMA);  // to show it as something else
 Media(uri = uri, onLoaded = { type -> ... })
 ```
 The line and the tap and hold can each be turned off, and the line restyled, with the MediaView
-attributes or setters; it draws no text.
+attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
+small struck-out picture in its place: `errorPlaceholder` or `setErrorPlaceholder` swaps it for a
+drawable of your own, `@null` removes it, and in Compose `Media` takes `showError = false`.
 
 What shows depends on what the device decodes:
 
@@ -686,8 +711,9 @@ What shows depends on what the device decodes:
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
-| HLG and PQ videos, in HDR | Android 8.0 and newer, on a screen that shows HDR; 360° videos are tone-mapped |
-| Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most |
+| HLG and PQ videos, in HDR | Android 8.0 and newer, on a screen that shows HDR; 360° videos from Android 13, on a GPU that samples 10-bit frames |
+| Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
+| H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
 
 VideoEditor
