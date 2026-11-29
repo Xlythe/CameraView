@@ -107,6 +107,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /** Whether the file now playing was prepared, so a later error is told from failing to open. */
     private boolean mPreparedFile;
 
+    /**
+     * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
+     * it: the native status INVALID_OPERATION, which calls such as getDuration report as an error
+     * event rather than an exception.
+     */
+    private static final int INVALID_OPERATION = -38;
+
     // ---------- File ----------
 
     // Controls video playback
@@ -209,6 +216,16 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     @Nullable
     public File getFile() {
         return mFile;
+    }
+
+    /**
+     * Whether the file or uri is prepared, so that the player can be asked where it is and how
+     * long it is. It is not while the video moves between the HDR surface and the TextureView.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isPrepared() {
+        return mInputType == InputType.FILE && mPreparedFile && mMediaPlayer != null;
     }
 
     public void setFile(@Nullable File file) {
@@ -651,6 +668,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 }
             });
             mMediaPlayer.setOnErrorListener((mediaPlayer, what, extra) -> {
+                if (what == INVALID_OPERATION) {
+                    // A call made in the wrong state, such as asking a player that is still
+                    // preparing for its duration, is reported here rather than thrown. It says
+                    // nothing about the file.
+                    Log.w(TAG, "The player for " + source + " was called in the wrong state");
+                    return true;
+                }
                 Log.e(TAG, "Failed to prepare video " + source
                         + " (what=" + what + ", extra=" + extra + ")");
                 closePreparingInputStream();
@@ -772,6 +796,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
+        mPreparedFile = false;
         if (mediaPlayer != null) {
             mediaPlayer.release();
         }
