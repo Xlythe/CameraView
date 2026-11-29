@@ -827,7 +827,8 @@ private fun Extension.toCameraView() = when (this) {
  *  with [CameraState.isLowLightBoostSupported], for which it may lower the frame rate.
  * @param motionPhotoEnabled Makes each picture a motion photo, with the moments around the shutter
  *  as a short clip in the JPEG, on a camera with [CameraState.isMotionPhotoSupported]. A picture
- *  is then reported about a second after its shutter. Pictures carry no clip while recording,
+ *  is then reported about a second and a half after its shutter. Pictures carry no clip while
+ *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law

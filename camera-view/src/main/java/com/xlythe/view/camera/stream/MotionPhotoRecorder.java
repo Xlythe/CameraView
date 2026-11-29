@@ -75,7 +75,7 @@ public final class MotionPhotoRecorder {
     /** How much video before the shutter a clip has, at least. */
     public static final long PRE_ROLL_US = 1_500_000L;
     /** How much video after the shutter a clip has. */
-    public static final long POST_ROLL_US = 1_000_000L;
+    public static final long POST_ROLL_US = 1_500_000L;
 
     /**
      * Seconds between key frames. A clip has to start on one, so this is also how much more than

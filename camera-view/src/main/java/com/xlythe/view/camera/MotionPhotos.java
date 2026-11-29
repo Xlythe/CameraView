@@ -25,7 +25,8 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  * Turns pictures into motion photos, the same way whichever backend took them.
  *
  * <p>A picture's clip is asked for as the shutter is pressed, from frames the backend has been
- * feeding an encoder, and arrives about a second later once the moments after the shutter are in.
+ * feeding an encoder, and arrives about a second and a half later once the moments after the
+ * shutter are in.
  * The picture itself arrives whenever its backend has written it. Whichever is second sets off the
  * write: the clip is muxed into an MP4 and appended to the JPEG, which is described as a motion
  * photo in its XMP, and only then is the picture handed on. A picture whose clip comes to nothing

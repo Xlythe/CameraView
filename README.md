@@ -340,16 +340,16 @@ mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() 
 });
 ```
 Makes each picture a motion photo: the JPEG carries a short silent clip from about a second and a
-half before the shutter to a second after, which galleries and MediaView play
+half before the shutter to a second and a half after, which galleries and MediaView play
 ```java
 if (mCameraView.isMotionPhotoSupported()) {
   mCameraView.setMotionPhotoEnabled(true);
 }
 ```
 The picture itself is unchanged, and the clip is turned and mirrored as the picture is. A picture
-is reported about a second after its shutter, once its clip is in, and the camera keeps a few
-seconds of video while motion photos are on. Pictures carry no clip while recording or streaming,
-in a picture format other than JPEG, while frames are drawn, or with an extension.
+is reported about a second and a half after its shutter, once its clip is in, and the camera
+keeps a few seconds of video while motion photos are on. Pictures carry no clip while recording
+or streaming, in a picture format other than JPEG, while frames are drawn, or with an extension.
 
 Stops recording
 ```java

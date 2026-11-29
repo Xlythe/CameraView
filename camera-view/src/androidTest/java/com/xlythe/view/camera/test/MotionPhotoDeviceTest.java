@@ -81,8 +81,8 @@ public final class MotionPhotoDeviceTest {
     /** The least of the clip that has to come before the still, given a 1.5 s pre-roll. */
     private static final long MIN_BEFORE_US = 1_000_000;
 
-    /** The least of the clip that has to come after it, given a 1 s post-roll. */
-    private static final long MIN_AFTER_US = 500_000;
+    /** The least of the clip that has to come after it, given a 1.5 s post-roll. */
+    private static final long MIN_AFTER_US = 750_000;
 
     /** The grid the frames are compared at. */
     private static final int GRID = 16;

@@ -1410,7 +1410,8 @@ public class CameraView extends FrameLayout {
         boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
         // Freezing the preview to show the picture is right for a still, and wrong in the middle
         // of a recording: the recording would freeze with it. A motion photo keeps the camera
-        // running for the second after the shutter its clip needs, and freezes when it is shown.
+        // running for the second and a half after the shutter that its clip needs, and
+        // freezes when it is shown.
         if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
             mCameraModule.pause();
         }
@@ -2682,14 +2683,16 @@ public class CameraView extends FrameLayout {
 
     /**
      * Makes each picture a motion photo: the picture, with the moments around it as a short silent
-     * clip, from about a second and a half before the shutter to a second after, in one JPEG that
+     * clip, from about a second and a half before the shutter to a second and a half after, in one
+     * JPEG that
      * galleries play. {@link com.xlythe.view.camera.viewer.MediaView} plays the clip while the
      * picture is held.
      *
      * <p>The picture is taken as it would be otherwise, at the same size and with the same Exif,
      * and the clip is turned and mirrored the way the picture is. Because the clip starts before
      * the shutter, the camera keeps a few seconds of video while this is on, which costs some
-     * battery, and a picture is reported about a second after its shutter, once its clip is in. A
+     * battery, and a picture is reported about a second and a half after its shutter, once its
+     * clip is in. A
      * clip holds only what the camera saw since it opened.</p>
      *
      * <p>It takes a camera that can take motion photos ({@link #isMotionPhotoSupported()}). A
