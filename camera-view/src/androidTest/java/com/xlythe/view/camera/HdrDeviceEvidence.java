@@ -2,6 +2,9 @@ package com.xlythe.view.camera;
 
 import android.app.UiAutomation;
 import android.graphics.Bitmap;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -128,6 +131,31 @@ public final class HdrDeviceEvidence {
             return "none";
         }
         return "none";
+    }
+
+    /**
+     * Whether a decoder here plays 10-bit HEVC (Main 10), as the HDR test clips are. The
+     * emulators have none, so an HDR video cannot play there at all.
+     */
+    public static boolean decodesHevcMain10() {
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .getCodecInfos()) {
+            if (info.isEncoder()) {
+                continue;
+            }
+            for (String type : info.getSupportedTypes()) {
+                if (!type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+                    continue;
+                }
+                for (MediaCodecInfo.CodecProfileLevel level
+                        : info.getCapabilitiesForType(type).profileLevels) {
+                    if (level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** Logs the camera service's account of the streams it is running. */
