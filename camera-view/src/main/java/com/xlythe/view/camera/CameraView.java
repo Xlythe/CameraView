@@ -750,12 +750,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         addView(mCameraView = new TextureView(getContext()));
-        addView(mImagePreview = new ImageView(getContext()));
-        addView(mVideoPreview = new VideoView(getContext()));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
-            mPanoramaGuide.setVisibility(View.GONE);
-        }
+        // The grid and the level are drawn over the preview and under a capture awaiting
+        // confirmation, which covers them, since neither means anything over a still.
         addView(mGrid = new PreviewGrid(getContext()));
         if (mGridColor != UNSET_COLOR) {
             mGrid.setLineColor(mGridColor);
@@ -769,6 +765,12 @@ public class CameraView extends FrameLayout {
                 mLevelActivatedColor != UNSET_COLOR
                         ? mLevelActivatedColor : mLevel.getLevelColor());
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
+        addView(mImagePreview = new ImageView(getContext()));
+        addView(mVideoPreview = new VideoView(getContext()));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
+            mPanoramaGuide.setVisibility(View.GONE);
+        }
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
         mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
