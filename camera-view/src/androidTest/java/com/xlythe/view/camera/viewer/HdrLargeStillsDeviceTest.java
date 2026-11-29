@@ -100,13 +100,17 @@ public class HdrLargeStillsDeviceTest {
     public void aLargePqHeicTilesInPq() throws Exception {
         // Checked here: the named colour space below does not exist before Android 14.
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
-        tilesInItsColourSpace("pq", MediaFormat.COLOR_TRANSFER_ST2084, ColorSpace.Named.BT2020_PQ);
+        // Tagged by nclx alone, as most HDR HEICs are, which the library reads itself.
+        tilesInItsColourSpace("pq", MediaFormat.COLOR_TRANSFER_ST2084, ColorSpace.Named.BT2020_PQ,
+                HeifColour.Boxes.NCLX);
     }
 
     @Test
     public void aLargeHlgHeicTilesInHlg() throws Exception {
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
-        tilesInItsColourSpace("hlg", MediaFormat.COLOR_TRANSFER_HLG, ColorSpace.Named.BT2020_HLG);
+        // With an ICC profile as well, which the platform's decoder applies.
+        tilesInItsColourSpace("hlg", MediaFormat.COLOR_TRANSFER_HLG, ColorSpace.Named.BT2020_HLG,
+                HeifColour.Boxes.BOTH);
     }
 
     @Test
@@ -146,15 +150,15 @@ public class HdrLargeStillsDeviceTest {
     }
 
     @RequiresApi(34)
-    private void tilesInItsColourSpace(String name, int transfer, ColorSpace.Named colorSpace)
-            throws Exception {
+    private void tilesInItsColourSpace(String name, int transfer, ColorSpace.Named colorSpace,
+            HeifColour.Boxes boxes) throws Exception {
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
         assumeTrue("no HEVC encoder here codes Main 10 from P010",
                 HdrHeifWriter.encoder() != null);
         logColourBoxes(name, transfer);
         File heic = new File(mDirectory, name + "-50mp.heic");
         long start = SystemClock.elapsedRealtime();
-        String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer);
+        String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer, boxes);
         BitmapFactory.Options bounds = bounds(heic);
         Log.i(TAG, name + ": wrote " + heic.length() + " bytes with " + encoder + " in "
                 + (SystemClock.elapsedRealtime() - start) + " ms; decodes as " + bounds.outWidth
@@ -162,8 +166,10 @@ public class HdrLargeStillsDeviceTest {
                 + " " + bounds.outMimeType);
         assertEquals(WIDTH, bounds.outWidth);
         assertEquals(HEIGHT, bounds.outHeight);
-        assertEquals(name + " does not decode in its colour space",
-                ColorSpace.get(colorSpace), bounds.outColorSpace);
+        if (boxes != HeifColour.Boxes.NCLX) {
+            assertEquals(name + " does not decode in its colour space",
+                    ColorSpace.get(colorSpace), bounds.outColorSpace);
+        }
 
         MediaView view = show(heic);
         LargeImageView image = imageOf(view);
