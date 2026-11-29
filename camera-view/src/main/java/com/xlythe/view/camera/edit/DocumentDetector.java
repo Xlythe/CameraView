@@ -108,13 +108,20 @@ final class DocumentDetector {
             best = quad;
             bestArea = area;
         }
-        if (best == null) {
-            return null;
-        }
+        return best == null ? null : toFractions(best, width, height);
+    }
+
+    /**
+     * Corners in pixels of the shrunk copy as fractions of it, or null if they make no
+     * perspective. Kept apart from where the corners may be null: Android 4's verifier types a
+     * value read from an array that may be null as an int, and refuses float arithmetic on it.
+     */
+    @Nullable
+    private static float[] toFractions(@NonNull float[] quad, int width, int height) {
         float[] fractions = new float[8];
         for (int i = 0; i < 8; i += 2) {
-            fractions[i] = clamp((best[i] + 0.5f) / width);
-            fractions[i + 1] = clamp((best[i + 1] + 0.5f) / height);
+            fractions[i] = clamp((quad[i] + 0.5f) / width);
+            fractions[i + 1] = clamp((quad[i + 1] + 0.5f) / height);
         }
         return Perspective.isValid(fractions) ? fractions : null;
     }
