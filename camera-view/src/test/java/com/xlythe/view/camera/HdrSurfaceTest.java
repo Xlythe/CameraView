@@ -21,6 +21,7 @@ import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowSizedSurfaceView;
@@ -54,6 +55,10 @@ public class HdrSurfaceTest {
     /** The height of the same stream. */
     private static final int STREAM_HEIGHT = 1080;
 
+    /** What an EGL with both HDR colour spaces says. */
+    private static final String HDR_EXTENSIONS = "EGL_KHR_gl_colorspace "
+            + "EGL_EXT_gl_colorspace_bt2020_hlg EGL_EXT_gl_colorspace_bt2020_pq";
+
     private Activity activity;
     private CameraView cameraView;
     private HdrSurface hdrSurface;
@@ -62,6 +67,8 @@ public class HdrSurfaceTest {
     public void setUp() {
         ShadowInjectableImageReader.reset();
         ShadowSizedSurfaceView.reset();
+        HdrEglSurface.resetCapabilities();
+        HdrSurface.resetRelayFailure();
         activity = Robolectric.buildActivity(Activity.class).setup().get();
         cameraView = new CameraView(activity);
         activity.setContentView(cameraView);
@@ -94,6 +101,70 @@ public class HdrSurfaceTest {
     @Config(sdk = 25)
     public void norCanAReleaseWithoutAnHdrWindow() {
         assertFalse(hdrSurface.isAvailable());
+    }
+
+    // ---------- Drawn turned through GL ----------
+
+    /**
+     * A turned view cannot be followed by the SurfaceView, but a stream that says its colour
+     * space can be drawn into it turned, through GL, where EGL offers that colour space.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTurnedViewTakesAStreamThroughGlWhereEglCan() {
+        makeTheDisplayHdr();
+        HdrEglSurface.setCapabilities(HDR_EXTENSIONS, true);
+        cameraView.setRotation(15f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+
+        assertFalse("not as it is", hdrSurface.isAvailable());
+        assertTrue(hdrSurface.isAvailable(HdrEglSurface.HLG));
+        assertTrue(hdrSurface.isAvailable(HdrEglSurface.PQ));
+        assertFalse("not without a colour space to draw in",
+                hdrSurface.isAvailable(HdrEglSurface.NONE));
+
+        HdrSurface.Lease lease = hdrSurface.acquire(STREAM_WIDTH, STREAM_HEIGHT,
+                HdrEglSurface.HLG, new RecordingListener());
+        assertTrue(lease.isRelayed());
+        SurfaceView surfaceView = hdrSurface.getSurfaceView();
+        assertNotNull(surfaceView);
+        assertEquals("the relay draws at the view's size", 1f, surfaceView.getScaleX(), 0f);
+        assertEquals(1f, surfaceView.getScaleY(), 0f);
+        assertEquals(0f, surfaceView.getTranslationX(), 0f);
+        assertEquals(0f, surfaceView.getTranslationY(), 0f);
+    }
+
+    /** An upright view takes the stream straight onto the SurfaceView, as before. */
+    @Test
+    @Config(sdk = 37)
+    public void anUprightViewTakesItStraight() {
+        makeTheDisplayHdr();
+        HdrEglSurface.setCapabilities(HDR_EXTENSIONS, true);
+        HdrSurface.Lease lease = hdrSurface.acquire(STREAM_WIDTH, STREAM_HEIGHT,
+                HdrEglSurface.HLG, new RecordingListener());
+        assertFalse(lease.isRelayed());
+    }
+
+    /** Without EGL's colour space a turned view has no HDR surface, and its stream is SDR. */
+    @Test
+    @Config(sdk = 37)
+    public void aTurnedViewWithoutEglsColourSpaceHasNone() {
+        makeTheDisplayHdr();
+        HdrEglSurface.setCapabilities("EGL_KHR_gl_colorspace", true);
+        cameraView.setRotation(15f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(hdrSurface.isAvailable(HdrEglSurface.HLG));
+    }
+
+    /** Frames only say what dataspace they are in from Android 13, which the relay needs. */
+    @Test
+    @Config(sdk = 32)
+    public void norBeforeAndroid13() {
+        makeTheDisplayHdr();
+        HdrEglSurface.setCapabilities(HDR_EXTENSIONS, true);
+        cameraView.setRotation(15f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(hdrSurface.isAvailable(HdrEglSurface.HLG));
     }
 
     // ---------- Taking over from the TextureView ----------

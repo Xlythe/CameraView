@@ -1073,6 +1073,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         return mHdrLease != null && mHdrSurface.isShowing();
     }
 
+    /** Whether the video is showing on the HDR surface drawn through GL, turned, for tests. */
+    @VisibleForTesting
+    boolean isRelayingHdr() {
+        return isShowingHdr() && mHdrLease.isRelayed();
+    }
+
     /** The HDR surface, for tests. */
     @VisibleForTesting
     @NonNull

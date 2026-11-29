@@ -23,6 +23,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.xlythe.view.camera.HdrDeviceEvidence;
 import com.xlythe.view.camera.VideoView;
 import com.xlythe.view.camera.VideoViewAccess;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -108,20 +109,30 @@ public class HdrMediaDeviceTest {
             assertTrue(name + " shows no HLG or PQ layer", HdrDeviceEvidence.showsHdr(after));
             HdrDeviceEvidence.screenshot("video-" + name + "-surfaceview");
 
-            // Turned, which a SurfaceView cannot follow: the video goes to the TextureView.
+            // Turned, which a SurfaceView cannot follow: the video is drawn turned into it through
+            // GL where EGL offers the colour space, and otherwise goes to the TextureView.
+            int colorSpace = name.startsWith("hlg") ? HdrEglSurface.HLG : HdrEglSurface.PQ;
+            boolean relays = HdrEglSurface.isSupported(colorSpace);
             onMain(() -> view.setRotation(10f));
-            assertTrue(name + " did not go back to the TextureView",
-                    waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
+            if (relays) {
+                assertTrue(name + " was not drawn turned through GL",
+                        waitFor(() -> VideoViewAccess.isRelayingHdr(video)));
+            } else {
+                assertTrue(name + " did not go back to the TextureView",
+                        waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
+            }
             onMain(view::play);
             Thread.sleep(1_500);
-            onMain(() -> logWindow(name + "-textureview"));
-            String before = HdrDeviceEvidence.compositor(TAG, name + "-textureview");
-            assertFalse(name + " kept an HDR layer on the TextureView",
-                    HdrDeviceEvidence.showsHdr(before));
-            HdrDeviceEvidence.screenshot("video-" + name + "-textureview");
+            String step = name + (relays ? "-turned" : "-textureview");
+            onMain(() -> logWindow(step));
+            String turned = HdrDeviceEvidence.compositor(TAG, step);
+            assertEquals(name + " turned: an HLG or PQ layer", relays,
+                    HdrDeviceEvidence.showsHdr(turned));
+            HdrDeviceEvidence.screenshot("video-" + step);
 
             onMain(() -> view.setRotation(0f));
-            assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)));
+            assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)
+                    && !VideoViewAccess.isRelayingHdr(video)));
             remove(view);
             Thread.sleep(500);
             onMain(() -> assertEquals("the window stayed in HDR after the video went",

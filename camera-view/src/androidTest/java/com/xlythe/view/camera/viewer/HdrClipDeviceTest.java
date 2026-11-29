@@ -1,7 +1,6 @@
 package com.xlythe.view.camera.viewer;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
@@ -28,6 +27,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.xlythe.view.camera.HdrDeviceEvidence;
 import com.xlythe.view.camera.VideoView;
 import com.xlythe.view.camera.VideoViewAccess;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -42,7 +42,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * An HLG video on the HDR surface, inside a view that clips it to a rounded rectangle - by its
  * outline, and by Compose's clip - fades it, turns it and mirrors it: clipped and faded it stays
- * HDR, with the window drawn over the corners; turned or mirrored it goes to the TextureView.
+ * HDR, with the window drawn over the corners; turned or mirrored it stays HDR, drawn through
+ * GL, where EGL offers the colour space, and otherwise goes to the TextureView.
  *
  * <p>The window behind is magenta, so a corner that shows magenta is clipped and one that shows
  * the video is not. The compositor's account is logged for each step. The video is pushed to
@@ -129,30 +130,23 @@ public class HdrClipDeviceTest {
         }
         onMain(() -> box.setAlpha(1f));
 
-        // Turned: the SurfaceView cannot be, so the video goes to the TextureView.
+        // Turned: the SurfaceView cannot be, so the video is drawn turned into it through GL
+        // where EGL offers HLG, and otherwise goes to the TextureView.
+        boolean relays = Build.VERSION.SDK_INT >= 33 && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+        Log.i(TAG, "relays a turned video: " + relays);
         onMain(() -> box.setRotation(15f));
-        assertTrue("a turned video stayed on the HDR surface",
-                waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
-        onMain(video::play);
-        SystemClock.sleep(1500);
-        String turned = HdrDeviceEvidence.compositor(TAG, "turned");
-        assertFalse("a turned video kept an HDR layer", HdrDeviceEvidence.showsHdr(turned));
-        HdrDeviceEvidence.screenshot("clip-turned");
+        turnedOrMirrored("turned", video, box, relays);
         onMain(() -> box.setRotation(0f));
         assertTrue("the video did not come back to the HDR surface once upright",
-                waitFor(() -> VideoViewAccess.isShowingHdr(video)));
+                waitFor(() -> VideoViewAccess.isShowingHdr(video)
+                        && !VideoViewAccess.isRelayingHdr(video)));
 
         // Mirrored by a parent: the same.
         onMain(() -> box.setScaleX(-1f));
-        assertTrue("a mirrored video stayed on the HDR surface",
-                waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
-        onMain(video::play);
-        SystemClock.sleep(1500);
-        String mirrored = HdrDeviceEvidence.compositor(TAG, "mirrored");
-        assertFalse("a mirrored video kept an HDR layer", HdrDeviceEvidence.showsHdr(mirrored));
-        HdrDeviceEvidence.screenshot("clip-mirrored");
+        turnedOrMirrored("mirrored", video, box, relays);
         onMain(() -> box.setScaleX(1f));
-        assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)));
+        assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)
+                && !VideoViewAccess.isRelayingHdr(video)));
 
         onMain(() -> box.removeAllViews());
         SystemClock.sleep(800);
@@ -188,6 +182,27 @@ public class HdrClipDeviceTest {
         HdrDeviceEvidence.screenshot("clip-compose-alpha");
         Log.i(TAG, "compose-alpha: " + pixels(composeRef.get()));
         onMain(() -> composeRef.get().disposeComposition());
+    }
+
+    /**
+     * Checks a turned or mirrored video: drawn through GL into an HLG layer where it relays, with
+     * the middle showing the video, and otherwise on the TextureView with no HLG layer.
+     */
+    private void turnedOrMirrored(String label, VideoView video, View box, boolean relays)
+            throws Exception {
+        if (relays) {
+            assertTrue("a " + label + " video was not drawn through GL",
+                    waitFor(() -> VideoViewAccess.isRelayingHdr(video)));
+        } else {
+            assertTrue("a " + label + " video stayed on the HDR surface",
+                    waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
+        }
+        onMain(video::play);
+        SystemClock.sleep(1500);
+        String dump = HdrDeviceEvidence.compositor(TAG, label);
+        HdrDeviceEvidence.screenshot("clip-" + label);
+        Log.i(TAG, label + ": " + pixels(box));
+        assertEquals("a " + label + " video's HLG layer", relays, HdrDeviceEvidence.showsHdr(dump));
     }
 
     /**
