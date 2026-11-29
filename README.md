@@ -14,11 +14,13 @@ Where to Download
 -----------------
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:2.0.8'
+  implementation 'com.xlythe:camera-view:3.0.0'
 }
 ```
 
-If your minSdk is below 24, build with `-Pcameraview.core=true`, which leaves out the parts that
+Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
+
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
 cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
 pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
 your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
