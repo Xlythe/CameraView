@@ -29,6 +29,10 @@ final class PictureGeometry {
     private final int mUprightWidth;
     /** The upright picture's height. */
     private final int mUprightHeight;
+    /** The turned, flipped and straightened picture's width, before the crop. */
+    private final float mFrameWidth;
+    /** The turned, flipped and straightened picture's height, before the crop. */
+    private final float mFrameHeight;
     /** The edited picture's width, at full resolution. */
     private final int mOutputWidth;
     /** The edited picture's height, at full resolution. */
@@ -54,12 +58,30 @@ final class PictureGeometry {
         mUprightWidth = transposed ? storedHeight : storedWidth;
         mUprightHeight = transposed ? storedWidth : storedHeight;
 
+        // The perspective, which squares up a rectangle the picture shows at an angle.
+        float[] perspective = edits.getPerspective();
+        Matrix toOutput;
+        int squaredWidth;
+        int squaredHeight;
+        if (perspective == null) {
+            toOutput = new Matrix();
+            squaredWidth = mUprightWidth;
+            squaredHeight = mUprightHeight;
+        } else {
+            float[] corners = Perspective.toPixels(perspective, mUprightWidth, mUprightHeight);
+            int[] size = Perspective.outputSize(corners, mUprightWidth, mUprightHeight);
+            squaredWidth = size[0];
+            squaredHeight = size[1];
+            toOutput = Perspective.toRectangle(corners, squaredWidth, squaredHeight);
+        }
         // The quarter turn and the flips, which move the picture whole.
         int turn = edits.getRotationDegrees();
-        Matrix toOutput = orientationMatrix(mUprightWidth, mUprightHeight, turn, false);
+        toOutput.postConcat(orientationMatrix(squaredWidth, squaredHeight, turn, false));
         boolean turned = isTransposed(turn);
-        float width = turned ? mUprightHeight : mUprightWidth;
-        float height = turned ? mUprightWidth : mUprightHeight;
+        float width = turned ? squaredHeight : squaredWidth;
+        float height = turned ? squaredWidth : squaredHeight;
+        mFrameWidth = width;
+        mFrameHeight = height;
         if (edits.isFlippedHorizontally()) {
             toOutput.postScale(-1, 1);
             toOutput.postTranslate(width, 0);
@@ -97,6 +119,18 @@ final class PictureGeometry {
     @AnyThread
     int getUprightHeight() {
         return mUprightHeight;
+    }
+
+    /** The turned, flipped and straightened picture's width, before the crop. */
+    @AnyThread
+    float getFrameWidth() {
+        return mFrameWidth;
+    }
+
+    /** The turned, flipped and straightened picture's height, before the crop. */
+    @AnyThread
+    float getFrameHeight() {
+        return mFrameHeight;
     }
 
     /** The edited picture's width, at full resolution. */
@@ -241,5 +275,83 @@ final class PictureGeometry {
                 first[2] * second[0] + first[3] * second[2],
                 first[2] * second[1] + first[3] * second[3],
         };
+    }
+
+    /**
+     * The quarter turn and horizontal flip, with no vertical flip, that show a picture turned
+     * by a further quarter turn as it is seen, as {clockwise turn, 1 if flipped or else 0}.
+     *
+     * @param turn the picture's quarter turn now
+     * @param flipHorizontally whether it is flipped left to right now
+     * @param flipVertically whether it is flipped top to bottom now
+     * @param seenTurn the further turn, clockwise as seen
+     */
+    @AnyThread
+    @NonNull
+    static int[] turnSeen(int turn, boolean flipHorizontally, boolean flipVertically,
+            int seenTurn) {
+        int[] now = linear(turn, false);
+        if (flipHorizontally) {
+            now = multiply(new int[] {-1, 0, 0, 1}, now);
+        }
+        if (flipVertically) {
+            now = multiply(new int[] {1, 0, 0, -1}, now);
+        }
+        int[] target = multiply(linear(seenTurn, false), now);
+        for (int quarter = 0; quarter < 4; quarter++) {
+            for (int flip = 0; flip < 2; flip++) {
+                int[] candidate = linear(quarter * 90, false);
+                if (flip == 1) {
+                    candidate = multiply(new int[] {-1, 0, 0, 1}, candidate);
+                }
+                if (Arrays.equals(candidate, target)) {
+                    return new int[] {quarter * 90, flip};
+                }
+            }
+        }
+        throw new IllegalStateException("Turns and flips always make an orientation");
+    }
+
+    /**
+     * How far a crop must shrink about its middle, from 0 to 1, to lie inside a picture of a
+     * size turned by an angle about its own middle; 1 when it already does.
+     */
+    @AnyThread
+    static float insideScale(float width, float height, float degrees, @NonNull RectF crop) {
+        double radians = Math.toRadians(-degrees);
+        double cos = Math.cos(radians);
+        double sin = Math.sin(radians);
+        double halfWidth = width / 2.0;
+        double halfHeight = height / 2.0;
+        // The crop's middle, in the picture's own turned-back frame.
+        double cx = crop.centerX() - halfWidth;
+        double cy = crop.centerY() - halfHeight;
+        double ux = cx * cos - cy * sin;
+        double uy = cx * sin + cy * cos;
+        if (Math.abs(ux) > halfWidth || Math.abs(uy) > halfHeight) {
+            return 0f;
+        }
+        double scale = 1.0;
+        double[][] corners = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+        for (double[] corner : corners) {
+            double dx = corner[0] * crop.width() / 2.0;
+            double dy = corner[1] * crop.height() / 2.0;
+            double vx = dx * cos - dy * sin;
+            double vy = dx * sin + dy * cos;
+            scale = Math.min(scale, limit(ux, vx, halfWidth));
+            scale = Math.min(scale, limit(uy, vy, halfHeight));
+        }
+        return (float) Math.max(0, scale);
+    }
+
+    /** The largest s for which |u + s v| stays within a half-size. */
+    private static double limit(double u, double v, double half) {
+        if (v > 0) {
+            return (half - u) / v;
+        }
+        if (v < 0) {
+            return (half + u) / -v;
+        }
+        return Double.MAX_VALUE;
     }
 }
