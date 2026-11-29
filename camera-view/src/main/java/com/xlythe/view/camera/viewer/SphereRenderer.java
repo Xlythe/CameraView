@@ -749,9 +749,14 @@ final class SphereRenderer implements GlTextureView.Renderer {
         if (surface == null || mVideoDetached) {
             return;
         }
+        if (Build.VERSION.SDK_INT < 16) {
+            // A SurfaceTexture moves between contexts from Android 4.1; before, a new one is made.
+            releaseVideo();
+            return;
+        }
         try {
             // Deletes the texture with it.
-            surface.detachFromGLContext();
+            detach(surface);
             mVideoDetached = true;
             mVideoTexture = 0;
         } catch (RuntimeException notCurrent) {
@@ -765,18 +770,28 @@ final class SphereRenderer implements GlTextureView.Renderer {
     private void attachVideo() {
         SurfaceTexture surface = mVideoSurface;
         mVideoDetached = false;
-        if (surface == null) {
+        if (surface == null || Build.VERSION.SDK_INT < 16) {
             return;
         }
         int texture = newVideoTexture();
         try {
-            surface.attachToGLContext(texture);
+            attach(surface, texture);
             mVideoTexture = texture;
         } catch (RuntimeException e) {
             Log.w(TAG, "The video's surface could not be attached to the new context", e);
             delete(texture);
             releaseVideo();
         }
+    }
+
+    @RequiresApi(16)
+    private static void detach(@NonNull SurfaceTexture surface) {
+        surface.detachFromGLContext();
+    }
+
+    @RequiresApi(16)
+    private static void attach(@NonNull SurfaceTexture surface, int texture) {
+        surface.attachToGLContext(texture);
     }
 
     /** Makes an external texture for the video's frames and returns its name. */
