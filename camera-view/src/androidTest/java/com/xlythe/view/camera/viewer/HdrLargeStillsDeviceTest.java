@@ -98,11 +98,14 @@ public class HdrLargeStillsDeviceTest {
 
     @Test
     public void aLargePqHeicTilesInPq() throws Exception {
+        // Checked here: the named colour space below does not exist before Android 14.
+        assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
         tilesInItsColourSpace("pq", MediaFormat.COLOR_TRANSFER_ST2084, ColorSpace.Named.BT2020_PQ);
     }
 
     @Test
     public void aLargeHlgHeicTilesInHlg() throws Exception {
+        assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
         tilesInItsColourSpace("hlg", MediaFormat.COLOR_TRANSFER_HLG, ColorSpace.Named.BT2020_HLG);
     }
 
@@ -130,6 +133,11 @@ public class HdrLargeStillsDeviceTest {
             MediaView view = show(picture);
             LargeImageView image = imageOf(view);
             zoomToTileCorner(image, "ultrahdr");
+            AtomicBoolean fits = new AtomicBoolean();
+            onMain(() -> fits.set(image.getBase() != null
+                    && image.getBase().getWidth() >= bounds.outWidth));
+            assumeTrue("this camera's largest picture fits in the base, so nothing is tiled",
+                    !fits.get());
             verify(view, image, "ultrahdr-zoomed", null, true);
             pan(image, "ultrahdr");
             verify(view, image, "ultrahdr-panned", null, true);
@@ -316,11 +324,14 @@ public class HdrLargeStillsDeviceTest {
         awaitTiles(image, label);
     }
 
-    /** The stored pixel nearest the middle of the picture where four full-detail tiles meet. */
+    /**
+     * A stored pixel where four full-detail tiles meet: two tiles right of the one nearest the
+     * middle, since the picture's own quarters change colour across its middle.
+     */
     private static float[] tileCorner(LargeImageView image) {
         float span = Tiles.TILE_SIZE;
-        float x = Math.round(image.mViewport.scaledWidth() / image.mViewport.getScale() / 2 / span)
-                * span;
+        float x = (Math.round(image.mViewport.scaledWidth() / image.mViewport.getScale() / 2
+                / span) + 2) * span;
         float y = Math.round(image.mViewport.scaledHeight() / image.mViewport.getScale() / 2
                 / span) * span;
         return new float[] {x, y};
