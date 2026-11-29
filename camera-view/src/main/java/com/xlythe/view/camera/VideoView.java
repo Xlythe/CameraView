@@ -33,6 +33,7 @@ import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -102,6 +103,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * -1 to start from the first frame.
      */
     private int mResumePositionMs = -1;
+
+    /** Whether the file now playing was prepared, so a later error is told from failing to open. */
+    private boolean mPreparedFile;
 
     // ---------- File ----------
 
@@ -628,12 +632,14 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             } else {
                 mMediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             }
+            mPreparedFile = false;
             mMediaPlayer.setOnPreparedListener(mediaPlayer -> {
                 mediaPlayer.setOnPreparedListener(null);
                 closePreparingInputStream();
                 if (generation != mPrepareGeneration) {
                     return;
                 }
+                mPreparedFile = true;
                 int resumeAt = mResumePositionMs;
                 mResumePositionMs = -1;
                 seekToFrame(resumeAt > 0 ? resumeAt : 1);
@@ -649,7 +655,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                         + " (what=" + what + ", extra=" + extra + ")");
                 closePreparingInputStream();
                 setPlayingState(false);
-                notifyPrepareFailed();
+                // Once prepared, only the decoder or the media server giving up fails the video:
+                // a stream that cannot seek reports an error of its own, and plays on.
+                if (!mPreparedFile || isFatal(what)) {
+                    notifyPrepareFailed();
+                }
                 return true;
             });
             mMediaPlayer.prepareAsync();
@@ -659,6 +669,14 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             setPlayingState(false);
             notifyPrepareFailed();
         }
+    }
+
+    /** Whether a player's error means it cannot play what it was given. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public static boolean isFatal(int what) {
+        return what == MediaPlayer.MEDIA_ERROR_UNKNOWN
+                || what == MediaPlayer.MEDIA_ERROR_SERVER_DIED;
     }
 
     private void closePreparingInputStream() {

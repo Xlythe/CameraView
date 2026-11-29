@@ -19,6 +19,7 @@ import com.xlythe.view.camera.viewer.PhotosphereView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -176,6 +177,7 @@ class ViewersComposableTest {
                 tapToPlay = on.value,
                 holdToPlay = on.value,
                 showProgress = on.value,
+                showError = on.value,
             )
         }
         compose.waitForIdle()
@@ -183,12 +185,15 @@ class ViewersComposableTest {
         assertFalse(view.isTapToPlayEnabled)
         assertFalse(view.isHoldToPlayEnabled)
         assertFalse(view.isProgressVisible)
+        assertNull(view.errorPlaceholder)
 
         on.value = true
         compose.waitForIdle()
         assertTrue(view.isTapToPlayEnabled)
         assertTrue(view.isHoldToPlayEnabled)
         assertTrue(view.isProgressVisible)
+        // The library's own icon comes back.
+        assertNotNull(view.errorPlaceholder)
     }
 
     @Test

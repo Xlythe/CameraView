@@ -1,5 +1,6 @@
 package com.xlythe.compose.camera
 
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -124,8 +125,10 @@ fun Photosphere(
  * @param tapToPlay Whether a tap plays and pauses.
  * @param holdToPlay Whether holding a motion photo plays its clip.
  * @param showProgress Whether a thin line shows how far playback has got.
+ * @param showError Whether the library's icon shows in place of a file that cannot be shown;
+ *     turn it off to show your own from [onFailed].
  * @param onLoaded Called once the file is showing, with what it shows as.
- * @param onFailed Called if it cannot be shown.
+ * @param onFailed Called if it cannot be shown, including after it showed if it cannot play.
  */
 @Composable
 fun Media(
@@ -137,6 +140,7 @@ fun Media(
     tapToPlay: Boolean = true,
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
+    showError: Boolean = true,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
@@ -148,13 +152,19 @@ fun Media(
             override fun onMediaFailed() = currentOnFailed()
         }
     }
+    // The library's own error icon, kept from the view that made it to put back when asked.
+    val libraryError = remember { arrayOfNulls<Drawable>(1) }
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            MediaView(context).apply { setMediaListener(listener) }
+            MediaView(context).apply {
+                setMediaListener(listener)
+                libraryError[0] = errorPlaceholder
+            }
         },
         update = { view ->
             view.setMediaType(type)
+            view.errorPlaceholder = if (showError) libraryError[0] else null
             view.isGyroscopeEnabled = gyroscope
             view.isTapToPlayEnabled = tapToPlay
             view.isHoldToPlayEnabled = holdToPlay
@@ -162,6 +172,32 @@ fun Media(
             if (file != null) view.setFile(file) else view.setUri(uri)
         },
     )
+}
+
+/**
+ * Shows a file as [Media] does. HDR content shows in HDR wherever the media and the display are
+ * HDR, so [hdr] is ignored.
+ */
+@Deprecated("HDR is decided by the media and the display. Drop hdr.",
+    ReplaceWith("Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, " +
+        "showProgress, showError, onLoaded, onFailed)"))
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    hdr: Boolean,
+    showError: Boolean = true,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
+        onLoaded, onFailed)
 }
 
 /**
