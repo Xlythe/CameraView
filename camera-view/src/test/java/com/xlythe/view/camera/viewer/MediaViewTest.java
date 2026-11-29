@@ -530,6 +530,11 @@ public class MediaViewTest {
         assertTrue(mView.isHoldingHdr());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
+        // The released toggle is kept, and does nothing: HDR is the picture's to decide.
+        turnHdrOff(mView);
+        assertTrue(mView.isHoldingHdr());
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
+
         // Off the screen, the window goes back.
         ((ViewGroup) mView.getParent()).removeView(mView);
         assertFalse(mView.isHoldingHdr());
@@ -542,6 +547,12 @@ public class MediaViewTest {
         other.setFile(file(jpeg(64, 48, null), ".jpg"));
         ShadowLooper.idleMainLooper();
         assertFalse(other.isHoldingHdr());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void turnHdrOff(MediaView view) {
+        view.setHdrEnabled(false);
+        assertTrue(view.isHdrEnabled());
     }
 
     @Test

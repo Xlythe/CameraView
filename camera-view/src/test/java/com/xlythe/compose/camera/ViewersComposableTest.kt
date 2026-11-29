@@ -196,6 +196,18 @@ class ViewersComposableTest {
         assertNotNull(view.errorPlaceholder)
     }
 
+    /** The released hdr parameter still compiles, and changes nothing. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun mediaStillTakesHdr() {
+        var loaded = 0
+        compose.setContent {
+            Media(modifier = SQUARE, file = picture, hdr = false, onLoaded = { loaded++ })
+        }
+        awaitTrue { loaded > 0 }
+        assertTrue(find(MediaView::class.java).isHdrEnabled)
+    }
+
     @Test
     fun mediaReportsAFailure() {
         var failed = 0
