@@ -206,7 +206,7 @@ public class MediaView extends FrameLayout {
     /** Whether a video starts again from the beginning when it ends. */
     private boolean mLooping;
 
-    /** How loud a video plays, from 0 to 1. */
+    /** How loud videos and sound play, from 0 to 1. */
     private float mVolume = 1f;
 
     /** What stands for sound with no cover, or null for nothing. */
