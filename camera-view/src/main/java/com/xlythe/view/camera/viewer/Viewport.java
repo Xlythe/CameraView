@@ -41,6 +41,12 @@ final class Viewport {
     /** The largest scale. */
     private float mMaxScale = MAX_PIXEL_SCALE;
 
+    /**
+     * The scale the picture opens at, which a double tap returns to: the smallest scale, or
+     * larger for a viewer that opens filling the view.
+     */
+    private float mStartScale = 1f;
+
     /** View pixels per picture pixel. */
     private float mScale = 1f;
 
@@ -77,6 +83,14 @@ final class Viewport {
     }
 
     /**
+     * The scale at which the picture covers the whole view, cropped evenly on the axis that
+     * overflows, as a camera preview is.
+     */
+    float fillScale() {
+        return Math.max((float) mViewWidth / mImageWidth, (float) mViewHeight / mImageHeight);
+    }
+
+    /**
      * Zooms all the way out and centres on a point.
      *
      * @param minScale the smallest scale the picture may have from now on
@@ -84,9 +98,24 @@ final class Viewport {
      * @param centerY and down
      */
     void reset(float minScale, float centerX, float centerY) {
+        reset(minScale, minScale, centerX, centerY);
+    }
+
+    /**
+     * Opens at a scale, which may be larger than the smallest, and centres on a point. The
+     * picture can be zoomed out from there to the smallest scale, and as far in again beyond the
+     * starting scale as it could beyond the smallest.
+     *
+     * @param minScale the smallest scale the picture may have from now on
+     * @param startScale the scale to open at, and to return to on a double tap
+     * @param centerX the picture's pixel to put in the middle of the view, across
+     * @param centerY and down
+     */
+    void reset(float minScale, float startScale, float centerX, float centerY) {
         mMinScale = minScale;
-        mMaxScale = Math.max(minScale * MAX_ZOOM, MAX_PIXEL_SCALE);
-        mScale = minScale;
+        mStartScale = Math.max(minScale, startScale);
+        mMaxScale = Math.max(mStartScale * MAX_ZOOM, MAX_PIXEL_SCALE);
+        mScale = mStartScale;
         mX = mViewWidth / 2f - centerX * mScale;
         mY = mViewHeight / 2f - centerY * mScale;
         clamp();
@@ -98,6 +127,10 @@ final class Viewport {
 
     float getMinScale() {
         return mMinScale;
+    }
+
+    float getStartScale() {
+        return mStartScale;
     }
 
     float getMaxScale() {

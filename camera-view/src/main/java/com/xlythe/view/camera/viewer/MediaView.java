@@ -44,6 +44,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.Px;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
@@ -192,6 +193,21 @@ public class MediaView extends FrameLayout {
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
+
+    /**
+     * Whether pictures and videos open fitted inside the view rather than filling it, their
+     * overflow cropped evenly.
+     */
+    private boolean mFitsInside = true;
+
+    /** Whether a video is shown mirrored left to right. */
+    private boolean mVideoMirrored;
+
+    /** Whether a video starts again from the beginning when it ends. */
+    private boolean mLooping;
+
+    /** How loud a video plays, from 0 to 1. */
+    private float mVolume = 1f;
 
     /** What stands for sound with no cover, or null for nothing. */
     @Nullable
@@ -485,6 +501,7 @@ public class MediaView extends FrameLayout {
                 break;
             case ANIMATION: {
                 AnimationView animation = new AnimationView(getContext(), mAnimationExecutor);
+                animation.setFitsInside(mFitsInside);
                 animation.setImageLoadListener(imageListener());
                 setContent(animation);
                 animation.setLocation(location);
@@ -499,6 +516,7 @@ public class MediaView extends FrameLayout {
 
     @MainThread
     private void showPicture(@NonNull LargeImageView view, @NonNull ImageLocation location) {
+        view.setFitsInside(mFitsInside);
         view.setImageLoadListener(imageListener());
         setContent(view);
         if (location.isFile()) {
@@ -541,7 +559,9 @@ public class MediaView extends FrameLayout {
     @MainThread
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
-        video.setFitsInside(true);
+        video.setFitsInside(mFitsInside);
+        video.setShouldMirror(mVideoMirrored);
+        video.setShouldLoop(mLooping);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
         ViewCompat.setImportantForAccessibility(video,
@@ -552,6 +572,7 @@ public class MediaView extends FrameLayout {
             public void onPrepared() {
                 if (generation == mGeneration) {
                     MediaPlayer player = video.getMediaPlayer();
+                    video.setVolume(mVolume);
                     mDuration = safeDuration(player);
                     reportLoaded();
                     invalidate();
@@ -616,7 +637,8 @@ public class MediaView extends FrameLayout {
                     detection.coverArt.length);
         }
         if (cover != null) {
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setScaleType(mFitsInside ? ImageView.ScaleType.FIT_CENTER
+                    : ImageView.ScaleType.CENTER_CROP);
             image.setImageBitmap(cover);
         } else {
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -768,6 +790,7 @@ public class MediaView extends FrameLayout {
                     return;
                 }
                 mPlayerPrepared = true;
+                prepared.setVolume(mVolume, mVolume);
                 mDuration = safeDuration(prepared);
                 if (report) {
                     reportLoaded();
@@ -966,9 +989,13 @@ public class MediaView extends FrameLayout {
                     return;
                 }
                 RectF whole = new RectF(0, 0, size[0], size[1]);
-                clip.setTransform(TransformMath.asTextureTransform(TransformMath.centerInside(
-                        whole, size[2], false, clip.getWidth(), clip.getHeight()), size[0],
-                        size[1], clip.getWidth(), clip.getHeight()));
+                Matrix placed = mFitsInside
+                        ? TransformMath.centerInside(whole, size[2], false, clip.getWidth(),
+                                clip.getHeight())
+                        : TransformMath.centerCrop(whole, size[2], false, clip.getWidth(),
+                                clip.getHeight());
+                clip.setTransform(TransformMath.asTextureTransform(placed, size[0], size[1],
+                        clip.getWidth(), clip.getHeight()));
             });
         });
     }
@@ -1315,6 +1342,95 @@ public class MediaView extends FrameLayout {
     @MainThread
     public boolean isGyroscopeEnabled() {
         return mGyroscopeEnabled;
+    }
+
+    /**
+     * Whether pictures and videos open fitted inside the view, all of each showing, or filling
+     * it with their overflow cropped evenly, as a camera preview crops. A picture opened filling
+     * the view can still be pinched out until all of it shows. Fitted by default. What shows
+     * already is placed again.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setFitsInside(boolean fitsInside) {
+        mFitsInside = fitsInside;
+        if (mContent instanceof LargeImageView) {
+            ((LargeImageView) mContent).setFitsInside(fitsInside);
+        } else if (mContent instanceof VideoView) {
+            ((VideoView) mContent).setFitsInside(fitsInside);
+        } else if (mContent instanceof AnimationView) {
+            ((AnimationView) mContent).setFitsInside(fitsInside);
+        } else if (mContent instanceof ImageView && mDetection != null
+                && mDetection.coverArt != null) {
+            ((ImageView) mContent).setScaleType(fitsInside ? ImageView.ScaleType.FIT_CENTER
+                    : ImageView.ScaleType.CENTER_CROP);
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isFitsInside() {
+        return mFitsInside;
+    }
+
+    /**
+     * Shows videos mirrored left to right, for a recording that was not written mirrored the way
+     * its preview showed it. Off by default.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setVideoMirrored(boolean mirrored) {
+        mVideoMirrored = mirrored;
+        if (mContent instanceof VideoView) {
+            VideoView video = (VideoView) mContent;
+            video.setShouldMirror(mirrored);
+            // Placing it again is what applies the mirror to a video that is already showing.
+            video.setFitsInside(mFitsInside);
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isVideoMirrored() {
+        return mVideoMirrored;
+    }
+
+    /** Plays videos round from the beginning each time they end. Off by default. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setLooping(boolean looping) {
+        mLooping = looping;
+        if (mContent instanceof VideoView) {
+            ((VideoView) mContent).setShouldLoop(looping);
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isLooping() {
+        return mLooping;
+    }
+
+    /**
+     * How loud videos and sound play, from 0 for silent to 1, the default, for as loud as the
+     * media volume allows.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setVolume(float volume) {
+        mVolume = Math.max(0f, Math.min(1f, volume));
+        if (mContent instanceof VideoView && mReported && !mFailed) {
+            // Reported means prepared, and only a prepared player takes a volume.
+            ((VideoView) mContent).setVolume(mVolume);
+        } else if (mPlayer != null && mPlayerPrepared) {
+            mPlayer.setVolume(mVolume, mVolume);
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public float getVolume() {
+        return mVolume;
     }
 
     @VisibleForTesting

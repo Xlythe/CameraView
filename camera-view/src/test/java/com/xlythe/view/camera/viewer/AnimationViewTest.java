@@ -113,6 +113,25 @@ public class AnimationViewTest {
         assertFalse(view.isPlaying());
     }
 
+    /**
+     * Asked to fill the view, a picture twice as wide as it is tall covers all of a 4:3 view,
+     * where fitted it leaves bands above and below.
+     */
+    @Test
+    @Config(sdk = 27)
+    public void aPictureCanFillTheView() throws IOException {
+        AnimationView view = gifView(GifTestFiles.gif(4, 2, new int[] {0xFF0000, 0x00FF00},
+                GifTestFiles.fill(0, 0, 4, 2, 1)));
+        assertTrue(view.isFitsInside());
+        assertEquals(0, drawView(view).getPixel(80, 5));
+
+        view.setFitsInside(false);
+        assertFalse(view.isFitsInside());
+        Bitmap filled = drawView(view);
+        assertEquals(Color.GREEN, filled.getPixel(80, 5));
+        assertEquals(Color.GREEN, filled.getPixel(1, 118));
+    }
+
     /** An AnimationView on a GIF, laid out at 160x120, decoded on the calling thread. */
     private static AnimationView gifView(byte[] gif) throws IOException {
         File file = File.createTempFile("animation", ".gif");

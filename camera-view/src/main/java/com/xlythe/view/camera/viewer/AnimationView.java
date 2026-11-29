@@ -59,8 +59,11 @@ final class AnimationView extends View {
     /** Draws bitmaps scaled smoothly. */
     private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    /** Where the picture is drawn, fitted inside the view. */
+    /** Where the picture is drawn, fitted inside the view or filling it. */
     private final RectF mBounds = new RectF();
+
+    /** Whether the picture is fitted inside the view rather than filling it, cropped evenly. */
+    private boolean mFitsInside = true;
 
     /** Decodes the file off the main thread. */
     @NonNull
@@ -427,6 +430,19 @@ final class AnimationView extends View {
         }
     }
 
+    /** Fills the view with the picture, its overflow cropped evenly, rather than fitting it. */
+    @MainThread
+    void setFitsInside(boolean fitsInside) {
+        mFitsInside = fitsInside;
+        invalidate();
+    }
+
+    /** Whether the picture is fitted inside the view rather than filling it, for tests. */
+    @VisibleForTesting
+    boolean isFitsInside() {
+        return mFitsInside;
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         // Kept, paused, so a view shown again plays on from where it was; release() frees it.
@@ -595,7 +611,9 @@ final class AnimationView extends View {
         if (width <= 0 || height <= 0 || getWidth() <= 0 || getHeight() <= 0) {
             return false;
         }
-        float scale = Math.min((float) getWidth() / width, (float) getHeight() / height);
+        float across = (float) getWidth() / width;
+        float down = (float) getHeight() / height;
+        float scale = mFitsInside ? Math.min(across, down) : Math.max(across, down);
         float left = (getWidth() - width * scale) / 2;
         float top = (getHeight() - height * scale) / 2;
         mBounds.set(left, top, left + width * scale, top + height * scale);

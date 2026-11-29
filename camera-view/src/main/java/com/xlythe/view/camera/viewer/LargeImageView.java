@@ -214,6 +214,12 @@ public class LargeImageView extends View {
     @Nullable
     private ValueAnimator mZoomAnimator;
 
+    /**
+     * Whether the picture opens fitted inside the view, all of it showing, rather than filling
+     * the view with its overflow cropped evenly.
+     */
+    private boolean mFitsInside = true;
+
     public LargeImageView(@NonNull Context context) {
         this(context, null);
     }
@@ -260,6 +266,26 @@ public class LargeImageView extends View {
             open();
         }
         invalidate();
+    }
+
+    /**
+     * Opens each picture filling the view, its overflow cropped evenly as a camera preview
+     * crops, rather than fitted inside it. Either way it can be zoomed out until all of it shows.
+     * A picture already showing is placed again.
+     */
+    @MainThread
+    void setFitsInside(boolean fitsInside) {
+        if (mFitsInside == fitsInside) {
+            return;
+        }
+        mFitsInside = fitsInside;
+        place();
+    }
+
+    /** Whether pictures open fitted inside the view rather than filling it, for tests. */
+    @VisibleForTesting
+    boolean isFitsInside() {
+        return mFitsInside;
     }
 
     @VisibleForTesting
@@ -429,15 +455,19 @@ public class LargeImageView extends View {
         return imageWidth / 2f;
     }
 
-    /** Zooms all the way out, once both the view and the picture have a size. */
+    /**
+     * Opens the picture at its starting scale, once both the view and the picture have a size:
+     * all the way out, or filling the view.
+     */
     @MainThread
     private void place() {
         if (mOpened == null || !mViewport.isReady()) {
             return;
         }
         Orientation orientation = mOrientation;
-        mViewport.reset(minimumScale(mViewport), initialCenterX(orientation.getWidth()),
-                orientation.getHeight() / 2f);
+        float minimum = minimumScale(mViewport);
+        mViewport.reset(minimum, mFitsInside ? minimum : mViewport.fillScale(),
+                initialCenterX(orientation.getWidth()), orientation.getHeight() / 2f);
         invalidate();
     }
 
@@ -826,10 +856,12 @@ public class LargeImageView extends View {
 
         @Override
         public boolean onDoubleTap(@NonNull MotionEvent event) {
-            float min = mViewport.getMinScale();
-            float target = mViewport.getScale() < min * 1.05f
-                    ? Math.min(mViewport.getMaxScale(), min * DOUBLE_TAP_ZOOM)
-                    : min;
+            // In from where the picture opened, and back there from anywhere else, including
+            // from further out.
+            float start = mViewport.getStartScale();
+            float target = Math.abs(mViewport.getScale() - start) < start * 0.05f
+                    ? Math.min(mViewport.getMaxScale(), start * DOUBLE_TAP_ZOOM)
+                    : start;
             animateZoom(target, event.getX(), event.getY());
             return true;
         }

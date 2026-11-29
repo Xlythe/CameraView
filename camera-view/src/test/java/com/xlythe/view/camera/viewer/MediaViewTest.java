@@ -550,6 +550,80 @@ public class MediaViewTest {
         assertFalse(other.isHoldingHdr());
     }
 
+    /**
+     * Asked to fill the view, as CameraView's confirmation asks so that a capture opens looking
+     * as its preview did, every kind of content opens cropped to the view, and changing it
+     * reaches what shows.
+     */
+    @Test
+    public void fillingReachesWhatShows() throws IOException {
+        assertTrue(mView.isFitsInside());
+        mView.setFitsInside(false);
+        assertFalse(mView.isFitsInside());
+
+        show(file(jpeg(64, 32, null), ".jpg"));
+        assertEquals(MediaView.PICTURE, mView.getMediaType());
+        LargeImageView picture = (LargeImageView) mView.getContentView();
+        assertFalse(picture.isFitsInside());
+        mView.setFitsInside(true);
+        assertTrue(picture.isFitsInside());
+
+        mView.setFitsInside(false);
+        show(file(MediaTestFiles.mp3WithCover(jpeg(20, 10, null)), ".mp3"));
+        ImageView cover = (ImageView) mView.getContentView();
+        assertEquals(ImageView.ScaleType.CENTER_CROP, cover.getScaleType());
+        mView.setFitsInside(true);
+        assertEquals(ImageView.ScaleType.FIT_CENTER, cover.getScaleType());
+
+        // A video takes it too; whether it then fills is VideoView's own placing.
+        show(file(MediaTestFiles.movie(), ".mp4"));
+        mView.setFitsInside(false);
+        assertTrue(mView.getContentView() instanceof VideoView);
+        assertFalse(mView.isFitsInside());
+    }
+
+    /**
+     * A video can be shown mirrored and looping, set before it shows or while it does, as
+     * CameraView's confirmation plays a recording.
+     */
+    @Test
+    public void aVideoCanBeMirroredAndLooped() throws IOException {
+        mView.setVideoMirrored(true);
+        mView.setLooping(true);
+        show(file(MediaTestFiles.movie(), ".mp4"));
+        VideoView video = (VideoView) mView.getContentView();
+        assertTrue(video.isMirrored());
+        assertTrue(video.isLooping());
+
+        mView.setVideoMirrored(false);
+        mView.setLooping(false);
+        assertFalse(mView.isVideoMirrored());
+        assertFalse(mView.isLooping());
+        assertFalse(video.isMirrored());
+        assertFalse(video.isLooping());
+    }
+
+    /** Sound plays at the volume asked for, kept between 0 and 1, then or once it is ready. */
+    @Test
+    public void soundPlaysAtTheVolumeAskedFor() throws IOException {
+        ShadowMediaPlayer[] created = new ShadowMediaPlayer[1];
+        ShadowMediaPlayer.setCreateListener((player, shadow) -> created[0] = shadow);
+        assertEquals(1f, mView.getVolume(), 0f);
+        mView.setVolume(0.3f);
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+        assertEquals(0.3f, created[0].getLeftVolume(), 1e-6f);
+        assertEquals(0.3f, created[0].getRightVolume(), 1e-6f);
+
+        mView.setVolume(2f);
+        assertEquals(1f, mView.getVolume(), 0f);
+        assertEquals(1f, created[0].getLeftVolume(), 1e-6f);
+        mView.setVolume(-1f);
+        assertEquals(0f, mView.getVolume(), 0f);
+        assertEquals(0f, created[0].getRightVolume(), 1e-6f);
+    }
+
     @Test
     public void settingsAreKept() {
         mView.setGyroscopeEnabled(true);

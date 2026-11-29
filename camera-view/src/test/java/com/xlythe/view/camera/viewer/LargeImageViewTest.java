@@ -263,6 +263,64 @@ public class LargeImageViewTest {
         assertEquals(min * 3, viewport.getScale(), 1e-3f);
     }
 
+    /**
+     * Asked to fill the view, a picture opens cropped to it as a camera preview is, then pinches
+     * out until all of it shows, and a double tap zooms in from where it opened and back there.
+     */
+    @Test
+    public void opensFillingTheViewWhenAsked() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = new LargeImageView(mActivity);
+        view.setFitsInside(false);
+        assertFalse(view.isFitsInside());
+        show(view, source, ExifInterface.ORIENTATION_NORMAL, null);
+        Viewport viewport = view.mViewport;
+        float fill = (float) VIEW_HEIGHT / 3000;
+        float fit = (float) VIEW_WIDTH / 4000;
+
+        assertEquals(fill, viewport.getScale(), 1e-4f);
+        assertEquals((VIEW_WIDTH - 4000 * fill) / 2, viewport.getX(), 0.5f);
+        assertEquals(0, viewport.getY(), 0.5f);
+        assertEquals(fit, viewport.getMinScale(), 1e-4f);
+
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill * 3, viewport.getScale(), 1e-3f);
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill, viewport.getScale(), 1e-3f);
+
+        // Pinched in, it goes past where it opened to the whole picture, and no further.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        pinch(view, 900, 100);
+        pinch(view, 900, 100);
+        assertEquals(fit, viewport.getScale(), 1e-4f);
+        // A double tap from there goes back to where it opened.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill, viewport.getScale(), 1e-3f);
+    }
+
+    /** Changing how a picture opens places the one showing again. */
+    @Test
+    public void choosingToFillPlacesAShowingPictureAgain() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        assertTrue(view.isFitsInside());
+        assertEquals((float) VIEW_WIDTH / 4000, view.mViewport.getScale(), 1e-4f);
+
+        view.setFitsInside(false);
+        assertEquals((float) VIEW_HEIGHT / 3000, view.mViewport.getScale(), 1e-4f);
+        view.mViewport.scaleTo(2f, 0, 0);
+        // Asking again for what it already does leaves the picture where the person put it.
+        view.setFitsInside(false);
+        assertEquals(2f, view.mViewport.getScale(), 1e-4f);
+        view.setFitsInside(true);
+        assertEquals((float) VIEW_WIDTH / 4000, view.mViewport.getScale(), 1e-4f);
+    }
+
     /** A single tap is the view's click. */
     @Test
     public void aTapClicks() {

@@ -69,6 +69,35 @@ public class ViewportTest {
         assertEquals(0.25f, viewport.getScale(), EPSILON);
     }
 
+    /**
+     * Opened filling the view, a picture covers it, centred, and can still be zoomed out to fit
+     * and as far in beyond where it opened as a fitted one can beyond fitting.
+     */
+    @Test
+    public void opensFillingAndZoomsOutToFit() {
+        Viewport viewport = viewport(1000, 2000, 4000, 3000, false);
+        float fill = 2000 / 3000f;
+        assertEquals(fill, viewport.fillScale(), EPSILON);
+        viewport.reset(viewport.fitScale(), viewport.fillScale(), 2000, 1500);
+
+        assertEquals(fill, viewport.getScale(), EPSILON);
+        assertEquals(fill, viewport.getStartScale(), EPSILON);
+        assertEquals(0.25f, viewport.getMinScale(), EPSILON);
+        assertEquals(fill * Viewport.MAX_ZOOM, viewport.getMaxScale(), EPSILON);
+        // Cropped evenly left and right, and not at all top and bottom.
+        assertEquals((1000 - 4000 * fill) / 2, viewport.getX(), EPSILON);
+        assertEquals(0, viewport.getY(), EPSILON);
+        assertArrayEquals(new double[] {1250, 0, 2750, 3000}, viewport.visible(0), 1e-2);
+
+        viewport.scaleTo(0.001f, 500, 1000);
+        assertEquals(0.25f, viewport.getScale(), EPSILON);
+
+        // A start below the smallest scale opens at the smallest.
+        viewport.reset(0.25f, 0.1f, 2000, 1500);
+        assertEquals(0.25f, viewport.getStartScale(), EPSILON);
+        assertEquals(0.25f, viewport.getScale(), EPSILON);
+    }
+
     /** Panning stops at the picture's edges. */
     @Test
     public void pansWithinTheEdges() {
