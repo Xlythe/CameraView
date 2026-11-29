@@ -13,7 +13,15 @@ buildscript {
                 includeGroupByRegex 'com\\.google(\\..*)?'
             }
         }
-        mavenCentral()
+        mavenCentral {
+            // Nor Maven Central for androidx or Android's tools, which only Google publishes. A
+            // version range is listed in every repository that may hold it, so without this the
+            // core build's capped ranges still asked Maven Central, and failed on its 429.
+            content {
+                excludeGroupByRegex 'androidx\\..*'
+                excludeGroupByRegex 'com\\.android(\\..*)?'
+            }
+        }
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:9.3.1'
@@ -36,7 +44,15 @@ allprojects {
                 includeGroupByRegex 'com\\.google(\\..*)?'
             }
         }
-        mavenCentral()
+        mavenCentral {
+            // Nor Maven Central for androidx or Android's tools, which only Google publishes. A
+            // version range is listed in every repository that may hold it, so without this the
+            // core build's capped ranges still asked Maven Central, and failed on its 429.
+            content {
+                excludeGroupByRegex 'androidx\\..*'
+                excludeGroupByRegex 'com\\.android(\\..*)?'
+            }
+        }
     }
 
     tasks.withType(Test).configureEach {
