@@ -53,7 +53,10 @@ final class MultiBandBlender {
 
     /** Takes the finished picture a tile at a time, from any thread, one tile at a time. */
     interface Sink {
-        /** Pixels of the region, opaque ARGB, row by row, w to a row. */
+        /**
+         * Pixels of the region, ARGB, row by row, w to a row: opaque where a frame reaches, and
+         * 0, which is transparent, where none does.
+         */
         void write(@NonNull int[] pixels, int x, int y, int w, int h);
     }
 
@@ -430,7 +433,7 @@ final class MultiBandBlender {
                 for (int col = 0; col < w; col++) {
                     int p = (row + MARGIN) * BUFFER + col + MARGIN;
                     if (covered[p] <= 1e-3f) {
-                        mOut[row * w + col] = 0xFF000000;
+                        mOut[row * w + col] = 0;
                         continue;
                     }
                     int r = clamp(image[0][p]);

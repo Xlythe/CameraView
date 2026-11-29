@@ -109,8 +109,15 @@ final class Stitcher {
         /** The small picture's first labelled row. */
         final int labelTop;
 
+        /**
+         * When the hole under the camera was filled in, the part of the picture the frames
+         * painted, as its left column, top row, width and height in the picture's own pixels;
+         * null when nothing was filled.
+         */
+        @Nullable final int[] painted;
+
         Result(Equirect grid, int[] region, @Nullable BundleAdjuster.Result alignment,
-                int pairs, Equirect small, int[] labels, int labelTop) {
+                int pairs, Equirect small, int[] labels, int labelTop, @Nullable int[] painted) {
             this.grid = grid;
             this.region = region;
             this.alignment = alignment;
@@ -118,6 +125,7 @@ final class Stitcher {
             this.small = small;
             this.labels = labels;
             this.labelTop = labelTop;
+            this.painted = painted;
         }
     }
 
@@ -322,12 +330,23 @@ final class Stitcher {
         if (smallRegion == null) {
             return null;
         }
+        // A sphere that went all the way round but left the floor under the camera empty has
+        // that hole filled, and reaches down to the nadir.
+        NadirFill fill = mPhotosphere && smallRegion[2] == smallGrid.width
+                ? NadirFill.of(labels, top, rows, smallGrid, warps, mFrames) : null;
+        if (fill != null) {
+            smallRegion[3] = smallGrid.height - top - smallRegion[1];
+        }
         int[] region = scaleRegion(smallRegion, top, smallGrid.width, grid);
-        MultiBandBlender.Sink sink = output.open(region[2], region[3]);
+        MultiBandBlender.Sink sink = filled(output.open(region[2], region[3]), fill, grid,
+                region);
         MultiBandBlender.blend(mFrames, frame -> {
             ArgbImage image = mSource.image(frame);
             return image != null ? image : small[frame];
         }, labels, top, rows, smallGrid, grid, region, sink);
+        int[] painted = fill == null ? null
+                : paintedRegion(labels, smallGrid.width, top, rows, smallGrid.height,
+                        grid.width / smallGrid.width, region);
         long blended = System.nanoTime() / 1_000_000;
 
         if (alignment != null) {
@@ -343,11 +362,81 @@ final class Stitcher {
         Log.i(TAG, exposureSummary(vignetting));
         Log.i(TAG, String.format(Locale.US, "Parallax: %d points matched across overlaps, "
                 + "frames bent by up to %.1f px", parallax.size(), bent));
+        if (fill != null) {
+            Log.i(TAG, String.format(Locale.US, "Filled the hole under the camera, below "
+                    + "%.1f degrees", fill.holeTop));
+        }
         Log.i(TAG, String.format(Locale.US, "Stitching took %d ms: corners %d, matches %d, "
                         + "alignment %d, parallax %d, seams %d, blending %d",
                 blended - start, detected - start, matched - detected, aligned - matched,
                 meshed - aligned, seamed - meshed, blended - seamed));
-        return new Result(grid, region, alignment, pairs.size(), smallGrid, labels, top);
+        return new Result(grid, region, alignment, pairs.size(), smallGrid, labels, top,
+                painted);
+    }
+
+    /**
+     * Passes the blender's tiles on opaque: a pixel no frame reached is taken from the fill
+     * where it has one, and is black otherwise.
+     */
+    @NonNull
+    static MultiBandBlender.Sink filled(@NonNull MultiBandBlender.Sink sink,
+            @Nullable NadirFill fill, @NonNull Equirect grid, @NonNull int[] region) {
+        return (pixels, x, y, w, h) -> {
+            double[] direction = new double[3];
+            for (int row = 0; row < h; row++) {
+                for (int column = 0; column < w; column++) {
+                    int p = row * w + column;
+                    if (pixels[p] != 0) {
+                        continue;
+                    }
+                    pixels[p] = 0xFF000000;
+                    if (fill != null) {
+                        grid.direction(region[0] + x + column, region[1] + y + row, direction);
+                        if (fill.covers(direction[2])) {
+                            pixels[p] = fill.colour(direction[0], direction[1], direction[2]);
+                        }
+                    }
+                }
+            }
+            sink.write(pixels, x, y, w, h);
+        };
+    }
+
+    /**
+     * The rows round the horizon that the frames cover all the way across, as a rectangle of
+     * the picture: its left column, top row, width and height in the picture's own pixels; null
+     * if the horizon itself has a gap.
+     *
+     * @param labelTop the small picture's first labelled row
+     * @param scale how many of the picture's pixels a small one spans each way
+     * @param region where the picture sits on the sphere
+     */
+    @Nullable
+    static int[] paintedRegion(@NonNull int[] labels, int width, int labelTop, int rows,
+            int height, int scale, @NonNull int[] region) {
+        int horizon = height / 2;
+        if (!isCoveredRow(labels, width, horizon - labelTop, rows)) {
+            return null;
+        }
+        int first = horizon;
+        while (first > 0 && isCoveredRow(labels, width, first - 1 - labelTop, rows)) {
+            first--;
+        }
+        int last = horizon;
+        while (last < height - 1 && isCoveredRow(labels, width, last + 1 - labelTop, rows)) {
+            last++;
+        }
+        int top = Math.max(0, first * scale - region[1]);
+        int bottom = Math.min(region[3], (last + 1) * scale - region[1]);
+        if (bottom <= top) {
+            return null;
+        }
+        return new int[] {0, top, region[2], bottom - top};
+    }
+
+    /** Whether a labelled row is covered all the way round. */
+    private static boolean isCoveredRow(@NonNull int[] labels, int width, int row, int rows) {
+        return row >= 0 && row < rows && isFull(labels, width, row, 0, width);
     }
 
     /**

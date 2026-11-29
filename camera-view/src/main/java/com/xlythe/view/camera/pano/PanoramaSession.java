@@ -779,7 +779,8 @@ public final class PanoramaSession implements GuideState.Source {
             if (result != null && stitched[0] != null) {
                 bitmap = stitched[0];
                 metadata = metadata(result.grid.width, result.grid.height,
-                        (float) result.grid.yawOrigin, mKeyframeRecords.size(), result.region);
+                        (float) result.grid.yawOrigin, mKeyframeRecords.size(), result.region,
+                        result.painted);
             } else {
                 if (stitched[0] != null) {
                     stitched[0].recycle();
@@ -792,7 +793,7 @@ public final class PanoramaSession implements GuideState.Source {
                 }
                 bitmap = paintedPicture(canvas, region);
                 metadata = metadata(canvas.width, canvas.height, canvas.yawOrigin,
-                        canvas.getFramesPainted(), region);
+                        canvas.getFramesPainted(), region, null);
             }
             canvas.release();
             mCanvas = null;
@@ -890,10 +891,13 @@ public final class PanoramaSession implements GuideState.Source {
      * canvas: the canvas's left edge is just wherever the sweep started opposite, and a region
      * across it would otherwise have to run off the right of the full panorama and back in on the
      * left, which viewers do not follow. The heading says where the middle is instead.</p>
+     *
+     * @param painted when the hole under the camera was filled in, the part of the picture the
+     *     frames painted, which is then its largest valid rectangle; otherwise null
      */
     @NonNull
     private MediaTags.Panorama metadata(int fullWidth, int fullHeight, float yawOrigin,
-            int photos, @NonNull int[] region) {
+            int photos, @NonNull int[] region, @Nullable int[] painted) {
         int width = region[2];
         int height = region[3];
         int left = (fullWidth - width) / 2;
@@ -908,6 +912,14 @@ public final class PanoramaSession implements GuideState.Source {
                 .setFullPanoHeightPixels(fullHeight)
                 .setCroppedAreaLeftPixels(left)
                 .setCroppedAreaTopPixels(region[1]);
+        if (painted != null) {
+            // A front lens's picture is saved mirrored, and the rectangle with it.
+            int validLeft = mFrontFacing ? width - painted[0] - painted[2] : painted[0];
+            metadata.setLargestValidInteriorRectLeft(validLeft)
+                    .setLargestValidInteriorRectTop(painted[1])
+                    .setLargestValidInteriorRectWidth(painted[2])
+                    .setLargestValidInteriorRectHeight(painted[3]);
+        }
 
         float degreesPerPixel = 360f / fullWidth;
         float middleYaw = yawOrigin
