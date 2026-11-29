@@ -1,12 +1,18 @@
 package com.xlythe.view.camera.shadow;
 
 import android.graphics.SurfaceTexture;
+import android.os.Handler;
+
+import androidx.annotation.Nullable;
 
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import org.robolectric.annotation.Resetter;
 import org.robolectric.shadows.ShadowSurfaceTexture;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -22,7 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * one of its own with {@link #setDataSpace}; code under test usually makes its own.</p>
  *
  * <p>It also counts how often a SurfaceTexture is detached from its GL context and attached to
- * another, which Robolectric's shadow lets pass unseen.</p>
+ * another, which Robolectric's shadow lets pass unseen, and lets a test say a frame has arrived:
+ * nothing produces one under Robolectric.</p>
  */
 @Implements(SurfaceTexture.class)
 public class ShadowDataSpaceSurfaceTexture extends ShadowSurfaceTexture {
@@ -34,6 +41,17 @@ public class ShadowDataSpaceSurfaceTexture extends ShadowSurfaceTexture {
 
     /** How many times a SurfaceTexture has been attached to a GL context after a detach. */
     private static final AtomicInteger sAttaches = new AtomicInteger();
+
+    /** The SurfaceTextures with a frame listener, told when a test delivers a frame. */
+    private static final List<ShadowDataSpaceSurfaceTexture> sListening = new ArrayList<>();
+
+    /** The SurfaceTexture this shadows. */
+    @RealObject
+    private SurfaceTexture mRealTexture;
+
+    /** Told of each frame a test delivers, or null. */
+    @Nullable
+    private volatile SurfaceTexture.OnFrameAvailableListener mFrameListener;
 
     /** This one's dataspace, or null to answer the default. */
     private volatile Integer mDataSpace;
@@ -64,6 +82,45 @@ public class ShadowDataSpaceSurfaceTexture extends ShadowSurfaceTexture {
         return sAttaches.get();
     }
 
+    /** Tells every SurfaceTexture with a frame listener that a frame has arrived. */
+    public static void deliverFrames() {
+        List<ShadowDataSpaceSurfaceTexture> listening;
+        synchronized (sListening) {
+            listening = new ArrayList<>(sListening);
+        }
+        for (ShadowDataSpaceSurfaceTexture shadow : listening) {
+            SurfaceTexture.OnFrameAvailableListener listener = shadow.mFrameListener;
+            if (listener != null) {
+                listener.onFrameAvailable(shadow.mRealTexture);
+            }
+        }
+    }
+
+    @Implementation
+    protected void setOnFrameAvailableListener(
+            @Nullable SurfaceTexture.OnFrameAvailableListener listener) {
+        setOnFrameAvailableListener(listener, null);
+    }
+
+    @Implementation
+    protected void setOnFrameAvailableListener(
+            @Nullable SurfaceTexture.OnFrameAvailableListener listener, @Nullable Handler handler) {
+        mFrameListener = listener;
+        synchronized (sListening) {
+            sListening.remove(this);
+            if (listener != null) {
+                sListening.add(this);
+            }
+        }
+    }
+
+    @Implementation
+    protected void release() {
+        synchronized (sListening) {
+            sListening.remove(this);
+        }
+    }
+
     @Implementation
     protected void detachFromGLContext() {
         sDetaches.incrementAndGet();
@@ -79,5 +136,8 @@ public class ShadowDataSpaceSurfaceTexture extends ShadowSurfaceTexture {
         sDefaultDataSpace = 0;
         sDetaches.set(0);
         sAttaches.set(0);
+        synchronized (sListening) {
+            sListening.clear();
+        }
     }
 }

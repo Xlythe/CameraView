@@ -24,6 +24,7 @@ import com.xlythe.view.camera.gl.HdrYuv;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -256,6 +257,12 @@ final class SphereRenderer implements GlTextureView.Renderer {
 
     /** The dataspace of the last frame drawn in HDR, or -1 before the first. */
     private int mVideoDataspace = -1;
+
+    /**
+     * Whether the video's surface has had a frame. Until it has, it reports dataspace 0, which
+     * says nothing about the video and must not send it back to SDR.
+     */
+    private final AtomicBoolean mVideoFrameArrived = new AtomicBoolean();
 
     /** The Y'CbCr to R'G'B' conversion for {@link #mVideoDataspace}. */
     @NonNull
@@ -657,7 +664,7 @@ final class SphereRenderer implements GlTextureView.Renderer {
             return;
         }
         int dataspace = Build.VERSION.SDK_INT >= HdrYuv.MIN_SDK ? dataspace(surface) : 0;
-        if (dataspace != mVideoDataspace) {
+        if (mVideoFrameArrived.get() && dataspace != mVideoDataspace) {
             mVideoDataspace = dataspace;
             mYuvToRgb = HdrYuv.yuvToRgb(dataspace);
             listener.onVideoDataspace(dataspace);
@@ -686,6 +693,7 @@ final class SphereRenderer implements GlTextureView.Renderer {
     @Nullable
     private SurfaceTexture latchVideo(@NonNull VideoListener listener) {
         if (mVideoSurface == null) {
+            mVideoFrameArrived.set(false);
             mVideoTexture = newVideoTexture();
             SurfaceTexture created = new SurfaceTexture(mVideoTexture);
             mVideoSurface = created;
@@ -786,6 +794,12 @@ final class SphereRenderer implements GlTextureView.Renderer {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
                 GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
         return names[0];
+    }
+
+    /** The video's surface has a new frame. */
+    @AnyThread
+    void onVideoFrameAvailable() {
+        mVideoFrameArrived.set(true);
     }
 
     /** Lets go of the video's surface and texture, if there are any. */

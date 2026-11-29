@@ -444,8 +444,10 @@ public class PhotosphereView extends FrameLayout {
                 new SphereRenderer.VideoListener() {
                     @Override
                     public void onVideoTexture(@NonNull SurfaceTexture texture) {
-                        texture.setOnFrameAvailableListener(
-                                updated -> mSurface.requestRender());
+                        texture.setOnFrameAvailableListener(updated -> {
+                            mRenderer.onVideoFrameAvailable();
+                            mSurface.requestRender();
+                        });
                         mHandler.post(() -> {
                             if (generation == mGeneration && mVideoListener == listener) {
                                 listener.onVideoSurface(new Surface(texture));
