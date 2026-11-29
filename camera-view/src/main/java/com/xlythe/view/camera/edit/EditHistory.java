@@ -10,7 +10,7 @@ import java.util.List;
 
 /**
  * One undo and redo across the editing views, so undo takes back whatever was done last, a
- * stroke or a sticker's move, in whichever view it was done.
+ * stroke, a sticker's move, a crop or a filter, in whichever view it was done.
  *
  * <p>Each view keeps its own steps; this keeps the order they were taken in. Attach each view
  * once, then undo and redo here. Undoing on a view itself, or showing it something new with
@@ -49,6 +49,18 @@ public final class EditHistory {
     /** Keeps the stickers' and text's changes in order with the other views' steps. */
     @MainThread
     public void attach(@NonNull OverlayView view) {
+        attach(view.history(), view::undo, view::redo);
+    }
+
+    /** Keeps the crop, turns, flips and perspective in order with the other views' steps. */
+    @MainThread
+    public void attach(@NonNull CropView view) {
+        attach(view.history(), view::undo, view::redo);
+    }
+
+    /** Keeps the filters chosen in order with the other views' steps. */
+    @MainThread
+    public void attach(@NonNull FilterStripView view) {
         attach(view.history(), view::undo, view::redo);
     }
 

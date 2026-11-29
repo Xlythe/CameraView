@@ -1,0 +1,1096 @@
+package com.xlythe.view.camera.edit;
+
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.os.Build;
+import android.util.AttributeSet;
+import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+
+import androidx.annotation.FloatRange;
+import androidx.annotation.IntDef;
+import androidx.annotation.MainThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Crops, turns, flips, straightens and squares up a picture on screen, editing the geometry of a
+ * {@link PictureEdits}: drag a corner or an edge of the frame, or the frame itself, and the
+ * picture beneath shows what the edit keeps.
+ *
+ * <p>A corner dragged with a fixed proportion pivots on the opposite corner. Straightening
+ * shrinks the frame as far as it must to stay inside the turned picture, so no empty corner is
+ * ever kept.</p>
+ *
+ * <p>The frame snaps, with a tick of haptic feedback, to what the picture shows: the edges of
+ * a page or card in it, the bars across a screenshot's top and bottom, and, dragged by a
+ * corner, the proportions of a square, 4:3, 16:9, a page, a card or the picture itself.</p>
+ *
+ * <p>In perspective mode the view shows the whole picture with four corner handles instead, to
+ * square up a page or card photographed at an angle; they start on the page if one is found,
+ * and snap to its corners. {@link #fitDocument()} squares the page up in one step.</p>
+ *
+ * <p>The frame, its handles and the grid are drawn in the theme's
+ * {@code colorControlActivated}; what lies outside the frame is dimmed with the theme's
+ * {@code android:colorBackground}. Nothing is written.</p>
+ */
+public class CropView extends View {
+    /** When the grid of thirds is drawn. */
+    @IntDef({GRID_NONE, GRID_WHILE_DRAGGING, GRID_ALWAYS})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface GridMode {}
+
+    /** Never. */
+    public static final int GRID_NONE = 0;
+    /** Only while the frame is being dragged. The default. */
+    public static final int GRID_WHILE_DRAGGING = 1;
+    /** Always. */
+    public static final int GRID_ALWAYS = 2;
+
+    /** The space kept round the picture, in density-independent pixels. */
+    private static final float PADDING_DP = 24f;
+    /** How far a touch reaches a corner or edge, in dp. */
+    private static final float REACH_DP = 24f;
+    /** How close the frame comes to something before it snaps to it, in dp. */
+    private static final float SNAP_DP = 10f;
+    /** The smallest the frame becomes on screen, in dp. */
+    private static final float MIN_FRAME_DP = 48f;
+    /** How long a quarter turn takes to animate. */
+    private static final long TURN_MILLIS = 250;
+    /** How far from level, in degrees, a page's edge may lie and still be snapped to. */
+    private static final double LEVEL_DEGREES = 3;
+
+    /** Width over height of the proportions a frame dragged by a corner snaps to. */
+    @VisibleForTesting
+    static final float[] PROPORTIONS = {
+        1f, 4f / 3f, 3f / 4f, 16f / 9f, 9f / 16f, 85.6f / 54f, 54f / 85.6f, 210f / 297f,
+        297f / 210f, 8.5f / 11f, 11f / 8.5f,
+    };
+
+    /** What a touch is dragging. */
+    private static final int DRAG_NONE = 0;
+    private static final int DRAG_FRAME = 1;
+    private static final int DRAG_LEFT = 2;
+    private static final int DRAG_TOP = 4;
+    private static final int DRAG_RIGHT = 8;
+    private static final int DRAG_BOTTOM = 16;
+    /** One of the four perspective corners: this plus its index. */
+    private static final int DRAG_CORNER = 32;
+
+    /** What the last step was, so a run of straightening is one step. */
+    private static final int STEP_OTHER = 0;
+    private static final int STEP_STRAIGHTEN = 1;
+
+    /** The picture, upright, at about the screen's size, or null. */
+    @Nullable private Bitmap mPicture;
+    /** The edits, whose geometry this changes and whose filter and overlay it keeps. */
+    @NonNull private PictureEdits mEdits = new PictureEdits.Builder().build();
+    /** The edits as steps, for undo. */
+    private final History<PictureEdits> mHistory = new History<>(mEdits,
+            History.DEFAULT_CAPACITY);
+    /** What the last step was. */
+    private int mLastStep = STEP_OTHER;
+    /** The crop, in the turned, flipped and straightened frame's units. */
+    private final RectF mCrop = new RectF();
+    /** A fixed proportion, width over height, or 0 for any. */
+    private float mAspect;
+    /** When the grid is drawn. */
+    @GridMode private int mGridMode = GRID_WHILE_DRAGGING;
+    /** Told when the edits change. */
+    @Nullable private OnEditsChangedListener mListener;
+    /** Whether the frame snaps to what the picture shows. */
+    private boolean mSnapping = true;
+    /** Whether the four perspective corners show, instead of the frame. */
+    private boolean mPerspectiveMode;
+    /** The perspective corners being dragged, as fractions of the upright picture. */
+    private final float[] mCorners = Perspective.WHOLE.clone();
+
+    /** A page or card's corners, as fractions of the upright picture, or null if none. */
+    @Nullable private float[] mDocument;
+    /** Where a screenshot's bars end, as fractions of its height, or null if none. */
+    @Nullable private float[] mBars;
+    /** Lines the frame's left and right edges snap to, in the frame's units. */
+    private final List<Float> mSnapX = new ArrayList<>();
+    /** Lines the frame's top and bottom edges snap to, in the frame's units. */
+    private final List<Float> mSnapY = new ArrayList<>();
+    /** What the frame is snapped to now, so the tick comes once as it arrives. */
+    @Nullable private Object mSnappedTo;
+
+    /** Maps the frame to the view. */
+    private final Matrix mFrameToView = new Matrix();
+    /** Maps the whole upright picture to the view, in perspective mode. */
+    private final Matrix mPictureToView = new Matrix();
+    /** What is being dragged. */
+    private int mDrag = DRAG_NONE;
+    /** Where the drag was last, in the view. */
+    private float mLastX;
+    private float mLastY;
+    /** How far a quarter turn has animated, -1 to 1, or 0. */
+    private float mTurnProgress;
+    /** The quarter turn's animation, or null. */
+    @Nullable private ValueAnimator mTurnAnimator;
+
+    /** Draws the picture. */
+    private final Paint mPicturePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    /** Dims what lies outside the frame. */
+    private final Paint mScrim = new Paint();
+    /** Draws the frame. */
+    private final Paint mFrame = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Draws the grid. */
+    private final Paint mGrid = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Draws the frame's corner handles. */
+    private final Paint mHandles = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Fills the perspective corners' handles. */
+    private final Paint mDots = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    public CropView(@NonNull Context context) {
+        this(context, null);
+    }
+
+    public CropView(@NonNull Context context, @Nullable AttributeSet attrs) {
+        super(context, attrs);
+        int accent = Build.VERSION.SDK_INT >= 21 ? DrawingView.themeColor(context,
+                android.R.attr.colorControlActivated, Color.WHITE) : Color.WHITE;
+        int background = DrawingView.themeColor(context, android.R.attr.colorBackground,
+                Color.BLACK);
+        mScrim.setColor((background & 0x00FFFFFF) | 0xA0000000);
+        mFrame.setStyle(Paint.Style.STROKE);
+        mFrame.setStrokeWidth(dp(1.5f));
+        mFrame.setColor(accent);
+        mGrid.setStyle(Paint.Style.STROKE);
+        mGrid.setStrokeWidth(dp(0.75f));
+        mGrid.setColor((accent & 0x00FFFFFF) | 0x99000000);
+        mHandles.setStyle(Paint.Style.STROKE);
+        mHandles.setStrokeWidth(dp(4));
+        mHandles.setStrokeCap(Paint.Cap.SQUARE);
+        mHandles.setColor(accent);
+        mDots.setColor(accent);
+        setHapticFeedbackEnabled(true);
+    }
+
+    // ---------- What it edits ----------
+
+    /**
+     * The picture to crop, upright, at about the screen's size: such as one decoded small with
+     * {@link PictureEditor} and no edits, or a thumbnail. Its proportions must be the picture's.
+     * A page, card or screenshot bars in it are found now, to snap to.
+     */
+    @MainThread
+    public void setPicture(@Nullable Bitmap picture) {
+        mPicture = picture;
+        mDocument = picture == null ? null : DocumentDetector.findCorners(picture);
+        mBars = picture == null ? null : DocumentDetector.findBars(picture);
+        if (!mPerspectiveMode) {
+            resetCorners();
+        }
+        refresh();
+    }
+
+    /**
+     * Starts from these edits, with nothing to undo, keeping their filter and overlay, which
+     * this does not change.
+     */
+    @MainThread
+    public void setEdits(@NonNull PictureEdits edits) {
+        mEdits = edits;
+        mHistory.reset(edits);
+        mLastStep = STEP_OTHER;
+        resetCorners();
+        refresh();
+    }
+
+    /** The edits as they stand, with the geometry set here. */
+    @MainThread
+    @NonNull
+    public PictureEdits getEdits() {
+        return mEdits;
+    }
+
+    /** Hears the geometry change: as each drag ends, and after each turn, flip and undo. */
+    @MainThread
+    public void setOnEditsChangedListener(@Nullable OnEditsChangedListener listener) {
+        mListener = listener;
+    }
+
+    /** Fixes the frame's proportions, such as 1, 1 for a square, fitting it inside the crop. */
+    @MainThread
+    public void setAspectRatio(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("A proportion is positive: " + width + ":"
+                    + height);
+        }
+        mAspect = width / (float) height;
+        fitAspect();
+        commitCrop();
+    }
+
+    /** Lets the frame take any proportions. */
+    @MainThread
+    public void setFreeAspectRatio() {
+        mAspect = 0;
+    }
+
+    /** Fixes the frame to the turned picture's own proportions. */
+    @MainThread
+    public void setOriginalAspectRatio() {
+        float[] frame = frameSize();
+        if (frame[0] > 0 && frame[1] > 0) {
+            mAspect = frame[0] / frame[1];
+            fitAspect();
+            commitCrop();
+        }
+    }
+
+    /** Turns the picture as seen a quarter clockwise, or anticlockwise, with the frame. */
+    @MainThread
+    public void rotate90(boolean clockwise) {
+        RectF fraction = fractions(frameSize());
+        RectF turned = clockwise
+                ? new RectF(1 - fraction.bottom, fraction.left, 1 - fraction.top, fraction.right)
+                : new RectF(fraction.top, 1 - fraction.right, fraction.bottom, 1 - fraction.left);
+        int[] seen = PictureGeometry.turnSeen(mEdits.getRotationDegrees(),
+                mEdits.isFlippedHorizontally(), mEdits.isFlippedVertically(),
+                clockwise ? 90 : 270);
+        if (mAspect > 0) {
+            mAspect = 1 / mAspect;
+        }
+        step(new PictureEdits.Builder(mEdits)
+                .setRotationDegrees(seen[0])
+                .setFlippedHorizontally(seen[1] == 1)
+                .setFlippedVertically(false)
+                .setCrop(clampFraction(turned))
+                .build());
+        animateTurn(clockwise ? -1 : 1);
+    }
+
+    /** Mirrors the picture as seen left to right, with the frame. */
+    @MainThread
+    public void flipHorizontal() {
+        RectF fraction = fractions(frameSize());
+        step(new PictureEdits.Builder(mEdits)
+                .setFlippedHorizontally(!mEdits.isFlippedHorizontally())
+                .setCrop(clampFraction(new RectF(1 - fraction.right, fraction.top,
+                        1 - fraction.left, fraction.bottom)))
+                .build());
+    }
+
+    /** Mirrors the picture as seen top to bottom, with the frame. */
+    @MainThread
+    public void flipVertical() {
+        RectF fraction = fractions(frameSize());
+        step(new PictureEdits.Builder(mEdits)
+                .setFlippedVertically(!mEdits.isFlippedVertically())
+                .setCrop(clampFraction(new RectF(fraction.left, 1 - fraction.bottom,
+                        fraction.right, 1 - fraction.top)))
+                .build());
+    }
+
+    /**
+     * Turns the picture beneath the frame by a small angle, clockwise, to level a horizon,
+     * shrinking the frame as far as it must to stay inside the picture. A run of these, such as
+     * from a slider, is one step to undo.
+     */
+    @MainThread
+    public void setStraightenDegrees(@FloatRange(from = -45, to = 45) float degrees) {
+        mEdits = new PictureEdits.Builder(mEdits).setStraightenDegrees(degrees).build();
+        fitInside();
+        mEdits = withCrop(mEdits);
+        commit(STEP_STRAIGHTEN);
+    }
+
+    @MainThread
+    public float getStraightenDegrees() {
+        return mEdits.getStraightenDegrees();
+    }
+
+    /** When the grid of thirds is drawn: {@link #GRID_WHILE_DRAGGING} by default. */
+    @MainThread
+    public void setGridMode(@GridMode int mode) {
+        mGridMode = mode;
+        invalidate();
+    }
+
+    /**
+     * Whether the frame snaps to the edges of a page or card, a screenshot's bars and common
+     * proportions, as it does by default.
+     */
+    @MainThread
+    public void setSnappingEnabled(boolean enabled) {
+        mSnapping = enabled;
+    }
+
+    /**
+     * Shows the whole picture with four corner handles, to square up a page or card photographed
+     * at an angle; or, for false, the frame again, over the squared-up picture.
+     */
+    @MainThread
+    public void setPerspectiveMode(boolean perspective) {
+        if (mPerspectiveMode == perspective) {
+            return;
+        }
+        mPerspectiveMode = perspective;
+        if (perspective) {
+            float[] corners = mEdits.getPerspective();
+            System.arraycopy(corners != null ? corners : mDocument != null ? mDocument
+                    : Perspective.WHOLE, 0, mCorners, 0, 8);
+        }
+        refresh();
+    }
+
+    @MainThread
+    public boolean isPerspectiveMode() {
+        return mPerspectiveMode;
+    }
+
+    /**
+     * Squares up the page or card found in the picture, as one step.
+     *
+     * @return whether there was one to square up
+     */
+    @MainThread
+    public boolean fitDocument() {
+        float[] document = mDocument;
+        if (document == null) {
+            return false;
+        }
+        System.arraycopy(document, 0, mCorners, 0, 8);
+        step(new PictureEdits.Builder(mEdits).setPerspective(document).setCrop(null).build());
+        return true;
+    }
+
+    /** Whether a page or card was found in the picture, for {@link #fitDocument()}. */
+    @MainThread
+    public boolean hasDocument() {
+        return mDocument != null;
+    }
+
+    /** Takes the geometry back to the picture as it was: no crop, turn, flip or perspective. */
+    @MainThread
+    public void reset() {
+        mAspect = 0;
+        System.arraycopy(Perspective.WHOLE, 0, mCorners, 0, 8);
+        step(new PictureEdits.Builder(mEdits).setRotationDegrees(0)
+                .setFlippedHorizontally(false).setFlippedVertically(false)
+                .setStraightenDegrees(0).setPerspective(null).setCrop(null).build());
+    }
+
+    // ---------- Undo ----------
+
+    /** Takes back the last change to the geometry. */
+    @MainThread
+    public void undo() {
+        if (mHistory.canUndo()) {
+            mHistory.undo();
+            restore();
+        }
+    }
+
+    /** Puts back the last change taken back. */
+    @MainThread
+    public void redo() {
+        if (mHistory.canRedo()) {
+            mHistory.redo();
+            restore();
+        }
+    }
+
+    @MainThread
+    public boolean canUndo() {
+        return mHistory.canUndo();
+    }
+
+    @MainThread
+    public boolean canRedo() {
+        return mHistory.canRedo();
+    }
+
+    /** The steps, for an {@link EditHistory} to keep in order with other views' steps. */
+    @MainThread
+    @NonNull
+    History<PictureEdits> history() {
+        return mHistory;
+    }
+
+    private void restore() {
+        mEdits = mHistory.current();
+        mLastStep = STEP_OTHER;
+        resetCorners();
+        refresh();
+        tell();
+    }
+
+    // ---------- Geometry ----------
+
+    /** The picture's geometry with these edits but no crop, or null with no picture. */
+    @Nullable
+    private PictureGeometry geometry() {
+        Bitmap picture = mPicture;
+        if (picture == null) {
+            return null;
+        }
+        return new PictureGeometry(picture.getWidth(), picture.getHeight(), 0, false,
+                new PictureEdits.Builder(mEdits).setCrop(null).build());
+    }
+
+    /** The turned, squared-up picture's frame size, in the picture's units, or zeros. */
+    @NonNull
+    private float[] frameSize() {
+        PictureGeometry geometry = geometry();
+        return geometry == null ? new float[] {0, 0}
+                : new float[] {geometry.getFrameWidth(), geometry.getFrameHeight()};
+    }
+
+    /** Reads the crop from the edits, works out what to snap to, and lays it all out. */
+    private void refresh() {
+        syncCrop();
+        layoutFrame();
+        findSnapLines();
+        invalidate();
+    }
+
+    /** Reads the crop from the edits into the frame's units. */
+    private void syncCrop() {
+        float[] frame = frameSize();
+        RectF crop = mEdits.getCrop();
+        if (crop == null) {
+            mCrop.set(0, 0, frame[0], frame[1]);
+        } else {
+            mCrop.set(crop.left * frame[0], crop.top * frame[1], crop.right * frame[0],
+                    crop.bottom * frame[1]);
+        }
+    }
+
+    private void resetCorners() {
+        float[] corners = mEdits.getPerspective();
+        System.arraycopy(corners == null ? Perspective.WHOLE : corners, 0, mCorners, 0, 8);
+    }
+
+    @NonNull
+    private RectF fractions(@NonNull float[] frame) {
+        if (frame[0] <= 0 || frame[1] <= 0) {
+            return new RectF(0, 0, 1, 1);
+        }
+        return new RectF(mCrop.left / frame[0], mCrop.top / frame[1], mCrop.right / frame[0],
+                mCrop.bottom / frame[1]);
+    }
+
+    @NonNull
+    private static RectF clampFraction(@NonNull RectF fraction) {
+        RectF clamped = new RectF(Math.max(0, fraction.left), Math.max(0, fraction.top),
+                Math.min(1, fraction.right), Math.min(1, fraction.bottom));
+        if (clamped.width() <= 0 || clamped.height() <= 0) {
+            return new RectF(0, 0, 1, 1);
+        }
+        return clamped;
+    }
+
+    /** The edits with the crop as it stands here. */
+    @NonNull
+    private PictureEdits withCrop(@NonNull PictureEdits edits) {
+        float[] frame = frameSize();
+        if (frame[0] <= 0 || frame[1] <= 0) {
+            return edits;
+        }
+        return new PictureEdits.Builder(edits).setCrop(clampFraction(fractions(frame))).build();
+    }
+
+    /** Writes the crop into the edits as a step. */
+    private void commitCrop() {
+        mEdits = withCrop(mEdits);
+        commit(STEP_OTHER);
+    }
+
+    /** Takes whole new edits as a step, fitting the frame inside them. */
+    private void step(@NonNull PictureEdits edits) {
+        mEdits = edits;
+        syncCrop();
+        fitInside();
+        layoutFrame();
+        findSnapLines();
+        mEdits = withCrop(mEdits);
+        commit(STEP_OTHER);
+    }
+
+    /** Makes the edits as they stand a step, amending a run of straightening, and tells. */
+    private void commit(int kind) {
+        if (!mEdits.equals(mHistory.current())) {
+            if (kind == STEP_STRAIGHTEN && mLastStep == STEP_STRAIGHTEN) {
+                mHistory.amend(mEdits);
+            } else {
+                mHistory.commit(mEdits);
+            }
+            mLastStep = kind;
+        }
+        invalidate();
+        tell();
+    }
+
+    private void tell() {
+        if (mListener != null) {
+            mListener.onEditsChanged(mEdits);
+        }
+    }
+
+    /** Fits the frame to the fixed proportion, about its middle, inside where it was. */
+    private void fitAspect() {
+        if (mAspect <= 0 || mCrop.isEmpty()) {
+            return;
+        }
+        float width = mCrop.width();
+        float height = mCrop.height();
+        if (width / height > mAspect) {
+            width = height * mAspect;
+        } else {
+            height = width / mAspect;
+        }
+        float cx = mCrop.centerX();
+        float cy = mCrop.centerY();
+        mCrop.set(cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2);
+        fitInside();
+    }
+
+    /** Shrinks the frame about its middle until all of it lies inside the straightened picture. */
+    private void fitInside() {
+        float[] frame = frameSize();
+        if (frame[0] <= 0 || frame[1] <= 0) {
+            return;
+        }
+        float scale = PictureGeometry.insideScale(frame[0], frame[1],
+                mEdits.getStraightenDegrees(), mCrop);
+        if (scale < 1f) {
+            float cx = mCrop.centerX();
+            float cy = mCrop.centerY();
+            float halfWidth = mCrop.width() / 2 * scale;
+            float halfHeight = mCrop.height() / 2 * scale;
+            mCrop.set(cx - halfWidth, cy - halfHeight, cx + halfWidth, cy + halfHeight);
+        }
+    }
+
+    private void layoutFrame() {
+        mFrameToView.reset();
+        mPictureToView.reset();
+        float padding = dp(PADDING_DP);
+        float width = getWidth() - 2 * padding;
+        float height = getHeight() - 2 * padding;
+        float[] frame = frameSize();
+        if (frame[0] <= 0 || frame[1] <= 0 || width <= 0 || height <= 0) {
+            return;
+        }
+        fit(mFrameToView, frame[0], frame[1], padding, width, height);
+        Bitmap picture = mPicture;
+        if (picture != null) {
+            fit(mPictureToView, picture.getWidth(), picture.getHeight(), padding, width, height);
+        }
+    }
+
+    private static void fit(@NonNull Matrix matrix, float contentWidth, float contentHeight,
+            float padding, float width, float height) {
+        float scale = Math.min(width / contentWidth, height / contentHeight);
+        matrix.setScale(scale, scale);
+        matrix.postTranslate(padding + (width - contentWidth * scale) / 2,
+                padding + (height - contentHeight * scale) / 2);
+    }
+
+    // ---------- Snapping ----------
+
+    /**
+     * Works out the lines the frame's edges snap to: a screenshot's bars and a page's level
+     * edges, as the turned and squared-up picture shows them.
+     */
+    private void findSnapLines() {
+        mSnapX.clear();
+        mSnapY.clear();
+        PictureGeometry geometry = geometry();
+        Bitmap picture = mPicture;
+        if (geometry == null || picture == null) {
+            return;
+        }
+        Matrix toFrame = geometry.uprightToOutput();
+        float width = picture.getWidth();
+        float height = picture.getHeight();
+        float[] bars = mBars;
+        if (bars != null) {
+            for (float y : bars) {
+                if (y > 0f && y < 1f) {
+                    addSnapLine(toFrame, 0, y * height, width, y * height);
+                }
+            }
+        }
+        float[] document = mDocument;
+        if (document != null && mEdits.getPerspective() == null) {
+            for (int i = 0; i < 4; i++) {
+                int j = (i + 1) % 4;
+                addSnapLine(toFrame, document[i * 2] * width, document[i * 2 + 1] * height,
+                        document[j * 2] * width, document[j * 2 + 1] * height);
+            }
+        }
+    }
+
+    /** Adds a line of the upright picture to snap to, if the frame shows it level or plumb. */
+    private void addSnapLine(@NonNull Matrix toFrame, float x0, float y0, float x1, float y1) {
+        float[] points = {x0, y0, x1, y1};
+        toFrame.mapPoints(points);
+        double angle = Math.toDegrees(Math.atan2(points[3] - points[1], points[2] - points[0]));
+        angle = ((angle % 180) + 180) % 180;
+        if (angle < LEVEL_DEGREES || angle > 180 - LEVEL_DEGREES) {
+            mSnapY.add((points[1] + points[3]) / 2);
+        } else if (Math.abs(angle - 90) < LEVEL_DEGREES) {
+            mSnapX.add((points[0] + points[2]) / 2);
+        }
+    }
+
+    /** The line within snapping reach of a value, in the frame's units, or the value itself. */
+    private float snapToLine(float value, @NonNull List<Float> lines, @NonNull Object[] snapped) {
+        float reach = dp(SNAP_DP) / Math.max(1e-3f, mFrameToView.mapRadius(1f));
+        float best = value;
+        float bestDistance = reach;
+        for (float line : lines) {
+            float distance = Math.abs(line - value);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = line;
+                snapped[0] = line;
+            }
+        }
+        return best;
+    }
+
+    /** Ticks once as the frame arrives at something new to snap to. */
+    private void snapped(@Nullable Object target) {
+        if (target != null && !target.equals(mSnappedTo)) {
+            performHapticFeedback(Build.VERSION.SDK_INT >= 21
+                    ? HapticFeedbackConstants.CLOCK_TICK : HapticFeedbackConstants.VIRTUAL_KEY);
+        }
+        mSnappedTo = target;
+    }
+
+    /**
+     * Pulls a frame dragged by a corner to the nearest common proportion within reach, moving
+     * whichever dragged edge pulls least.
+     *
+     * @return the proportion snapped to, or null
+     */
+    @Nullable
+    private Float snapProportion(@NonNull float[] frame) {
+        boolean horizontal = (mDrag & (DRAG_LEFT | DRAG_RIGHT)) != 0;
+        boolean vertical = (mDrag & (DRAG_TOP | DRAG_BOTTOM)) != 0;
+        if (!horizontal || !vertical || mCrop.isEmpty()) {
+            return null;
+        }
+        List<Float> proportions = new ArrayList<>();
+        for (float p : PROPORTIONS) {
+            proportions.add(p);
+        }
+        if (frame[0] > 0 && frame[1] > 0) {
+            proportions.add(frame[0] / frame[1]);
+        }
+        float reach = dp(SNAP_DP) / Math.max(1e-3f, mFrameToView.mapRadius(1f));
+        float bestDistance = reach;
+        RectF best = null;
+        Float bestProportion = null;
+        for (float p : proportions) {
+            RectF taller = new RectF(mCrop);
+            float height = mCrop.width() / p;
+            if ((mDrag & DRAG_TOP) != 0) {
+                taller.top = taller.bottom - height;
+            } else {
+                taller.bottom = taller.top + height;
+            }
+            RectF wider = new RectF(mCrop);
+            float width = mCrop.height() * p;
+            if ((mDrag & DRAG_LEFT) != 0) {
+                wider.left = wider.right - width;
+            } else {
+                wider.right = wider.left + width;
+            }
+            for (RectF candidate : new RectF[] {taller, wider}) {
+                float distance = Math.abs(candidate.width() - mCrop.width())
+                        + Math.abs(candidate.height() - mCrop.height());
+                if (distance < bestDistance && candidate.left >= 0 && candidate.top >= 0
+                        && candidate.right <= frame[0] && candidate.bottom <= frame[1]) {
+                    bestDistance = distance;
+                    best = candidate;
+                    bestProportion = p;
+                }
+            }
+        }
+        if (best != null) {
+            mCrop.set(best);
+        }
+        return bestProportion;
+    }
+
+    // ---------- Drawing ----------
+
+    @Override
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        layoutFrame();
+    }
+
+    @Override
+    protected void onDraw(@NonNull Canvas canvas) {
+        super.onDraw(canvas);
+        Bitmap picture = mPicture;
+        if (picture == null) {
+            return;
+        }
+        if (mPerspectiveMode) {
+            drawPerspective(canvas, picture);
+            return;
+        }
+        PictureGeometry geometry = geometry();
+        if (geometry == null) {
+            return;
+        }
+        int saved = canvas.save();
+        if (mTurnProgress != 0) {
+            canvas.rotate(mTurnProgress * 90, getWidth() / 2f, getHeight() / 2f);
+        }
+        Matrix pictureToView = geometry.uprightToOutput();
+        pictureToView.postConcat(mFrameToView);
+        canvas.drawBitmap(picture, pictureToView, mPicturePaint);
+        RectF crop = new RectF(mCrop);
+        mFrameToView.mapRect(crop);
+        Path scrim = new Path();
+        scrim.setFillType(Path.FillType.EVEN_ODD);
+        scrim.addRect(-getWidth(), -getHeight(), getWidth() * 2, getHeight() * 2,
+                Path.Direction.CW);
+        scrim.addRect(crop, Path.Direction.CW);
+        canvas.drawPath(scrim, mScrim);
+        canvas.drawRect(crop, mFrame);
+        if (mGridMode == GRID_ALWAYS || (mGridMode == GRID_WHILE_DRAGGING && mDrag != DRAG_NONE)) {
+            for (int i = 1; i < 3; i++) {
+                float x = crop.left + crop.width() * i / 3;
+                float y = crop.top + crop.height() * i / 3;
+                canvas.drawLine(x, crop.top, x, crop.bottom, mGrid);
+                canvas.drawLine(crop.left, y, crop.right, y, mGrid);
+            }
+        }
+        float arm = dp(16);
+        drawCorner(canvas, crop.left, crop.top, arm, arm);
+        drawCorner(canvas, crop.right, crop.top, -arm, arm);
+        drawCorner(canvas, crop.left, crop.bottom, arm, -arm);
+        drawCorner(canvas, crop.right, crop.bottom, -arm, -arm);
+        canvas.restoreToCount(saved);
+    }
+
+    /** Draws the whole picture, the shape its four corners make, and their handles. */
+    private void drawPerspective(@NonNull Canvas canvas, @NonNull Bitmap picture) {
+        canvas.drawBitmap(picture, mPictureToView, mPicturePaint);
+        float[] corners = cornersInView();
+        Path shape = new Path();
+        shape.moveTo(corners[0], corners[1]);
+        for (int i = 2; i < 8; i += 2) {
+            shape.lineTo(corners[i], corners[i + 1]);
+        }
+        shape.close();
+        Path scrim = new Path(shape);
+        scrim.setFillType(Path.FillType.INVERSE_EVEN_ODD);
+        canvas.drawPath(scrim, mScrim);
+        canvas.drawPath(shape, mFrame);
+        if (mGridMode != GRID_NONE) {
+            drawPerspectiveGrid(canvas, corners);
+        }
+        for (int i = 0; i < 8; i += 2) {
+            canvas.drawCircle(corners[i], corners[i + 1], dp(8), mDots);
+        }
+    }
+
+    /** The lines of thirds across the shape, as they would lie on the page. */
+    private void drawPerspectiveGrid(@NonNull Canvas canvas, @NonNull float[] corners) {
+        for (int i = 1; i < 3; i++) {
+            float t = i / 3f;
+            canvas.drawLine(lerp(corners[0], corners[2], t), lerp(corners[1], corners[3], t),
+                    lerp(corners[6], corners[4], t), lerp(corners[7], corners[5], t), mGrid);
+            canvas.drawLine(lerp(corners[0], corners[6], t), lerp(corners[1], corners[7], t),
+                    lerp(corners[2], corners[4], t), lerp(corners[3], corners[5], t), mGrid);
+        }
+    }
+
+    /** The perspective corners in the view's pixels. */
+    @NonNull
+    private float[] cornersInView() {
+        Bitmap picture = mPicture;
+        float[] corners = Perspective.toPixels(mCorners, picture == null ? 0 : picture.getWidth(),
+                picture == null ? 0 : picture.getHeight());
+        mPictureToView.mapPoints(corners);
+        return corners;
+    }
+
+    private void drawCorner(@NonNull Canvas canvas, float x, float y, float dx, float dy) {
+        canvas.drawLine(x, y, x + dx, y, mHandles);
+        canvas.drawLine(x, y, x, y + dy, mHandles);
+    }
+
+    private void animateTurn(int from) {
+        if (mTurnAnimator != null) {
+            mTurnAnimator.cancel();
+        }
+        ValueAnimator animator = ValueAnimator.ofFloat(from, 0);
+        animator.setDuration(TURN_MILLIS);
+        animator.addUpdateListener(animation -> {
+            mTurnProgress = (float) animation.getAnimatedValue();
+            invalidate();
+        });
+        mTurnAnimator = animator;
+        animator.start();
+    }
+
+    // ---------- Touch ----------
+
+    @Override
+    public boolean onTouchEvent(@NonNull MotionEvent event) {
+        if (!isEnabled() || mPicture == null) {
+            return false;
+        }
+        float x = event.getX();
+        float y = event.getY();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mDrag = mPerspectiveMode ? cornerAt(x, y) : dragAt(x, y);
+                mLastX = x;
+                mLastY = y;
+                mSnappedTo = null;
+                if (mDrag != DRAG_NONE) {
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    invalidate();
+                }
+                return mDrag != DRAG_NONE;
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_UP: {
+                if (mDrag == DRAG_NONE) {
+                    return true;
+                }
+                if (mDrag >= DRAG_CORNER) {
+                    dragCorner(mDrag - DRAG_CORNER, x, y);
+                } else {
+                    Matrix viewToFrame = new Matrix();
+                    mFrameToView.invert(viewToFrame);
+                    float[] delta = {x - mLastX, y - mLastY};
+                    viewToFrame.mapVectors(delta);
+                    drag(delta[0], delta[1]);
+                }
+                mLastX = x;
+                mLastY = y;
+                invalidate();
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    endDrag();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                endDrag();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void endDrag() {
+        int drag = mDrag;
+        mDrag = DRAG_NONE;
+        mSnappedTo = null;
+        if (drag >= DRAG_CORNER) {
+            mEdits = new PictureEdits.Builder(mEdits).setPerspective(mCorners).setCrop(null)
+                    .build();
+            syncCrop();
+            fitInside();
+            mEdits = withCrop(mEdits);
+            commit(STEP_OTHER);
+        } else if (drag != DRAG_NONE) {
+            commitCrop();
+        }
+    }
+
+    /** What a touch at a point in the view would drag. */
+    @VisibleForTesting
+    int dragAt(float x, float y) {
+        RectF crop = new RectF(mCrop);
+        mFrameToView.mapRect(crop);
+        float reach = dp(REACH_DP);
+        int drag = DRAG_NONE;
+        boolean withinX = x > crop.left - reach && x < crop.right + reach;
+        boolean withinY = y > crop.top - reach && y < crop.bottom + reach;
+        if (withinY && Math.abs(x - crop.left) < reach) {
+            drag |= DRAG_LEFT;
+        } else if (withinY && Math.abs(x - crop.right) < reach) {
+            drag |= DRAG_RIGHT;
+        }
+        if (withinX && Math.abs(y - crop.top) < reach) {
+            drag |= DRAG_TOP;
+        } else if (withinX && Math.abs(y - crop.bottom) < reach) {
+            drag |= DRAG_BOTTOM;
+        }
+        if (drag == DRAG_NONE && crop.contains(x, y)) {
+            drag = DRAG_FRAME;
+        }
+        return drag;
+    }
+
+    /** Which perspective corner a touch reaches, as a drag, or none. */
+    private int cornerAt(float x, float y) {
+        float[] corners = cornersInView();
+        float reach = dp(REACH_DP);
+        int best = DRAG_NONE;
+        double bestDistance = reach;
+        for (int i = 0; i < 4; i++) {
+            double distance = Math.hypot(x - corners[i * 2], y - corners[i * 2 + 1]);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = DRAG_CORNER + i;
+            }
+        }
+        return best;
+    }
+
+    /** Moves a perspective corner to a point in the view, snapping to the page's corner. */
+    private void dragCorner(int corner, float x, float y) {
+        Bitmap picture = mPicture;
+        if (picture == null) {
+            return;
+        }
+        Matrix viewToPicture = new Matrix();
+        mPictureToView.invert(viewToPicture);
+        float[] point = {x, y};
+        viewToPicture.mapPoints(point);
+        float fx = Math.max(0, Math.min(1, point[0] / picture.getWidth()));
+        float fy = Math.max(0, Math.min(1, point[1] / picture.getHeight()));
+        Object target = null;
+        float[] document = mDocument;
+        if (mSnapping && document != null) {
+            float[] documentInView = Perspective.toPixels(document, picture.getWidth(),
+                    picture.getHeight());
+            mPictureToView.mapPoints(documentInView);
+            for (int i = 0; i < 4; i++) {
+                if (Math.hypot(x - documentInView[i * 2], y - documentInView[i * 2 + 1])
+                        < dp(SNAP_DP) * 2) {
+                    fx = document[i * 2];
+                    fy = document[i * 2 + 1];
+                    target = "corner" + i;
+                }
+            }
+        }
+        float[] moved = mCorners.clone();
+        moved[corner * 2] = fx;
+        moved[corner * 2 + 1] = fy;
+        if (Perspective.isValid(moved)) {
+            System.arraycopy(moved, 0, mCorners, 0, 8);
+            snapped(target);
+        }
+    }
+
+    /** Moves the frame, or the edges being dragged, by a distance in the frame's units. */
+    @VisibleForTesting
+    void drag(float dx, float dy) {
+        float[] frame = frameSize();
+        float smallest = dp(MIN_FRAME_DP) / Math.max(1e-3f, mFrameToView.mapRadius(1f));
+        RectF before = new RectF(mCrop);
+        Object[] target = {null};
+        if (mDrag == DRAG_FRAME) {
+            float moveX = Math.max(-mCrop.left, Math.min(frame[0] - mCrop.right, dx));
+            float moveY = Math.max(-mCrop.top, Math.min(frame[1] - mCrop.bottom, dy));
+            mCrop.offset(moveX, moveY);
+        } else {
+            if ((mDrag & DRAG_LEFT) != 0) {
+                float left = mCrop.left + dx;
+                if (mSnapping) {
+                    left = snapToLine(left, mSnapX, target);
+                }
+                mCrop.left = Math.max(0, Math.min(mCrop.right - smallest, left));
+            }
+            if ((mDrag & DRAG_RIGHT) != 0) {
+                float right = mCrop.right + dx;
+                if (mSnapping) {
+                    right = snapToLine(right, mSnapX, target);
+                }
+                mCrop.right = Math.min(frame[0], Math.max(mCrop.left + smallest, right));
+            }
+            if ((mDrag & DRAG_TOP) != 0) {
+                float top = mCrop.top + dy;
+                if (mSnapping) {
+                    top = snapToLine(top, mSnapY, target);
+                }
+                mCrop.top = Math.max(0, Math.min(mCrop.bottom - smallest, top));
+            }
+            if ((mDrag & DRAG_BOTTOM) != 0) {
+                float bottom = mCrop.bottom + dy;
+                if (mSnapping) {
+                    bottom = snapToLine(bottom, mSnapY, target);
+                }
+                mCrop.bottom = Math.min(frame[1], Math.max(mCrop.top + smallest, bottom));
+            }
+            if (mAspect > 0) {
+                keepAspect(before);
+            } else if (mSnapping && target[0] == null) {
+                target[0] = snapProportion(frame);
+            }
+        }
+        if (PictureGeometry.insideScale(frame[0], frame[1], mEdits.getStraightenDegrees(),
+                mCrop) < 1f) {
+            // A drag never takes the frame past the straightened picture.
+            mCrop.set(before);
+            return;
+        }
+        snapped(target[0]);
+    }
+
+    /** Keeps the fixed proportion while edges move, pivoting on the corner opposite. */
+    private void keepAspect(@NonNull RectF before) {
+        float width = mCrop.width();
+        float height = mCrop.height();
+        boolean horizontal = (mDrag & (DRAG_LEFT | DRAG_RIGHT)) != 0;
+        boolean vertical = (mDrag & (DRAG_TOP | DRAG_BOTTOM)) != 0;
+        if (horizontal && (!vertical || width / height > mAspect)) {
+            height = width / mAspect;
+        } else {
+            width = height * mAspect;
+        }
+        float anchorX = (mDrag & DRAG_LEFT) != 0 ? before.right
+                : (mDrag & DRAG_RIGHT) != 0 ? before.left : before.centerX();
+        float anchorY = (mDrag & DRAG_TOP) != 0 ? before.bottom
+                : (mDrag & DRAG_BOTTOM) != 0 ? before.top : before.centerY();
+        float left = (mDrag & DRAG_LEFT) != 0 ? anchorX - width
+                : (mDrag & DRAG_RIGHT) != 0 ? anchorX : anchorX - width / 2;
+        float top = (mDrag & DRAG_TOP) != 0 ? anchorY - height
+                : (mDrag & DRAG_BOTTOM) != 0 ? anchorY : anchorY - height / 2;
+        float[] frame = frameSize();
+        if (left < 0 || top < 0 || left + width > frame[0] || top + height > frame[1]) {
+            mCrop.set(before);
+            return;
+        }
+        mCrop.set(left, top, left + width, top + height);
+    }
+
+    private static float lerp(float a, float b, float t) {
+        return a + (b - a) * t;
+    }
+
+    private float dp(float value) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
+                getResources().getDisplayMetrics());
+    }
+
+    /** Hears the geometry change. */
+    public interface OnEditsChangedListener {
+        /** Called on the main thread with the edits as they now stand. */
+        void onEditsChanged(@NonNull PictureEdits edits);
+    }
+}
