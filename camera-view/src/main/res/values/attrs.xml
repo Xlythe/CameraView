@@ -49,6 +49,17 @@
         <attr name="focusReticleEnabled" format="boolean" />
         <attr name="focusReticleColor" format="color" />
         <attr name="focusReticleLockedColor" format="color" />
+        <!-- Draws a rule-of-thirds grid over the preview. -->
+        <attr name="gridEnabled" format="boolean" />
+        <!-- The grid's colour; the theme's colorControlNormal when unset. -->
+        <attr name="gridColor" format="color" />
+        <attr name="gridLineWidth" format="dimension" />
+        <!-- Shows a level while the phone is held nearly upright. -->
+        <attr name="levelEnabled" format="boolean" />
+        <!-- The level's colour; the theme's colorControlNormal when unset. -->
+        <attr name="levelColor" format="color" />
+        <!-- The level's colour once level; the theme's colorControlActivated when unset. -->
+        <attr name="levelActivatedColor" format="color" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />
