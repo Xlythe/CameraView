@@ -82,8 +82,13 @@ public final class CropDeviceTest {
                     }
                 };
                 FilterStripView strip = new FilterStripView(activity);
-                column.addView(crop, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                // Clear of the system bars, which take no injected touches, whatever the
+                // window lays out behind them.
+                LinearLayout.LayoutParams cropParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                int margin = activity.getResources().getDisplayMetrics().heightPixels / 8;
+                cropParams.setMargins(0, margin, 0, margin / 2);
+                column.addView(crop, cropParams);
                 column.addView(strip, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -171,7 +176,8 @@ public final class CropDeviceTest {
 
             // 4. A page photographed at an angle: found, squared up, a corner dragged and
             // snapped back, then saved at A4's proportions with its text cleaned up.
-            float[] corners = {0.20f, 0.14f, 0.78f, 0.22f, 0.84f, 0.88f, 0.14f, 0.80f};
+            // An A4 page as a phone's camera sees it, leaning back and to one side.
+            float[] corners = project(210, 297, 430, 0.5, 0.3, 0.1, 1300, 1600, 1200);
             Bitmap photo = photographed(page(840, 1188), 1600, 1200, corners);
             scenario.onActivity(activity -> {
                 view.setPicture(photo);
@@ -324,6 +330,33 @@ public final class CropDeviceTest {
                 0x66000000, android.graphics.Shader.TileMode.CLAMP));
         canvas.drawRect(0, 0, width, height, shadow);
         return photo;
+    }
+
+    /**
+     * Where a camera of a focal length, in pixels, pointing at the middle of a picture of a size,
+     * sees the corners of a rectangle of a size tilted toward it, as fractions clockwise from the
+     * top left.
+     */
+    @NonNull
+    private static float[] project(double rectWidth, double rectHeight, double distance,
+            double tiltX, double tiltY, double turn, double focal, int width, int height) {
+        double[][] world = {
+            {-rectWidth / 2, -rectHeight / 2}, {rectWidth / 2, -rectHeight / 2},
+            {rectWidth / 2, rectHeight / 2}, {-rectWidth / 2, rectHeight / 2},
+        };
+        float[] corners = new float[8];
+        for (int i = 0; i < 4; i++) {
+            double x = world[i][0] * Math.cos(turn) - world[i][1] * Math.sin(turn);
+            double y = world[i][0] * Math.sin(turn) + world[i][1] * Math.cos(turn);
+            double y1 = y * Math.cos(tiltX);
+            double z1 = y * Math.sin(tiltX);
+            double x2 = x * Math.cos(tiltY) + z1 * Math.sin(tiltY);
+            double z2 = -x * Math.sin(tiltY) + z1 * Math.cos(tiltY);
+            double depth = distance + z2;
+            corners[i * 2] = (float) ((focal * x2 / depth + width / 2.0) / width);
+            corners[i * 2 + 1] = (float) ((focal * y1 / depth + height / 2.0) / height);
+        }
+        return corners;
     }
 
     // ---------- Where things are ----------
