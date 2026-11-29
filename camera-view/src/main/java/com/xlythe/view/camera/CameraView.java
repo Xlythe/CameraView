@@ -945,13 +945,14 @@ public class CameraView extends FrameLayout {
 
     @UiThread
     private void closeOnMainThread() {
+        // A count can start before the camera has finished opening, so it goes whatever the state.
+        cancelCapture();
         Status state = getStatus();
         if (state == Status.CLOSED || state == Status.CLOSING) {
             return;
         }
 
         setStatus(Status.CLOSING);
-        cancelCapture();
         try {
             onClose();
         } finally {
