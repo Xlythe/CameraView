@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 
 import org.robolectric.RuntimeEnvironment;
 
@@ -17,6 +19,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCameraCharacteristics;
 
 /**
  * Drives the Camera2 backend against Robolectric's camera2 shadows, so the session machinery runs
@@ -71,6 +75,22 @@ public class Camera2SessionTest {
         module.setZoomLevel(0);
         assertEquals("coming back out restores it",
                 wide, module.getHorizontalFieldOfView(), 0.1f);
+    }
+
+    /**
+     * A lens that publishes its own calibration is measured by it, rather than by a sensor size
+     * that counts pixels no frame shows.
+     */
+    @Test
+    public void takesTheAngleOfViewFromTheLensCalibration() throws Exception {
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        ShadowCameraCharacteristics shadow =
+                Shadow.extract(manager.getCameraCharacteristics(FakeCamera2.BACK_ID));
+        // 3200 pixels across the 4000 by 3000 active array.
+        shadow.set(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION,
+                new float[] {3200f, 3200f, 2000f, 1500f, 0f});
+        assertEquals("2*atan(2000/3200)", 64.01f, module.getHorizontalFieldOfView(), 0.05f);
+        assertEquals("2*atan(1500/3200)", 50.22f, module.getVerticalFieldOfView(), 0.05f);
     }
 
     @Test
