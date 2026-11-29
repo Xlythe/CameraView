@@ -1122,8 +1122,11 @@ public class MediaView extends FrameLayout {
         int duration = mDuration;
         try {
             if (mContent instanceof VideoView) {
-                MediaPlayer player = ((VideoView) mContent).getMediaPlayer();
-                if (((VideoView) mContent).isPlaying() || duration > 0) {
+                VideoView video = (VideoView) mContent;
+                // A player still preparing answers with an error event, which fails the video,
+                // rather than an exception, so it is only asked once prepared.
+                if (video.isPrepared() && (video.isPlaying() || duration > 0)) {
+                    MediaPlayer player = video.getMediaPlayer();
                     position = player.getCurrentPosition();
                     duration = player.getDuration();
                 }

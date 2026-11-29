@@ -360,6 +360,7 @@ public final class HdrSurface {
         mCurrent = lease;
         SurfaceView surfaceView = ensureSurfaceView();
         surfaceView.setVisibility(View.VISIBLE);
+        layOut(surfaceView);
         if (width != mFixedWidth || height != mFixedHeight) {
             // A camera sizes its stream from the surface, so the surface has to be the stream's
             // size; the view then scales it to the screen. A decoder scales to any size.
@@ -472,6 +473,27 @@ public final class HdrSurface {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         return mSurfaceView;
+    }
+
+    /**
+     * Lays the SurfaceView out over the host straight away, as the host's next layout would.
+     * A host inside Compose's AndroidView is laid out again only when its own size changes, so a
+     * SurfaceView added or shown afterwards would otherwise never get a frame, and never a
+     * surface.
+     */
+    @MainThread
+    private void layOut(@NonNull SurfaceView surfaceView) {
+        if (!ViewCompat.isLaidOut(mHost)) {
+            return;
+        }
+        int width = Math.max(0, mHost.getWidth() - mHost.getPaddingLeft()
+                - mHost.getPaddingRight());
+        int height = Math.max(0, mHost.getHeight() - mHost.getPaddingTop()
+                - mHost.getPaddingBottom());
+        surfaceView.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        surfaceView.layout(mHost.getPaddingLeft(), mHost.getPaddingTop(),
+                mHost.getPaddingLeft() + width, mHost.getPaddingTop() + height);
     }
 
     @MainThread
