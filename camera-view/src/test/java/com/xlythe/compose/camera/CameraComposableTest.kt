@@ -109,12 +109,16 @@ class CameraComposableTest {
                 imageConfirmationEnabled = true,
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
+                gridEnabled = true,
+                levelEnabled = true,
                 controller = controller,
             )
         }
         compose.waitForIdle()
 
         val camera = requireCameraView()
+        assertTrue(camera.isGridEnabled)
+        assertTrue(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.LOW, camera.quality)
         assertEquals(CameraView.Flash.ON, camera.flash)
         assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
@@ -136,6 +140,8 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
+        assertFalse(camera.isGridEnabled)
+        assertFalse(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.HIGH, camera.quality)
         assertEquals(CameraView.Flash.AUTO, camera.flash)
         assertTrue(camera.isPinchToZoomEnabled)
