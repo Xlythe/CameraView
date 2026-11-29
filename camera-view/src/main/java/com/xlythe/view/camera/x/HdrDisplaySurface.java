@@ -14,6 +14,7 @@ import androidx.camera.core.DynamicRange;
 import androidx.camera.core.SurfaceRequest;
 
 import com.xlythe.view.camera.HdrSurface;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import java.util.concurrent.Executor;
 
@@ -87,14 +88,32 @@ final class HdrDisplaySurface implements HdrSurface.Listener {
     @MainThread
     static boolean accepts(@NonNull SurfaceRequest request, boolean refused,
             @NonNull HdrSurface hdrSurface) {
-        return !refused && isTenBitHdr(request.getDynamicRange()) && hdrSurface.isAvailable();
+        DynamicRange range = request.getDynamicRange();
+        return !refused && isTenBitHdr(range) && hdrSurface.isAvailable(colorSpaceOf(range));
+    }
+
+    /**
+     * The colour space a stream's frames are in: HLG, PQ for HDR10 and HDR10+, or none for one
+     * the HDR surface can only show untouched, such as Dolby Vision.
+     */
+    @HdrEglSurface.ColorSpace
+    static int colorSpaceOf(@NonNull DynamicRange range) {
+        switch (range.getEncoding()) {
+            case DynamicRange.ENCODING_HLG:
+                return HdrEglSurface.HLG;
+            case DynamicRange.ENCODING_HDR10:
+            case DynamicRange.ENCODING_HDR10_PLUS:
+                return HdrEglSurface.PQ;
+            default:
+                return HdrEglSurface.NONE;
+        }
     }
 
     @MainThread
     void provide() {
         Size resolution = mRequest.getResolution();
-        HdrSurface.Lease lease = mHdrSurface.acquire(
-                resolution.getWidth(), resolution.getHeight(), this);
+        HdrSurface.Lease lease = mHdrSurface.acquire(resolution.getWidth(),
+                resolution.getHeight(), colorSpaceOf(mRequest.getDynamicRange()), this);
         mLease = lease;
         mHost.setHdrLease(lease);
         mRequest.addRequestCancellationListener(mMainExecutor, lease::release);

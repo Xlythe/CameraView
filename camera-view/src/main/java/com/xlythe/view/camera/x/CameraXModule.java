@@ -113,6 +113,7 @@ import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -2738,16 +2739,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
         // Frames drawn through GL are 8-bit by the time they reach the view.
-        if (!getHdrSurface().isAvailable()
-                || getFrameRenderer() != null || getCameraTextureProvider() != null) {
+        if (getFrameRenderer() != null || getCameraTextureProvider() != null) {
             return null;
         }
         if (getDynamicRange() == CameraView.DynamicRange.HDR) {
             DynamicRange range = selectedDynamicRange(cameraInfo);
-            if (range.getEncoding() != DynamicRange.ENCODING_SDR) return range;
+            if (range.getEncoding() != DynamicRange.ENCODING_SDR) {
+                return getHdrSurface().isAvailable(HdrDisplaySurface.colorSpaceOf(range))
+                        ? range : null;
+            }
         }
         // An Ultra HDR picture is HDR too, so it is framed in HDR where the camera can.
         if (getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                && getHdrSurface().isAvailable(HdrEglSurface.HLG)
                 && writesUltraHdr(cameraInfo) && cameraInfo.querySupportedDynamicRanges(
                         Collections.singleton(DynamicRange.HLG_10_BIT))
                         .contains(DynamicRange.HLG_10_BIT)) {
@@ -2763,7 +2767,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isHdrPreviewSupported() {
         Camera camera = mActiveCamera;
         if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
-                || !getHdrSurface().isAvailable()) {
+                || !getHdrSurface().isAvailable(HdrEglSurface.HLG)) {
             return false;
         }
         for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(

@@ -25,6 +25,7 @@ import com.xlythe.view.camera.HdrSurface;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.MainThread;
@@ -280,7 +281,8 @@ class PreviewSession extends SessionImpl {
             if (Build.VERSION.SDK_INT >= 33) {
                 mProfile = chooseProfile(recordsHdr, framesHdr);
                 if (mProfile != Camera2Module.STANDARD_PROFILE && mCameraView.showsHdrPreview()) {
-                    mLease = mCameraView.hdrSurface().acquire(getWidth(), getHeight(), this);
+                    mLease = mCameraView.hdrSurface().acquire(getWidth(), getHeight(),
+                            HdrEglSurface.HLG, this);
                     return;
                 }
             }

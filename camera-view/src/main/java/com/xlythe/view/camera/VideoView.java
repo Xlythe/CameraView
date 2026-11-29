@@ -43,6 +43,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.stream.AudioPlayer;
 import com.xlythe.view.camera.stream.VideoPlayer;
 
@@ -449,11 +450,15 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         final int height;
         /** Whether its brightness is encoded as HLG or PQ. */
         final boolean hdr;
+        /** The colour space its frames are in, HLG or PQ, or none for SDR. */
+        @HdrEglSurface.ColorSpace
+        final int colorSpace;
 
-        VideoMetadata(int width, int height, boolean hdr) {
+        VideoMetadata(int width, int height, @HdrEglSurface.ColorSpace int colorSpace) {
             this.width = width;
             this.height = height;
-            this.hdr = hdr;
+            this.hdr = colorSpace != HdrEglSurface.NONE;
+            this.colorSpace = colorSpace;
         }
     }
 
@@ -472,13 +477,14 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             int rotation = Build.VERSION.SDK_INT >= 17
                     ? extractAsInt(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                     : 0;
-            boolean hdr = isHdr(retriever, file, uri);
+            int colorSpace = colorSpaceOf(retriever, file, uri);
+            boolean hdr = colorSpace != HdrEglSurface.NONE;
             if (DEBUG) Log.d(TAG, String.format(
                     "Video metadata: width=%d, height=%d, rotation=%d, hdr=%b",
                     width, height, rotation, hdr));
             return rotation == 90 || rotation == 270
-                    ? new VideoMetadata(height, width, hdr)
-                    : new VideoMetadata(width, height, hdr);
+                    ? new VideoMetadata(height, width, colorSpace)
+                    : new VideoMetadata(width, height, colorSpace);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Failed to read video metadata from " + (file == null ? uri : file), e);
             return null;
@@ -498,14 +504,15 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * Android 8.0.</p>
      */
     @WorkerThread
-    private boolean isHdr(@NonNull MediaMetadataRetriever retriever, @Nullable File file,
+    @HdrEglSurface.ColorSpace
+    private int colorSpaceOf(@NonNull MediaMetadataRetriever retriever, @Nullable File file,
             @Nullable Uri uri) {
         if (Build.VERSION.SDK_INT >= 30) {
-            return isHdrTransfer(extractAsInt(
+            return colorSpaceOf(extractAsInt(
                     retriever, MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER));
         }
         if (Build.VERSION.SDK_INT < 26) {
-            return false;
+            return HdrEglSurface.NONE;
         }
         MediaExtractor extractor = new MediaExtractor();
         try {
@@ -519,7 +526,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 String mime = format.getString(MediaFormat.KEY_MIME);
                 if (mime != null && mime.startsWith("video/")
                         && format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
-                    return isHdrTransfer(format.getInteger(MediaFormat.KEY_COLOR_TRANSFER));
+                    return colorSpaceOf(format.getInteger(MediaFormat.KEY_COLOR_TRANSFER));
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -527,12 +534,17 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         } finally {
             extractor.release();
         }
-        return false;
+        return HdrEglSurface.NONE;
     }
 
-    private static boolean isHdrTransfer(int transfer) {
-        return transfer == MediaFormat.COLOR_TRANSFER_ST2084
-                || transfer == MediaFormat.COLOR_TRANSFER_HLG;
+    /** The colour space a video in a MediaFormat transfer is drawn in: HLG, PQ, or none. */
+    @HdrEglSurface.ColorSpace
+    private static int colorSpaceOf(int transfer) {
+        if (transfer == MediaFormat.COLOR_TRANSFER_HLG) {
+            return HdrEglSurface.HLG;
+        }
+        return transfer == MediaFormat.COLOR_TRANSFER_ST2084 ? HdrEglSurface.PQ
+                : HdrEglSurface.NONE;
     }
 
     /**
@@ -541,7 +553,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      */
     @MainThread
     private boolean playsOnHdrSurface(@NonNull VideoMetadata metadata) {
-        return metadata.hdr && !isMirrored() && mHdrSurface.isAvailable();
+        return metadata.hdr && !isMirrored() && mHdrSurface.isAvailable(metadata.colorSpace);
     }
 
     /**
@@ -566,7 +578,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
         releaseHdrLease();
         final HdrSurface.Lease[] holder = new HdrSurface.Lease[1];
-        holder[0] = mHdrSurface.acquire(0, 0, new HdrSurface.Listener() {
+        holder[0] = mHdrSurface.acquire(0, 0, metadata.colorSpace, new HdrSurface.Listener() {
             /** The generation the surface prepares; a lost surface prepares a new one. */
             private int mGeneration = generation;
 

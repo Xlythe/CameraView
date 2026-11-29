@@ -1,6 +1,7 @@
 package com.xlythe.view.camera;
 
 import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,7 +21,12 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.RequiresApi;
 import androidx.core.view.ViewCompat;
+
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrRelay;
+import com.xlythe.view.camera.gl.HdrYuv;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -40,10 +46,13 @@ import java.util.Set;
  * as they do on the TextureView. So does the view's alpha, from Android 10, where a SurfaceView
  * is given the alpha the view and its parents add up to. A rotation or a mirror of the view, or
  * of a parent, does not: the compositor positions a SurfaceView by the rectangle it covers. While
- * the view is turned or mirrored, or faded before Android 10, the surface is not available, and
- * {@link Host#onAvailabilityChanged()} says so whenever that changes, so that a stream moves to
- * the TextureView, tone-mapped, and back. A camera mirrors and turns its own buffers, so a preview
- * needs none of this for itself.</p>
+ * the view is turned or mirrored, a stream that says its colour space is drawn onto the surface
+ * through GL instead, by an {@link HdrRelay}, turned and mirrored as the view is, from Android 13
+ * where the device can. Where it cannot, or the view is faded before Android 10, the surface is
+ * not available. {@link Host#onAvailabilityChanged()} says whenever that may have changed, so that
+ * a stream moves between the two ways onto the surface, or to the TextureView, tone-mapped, and
+ * back. A camera mirrors and turns its own buffers, so a preview needs none of this for
+ * itself.</p>
  *
  * <p>The window is held in HDR colour mode, through {@link HdrColorMode}, for as long as the
  * SurfaceView shows a stream: the SurfaceView does not need it, but whatever the window draws
@@ -112,11 +121,30 @@ public final class HdrSurface {
         private final int mHeight;
         /** Whether the listener holds the current surface. */
         private boolean mDelivered;
+        /** The stream's colour space, or none where it did not say. */
+        @HdrEglSurface.ColorSpace
+        private final int mColorSpace;
+        /** Whether the stream goes onto the surface through GL, turned as the view is. */
+        private final boolean mRelayed;
+        /** The relay drawing the stream, while there is one. */
+        @Nullable
+        private HdrRelay mRelay;
+        /** Where the stream's buffer goes in the view, as last set. */
+        private final Matrix mTransform = new Matrix();
 
-        private Lease(@NonNull Listener listener, int width, int height) {
+        private Lease(@NonNull Listener listener, int width, int height,
+                @HdrEglSurface.ColorSpace int colorSpace, boolean relayed) {
             mListener = listener;
             mWidth = width;
             mHeight = height;
+            mColorSpace = colorSpace;
+            mRelayed = relayed;
+        }
+
+        /** Whether the stream is drawn through GL rather than written onto the surface. */
+        @MainThread
+        public boolean isRelayed() {
+            return mRelayed;
         }
 
         /**
@@ -129,7 +157,12 @@ public final class HdrSurface {
          */
         @MainThread
         public void setTransform(@NonNull Matrix transform) {
+            mTransform.set(transform);
             if (this != mCurrent || mSurfaceView == null) {
+                return;
+            }
+            if (mRelayed) {
+                placeRelay(this);
                 return;
             }
             float[] values = new float[9];
@@ -151,6 +184,7 @@ public final class HdrSurface {
             if (!mLeases.remove(this)) {
                 return;
             }
+            releaseRelay(this);
             if (this == mCurrent) {
                 mCurrent = null;
             }
@@ -191,6 +225,8 @@ public final class HdrSurface {
             mSurfaceWidth = 0;
             mSurfaceHeight = 0;
             for (Lease lease : mLeases.toArray(new Lease[0])) {
+                // A relay stops drawing into the surface before it goes.
+                releaseRelay(lease);
                 if (lease.mDelivered && mLeases.contains(lease)) {
                     lease.mDelivered = false;
                     lease.mListener.onSurfaceLost();
@@ -218,6 +254,11 @@ public final class HdrSurface {
     private Window mHdrWindow;
     /** Whether a stream has been handed the surface since the SDR view last showed. */
     private boolean mShowing;
+    /**
+     * Whether a relay failed in this process: no 10-bit window, or a GPU that cannot sample a
+     * stream's Y'CbCr. Neither changes, so a turned view's stream goes to the TextureView after.
+     */
+    private static boolean sRelayFailed;
     /** Whether the view could be followed when last looked at, before each frame. */
     private boolean mFollowable = true;
     /** Looks at the view before each frame, for a change the HDR surface has to follow. */
@@ -263,12 +304,59 @@ public final class HdrSurface {
      */
     @MainThread
     public boolean isAvailable() {
-        if (Build.VERSION.SDK_INT < MIN_SDK || mHost.getWindowToken() == null
-                || !isFollowable(mHost)) {
+        return isAvailable(HdrEglSurface.NONE);
+    }
+
+    /**
+     * Whether an HDR stream in a colour space would show as HDR here: as {@link #isAvailable()},
+     * or, where the view is turned or mirrored, drawn through GL.
+     */
+    @MainThread
+    public boolean isAvailable(@HdrEglSurface.ColorSpace int colorSpace) {
+        if (Build.VERSION.SDK_INT < MIN_SDK || mHost.getWindowToken() == null) {
+            return false;
+        }
+        if (!isFollowable(mHost) && !canRelay(colorSpace)) {
             return false;
         }
         Display display = mHost.getDisplay();
         return display != null && display.isHdr();
+    }
+
+    /**
+     * Whether a stream in a colour space can be drawn through GL, turned as the view is: Android
+     * 13, EGL's colour space, a view faded only from Android 10, and no relay failed before.
+     */
+    @MainThread
+    private boolean canRelay(@HdrEglSurface.ColorSpace int colorSpace) {
+        return Build.VERSION.SDK_INT >= HdrYuv.MIN_SDK && colorSpace != HdrEglSurface.NONE
+                && !sRelayFailed && isTurnedOnly(mHost) && HdrEglSurface.isSupported(colorSpace);
+    }
+
+    /**
+     * Whether everything that keeps a view from being followed is a turn, a mirror or a tilt,
+     * which a relay can draw: nothing faded where a SurfaceView's layer has no alpha.
+     */
+    @MainThread
+    private static boolean isTurnedOnly(@NonNull View view) {
+        if (Build.VERSION.SDK_INT >= LAYER_ALPHA_SDK) {
+            return true;
+        }
+        View at = view;
+        while (at != null) {
+            if (at.getAlpha() < 1f) {
+                return false;
+            }
+            ViewParent parent = at.getParent();
+            at = parent instanceof View ? (View) parent : null;
+        }
+        return true;
+    }
+
+    /** Forgets that a relay failed, for tests. */
+    @VisibleForTesting
+    static void resetRelayFailure() {
+        sRelayFailed = false;
     }
 
     /**
@@ -332,10 +420,77 @@ public final class HdrSurface {
                 surfaceView.setAlpha(alpha);
             }
         }
+        Lease current = mCurrent;
+        if (current != null && current.mRelay != null) {
+            placeRelay(current);
+        }
         boolean followable = isFollowable(mHost);
         if (followable != mFollowable) {
             mFollowable = followable;
             mSdrViews.onAvailabilityChanged();
+        }
+    }
+
+    /**
+     * Tells a relay where the stream goes: the corners of its buffer, placed in the view as its
+     * transform says, then carried to the window by the view's own turn, mirror and scale, then
+     * into the surface's buffer, which the compositor stretches over the rectangle the view
+     * covers.
+     */
+    @MainThread
+    private void placeRelay(@NonNull Lease lease) {
+        HdrRelay relay = lease.mRelay;
+        SurfaceView surfaceView = mSurfaceView;
+        if (relay == null || surfaceView == null || mSurfaceWidth <= 0 || mSurfaceHeight <= 0
+                || Build.VERSION.SDK_INT < HdrYuv.MIN_SDK) {
+            return;
+        }
+        relay.setCorners(HdrRelay.toClip(relayCorners(mHost, lease.mTransform,
+                surfaceView.getWidth(), surfaceView.getHeight(), mSurfaceWidth, mSurfaceHeight),
+                mSurfaceWidth, mSurfaceHeight));
+    }
+
+    /**
+     * Where a stream's buffer corners land in a surface's buffer, in pixels: top left, top right,
+     * bottom left, bottom right.
+     *
+     * @param view the view the stream is shown in, turned or not
+     * @param transform where the stream's buffer, stretched over the view, goes in the view
+     * @param viewWidth the surface view's width, which the buffer is stretched over
+     * @param viewHeight its height
+     * @param bufferWidth the surface's buffer width
+     * @param bufferHeight its height
+     */
+    @RequiresApi(29)
+    @MainThread
+    @VisibleForTesting
+    @NonNull
+    static float[] relayCorners(@NonNull View view, @NonNull Matrix transform, int viewWidth,
+            int viewHeight, int bufferWidth, int bufferHeight) {
+        Matrix toWindow = new Matrix();
+        view.transformMatrixToGlobal(toWindow);
+        // The compositor places a SurfaceView over the rectangle its turned bounds cover.
+        RectF covered = new RectF(0, 0, viewWidth, viewHeight);
+        toWindow.mapRect(covered);
+        float[] corners = {0, 0, viewWidth, 0, 0, viewHeight, viewWidth, viewHeight};
+        transform.mapPoints(corners);
+        toWindow.mapPoints(corners);
+        float scaleX = covered.width() > 0 ? bufferWidth / covered.width() : 0f;
+        float scaleY = covered.height() > 0 ? bufferHeight / covered.height() : 0f;
+        for (int i = 0; i < 4; i++) {
+            corners[2 * i] = (corners[2 * i] - covered.left) * scaleX;
+            corners[2 * i + 1] = (corners[2 * i + 1] - covered.top) * scaleY;
+        }
+        return corners;
+    }
+
+    /** Stops a lease's relay, if it has one. */
+    @MainThread
+    private void releaseRelay(@NonNull Lease lease) {
+        HdrRelay relay = lease.mRelay;
+        if (relay != null) {
+            lease.mRelay = null;
+            relay.release();
         }
     }
 
@@ -354,12 +509,34 @@ public final class HdrSurface {
     @MainThread
     @NonNull
     public Lease acquire(int width, int height, @NonNull Listener listener) {
+        return acquire(width, height, HdrEglSurface.NONE, listener);
+    }
+
+    /**
+     * Moves a stream in a colour space onto the HDR surface: as {@link #acquire(int, int,
+     * Listener)}, and where the view is turned or mirrored, through GL. The listener is then
+     * handed the relay's surface to write into, which takes any size.
+     */
+    @MainThread
+    @NonNull
+    public Lease acquire(int width, int height, @HdrEglSurface.ColorSpace int colorSpace,
+            @NonNull Listener listener) {
         mHandler.removeCallbacks(mSettle);
-        Lease lease = new Lease(listener, width, height);
+        boolean relayed = !isFollowable(mHost) && canRelay(colorSpace);
+        Lease lease = new Lease(listener, width, height, colorSpace, relayed);
         mLeases.add(lease);
         mCurrent = lease;
         SurfaceView surfaceView = ensureSurfaceView();
         surfaceView.setVisibility(View.VISIBLE);
+        if (relayed) {
+            // The relay draws at the view's size, and the stream writes into the relay.
+            width = 0;
+            height = 0;
+            surfaceView.setScaleX(1f);
+            surfaceView.setScaleY(1f);
+            surfaceView.setTranslationX(0f);
+            surfaceView.setTranslationY(0f);
+        }
         if (width != mFixedWidth || height != mFixedHeight) {
             // A camera sizes its stream from the surface, so the surface has to be the stream's
             // size; the view then scales it to the screen. A decoder scales to any size.
@@ -400,6 +577,9 @@ public final class HdrSurface {
     @MainThread
     public void reset() {
         mHandler.removeCallbacks(mSettle);
+        for (Lease lease : mLeases) {
+            releaseRelay(lease);
+        }
         mLeases.clear();
         mCurrent = null;
         showSdrView();
@@ -435,7 +615,7 @@ public final class HdrSurface {
                 || mSurfaceHeight <= 0) {
             return;
         }
-        if (lease.mWidth > 0 && (mSurfaceWidth != lease.mWidth
+        if (!lease.mRelayed && lease.mWidth > 0 && (mSurfaceWidth != lease.mWidth
                 || mSurfaceHeight != lease.mHeight)) {
             return;
         }
@@ -450,7 +630,38 @@ public final class HdrSurface {
             sdrView.setVisibility(View.INVISIBLE);
         }
         acquireColorMode();
-        lease.mListener.onSurfaceReady(surface);
+        if (lease.mRelayed && Build.VERSION.SDK_INT >= HdrYuv.MIN_SDK) {
+            startRelay(lease, surface);
+        } else {
+            lease.mListener.onSurfaceReady(surface);
+        }
+    }
+
+    /** Starts drawing a lease's stream onto the surface through GL. */
+    @RequiresApi(HdrYuv.MIN_SDK)
+    @MainThread
+    private void startRelay(@NonNull Lease lease, @NonNull Surface surface) {
+        HdrRelay relay = new HdrRelay(surface, lease.mColorSpace, new HdrRelay.Listener() {
+            @Override
+            public void onInputSurface(@NonNull Surface input) {
+                if (lease.mDelivered && mLeases.contains(lease)) {
+                    lease.mListener.onSurfaceReady(input);
+                }
+            }
+
+            @Override
+            public void onFailed() {
+                if (lease.mRelay == null) {
+                    return;
+                }
+                sRelayFailed = true;
+                releaseRelay(lease);
+                mSdrViews.onAvailabilityChanged();
+            }
+        });
+        lease.mRelay = relay;
+        relay.setInputSize(lease.mWidth, lease.mHeight);
+        placeRelay(lease);
     }
 
     @MainThread

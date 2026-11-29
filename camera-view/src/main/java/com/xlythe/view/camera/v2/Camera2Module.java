@@ -54,6 +54,7 @@ import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
@@ -1281,13 +1282,14 @@ public class Camera2Module extends ICameraModule {
     public boolean isHdrPreviewSupported() {
         return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
-                && getHdrSurface().isAvailable();
+                && getHdrSurface().isAvailable(HdrEglSurface.HLG);
     }
 
     /** Whether a preview that streams HDR is to be shown as HDR, on the HDR surface. */
     @MainThread
     boolean showsHdrPreview() {
-        return getHdrSurface().isAvailable();
+        // HLG10 is the only profile asked for.
+        return getHdrSurface().isAvailable(HdrEglSurface.HLG);
     }
 
     /** Where a preview that streams HDR is shown as HDR. */
