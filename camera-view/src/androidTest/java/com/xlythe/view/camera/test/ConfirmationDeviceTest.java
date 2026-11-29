@@ -83,6 +83,12 @@ public final class ConfirmationDeviceTest {
     /** How much better the closer of a picture and its mirror image must correlate to decide. */
     private static final double DECISIVE_MARGIN = 0.15;
 
+    /** Where in the view's height the part no system bar covers starts, as a share. */
+    private static final float UNCOVERED_FROM = 0.15f;
+
+    /** And where it ends. */
+    private static final float UNCOVERED_TO = 0.9f;
+
     /** CameraView's background, which shows around a capture fitted inside it. */
     private static final int BACKGROUND = Color.rgb(0x11, 0x11, 0x11);
 
@@ -321,7 +327,7 @@ public final class ConfirmationDeviceTest {
         double fittedLikePreview = ShownFrames.correlation(grid(fitted(capture, width, height)),
                 before);
         double mirroredLikePreview = ShownFrames.correlation(shown,
-                ShownFrames.mirrored(before, GRID, GRID));
+                grid(mirror(preview)));
         String scores = String.format(Locale.US, "(%s: with the cropped capture %.3f, with the"
                         + " fitted capture %.3f; with the preview %.3f, its mirror image %.3f;"
                         + " the fitted capture with the preview %.3f)", what, cropped,
@@ -451,9 +457,20 @@ public final class ConfirmationDeviceTest {
         return Bitmap.createBitmap(frame, 0, 0, frame.getWidth(), frame.getHeight(), flip, false);
     }
 
+    /**
+     * The frame as a coarse grid of brightness, leaving out its top and bottom.
+     *
+     * <p>On a release that draws apps edge to edge, the status bar, the activity's title and the
+     * navigation handle sit over the top and bottom of the view, on the preview and the
+     * confirmation alike but not in the capture. Each frame here has the view's shape, so the
+     * same share of each is left out.</p>
+     */
     @NonNull
     private static float[] grid(@NonNull Bitmap bitmap) {
-        return ShownFrames.brightness(bitmap, GRID, GRID);
+        int top = Math.round(bitmap.getHeight() * UNCOVERED_FROM);
+        int bottom = Math.round(bitmap.getHeight() * UNCOVERED_TO);
+        Bitmap uncovered = Bitmap.createBitmap(bitmap, 0, top, bitmap.getWidth(), bottom - top);
+        return ShownFrames.brightness(uncovered, GRID, GRID);
     }
 
     @NonNull
