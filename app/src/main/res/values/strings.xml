@@ -19,7 +19,7 @@
     <string name="panorama_image_description">The saved panorama</string>
     <string name="app_name_effect">Effect Demo</string>
     <string name="app_name_viewer">Media Demo</string>
-    <string name="app_name_editor">Editor Demo</string>
+    <string name="app_name_editor">Edit</string>
     <string name="wear_status_idle">Open the companion app on your watch</string>
     <string name="wear_status_opening">Connecting to the watch…</string>
     <string name="wear_status_streaming">Streaming to the watch</string>
@@ -53,6 +53,7 @@
     <string name="viewer_empty">Take a picture, or open any picture, video or recording</string>
     <!-- Picks a file to view -->
     <string name="viewer_open">Open</string>
+    <string name="viewer_edit">Edit</string>
     <!-- What the viewer shows, for accessibility services -->
     <string name="viewer_media_description">The file being viewed</string>
     <!-- Where the file was captured, as latitude and longitude -->
@@ -69,29 +70,35 @@
     <string name="viewer_gyroscope">Gyro</string>
     <!-- The picture could not be shown -->
     <string name="viewer_failed">This device cannot show this file</string>
-    <!-- The editor before a picture is picked -->
-    <string name="editor_empty">Open a picture to edit</string>
     <!-- What the editor shows, for accessibility services -->
-    <string name="editor_media_description">The picture being edited</string>
-    <!-- Turns the picture a further quarter; shows how far it is turned -->
-    <string name="editor_turn">Turn</string>
-    <string name="editor_turn_degrees">Turn %1$d°</string>
-    <!-- Mirrors the picture left to right -->
-    <string name="editor_flip_horizontal">Flip ↔</string>
-    <!-- Mirrors the picture top to bottom -->
-    <string name="editor_flip_vertical">Flip ↕</string>
-    <!-- Levels the picture by a few degrees -->
-    <string name="editor_straighten">Straighten</string>
-    <!-- Keeps the middle of the picture -->
-    <string name="editor_crop">Crop</string>
-    <!-- Makes the picture black and white -->
-    <string name="editor_filter">B&amp;W</string>
-    <!-- Strokes on the picture erase -->
-    <string name="editor_erase">Erase</string>
-    <!-- Takes back the last stroke or sticker change -->
+    <string name="editor_picture">The picture being edited</string>
+    <!-- The editor's tools, along its bottom -->
+    <string name="editor_tool_crop">Crop</string>
+    <string name="editor_tool_filter">Filter</string>
+    <string name="editor_tool_draw">Draw</string>
+    <string name="editor_tool_stickers">Stickers</string>
+    <!-- Takes back the last change, or puts it back -->
     <string name="editor_undo">Undo</string>
-    <!-- Puts back the last stroke or sticker change taken back -->
     <string name="editor_redo">Redo</string>
+    <!-- Saves the edited picture to the gallery -->
+    <string name="editor_save">Save</string>
+    <!-- Crop tools, for accessibility services -->
+    <string name="editor_rotate">Turn a quarter</string>
+    <string name="editor_flip">Flip</string>
+    <string name="editor_aspect">Proportions</string>
+    <string name="editor_document">Square up the page</string>
+    <string name="editor_perspective">Drag the corners</string>
+    <string name="editor_straighten">Straighten</string>
+    <!-- Proportions the crop can be held to -->
+    <string name="editor_aspect_free">Free</string>
+    <string name="editor_aspect_original">Original</string>
+    <string name="editor_aspect_square">Square</string>
+    <string name="editor_aspect_4_3">4:3</string>
+    <string name="editor_aspect_16_9">16:9</string>
+    <string name="editor_aspect_card">Card</string>
+    <string name="editor_aspect_a4">A4</string>
+    <!-- No page was found to square up -->
+    <string name="editor_no_document">No page found</string>
     <!-- Adds a line of text over the picture, or changes the chosen one -->
     <string name="editor_text">Text</string>
     <!-- Hint in the box where the text to add is typed -->
@@ -102,27 +109,8 @@
     <string name="editor_sticker_star">Spinning star sticker</string>
     <!-- Where a sticker is dragged to remove it -->
     <string name="editor_delete_zone">Drag here to remove</string>
-    <!-- Makes the drawing black and white too -->
-    <string name="editor_mark_filtered">B&amp;W ink</string>
-    <!-- Shows the saved picture instead of the one being edited -->
-    <string name="editor_show_result">Result</string>
-    <!-- Writes the edited picture -->
-    <string name="editor_save">Save</string>
-    <!-- Formats to write the edited picture in -->
-    <string name="editor_format_same">Same</string>
-    <string name="editor_format_jpeg">JPEG</string>
-    <string name="editor_format_png">PNG</string>
-    <string name="editor_format_webp">WebP</string>
-    <string name="editor_format_heif">HEIF</string>
-    <string name="editor_format_avif">AVIF</string>
-    <!-- What becomes of a motion photo's clip -->
-    <string name="editor_clip_auto">Clip: auto</string>
-    <string name="editor_clip_keep">Keep clip</string>
-    <string name="editor_clip_drop">Drop clip</string>
-    <!-- Writes a smaller picture -->
-    <string name="editor_small">2 MP</string>
-    <!-- What the edited picture is: its format, size and metadata -->
-    <string name="editor_info">%1$s · %2$d × %3$d · %4$s</string>
+    <!-- The edited picture was saved to the gallery -->
+    <string name="editor_saved">Saved to the gallery</string>
     <!-- The picture could not be edited -->
     <string name="editor_failed">This picture could not be edited</string>
     <!-- A zoom preset button, such as 0.6x or 2x -->
