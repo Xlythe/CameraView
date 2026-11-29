@@ -478,6 +478,8 @@ public final class PanoramaSession implements GuideState.Source {
                 if (mCalibration.isDone()) {
                     pose = recalibrate(pose, rotation);
                 }
+            } else if (speed <= STILL_DEGREES_PER_SECOND) {
+                refineFocalLength(image, rotation, pose);
             }
             painted = true;
         } else if (mPhotosphere && !tooFast && !mCalibration.isDone()
@@ -615,6 +617,21 @@ public final class PanoramaSession implements GuideState.Source {
         }
         return new CameraPose(rotation, newest.sensorRotation, newest.frontFacing,
                 newest.width, newest.height, newest.focal * scale);
+    }
+
+    /**
+     * Refines the focal length from a frame taken while the phone was held still. The frames
+     * after it are placed with what it finds, and so is the guide; those already painted stay
+     * as they are, since the stitch measures the lens again from all of them.
+     */
+    private void refineFocalLength(@NonNull ArgbImage image, @NonNull float[] rotation,
+            @NonNull CameraPose pose) {
+        float scale = mCalibration.refine(image, rotation, pose, mFocalScale);
+        if (!Float.isNaN(scale)) {
+            Log.i(TAG, "The lens's focal length, refined, is " + scale
+                    + " of what it publishes");
+            mFocalScale = scale;
+        }
     }
 
     /** Sets the sweep up around the first frame: it is the middle of the picture. */
