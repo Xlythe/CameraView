@@ -14,6 +14,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PointF;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +31,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -69,6 +71,15 @@ import java.util.concurrent.atomic.AtomicReference;
 @RunWith(AndroidJUnit4.class)
 public final class OverlayDeviceTest {
     private static final String TAG = "OverlayDevice";
+
+    /**
+     * How long an animated sticker may take to show its next frame. A slow, software-rendered
+     * emulator can keep one frame on screen for longer than the GIF asks.
+     */
+    private static final long FRAME_TIMEOUT_MS = 3000;
+
+    /** How often the screen is looked at while waiting for the next frame. */
+    private static final long FRAME_POLL_MS = 100;
 
     @Test
     public void stickersAndTextAreMovedPinchedFlippedAndSaved() throws Exception {
@@ -140,9 +151,10 @@ public final class OverlayDeviceTest {
             SystemClock.sleep(500);
             assertTrue("the GIF animates", onMainAnimated(scenario, holder));
             Bitmap a = screenshot(instrumentation, "overlay-0-star");
-            SystemClock.sleep(330);
-            Bitmap b = screenshot(instrumentation, "overlay-1-star-later");
-            assertFalse("the star turned between the two", a.sameAs(b));
+            Rect stage = new Rect(at[0], at[1], at[0] + view.getWidth(),
+                    at[1] + view.getHeight());
+            assertNotNull("the star turned within " + FRAME_TIMEOUT_MS + " ms",
+                    screenshotChanged(instrumentation, a, stage, "overlay-1-star-later"));
 
             // Drag it right and down.
             drag(instrumentation, originX + 250 * scale, originY + 250 * scale,
@@ -520,6 +532,37 @@ public final class OverlayDeviceTest {
         assertNotNull(screen);
         proof(name, screen);
         return screen;
+    }
+
+    /**
+     * The screen once what shows within an area differs from an earlier screen, or null if it
+     * stays the same for {@link #FRAME_TIMEOUT_MS}. Only the area is compared, so the status
+     * bar's clock cannot pass for a change.
+     */
+    @Nullable
+    private static Bitmap screenshotChanged(@NonNull Instrumentation instrumentation,
+            @NonNull Bitmap before, @NonNull Rect area, @NonNull String name) throws IOException {
+        Rect within = new Rect(area);
+        assertTrue(within.intersect(0, 0, before.getWidth(), before.getHeight()));
+        Bitmap was = crop(before, within);
+        long deadline = SystemClock.uptimeMillis() + FRAME_TIMEOUT_MS;
+        while (SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(FRAME_POLL_MS);
+            Bitmap screen = instrumentation.getUiAutomation().takeScreenshot();
+            assertNotNull(screen);
+            if (!was.sameAs(crop(screen, within))) {
+                proof(name, screen);
+                return screen;
+            }
+        }
+        return null;
+    }
+
+    /** Part of a screenshot, which may be held by the GPU, in memory to compare. */
+    @NonNull
+    private static Bitmap crop(@NonNull Bitmap screen, @NonNull Rect area) {
+        Bitmap readable = screen.copy(Bitmap.Config.ARGB_8888, false);
+        return Bitmap.createBitmap(readable, area.left, area.top, area.width(), area.height());
     }
 
     private static void proof(@NonNull String name, @NonNull Bitmap bitmap) throws IOException {
