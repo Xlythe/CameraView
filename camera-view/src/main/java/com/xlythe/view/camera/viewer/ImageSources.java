@@ -128,8 +128,9 @@ final class ImageSources {
         }
         RegionSource source;
         try {
+            ColorSpace declared = declaredHdrColorSpace(context, location, bounds);
             source = DecoderRegionSource.open(location.openDescriptor(context),
-                    HdrStills.config(bounds), declaredHdrColorSpace(context, location, bounds));
+                    HdrStills.config(bounds, declared), declared);
             if (Build.VERSION.SDK_INT < 24 && !decodesAPiece(source)) {
                 source.close();
                 throw new IOException("The region decoder opened it but decodes nothing");
