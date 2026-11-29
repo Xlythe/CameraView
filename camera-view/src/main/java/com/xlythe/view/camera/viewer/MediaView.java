@@ -1113,8 +1113,14 @@ public class MediaView extends FrameLayout {
         int duration = mDuration;
         try {
             if (mContent instanceof VideoView) {
-                MediaPlayer player = ((VideoView) mContent).getMediaPlayer();
-                if (((VideoView) mContent).isPlaying() || duration > 0) {
+                VideoView video = (VideoView) mContent;
+                // A video played while it prepares again, as one put back on screen does, has a
+                // player that cannot be asked yet.
+                if (!video.isPrepared()) {
+                    return;
+                }
+                MediaPlayer player = video.getMediaPlayer();
+                if (video.isPlaying() || duration > 0) {
                     position = player.getCurrentPosition();
                     duration = player.getDuration();
                 }
