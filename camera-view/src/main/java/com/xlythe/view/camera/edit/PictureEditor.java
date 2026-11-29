@@ -466,7 +466,9 @@ public class PictureEditor {
                     + " needs " + needed + " bytes, but only " + budget + " are free; set a "
                     + "maximum number of pixels");
         }
+        // A cleaned-up page is no longer the light the gain map measured.
         boolean wantsGainmap = Build.VERSION.SDK_INT >= 34 && format == FORMAT_JPEG
+                && !mEdits.isDocumentCleanup()
                 && tags != null && (tags.getGainMap() == MediaTags.GAIN_MAP_ULTRA_HDR
                         || tags.getGainMap() == MediaTags.GAIN_MAP_ISO_21496_1);
         Decoded decoded = decode(region, sample, bounds, wantsGainmap, budget,
@@ -504,6 +506,10 @@ public class PictureEditor {
             Paint overlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
             overlayPaint.setColorFilter(mEdits.isOverlayFiltered() ? filter : null);
             canvas.drawBitmap(overlay, overlayToOutput, overlayPaint);
+        }
+        if (mEdits.isDocumentCleanup()) {
+            DocumentCleanup.apply(output);
+            checkCancelled();
         }
         if (wantsGainmap && Build.VERSION.SDK_INT >= 34 && decoded.bitmap.hasGainmap()) {
             GainmapEdits.carry(decoded.bitmap, output, decodedToOutput, overlay,
