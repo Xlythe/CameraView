@@ -81,6 +81,15 @@ public final class OverlayDeviceTest {
     /** How often the screen is looked at while waiting for the next frame. */
     private static final long FRAME_POLL_MS = 100;
 
+    /**
+     * How far each finger of the pinch starts from the sticker's middle. In dp, so the fingers
+     * start on the sticker on a small screen too.
+     */
+    private static final float PINCH_START_DP = 15;
+
+    /** How far each finger of the pinch ends from the sticker's middle: twice as far, for 2x. */
+    private static final float PINCH_END_DP = 30;
+
     @Test
     public void stickersAndTextAreMovedPinchedFlippedAndSaved() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
@@ -167,7 +176,10 @@ public final class OverlayDeviceTest {
             // Pinch it to twice the size and turn it a quarter.
             float cx = originX + moved.getCenterX() * scale;
             float cy = originY + moved.getCenterY() * scale;
-            pinch(instrumentation, cx, cy, 40, 80, 0, 90);
+            float density = instrumentation.getTargetContext().getResources()
+                    .getDisplayMetrics().density;
+            pinch(instrumentation, cx, cy, PINCH_START_DP * density, PINCH_END_DP * density,
+                    0, 90);
             Overlay pinched = overlays(scenario, holder).get(0);
             Log.i(TAG, "Pinched to scale " + pinched.getScale() + ", turned "
                     + pinched.getRotationDegrees());
