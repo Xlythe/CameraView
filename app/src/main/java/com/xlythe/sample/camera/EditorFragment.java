@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -274,7 +275,8 @@ public class EditorFragment extends Fragment {
         }
         boolean cropping = tool == TOOL_CROP;
         if (cropping && mPreview != null) {
-            // The frame crops what will be saved: the drawing and stickers go with the picture.
+            // The frame crops what will be saved: the picture under its filter, with the drawing
+            // and stickers on it.
             mCrop.setPicture(flattened(mPreview.getWidth(), mPreview.getHeight(), mPreview));
         }
         mCrop.setVisibility(cropping ? View.VISIBLE : View.GONE);
@@ -404,8 +406,8 @@ public class EditorFragment extends Fragment {
     }
 
     /**
-     * The drawing with the stickers over it, at a size, drawn over a picture of that size if
-     * one is given.
+     * The drawing with the stickers over it, at a size, drawn over a picture of that size under
+     * the chosen filter if one is given.
      */
     @NonNull
     private Bitmap flattened(int width, int height, @Nullable Bitmap beneath) {
@@ -413,8 +415,12 @@ public class EditorFragment extends Fragment {
         if (beneath == null) {
             return overlay;
         }
-        Bitmap picture = beneath.copy(Bitmap.Config.ARGB_8888, true);
-        new Canvas(picture).drawBitmap(overlay, 0, 0, null);
+        Bitmap picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(picture);
+        Paint filtered = new Paint(Paint.FILTER_BITMAP_FLAG);
+        filtered.setColorFilter(ColorMatrix.toColorFilter(mFilters.getColorMatrix()));
+        canvas.drawBitmap(beneath, 0, 0, filtered);
+        canvas.drawBitmap(overlay, 0, 0, null);
         return picture;
     }
 

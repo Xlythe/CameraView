@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -212,14 +213,22 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
         filterView?.visibility = if (tool == Tool.FILTER) View.VISIBLE else View.GONE
     }
 
-    /** The drawing with the stickers over it, at a size, over a picture of that size if given. */
+    /**
+     * The drawing with the stickers over it, at a size, over a picture of that size under the
+     * chosen filter if one is given.
+     */
     fun flatten(width: Int, height: Int, beneath: Bitmap?): Bitmap {
         val overlay = overlayView!!.toBitmap(width, height, 0, drawing)
         if (beneath == null) {
             return overlay
         }
-        val picture = beneath.copy(Bitmap.Config.ARGB_8888, true)
-        Canvas(picture).drawBitmap(overlay, 0f, 0f, null)
+        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(picture)
+        val filtered = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = filter?.let { ColorMatrix.toColorFilter(it) }
+        }
+        canvas.drawBitmap(beneath, 0f, 0f, filtered)
+        canvas.drawBitmap(overlay, 0f, 0f, null)
         return picture
     }
 
@@ -427,7 +436,8 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                     onClick = {
                         val picture = preview
                         if (each == Tool.CROP && picture != null && overlayView != null) {
-                            // The frame crops what will be saved: the drawing and stickers too.
+                            // The frame crops what will be saved: the picture under its filter,
+                            // with the drawing and stickers on it.
                             flattened = flatten(picture.width, picture.height, picture)
                         }
                         tool = each
