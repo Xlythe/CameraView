@@ -121,6 +121,24 @@ public class HdrSurfaceTest {
     }
 
     /**
+     * The SurfaceView is laid out over the host as soon as it is shown, without waiting for a
+     * layout pass, which a host inside Compose's AndroidView does not get unless its size changes.
+     */
+    @Test
+    public void theSurfaceViewIsLaidOutOverTheHostAtOnce() {
+        cameraView.setPadding(10, 20, 30, 40);
+        idle();
+        hdrSurface.acquire(STREAM_WIDTH, STREAM_HEIGHT, new RecordingListener());
+
+        SurfaceView surfaceView = hdrSurface.getSurfaceView();
+        assertNotNull(surfaceView);
+        assertEquals(10, surfaceView.getLeft());
+        assertEquals(20, surfaceView.getTop());
+        assertEquals(cameraView.getWidth() - 30, surfaceView.getRight());
+        assertEquals(cameraView.getHeight() - 40, surfaceView.getBottom());
+    }
+
+    /**
      * A rebind that keeps the stream's size gets the surface that is already there, on the next
      * pass, once it holds its lease.
      */

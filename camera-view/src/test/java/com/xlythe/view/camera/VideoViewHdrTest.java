@@ -168,6 +168,28 @@ public class VideoViewHdrTest {
         assertTrue(videoView.isShowingHdr());
     }
 
+    @Test
+    public void aTurnedViewMovesTheVideoToTheTextureViewAndBack() throws InterruptedException {
+        makeTheDisplayHdr();
+        videoView.setUri(HLG);
+        awaitPlayerFor(hlgSource);
+        assertTrue(videoView.isShowingHdr());
+
+        // Turned by a parent, which a SurfaceView cannot follow.
+        View parent = (View) videoView.getParent();
+        parent.setRotation(10f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
+        awaitPlayerFor(hlgSource);
+        settle();
+        assertFalse(videoView.isShowingHdr());
+
+        parent.setRotation(0f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
+        awaitPlayerFor(hlgSource);
+        idle();
+        assertTrue(videoView.isShowingHdr());
+    }
+
     /**
      * A hidden window takes the SurfaceView's surface with it; the video is prepared again on the
      * new one, from where it was.
