@@ -176,6 +176,19 @@ public class CropViewTest {
     }
 
     @Test
+    public void aNewPictureIsFittedAfterAnother() {
+        view.layout(0, 0, 1080, 1916);
+        view.setPicture(Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888));
+        drag(1056, 1290, 600, 1290);
+        view.undo();
+        view.setPicture(DocumentPictures.screenshot(1080, 2400, 126, 168));
+        // 1080x2400 fits 1032x1868 at 0.778: 840 wide from 120, 1868 tall from 24.
+        assertEquals("the top edge", 4, view.dragAt(540, 25));
+        assertEquals("the bottom edge", 16, view.dragAt(540, 1891));
+        assertEquals("the left edge", 2, view.dragAt(121, 900));
+    }
+
+    @Test
     public void aSlowDragPullsPastWhatItSnapsTo() {
         // From the 2:1 picture's own proportion, a corner dragged in small steps leaves it.
         float x = 424;
