@@ -200,8 +200,8 @@ public class HdrClipDeviceTest {
         onMain(video::play);
         SystemClock.sleep(1500);
         String dump = HdrDeviceEvidence.compositor(TAG, label);
+        // A screenshot only: a turned box reaches past the screen, where pixels cannot be read.
         HdrDeviceEvidence.screenshot("clip-" + label);
-        Log.i(TAG, label + ": " + pixels(box));
         assertEquals("a " + label + " video's HLG layer", relays, HdrDeviceEvidence.showsHdr(dump));
     }
 

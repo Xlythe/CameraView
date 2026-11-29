@@ -1048,8 +1048,15 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private void onHdrAvailabilityChanged() {
         VideoMetadata metadata = mMetadata;
         if (mInputType != InputType.FILE || (mFile == null && mUri == null) || !mIsAvailable
-                || metadata == null || !metadata.hdr
-                || (mHdrLease != null) == playsOnHdrSurface(metadata)) {
+                || metadata == null || !metadata.hdr) {
+            return;
+        }
+        boolean plays = playsOnHdrSurface(metadata);
+        HdrSurface.Lease lease = mHdrLease;
+        // Still where it belongs: on the TextureView, or on the HDR surface the way it is now
+        // reached, straight or drawn turned through GL.
+        if (lease == null ? !plays
+                : plays && lease.isRelayed() == mHdrSurface.wouldRelay(metadata.colorSpace)) {
             return;
         }
         int position = -1;

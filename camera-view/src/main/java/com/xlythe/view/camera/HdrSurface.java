@@ -308,6 +308,16 @@ public final class HdrSurface {
     }
 
     /**
+     * Whether a stream in a colour space acquired now would be drawn through GL, because the
+     * view is turned or mirrored, rather than written straight onto the SurfaceView. A lease
+     * that no longer matches this has to be acquired again.
+     */
+    @MainThread
+    public boolean wouldRelay(@HdrEglSurface.ColorSpace int colorSpace) {
+        return !isFollowable(mHost) && canRelay(colorSpace);
+    }
+
+    /**
      * Whether an HDR stream in a colour space would show as HDR here: as {@link #isAvailable()},
      * or, where the view is turned or mirrored, drawn through GL.
      */
