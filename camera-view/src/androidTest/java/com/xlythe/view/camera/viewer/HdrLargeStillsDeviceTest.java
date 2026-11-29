@@ -128,6 +128,8 @@ public class HdrLargeStillsDeviceTest {
     private void tilesInItsColourSpace(String name, int transfer, ColorSpace.Named colorSpace)
             throws Exception {
         assumeTrue("HDR colour spaces arrived in Android 14", Build.VERSION.SDK_INT >= 34);
+        assumeTrue("no HEVC encoder here codes Main 10 from P010",
+                HdrHeifWriter.encoder() != null);
         File heic = new File(mDirectory, name + "-50mp.heic");
         long start = SystemClock.elapsedRealtime();
         String encoder = HdrHeifWriter.write(heic, WIDTH, HEIGHT, transfer);

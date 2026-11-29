@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.content.pm.ActivityInfo;
@@ -76,6 +77,8 @@ public class HdrSphereDeviceTest {
         mScenario = mActivity.getScenario();
         mDirectory = new File(mContext.getCacheDir(), "hdr-sphere");
         assertTrue(mDirectory.isDirectory() || mDirectory.mkdirs());
+        assumeTrue("no decoder here plays 10-bit HEVC, as the test clips are",
+                HdrDeviceEvidence.decodesHevcMain10());
     }
 
     @Test

@@ -89,8 +89,15 @@ final class MediaDetector {
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt,
                 @Nullable ImageLocation playable) {
+            this(type, hdr, motionPhoto, sphere, eye, coverArt, playable, true);
+        }
+
+        Detection(@MediaView.MediaType int type, boolean hdr,
+                @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
+                @NonNull float[] eye, @Nullable byte[] coverArt,
+                @Nullable ImageLocation playable, boolean decodable) {
             this(type, hdr, MediaTags.TRANSFER_UNKNOWN, motionPhoto, sphere, eye, coverArt,
-                    playable, true);
+                    playable, decodable);
         }
 
         Detection(@MediaView.MediaType int type, boolean hdr, @MediaTags.Transfer int transfer,

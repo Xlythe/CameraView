@@ -79,6 +79,8 @@ public class HdrClipDeviceTest {
             activity.getRoot().setBackgroundColor(Color.MAGENTA);
         });
         assumeTrue("this display cannot show HDR", hdr.get());
+        assumeTrue("no decoder here plays 10-bit HEVC, as the test clips are",
+                HdrDeviceEvidence.decodesHevcMain10());
     }
 
     /** Clipped to a rounded outline, then faded, then turned, then mirrored. */

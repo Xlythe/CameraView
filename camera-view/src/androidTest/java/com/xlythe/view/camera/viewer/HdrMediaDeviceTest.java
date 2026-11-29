@@ -74,6 +74,8 @@ public class HdrMediaDeviceTest {
      */
     @Test
     public void hdrVideosReachTheDisplayAsHdr() throws Exception {
+        assumeTrue("no decoder here plays 10-bit HEVC, as the test clips are",
+                HdrDeviceEvidence.decodesHevcMain10());
         boolean hdrDisplay = isHdrDisplay();
         for (String name : new String[] {"hlg.mp4", "hdr10.mp4"}) {
             File file = pushed(name);
