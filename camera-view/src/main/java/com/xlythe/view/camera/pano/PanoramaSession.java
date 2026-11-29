@@ -285,14 +285,8 @@ public final class PanoramaSession implements GuideState.Source {
     private volatile long mLatencyNanos;
 
     /**
-     * When the newest frame handed over as it arrived was captured, on the elapsed-realtime
-     * clock, or 0 before one: the preview shows the same capture at about the same time.
-     */
-    private volatile long mNewestCaptureNanos;
-
-    /**
-     * When the frame the preview last latched was captured, on the elapsed-realtime clock, or 0
-     * before one.
+     * When the frame the preview shows was captured, on the elapsed-realtime clock, or 0 before
+     * the preview has said.
      */
     private volatile long mPreviewCaptureNanos;
 
@@ -377,9 +371,7 @@ public final class PanoramaSession implements GuideState.Source {
         try {
             mWorker.execute(() -> {
                 try {
-                    // Stamped as it arrived rather than as it was captured, so it says nothing
-                    // of which frame the preview shows.
-                    take(frame);
+                    onFrame(frame);
                 } finally {
                     mBusy.set(false);
                 }
@@ -391,20 +383,8 @@ public final class PanoramaSession implements GuideState.Source {
     }
 
     /**
-     * Takes a frame, now, as it arrives from the camera stamped with its capture time. Its image
-     * need only stay open until this returns.
-     */
-    @WorkerThread
-    public void onFrame(@NonNull PanoramaFrame frame) {
-        if (frame.timestampNanos > mNewestCaptureNanos) {
-            mNewestCaptureNanos = frame.timestampNanos;
-        }
-        take(frame);
-    }
-
-    /**
-     * Hears that the preview has a new frame, by the timestamp its texture carries, so the guide
-     * is drawn for the moment the frame on screen was captured.
+     * Hears which frame the preview shows, by the timestamp its texture carries, so the guide is
+     * drawn for the moment that frame was captured.
      */
     @UiThread
     public void onPreviewFrame(long timestamp) {
@@ -415,8 +395,9 @@ public final class PanoramaSession implements GuideState.Source {
         }
     }
 
+    /** Takes a frame, now. Its image need only stay open until this returns. */
     @WorkerThread
-    private void take(@NonNull PanoramaFrame frame) {
+    public void onFrame(@NonNull PanoramaFrame frame) {
         if (mState.get() != RUNNING) {
             return;
         }
@@ -732,12 +713,12 @@ public final class PanoramaSession implements GuideState.Source {
         float[] quaternion = new float[4];
         OrientationHistory history = mSensor.history;
         // Drawn for the moment the frame on screen was captured, the guide moves with the
-        // picture, a frame at a time, rather than ahead of it between frames. The newest capture
-        // the preview or the frames have told of is that frame, or the one the preview is about
-        // to latch. Without one lately, the guide is drawn as far behind the sensor as frames
-        // arrive.
+        // picture, a frame at a time, rather than ahead of it between frames. The frames this
+        // session is handed are no guide to which that is: on the emulator they arrive well
+        // before the preview shows them. Without word from the preview lately, the guide is
+        // drawn as far behind the sensor as frames arrive.
         long now = SystemClock.elapsedRealtimeNanos();
-        long shown = Math.max(mPreviewCaptureNanos, mNewestCaptureNanos);
+        long shown = mPreviewCaptureNanos;
         if (shown <= 0 || now - shown > MAX_LATENCY_NANOS) {
             shown = now - mLatencyNanos;
         }

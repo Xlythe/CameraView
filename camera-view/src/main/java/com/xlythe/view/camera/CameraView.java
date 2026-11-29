@@ -446,7 +446,14 @@ public class CameraView extends FrameLayout {
             mCameraModule.onPreviewFrameShown();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
-                mPanoramaSession.onPreviewFrame(texture.getTimestamp());
+                // The new frame is latched once this one is drawn, so its timestamp is read at
+                // the start of the next, before the guide draws again.
+                postOnAnimation(() -> {
+                    PanoramaSession session = mPanoramaSession;
+                    if (session != null) {
+                        session.onPreviewFrame(texture.getTimestamp());
+                    }
+                });
             }
         }
     };

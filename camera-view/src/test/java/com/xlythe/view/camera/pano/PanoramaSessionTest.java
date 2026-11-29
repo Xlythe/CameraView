@@ -471,10 +471,12 @@ public class PanoramaSessionTest {
         PanoramaSession session = session(false);
         assertTrue(session.start());
         feed(session, 10f, 0f, 0f, false);
+        long shown = time;
         // The phone turns on, with no frame yet to show it.
         readings(30f, 0f, 0f);
         ShadowSystemClock.advanceBy(Duration.ofNanos(
                 time + 1_000_000L - SystemClock.elapsedRealtimeNanos()));
+        session.onPreviewFrame(shown);
         float[] matrix = new float[9];
         assertTrue(session.getDisplayRotation(matrix));
         assertEquals(10f, new CameraPose(matrix, 90, false, 320, 240, 200f).yaw(), 0.5f);
