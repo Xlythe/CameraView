@@ -304,6 +304,9 @@ final class MultiBandBlender {
             double[] vignetting = frame.vignetting;
             boolean vignetted = vignetting[0] != 0 || vignetting[1] != 0;
             double corner = cx * cx + cy * cy;
+            FrameMesh mesh = frame.mesh;
+            double[] bent = new double[2];
+            double[] scratch = new double[2];
             float[] red = mImage[0][0];
             float[] green = mImage[0][1];
             float[] blue = mImage[0][2];
@@ -328,8 +331,16 @@ final class MultiBandBlender {
                         continue;
                     }
                     mask[p] = tileMask[(sy0 + row) * BUFFER + tileCol];
-                    float px = (float) (cx + focal * x / z - 0.5);
-                    float py = (float) (cy + focal * y / z - 0.5);
+                    double fx = cx + focal * x / z;
+                    double fy = cy + focal * y / z;
+                    if (mesh != null) {
+                        // The mesh is in the frame's pixels as kept, the image may be smaller.
+                        mesh.source(fx / imageScale, fy / imageScale, bent, scratch);
+                        fx = bent[0] * imageScale;
+                        fy = bent[1] * imageScale;
+                    }
+                    float px = (float) (fx - 0.5);
+                    float py = (float) (fy - 0.5);
                     px = Math.max(0, Math.min(image.width - 1, px));
                     py = Math.max(0, Math.min(image.height - 1, py));
                     int argb = image.sample(px, py);

@@ -275,6 +275,20 @@ final class Stitcher {
         }
         long aligned = System.nanoTime() / 1_000_000;
 
+        // What turning cannot line up, parallax from a lens that moved, each frame is bent for.
+        List<MeshAligner.Match> parallax = MeshAligner.match(mFrames, lumas, FEATURE_SHRINK,
+                PAIR_REACH * 2 * Math.atan(Math.max(mFrames[0].width, mFrames[0].height) / 2.0
+                        / mFrames[0].focal));
+        double bent = 0;
+        if (!parallax.isEmpty()) {
+            FrameMesh[] meshes = MeshAligner.solve(mFrames, parallax);
+            for (int i = 0; i < n; i++) {
+                mFrames[i].mesh = meshes[i];
+                bent = Math.max(bent, meshes[i].largest());
+            }
+        }
+        long meshed = System.nanoTime() / 1_000_000;
+
         List<FrameWarp> warps = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             if (small[i] != null) {
@@ -327,10 +341,12 @@ final class Stitcher {
                     alignment.p95Before));
         }
         Log.i(TAG, exposureSummary(vignetting));
+        Log.i(TAG, String.format(Locale.US, "Parallax: %d points matched across overlaps, "
+                + "frames bent by up to %.1f px", parallax.size(), bent));
         Log.i(TAG, String.format(Locale.US, "Stitching took %d ms: corners %d, matches %d, "
-                        + "alignment %d, seams %d, blending %d",
+                        + "alignment %d, parallax %d, seams %d, blending %d",
                 blended - start, detected - start, matched - detected, aligned - matched,
-                seamed - aligned, blended - seamed));
+                meshed - aligned, seamed - meshed, blended - seamed));
         return new Result(grid, region, alignment, pairs.size(), smallGrid, labels, top);
     }
 
