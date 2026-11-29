@@ -1,35 +1,67 @@
 package com.xlythe.sample.camera
 
 import android.content.ContentResolver
-import android.graphics.RectF
-import android.net.Uri
-import android.util.Log
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import android.view.View
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.CropRotate
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,21 +69,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.xlythe.compose.camera.BrushPanel
+import com.xlythe.compose.camera.Crop
 import com.xlythe.compose.camera.DrawingSurface
-import com.xlythe.compose.camera.Media
+import com.xlythe.compose.camera.FilterStrip
 import com.xlythe.compose.camera.Overlays
 import com.xlythe.compose.camera.editPicture
-import com.xlythe.view.camera.MediaTags
 import com.xlythe.view.camera.edit.Brush
+import com.xlythe.view.camera.edit.CropView
 import com.xlythe.view.camera.edit.Drawing
 import com.xlythe.view.camera.edit.DrawingView
 import com.xlythe.view.camera.edit.EditHistory
+import com.xlythe.view.camera.edit.FilterStripView
 import com.xlythe.view.camera.edit.Overlay
 import com.xlythe.view.camera.edit.OverlayView
 import com.xlythe.view.camera.edit.PictureEditor
@@ -63,14 +99,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The formats the demo offers, by name. */
-private val FORMATS = listOf(
-    "Same" to PictureEditor.FORMAT_SAME,
-    "JPEG" to PictureEditor.FORMAT_JPEG,
-    "PNG" to PictureEditor.FORMAT_PNG,
-    "WebP" to PictureEditor.FORMAT_WEBP,
-    "HEIF" to PictureEditor.FORMAT_HEIF,
-    "AVIF" to PictureEditor.FORMAT_AVIF,
+/** The editor's tools, in the order of their tabs. */
+private enum class Tool(val label: String, val icon: ImageVector) {
+    CROP("Crop", Icons.Default.CropRotate),
+    FILTER("Filter", Icons.Default.Tune),
+    DRAW("Draw", Icons.Default.Brush),
+    STICKERS("Stickers", Icons.Default.EmojiEmotions),
+}
+
+/** The proportions a crop can be held to, by name: 0 is free, and -1 the picture's own. */
+private val PROPORTIONS = listOf(
+    "Free" to (0 to 0),
+    "Original" to (-1 to -1),
+    "Square" to (1 to 1),
+    "4:3" to (4 to 3),
+    "16:9" to (16 to 9),
+    "Card" to (856 to 540),
+    "A4" to (210 to 297),
 )
 
 /** The sample's own stickers, our art: a heart, and a spinning star that animates. */
@@ -79,33 +124,46 @@ private val STICKERS = listOf(
     R.raw.sticker_star to "image/gif",
 )
 
+/** The longest side of the picture shown while editing. */
+private const val MAX_PREVIEW_SIDE = 1600
+
+/** The longest side the drawing and stickers are drawn at to save. */
+private const val MAX_OVERLAY_SIDE = 2048
+
 /**
- * Edits a picture with the library's pieces: [DrawingSurface] to draw on it, [Overlays] for
- * stickers and text over the drawing, [BrushPanel] to pick the brush, one [EditHistory] to undo
- * across them, and [editPicture] to turn, flip, crop and filter it with the drawing and stickers
- * on it and write it in any format the device can, keeping its metadata, then shows the result.
+ * Edits a picture the viewer opened, with the library's pieces laid out as an app would: [Crop]
+ * to crop, turn and square up, [FilterStrip] for filters, [DrawingSurface] and [BrushPanel] to
+ * draw, [Overlays] for stickers and text, and one [EditHistory] to undo across them.
+ * [editPicture] writes the result, which is filed in the gallery and handed to [onSaved].
+ *
+ * The drawing and the stickers lie over the whole picture, as [PictureEdits] lays an overlay,
+ * so cropping crops them with it.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditorDemoScreen(initialUri: Uri?) {
+fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var uri by remember(initialUri) { mutableStateOf(initialUri) }
-    var edits by remember(uri) { mutableStateOf(PictureEdits.Builder().build()) }
-    var format by remember { mutableStateOf(PictureEditor.FORMAT_SAME) }
-    var supported by remember { mutableStateOf(setOf(PictureEditor.FORMAT_SAME)) }
-    var edited by remember(uri) { mutableStateOf<File?>(null) }
-    var summary by remember(uri) { mutableStateOf("") }
-    var status by remember(uri) { mutableStateOf(if (uri == null) "Open a picture to edit" else "") }
     var preview by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf(Tool.DRAW) }
+    // The picture as the crop tool shows it, with the drawing and stickers on it.
+    var flattened by remember { mutableStateOf<Bitmap?>(null) }
+    var perspective by remember { mutableStateOf(false) }
+    var straighten by remember { mutableFloatStateOf(0f) }
+    var choosingProportions by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf<FloatArray?>(null) }
     var drawing by remember(uri) { mutableStateOf<Drawing?>(null) }
     var brush by remember { mutableStateOf(Brush.PEN) }
-    var drawingView by remember { mutableStateOf<DrawingView?>(null) }
-    var overlayView by remember { mutableStateOf<OverlayView?>(null) }
     var chosen by remember { mutableStateOf<Overlay?>(null) }
     var askingText by remember { mutableStateOf(false) }
+    var cropView by remember { mutableStateOf<CropView?>(null) }
+    var filterView by remember { mutableStateOf<FilterStripView?>(null) }
+    var drawingView by remember { mutableStateOf<DrawingView?>(null) }
+    var overlayView by remember { mutableStateOf<OverlayView?>(null) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
-    // One undo across the drawing and the stickers, in the order things were done.
+    // One undo across every tool, in the order things were done.
     val history = remember {
         EditHistory().apply {
             setOnHistoryChangedListener {
@@ -116,56 +174,128 @@ fun EditorDemoScreen(initialUri: Uri?) {
     }
     val stickers = remember {
         STICKERS.map { (id, mimeType) ->
-            val uri = Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+            val sticker = Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
                 .authority(context.packageName)
                 .appendPath(context.resources.getResourceTypeName(id))
                 .appendPath(context.resources.getResourceEntryName(id))
                 .build()
-            Triple(uri, mimeType, BitmapFactory.decodeResource(context.resources, id))
+            Triple(sticker, mimeType, BitmapFactory.decodeResource(context.resources, id))
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
-        if (picked != null) {
-            uri = picked
-        }
-    }
+
+    BackHandler(onBack = onClose)
     LaunchedEffect(uri) {
-        val source = uri ?: return@LaunchedEffect
-        // The picture upright and small, to draw over; the drawing is in its own pixels.
-        val file = File(context.cacheDir, "editor-demo-preview.png")
+        // The picture upright and small; the drawing and stickers are kept in its pixels.
+        val file = File(context.cacheDir, "editor-preview.png")
         try {
-            editPicture(context, source, file, PictureEdits.Builder().build(),
-                format = PictureEditor.FORMAT_PNG, maxOutputPixels = 1600L * 1600L)
+            editPicture(context, uri, file, PictureEdits.Builder().build(),
+                format = PictureEditor.FORMAT_PNG,
+                maxOutputPixels = MAX_PREVIEW_SIDE.toLong() * MAX_PREVIEW_SIDE)
             val bitmap = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path) }
+                ?: throw IOException("Could not decode $file")
             preview = bitmap
             drawing = Drawing(bitmap.width.toFloat(), bitmap.height.toFloat())
-            overlayView?.setOverlays(emptyList())
         } catch (e: IOException) {
-            status = "This device cannot show this file"
+            Log.w("CameraSample", "Could not open $uri to edit", e)
+            Toast.makeText(context, "This picture could not be edited", Toast.LENGTH_LONG).show()
+            onClose()
         }
     }
-    LaunchedEffect(Unit) {
-        supported = withContext(Dispatchers.IO) {
-            FORMATS.map { it.second }.filter { PictureEditor.isOutputFormatSupported(it) }.toSet()
+    // Each view keeps its own steps to undo, so every tool's view stays, and only the chosen
+    // tool's shows and takes touches.
+    SideEffect {
+        val cropping = tool == Tool.CROP
+        cropView?.visibility = if (cropping) View.VISIBLE else View.GONE
+        drawingView?.visibility = if (cropping) View.GONE else View.VISIBLE
+        overlayView?.visibility = if (cropping) View.GONE else View.VISIBLE
+        overlayView?.isEnabled = tool == Tool.DRAW || tool == Tool.STICKERS
+        filterView?.visibility = if (tool == Tool.FILTER) View.VISIBLE else View.GONE
+    }
+
+    /** The drawing with the stickers over it, at a size, over a picture of that size if given. */
+    fun flatten(width: Int, height: Int, beneath: Bitmap?): Bitmap {
+        val overlay = overlayView!!.toBitmap(width, height, 0, drawing)
+        if (beneath == null) {
+            return overlay
+        }
+        val picture = beneath.copy(Bitmap.Config.ARGB_8888, true)
+        Canvas(picture).drawBitmap(overlay, 0f, 0f, null)
+        return picture
+    }
+
+    /** Writes the edited picture, files it in the gallery, and hands it on. */
+    fun save() {
+        val picture = preview ?: return
+        val crop = cropView ?: return
+        saving = true
+        val scale = MAX_OVERLAY_SIDE / maxOf(picture.width, picture.height).toFloat()
+        val edits = PictureEdits.Builder(crop.edits)
+            .setColorMatrix(filter)
+            .setOverlay(flatten(Math.round(picture.width * scale),
+                Math.round(picture.height * scale), null))
+            .build()
+        val output = File(context.cacheDir, "edited-${System.currentTimeMillis()}.jpg")
+        scope.launch {
+            val saved = try {
+                val file = editPicture(context, uri, output, edits, PictureEditor.FORMAT_JPEG)
+                withContext(Dispatchers.IO) { fileInGallery(context, file) }
+            } catch (e: IOException) {
+                Log.w("CameraSample", "Could not edit $uri", e)
+                null
+            }
+            saving = false
+            if (saved == null) {
+                Toast.makeText(context, "This picture could not be edited", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(context, "Saved to the gallery", Toast.LENGTH_SHORT).show()
+                onSaved(saved)
+            }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("Edit") },
+            navigationIcon = {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+            actions = {
+                IconButton(enabled = canUndo, onClick = { history.undo() }) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                }
+                IconButton(enabled = canRedo, onClick = { history.redo() }) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                }
+                IconButton(enabled = preview != null && !saving, onClick = { save() }) {
+                    Icon(Icons.Default.Check, contentDescription = "Save")
+                }
+            },
+            // MainActivity's Scaffold already keeps the screen clear of the status bar.
+            windowInsets = WindowInsets(0),
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF1E1E1E)),
+        )
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             val shown = preview
-            // The editing views stay while the result shows over them, so the steps to undo
-            // stay with the views that took them.
             if (shown != null) {
-                Image(
-                    bitmap = shown.asImageBitmap(),
-                    contentDescription = "The picture being edited",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (tool != Tool.CROP) {
+                    Image(
+                        bitmap = shown.asImageBitmap(),
+                        contentDescription = "The picture being edited",
+                        contentScale = ContentScale.Fit,
+                        colorFilter = filter?.let {
+                            ColorMatrix.toColorFilter(it).asComposeColorFilter()
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 DrawingSurface(
                     modifier = Modifier.fillMaxSize(),
                     drawing = drawing,
                     brush = brush,
+                    // A finger draws only with the drawing tool.
+                    fingerDrawing = tool == Tool.DRAW,
                     onDrawingChanged = { drawing = it },
                     onView = {
                         drawingView = it
@@ -184,170 +314,182 @@ fun EditorDemoScreen(initialUri: Uri?) {
                         history.attach(it)
                     },
                 )
-            }
-            if (edited != null || shown == null) {
-                Media(
-                    modifier = Modifier.fillMaxSize().background(Color.Black),
-                    file = edited,
-                    uri = if (edited == null) null else uri,
-                    onLoaded = { status = "" },
-                    onFailed = { status = "This device cannot show this file" },
+                Crop(
+                    modifier = Modifier.fillMaxSize(),
+                    picture = flattened ?: shown,
+                    perspective = perspective,
+                    onEditsChanged = { straighten = it.straightenDegrees },
+                    onView = {
+                        cropView = it
+                        history.attach(it)
+                    },
                 )
             }
-            if (summary.isNotEmpty()) {
-                Text(
-                    summary,
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.TopStart).background(Color(0x80000000)).padding(8.dp)
-                )
-            }
-            if (status.isNotEmpty()) {
-                Text(status, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            if (shown == null || saving) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             }
         }
-        BrushPanel(
-            modifier = Modifier.fillMaxWidth(),
-            brush = brush,
-            onBrushChange = { brush = it },
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            stickers.forEach { (stickerUri, mimeType, thumbnail) ->
-                Image(
-                    bitmap = thumbnail.asImageBitmap(),
-                    contentDescription = "A sticker to add",
-                    modifier = Modifier.size(48.dp)
-                        .clickable { overlayView?.addImage(stickerUri, mimeType, null) },
-                )
-            }
-            Button(onClick = { askingText = true }) { Text("Text") }
-        }
-        if (askingText) {
-            val editing = chosen?.takeIf { it.kind == Overlay.KIND_TEXT }
-            var text by remember { mutableStateOf(editing?.text?.toString() ?: "") }
-            AlertDialog(
-                onDismissRequest = { askingText = false },
-                text = {
-                    TextField(value = text, onValueChange = { text = it }, singleLine = true,
-                        placeholder = { Text("Words to add") })
+            // Stays while other tools show, as it holds the filter chosen and its steps to undo.
+            FilterStrip(
+                modifier = Modifier.fillMaxWidth(),
+                picture = preview,
+                onFilterSelected = { _, _, matrix -> filter = matrix },
+                onView = {
+                    filterView = it
+                    history.attach(it)
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        askingText = false
-                        val words = text.trim()
-                        if (words.isNotEmpty()) {
-                            if (editing != null) {
-                                overlayView?.updateOverlay(
-                                    Overlay.Builder(editing).setText(words).build())
-                            } else {
-                                overlayView?.addText(words, Color.White.toArgb())
-                            }
+            )
+            when (tool) {
+                Tool.CROP -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { cropView?.rotate90(true) }) {
+                        Icon(Icons.Default.RotateRight, contentDescription = "Turn")
+                    }
+                    IconButton(onClick = { cropView?.flipHorizontal() }) {
+                        Icon(Icons.Default.Flip, contentDescription = "Flip")
+                    }
+                    Box {
+                        IconButton(onClick = { choosingProportions = true }) {
+                            Icon(Icons.Default.AspectRatio, contentDescription = "Proportions")
                         }
-                    }) { Text("OK") }
-                },
-                dismissButton = { TextButton(onClick = { askingText = false }) { Text("Cancel") } },
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(onClick = { picker.launch(arrayOf("image/*")) }) { Text("Open") }
-            Button(enabled = canUndo, onClick = { history.undo() }) { Text("Undo") }
-            Button(enabled = canRedo, onClick = { history.redo() }) { Text("Redo") }
-            if (edited != null) {
-                Button(onClick = { edited = null; summary = "" }) { Text("Back") }
-            }
-            FilterChip(
-                selected = edits.rotationDegrees != 0,
-                onClick = {
-                    edits = PictureEdits.Builder(edits)
-                        .setRotationDegrees(edits.rotationDegrees + 90).build()
-                },
-                label = { Text("Turn ${edits.rotationDegrees}°") }
-            )
-            FilterChip(
-                selected = edits.isFlippedHorizontally,
-                onClick = {
-                    edits = PictureEdits.Builder(edits)
-                        .setFlippedHorizontally(!edits.isFlippedHorizontally).build()
-                },
-                label = { Text("Flip") }
-            )
-            FilterChip(
-                selected = edits.crop != null,
-                onClick = {
-                    edits = PictureEdits.Builder(edits)
-                        .setCrop(if (edits.crop == null) RectF(0.2f, 0.2f, 0.8f, 0.8f) else null)
-                        .build()
-                },
-                label = { Text("Crop") }
-            )
-            FilterChip(
-                selected = edits.colorMatrix != null,
-                onClick = {
-                    edits = PictureEdits.Builder(edits)
-                        .setColorMatrix(if (edits.colorMatrix == null) ColorMatrix.sepia() else null)
-                        .build()
-                },
-                label = { Text("Sepia") }
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                enabled = uri != null,
-                onClick = {
-                    val source = uri ?: return@Button
-                    val output = File(context.getExternalFilesDir(null) ?: context.filesDir,
-                        "edited-${System.currentTimeMillis()}")
-                    status = "Saving…"
-                    scope.launch {
-                        try {
-                            val ink = drawing
-                            val items = overlayView
-                            val picture = preview
-                            val hasOverlay = (ink != null && !ink.isEmpty) ||
-                                items?.overlays?.isNotEmpty() == true
-                            val withOverlay = if (picture == null || items == null || !hasOverlay) {
-                                edits
-                            } else {
-                                val scale = minOf(1f, 2048f / maxOf(picture.width, picture.height))
-                                val width = (picture.width * scale).toInt().coerceAtLeast(1)
-                                val height = (picture.height * scale).toInt().coerceAtLeast(1)
-                                // The ink and the stickers over it, as one picture.
-                                PictureEdits.Builder(edits)
-                                    .setOverlay(items.toBitmap(width, height, 0, ink)).build()
+                        DropdownMenu(
+                            expanded = choosingProportions,
+                            onDismissRequest = { choosingProportions = false },
+                        ) {
+                            PROPORTIONS.forEach { (name, ratio) ->
+                                DropdownMenuItem(text = { Text(name) }, onClick = {
+                                    choosingProportions = false
+                                    val view = cropView ?: return@DropdownMenuItem
+                                    when (ratio.first) {
+                                        0 -> view.setFreeAspectRatio()
+                                        -1 -> view.setOriginalAspectRatio()
+                                        else -> view.setAspectRatio(ratio.first, ratio.second)
+                                    }
+                                })
                             }
-                            val file = editPicture(context, source, output, withOverlay, format, quality = 90)
-                            edited?.delete()
-                            edited = file
-                            summary = withContext(Dispatchers.IO) {
-                                describeMedia(MediaTags.open(file))
-                            }
-                            status = ""
-                        } catch (e: IOException) {
-                            Log.w("CameraSample", "Could not edit $source", e)
-                            status = "This picture could not be edited"
                         }
                     }
+                    IconButton(onClick = {
+                        if (cropView?.fitDocument() != true) {
+                            Toast.makeText(context, "No page found", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.DocumentScanner, contentDescription = "Square up the page")
+                    }
+                    IconToggleButton(checked = perspective, onCheckedChange = { perspective = it }) {
+                        Icon(Icons.Default.CropFree, contentDescription = "Drag the corners")
+                    }
+                    Slider(
+                        modifier = Modifier.weight(1f),
+                        value = straighten,
+                        valueRange = -45f..45f,
+                        onValueChange = {
+                            straighten = it
+                            cropView?.straightenDegrees = it
+                        },
+                    )
                 }
-            ) { Text("Save") }
-            FORMATS.forEach { (name, value) ->
-                FilterChip(
-                    selected = format == value,
-                    enabled = value in supported,
-                    onClick = { format = value },
-                    label = { Text(name) }
+                Tool.FILTER -> {}
+                Tool.DRAW -> BrushPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    brush = brush,
+                    onBrushChange = { brush = it },
+                )
+                Tool.STICKERS -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    stickers.forEach { (sticker, mimeType, thumbnail) ->
+                        Image(
+                            bitmap = thumbnail.asImageBitmap(),
+                            contentDescription = "Add a sticker",
+                            modifier = Modifier.size(48.dp).padding(4.dp)
+                                .clickable { overlayView?.addImage(sticker, mimeType, null) },
+                        )
+                    }
+                    IconButton(onClick = { askingText = true }) {
+                        Icon(Icons.Default.TextFields, contentDescription = "Add text")
+                    }
+                }
+            }
+        }
+        TabRow(selectedTabIndex = tool.ordinal, containerColor = Color(0xFF1E1E1E)) {
+            Tool.entries.forEach { each ->
+                Tab(
+                    selected = tool == each,
+                    onClick = {
+                        val picture = preview
+                        if (each == Tool.CROP && picture != null && overlayView != null) {
+                            // The frame crops what will be saved: the drawing and stickers too.
+                            flattened = flatten(picture.width, picture.height, picture)
+                        }
+                        tool = each
+                    },
+                    icon = { Icon(each.icon, contentDescription = null) },
+                    text = { Text(each.label) },
                 )
             }
         }
+    }
+
+    if (askingText) {
+        val editing = chosen?.takeIf { it.kind == Overlay.KIND_TEXT }
+        var text by remember { mutableStateOf(editing?.text?.toString() ?: "") }
+        AlertDialog(
+            onDismissRequest = { askingText = false },
+            text = {
+                TextField(value = text, onValueChange = { text = it }, singleLine = true,
+                    placeholder = { Text("Words to add") })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    askingText = false
+                    val words = text.trim()
+                    if (words.isNotEmpty()) {
+                        if (editing != null) {
+                            overlayView?.updateOverlay(Overlay.Builder(editing).setText(words).build())
+                        } else {
+                            overlayView?.addText(words, Color.White.toArgb())
+                        }
+                    }
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { askingText = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Copies a picture into the gallery's Pictures, returning where it went, or null. */
+private fun fileInGallery(context: Context, file: File): Uri? {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        if (Build.VERSION.SDK_INT >= 29) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
+        } else {
+            val pictures = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_PICTURES)
+            put(MediaStore.Images.Media.DATA, File(pictures, file.name).absolutePath)
+        }
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    return try {
+        val out = resolver.openOutputStream(uri) ?: throw IOException("No stream for $uri")
+        out.use { file.inputStream().use { input -> input.copyTo(it) } }
+        uri
+    } catch (e: IOException) {
+        Log.w("CameraSample", "Could not file $file in the gallery", e)
+        resolver.delete(uri, null, null)
+        null
+    } finally {
+        file.delete()
     }
 }
