@@ -128,18 +128,14 @@ final class CameraXSlowMotion {
      */
     @RequiresApi(23)
     @Nullable
-    static Choice choose(@NonNull CameraInfo cameraInfo,
-            @NonNull Map<Quality, Set<Range<Integer>>> ranges, int frameRate,
+    static Choice choose(@NonNull Map<Quality, Set<Range<Integer>>> ranges, int frameRate,
             @NonNull CameraView.Quality requested) {
-        VideoCapabilities capabilities = Recorder.getHighSpeedVideoCapabilities(cameraInfo);
+        // By the size each quality stands for: CameraX keeps the exact resolutions to itself.
         Map<Size, Quality> bySize = new LinkedHashMap<>();
         for (Map.Entry<Quality, Set<Range<Integer>>> entry : ranges.entrySet()) {
-            if (SlowMotion.rangeFor(entry.getValue(), frameRate) == null) {
-                continue;
+            if (SlowMotion.rangeFor(entry.getValue(), frameRate) != null) {
+                bySize.put(nominalSize(entry.getKey()), entry.getKey());
             }
-            Size size = capabilities == null ? null
-                    : capabilities.getResolution(entry.getKey(), DynamicRange.SDR);
-            bySize.put(size != null ? size : nominalSize(entry.getKey()), entry.getKey());
         }
         Size size = SlowMotion.sizeFor(bySize.keySet(), requested);
         if (size == null) {
@@ -150,7 +146,7 @@ final class CameraXSlowMotion {
         return range == null ? null : new Choice(quality, range);
     }
 
-    /** The size a quality stands for, where CameraX has no resolution to say for it. */
+    /** The size a quality stands for. */
     @NonNull
     private static Size nominalSize(@NonNull Quality quality) {
         if (quality == Quality.UHD) {

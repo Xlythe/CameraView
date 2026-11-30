@@ -2686,9 +2686,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return null;
         }
         try {
-            return CameraXSlowMotion.choose(
-                    provider.getCameraInfo(selectorFor(CameraSelector.LENS_FACING_BACK)),
-                    ranges, frameRate, getQuality());
+            return CameraXSlowMotion.choose(ranges, frameRate, getQuality());
         } catch (IllegalArgumentException | IllegalStateException error) {
             Log.w(TAG, "CameraX could not choose how to record slow motion", error);
             return null;
