@@ -101,6 +101,8 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewTreeLifecycleOwner;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.Exif;
@@ -722,7 +724,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mPaused = false;
         mPendingFrontFacing = null;
         mGeneration++;
-        failPendingImage("Camera closed before image capture completed");
+        failPendingImage(new CameraError.Cancelled(
+                "The camera closed before the picture was taken"));
         if (mBurst != null) mBurst.end();
         cancelRecordingTimeouts();
         cancelDurationStop();
@@ -1531,7 +1534,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (!acceptsPicture(mOpenRequested, imageCapture != null, isCapturing(),
                 isRecording(), mSnapshotWhileRecording)) {
             Log.w(TAG, "Cannot take a picture in the current CameraX state: " + mState);
-            onImageFailed();
+            onImageFailed(pictureRefusal(mOpenRequested, imageCapture != null, isCapturing()));
             return;
         }
         boolean raw = writesRaw(getPictureFormat());
@@ -1540,7 +1543,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // or frames are drawn, which makes the still a JPEG. A caller who asked for a DNG and
             // quietly got a JPEG would have no way to tell.
             Log.w(TAG, "The bound camera cannot capture " + getPictureFormat());
-            onImageFailed();
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "The bound camera cannot capture " + getPictureFormat()));
             return;
         }
         long operationId = ++mImageOperationId;
@@ -1570,9 +1574,45 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @Override public void onError(@NonNull ImageCaptureException error) {
                 if (!completePendingImage(operationId)) return;
                 Log.w(TAG, "Image capture failed", error);
-                onImageFailed();
+                onImageFailed(fromImageCapture(error, file));
             }
         });
+    }
+
+    /**
+     * Why a picture the camera will not take now is refused: a camera not open, or not bound yet,
+     * is not open to it; one taking another picture is busy with the app's own capture; and one
+     * that is recording cannot take a picture beside it.
+     */
+    @NonNull
+    private CameraError pictureRefusal(boolean open, boolean hasStillOutput,
+            boolean picturePending) {
+        if (!open || !hasStillOutput) {
+            return notOpenError("The camera is not open for a picture");
+        }
+        if (picturePending) {
+            return new CameraError.Cancelled("Another picture is being taken");
+        }
+        return new CameraError.UnsupportedFeature(
+                "This camera cannot take a picture while it records");
+    }
+
+    /** The error for a picture CameraX failed, read from its error code and cause. */
+    @VisibleForTesting
+    @NonNull
+    static CameraError fromImageCapture(@NonNull ImageCaptureException error,
+            @Nullable File file) {
+        switch (error.getImageCaptureError()) {
+            case ImageCapture.ERROR_FILE_IO:
+                return CameraErrors.writeFailed("Could not write the picture", file, error);
+            case ImageCapture.ERROR_CAMERA_CLOSED:
+                return new CameraError.Cancelled(
+                        "The camera closed before the picture was taken", error);
+            case ImageCapture.ERROR_INVALID_CAMERA:
+                return new CameraError.CameraDisconnected("The bound camera is gone", error);
+            default:
+                return CameraErrors.fromThrowable("The camera failed the picture", error);
+        }
     }
 
     /**
@@ -1739,15 +1779,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 showImageConfirmation(saved, files);
             }
 
-            @Override public void onFailed() {
-                onImageFailed();
+            @Override public void onFailed(@NonNull CameraError error) {
+                onImageFailed(error);
             }
         });
         CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
         if (characteristics == null) {
             Log.w(TAG, "The bound camera cannot describe itself to DngCreator");
             completePendingImage(operationId);
-            picture.fail();
+            picture.fail(new CameraError.UnsupportedFeature(
+                    "The bound camera cannot describe itself to DngCreator"));
             return;
         }
         // Anything still waiting belongs to a capture that was abandoned.
@@ -1777,7 +1818,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 } catch (RuntimeException | OutOfMemoryError error) {
                     Log.e(TAG, "Failed to copy the raw frame", error);
                     capture.dngDelivered = true;
-                    capture.picture.onWritten(capture.dng, false);
+                    capture.picture.onWritten(capture.dng,
+                            CameraErrors.fromThrowable("Could not copy the raw frame", error));
                     onRawImageDelivered(capture);
                     return;
                 } finally {
@@ -1790,7 +1832,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @Override public void onError(@NonNull ImageCaptureException error) {
                 if (mRawCapture != capture) return;
                 Log.w(TAG, "Image capture failed", error);
-                abandonRawCapture();
+                abandonRawCapture(fromImageCapture(error, dng));
                 completePendingImage(operationId);
             }
         });
@@ -1826,11 +1868,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             written -> mMainHandler.post(() -> {
                                 if (!completePendingImage(operationId)) return;
                                 if (written) showImageConfirmation(file);
-                                else onImageFailed();
+                                else onImageFailed(CameraErrors.writeFailed(
+                                        "Could not write the drawn picture", file, null));
                             }));
                 } catch (RuntimeException | OutOfMemoryError error) {
                     Log.e(TAG, "Failed to copy the still to draw", error);
-                    if (completePendingImage(operationId)) onImageFailed();
+                    if (completePendingImage(operationId)) {
+                        onImageFailed(CameraErrors.fromThrowable(
+                                "Could not copy the still to draw", error));
+                    }
                     return;
                 }
                 AsyncTask.THREAD_POOL_EXECUTOR.execute(still);
@@ -1839,7 +1885,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @Override public void onError(@NonNull ImageCaptureException error) {
                 if (!completePendingImage(operationId)) return;
                 Log.w(TAG, "Image capture failed", error);
-                onImageFailed();
+                onImageFailed(fromImageCapture(error, file));
             }
         });
     }
@@ -1873,7 +1919,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             };
         } catch (RuntimeException | OutOfMemoryError error) {
             Log.e(TAG, "Failed to copy the JPEG", error);
-            capture.picture.onWritten(file, false);
+            capture.picture.onWritten(file,
+                    CameraErrors.fromThrowable("Could not copy the JPEG", error));
             onRawImageDelivered(capture);
             return;
         }
@@ -1924,19 +1971,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * Gives up on whatever the capture in flight has not yet handed to a writer. Its picture
      * reports the failure once anything already being written has finished.
      *
+     * @param error why, which the picture reports
      * @return whether there was a capture to give up on
      */
     @MainThread
-    private boolean abandonRawCapture() {
+    private boolean abandonRawCapture(@NonNull CameraError error) {
         RawCapture capture = mRawCapture;
         mRawCapture = null;
         mRawPairer.clear();
         if (capture == null) return false;
         if (capture.jpeg != null && !capture.jpegDelivered) {
-            capture.picture.onWritten(capture.jpeg, false);
+            capture.picture.onWritten(capture.jpeg, error);
         }
         if (!capture.dngDelivered) {
-            capture.picture.onWritten(capture.dng, false);
+            capture.picture.onWritten(capture.dng, error);
         }
         return true;
     }
@@ -2057,7 +2105,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelImageTimeout();
         mImageTimeoutTask = () -> {
             if (operationId != mImageOperationId || mPendingImageFile == null) return;
-            failPendingImage("CameraX image capture timed out");
+            failPendingImage(new CameraError.Unknown("CameraX image capture timed out"));
         };
         mMainHandler.postDelayed(mImageTimeoutTask, IMAGE_CAPTURE_TIMEOUT_MILLIS);
     }
@@ -2073,15 +2121,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return true;
     }
 
-    private void failPendingImage(@NonNull String reason) {
+    private void failPendingImage(@NonNull CameraError error) {
         if (mPendingImageFile == null) return;
-        Log.e(TAG, reason);
+        Log.e(TAG, error.getMessage());
         mImageOperationId++;
         mPendingImageFile = null;
         cancelImageTimeout();
         // A RAW capture reports through its picture, once whatever it already handed to a writer
         // has finished.
-        if (!abandonRawCapture()) onImageFailed();
+        if (!abandonRawCapture(error)) onImageFailed(error);
         mMainHandler.post(this::rebindForSettledSize);
     }
 
@@ -2101,7 +2149,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void startRecordingOnMainThread(@NonNull File file) {
         if (!mOpenRequested || mPaused || mState != State.OPEN || mVideoRecording != null) {
             Log.w(TAG, "Cannot start recording in the current CameraX state: " + mState);
-            onVideoFailed();
+            onVideoFailed(mVideoRecording != null
+                    ? new CameraError.Cancelled("A recording is running")
+                    : notOpenError("The camera is not open to record"));
             return;
         }
         long operationId = ++mVideoOperationId;
@@ -2123,7 +2173,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoCapture = null;
             reconcileUseCases(false);
             Log.w(TAG, "CameraX could not bind Preview and VideoCapture together");
-            onVideoFailed();
+            onVideoFailed(new CameraError.UnsupportedFeature(
+                    "This camera cannot record with its current settings"));
             return;
         }
         try {
@@ -2151,7 +2202,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.OPEN;
             reconcileUseCases(false);
             publishSnapshot();
-            onVideoFailed();
+            onVideoFailed(CameraErrors.writeFailed("Unable to start CameraX recording", file,
+                    error));
         }
     }
 
@@ -2172,12 +2224,39 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         if (!(event instanceof VideoRecordEvent.Finalize)) return;
         VideoRecordEvent.Finalize finalized = (VideoRecordEvent.Finalize) event;
-        boolean success = isSuccessfulFinalize(finalized) && file.exists();
-        if (!success) {
+        CameraError error = fromFinalize(finalized.getError(), finalized.getCause(), file);
+        if (error != null) {
             Log.e(TAG, "CameraX recording failed: " + describeFinalize(finalized),
                     finalized.getCause());
         }
-        onRecordingFinalized(file, success);
+        onRecordingFinalized(file, error);
+    }
+
+    /**
+     * The error for a recording CameraX finalized, or null for one that finished, including one
+     * that stopped at its duration or size limit. A finished recording with no file failed too.
+     */
+    @VisibleForTesting
+    @Nullable
+    static CameraError fromFinalize(int error, @Nullable Throwable cause, @NonNull File file) {
+        switch (error) {
+            case VideoRecordEvent.Finalize.ERROR_NONE:
+            case VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED:
+            case VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED:
+                return file.exists() ? null
+                        : new CameraError.Unknown("The recording left no file", cause);
+            case VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE:
+                return new CameraError.StorageFull("No room left for the recording", cause);
+            case VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE:
+                // A close stops the recording first, so a source gone under it is a camera lost.
+                return new CameraError.CameraDisconnected(
+                        "The camera stopped feeding the recording", cause);
+            case VideoRecordEvent.Finalize.ERROR_RECORDING_GARBAGE_COLLECTED:
+                return new CameraError.Cancelled("The recording was abandoned", cause);
+            default:
+                return CameraErrors.writeFailed(
+                        "The recording failed with error " + error, file, cause);
+        }
     }
 
     /**
@@ -2187,7 +2266,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @VisibleForTesting
-    void onRecordingFinalized(@NonNull File file, boolean success) {
+    void onRecordingFinalized(@NonNull File file, @Nullable CameraError error) {
         if (mVideoStarted) {
             mVideoStarted = false;
             onRecordingStopped();
@@ -2212,21 +2291,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = mOpenRequested ? State.SUSPENDED : State.CLOSED;
         }
         publishSnapshot();
-        if (success) {
+        if (error == null) {
             showVideoConfirmation(file);
         } else {
-            onVideoFailed();
-        }
-    }
-
-    private static boolean isSuccessfulFinalize(@NonNull VideoRecordEvent.Finalize event) {
-        switch (event.getError()) {
-            case VideoRecordEvent.Finalize.ERROR_NONE:
-            case VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED:
-            case VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED:
-                return true;
-            default:
-                return false;
+            onVideoFailed(error);
         }
     }
 
@@ -2263,7 +2331,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         : (mOpenRequested ? State.SUSPENDED : State.CLOSED);
             }
             publishSnapshot();
-            if (file != null) onVideoFailed();
+            if (file != null) {
+                onVideoFailed(CameraErrors.fromThrowable("Unable to stop CameraX recording",
+                        error));
+            }
         }
     }
 
@@ -2311,7 +2382,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         : (mOpenRequested ? State.SUSPENDED : State.CLOSED);
             }
             publishSnapshot();
-            onVideoFailed();
+            onVideoFailed(new CameraError.Unknown(
+                    "The recording did not finalize before the timeout"));
         };
         mMainHandler.postDelayed(mRecordingFinalizeTimeoutTask, RECORDING_FINALIZE_TIMEOUT_MILLIS);
     }

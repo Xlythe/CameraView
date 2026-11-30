@@ -44,6 +44,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -401,28 +402,32 @@ public class LegacyParityTest {
                 ShadowSlowPictureCamera.getRequestCount());
     }
 
-    /** A picture being taken when the camera closes does not hold up the next camera's. */
+    /**
+     * A picture being taken when the camera closes is reported failed, as the other backends
+     * report it, and does not hold up the next camera's.
+     */
     @Test
     @Config(shadows = {ShadowSlowPictureCamera.class})
     public void closingTheCameraEndsThePictureBeingTaken() throws Exception {
-        AtomicReference<Boolean> failed = new AtomicReference<>(false);
+        AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
             @Override public void onImageConfirmation() {}
             @Override public void onImageCaptured(File file) {}
-            @Override public void onFailure() { failed.set(true); }
+            @Override public void onFailure() { failures.incrementAndGet(); }
         });
         File directory = RuntimeEnvironment.getApplication().getCacheDir();
         module.open();
         idle();
         module.takePicture(new File(directory, "abandoned.jpg"));
         module.close();
+        assertEquals("the abandoned picture is reported", 1, failures.get());
         module.open();
         idle();
 
         module.takePicture(new File(directory, "next.jpg"));
         idle();
 
-        assertFalse(failed.get());
+        assertEquals("the next picture is not refused", 1, failures.get());
         assertEquals(2, ShadowSlowPictureCamera.getRequestCount());
     }
 

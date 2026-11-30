@@ -39,6 +39,7 @@ import android.view.Surface;
 
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -676,6 +677,14 @@ public class Camera2Module extends ICameraModule {
     /** Number of consecutive reopen attempts since the last usable capture session. */
     private int mReopenAttempts;
 
+    /**
+     * What went wrong with the device while its sessions are being torn down because of it, or
+     * null otherwise. A capture lost in the teardown is reported as this, rather than as one the
+     * camera closing called off.
+     */
+    @Nullable
+    private CameraError mDeviceFailure;
+
     /** Opens the camera again while another client holds it, for a short while. */
     @NonNull private final BusyCameraRetry mBusyRetry;
 
@@ -735,14 +744,17 @@ public class Camera2Module extends ICameraModule {
                 // Disconnected before it opened, the camera was taken by another client while
                 // this one was connecting, which is a camera changing hands.
                 handleCameraFailure(cameraDevice, generation, "Camera disconnected",
-                        !mOpened /* busy */, false /* permanent */);
+                        !mOpened /* busy */, false /* permanent */, mOpened
+                                ? new CameraError.CameraDisconnected("Camera disconnected")
+                                : new CameraError.CameraBusy("Camera taken by another client"));
             }
 
             @Override
             public void onError(@NonNull CameraDevice cameraDevice, int error) {
                 handleCameraFailure(cameraDevice, generation,
                         "Camera device error: " + Camera2Module.toString(error),
-                        isBusy(error), error == ERROR_CAMERA_DISABLED);
+                        isBusy(error), error == ERROR_CAMERA_DISABLED,
+                        Camera2Errors.fromDeviceError(error));
             }
 
             @Override
@@ -825,9 +837,10 @@ public class Camera2Module extends ICameraModule {
      * @param busy whether another client refused or took it, which is tried again for a short
      *     while
      * @param permanent whether it refuses however often it is asked, which is reported at once
+     * @param error what a capture lost to it, and the app, are told
      */
     private void handleCameraFailure(@NonNull CameraDevice cameraDevice, int generation,
-            String message, boolean busy, boolean permanent) {
+            String message, boolean busy, boolean permanent, @NonNull CameraError error) {
         Log.e(TAG, message);
         cameraDevice.close();
         if (generation != mGeneration) {
@@ -836,16 +849,16 @@ public class Camera2Module extends ICameraModule {
         }
 
         if (busy && mIsOpen) {
-            closeCameraResources();
+            closeCameraResources(error);
             if (!retryWhileBusy()) {
                 mIsOpen = false;
-                onCameraError(new IllegalStateException(message));
+                onCameraError(new IllegalStateException(message, error));
             }
             return;
         }
 
         boolean shouldReopen = mIsOpen && !permanent && mReopenAttempts < MAX_REOPEN_ATTEMPTS;
-        closeCameraResources();
+        closeCameraResources(error);
         if (shouldReopen) {
             mReopenAttempts++;
             int retryGeneration = ++mGeneration;
@@ -856,7 +869,7 @@ public class Camera2Module extends ICameraModule {
             });
         } else if (mIsOpen) {
             mIsOpen = false;
-            onCameraError(new IllegalStateException(message));
+            onCameraError(new IllegalStateException(message, error));
         }
     }
 
@@ -995,7 +1008,8 @@ public class Camera2Module extends ICameraModule {
                         return;
                     }
                     mAwaitingFormatSession = false;
-                    cancelPendingPicture();
+                    cancelPendingPicture(new CameraError.Unknown(
+                            "The session for this picture format could not be configured"));
                     cancelPendingBurst();
                     failSession(session, cameraCaptureSession,
                             "Failed to configure " + session.getClass().getSimpleName(), null);
@@ -1154,6 +1168,27 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /** Tears down the device and its sessions, reporting what they lose as {@code error}. */
+    private void closeCameraResources(@NonNull CameraError error) {
+        mDeviceFailure = error;
+        try {
+            closeCameraResources();
+        } finally {
+            mDeviceFailure = null;
+        }
+    }
+
+    /**
+     * The error for a capture the camera's closing loses: what went wrong with the device, if
+     * that is why it is closing, or a capture called off.
+     */
+    @NonNull
+    CameraError closedError() {
+        CameraError failure = mDeviceFailure;
+        return failure != null ? failure
+                : new CameraError.Cancelled("The camera closed before the capture finished");
+    }
+
     private void closeCameraResources() {
         CameraCaptureSession captureSession = mCaptureSession;
         Session registeringSession = mRegisteringSession;
@@ -1209,7 +1244,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void close() {
         mAwaitingFormatSession = false;
-        cancelPendingPicture();
+        cancelPendingPicture(new CameraError.Cancelled("The camera closed before the picture"));
         cancelPendingBurst();
         stopSegmentation();
         FrameRenderThread effect = mEffect;
@@ -2239,14 +2274,15 @@ public class Camera2Module extends ICameraModule {
      * session that never configures.</p>
      */
     private void awaitSessionThenCapture(@NonNull File file) {
-        cancelPendingPicture();
+        cancelPendingPicture(new CameraError.Cancelled("A newer picture took its place"));
         mPendingPictureFile = file;
         mPendingPictureTimeout = () -> {
             mPendingPictureTimeout = null;
             if (mPendingPictureFile != null) {
                 Log.w(TAG, "The session for this picture format never configured");
                 mPendingPictureFile = null;
-                onImageFailed();
+                onImageFailed(new CameraError.Unknown(
+                        "The session for this picture format never configured"));
             }
         };
         mHandler.postDelayed(mPendingPictureTimeout, PENDING_PICTURE_TIMEOUT_MILLIS);
@@ -2267,14 +2303,14 @@ public class Camera2Module extends ICameraModule {
     }
 
     /** Drops a waiting capture, reporting the failure the caller is owed. */
-    private void cancelPendingPicture() {
+    private void cancelPendingPicture(@NonNull CameraError error) {
         if (mPendingPictureTimeout != null) {
             mHandler.removeCallbacks(mPendingPictureTimeout);
             mPendingPictureTimeout = null;
         }
         if (mPendingPictureFile != null) {
             mPendingPictureFile = null;
-            onImageFailed();
+            onImageFailed(error);
         }
     }
 
@@ -2701,7 +2737,7 @@ public class Camera2Module extends ICameraModule {
         }
         if (mCaptureSession == null || mActiveSession == null || mCameraDevice == null) {
             Log.w(TAG, "Cannot take picture before Camera2 preview is ready");
-            onImageFailed();
+            onImageFailed(notOpenError("The camera is not ready for a picture"));
             return;
         }
 
@@ -2709,7 +2745,9 @@ public class Camera2Module extends ICameraModule {
             PictureSession pictureSession = (PictureSession) mActiveSession;
             pictureSession.takePicture(file, mCameraDevice, mCaptureSession);
         } else {
-            onImageFailed();
+            // A recording on a camera that cannot take a picture beside it, or a stream.
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "This camera cannot take a picture in its current mode"));
         }
     }
 
@@ -2748,7 +2786,7 @@ public class Camera2Module extends ICameraModule {
             throw new IllegalArgumentException("Video destination cannot be null");
         }
         if (mCameraDevice == null || !mIsOpen) {
-            onVideoFailed();
+            onVideoFailed(notOpenError("The camera is not open to record"));
             return;
         }
         if (mIsRecording) {
@@ -2778,8 +2816,8 @@ public class Camera2Module extends ICameraModule {
     }
 
     @Override
-    public void onVideoFailed() {
-        super.onVideoFailed();
+    public void onVideoFailed(@NonNull CameraError error) {
+        super.onVideoFailed(error);
         mIsRecording = false;
     }
 

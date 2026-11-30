@@ -17,6 +17,8 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -108,7 +110,8 @@ class VideoSession extends PictureSession {
             throws CameraAccessException {
         mVideoSurface.initialize(map);
         if (!mVideoSurface.mIsInitialized) {
-            onVideoFailed();
+            onVideoFailed(getModule().recordingError("Could not prepare the recorder",
+                    mVideoSurface.mFile, mVideoSurface.mInitError));
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
         }
         // After the recorder has a size, which is what the renderer has to be told.
@@ -513,6 +516,10 @@ class VideoSession extends PictureSession {
         private boolean mIsInitialized;
         private boolean mAwaitingRecording;
 
+        /** Why the recorder could not be prepared, or null if it was, or has not been tried. */
+        @Nullable
+        private Exception mInitError;
+
         /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
          * renderer drawing into the recorder mirrors across.
@@ -588,8 +595,10 @@ class VideoSession extends PictureSession {
 
                 mMediaRecorder.prepare();
                 mIsInitialized = true;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // A RuntimeException as well: setAudioSource throws one without the microphone.
                 Log.e(TAG, "Failed to initialize", e);
+                mInitError = e;
             }
         }
 
@@ -614,11 +623,11 @@ class VideoSession extends PictureSession {
                 mIsRecordingVideo = true;
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
             } catch (RuntimeException e) {
                 // MediaRecorder can crash with 'start failed.'
                 Log.e(TAG, "Let me guess. 'start failed.'?", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
             }
         }
 
@@ -640,7 +649,8 @@ class VideoSession extends PictureSession {
             if (mAwaitingRecording) {
                 mAwaitingRecording = false;
                 if (DEBUG) Log.d(TAG, "Cancelled recording before it started");
-                onVideoFailed();
+                onVideoFailed(new CameraError.Cancelled(
+                        "The recording was stopped before it started"));
                 return;
             }
             if (mIsRecordingVideo) {
@@ -659,10 +669,11 @@ class VideoSession extends PictureSession {
                         // The recording has ended all the same, so its tone still plays.
                         mCameraView.onRecordingStopped();
                     }
-                    onVideoFailed();
+                    onVideoFailed(CameraErrors.writeFailed(
+                            "Could not finish the recording", mFile, e));
                 }
             } else {
-                onVideoFailed();
+                onVideoFailed(new CameraError.Unknown("The recording never started"));
             }
         }
 
