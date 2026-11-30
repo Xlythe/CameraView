@@ -140,7 +140,7 @@ public class MainFragment extends CameraFragment {
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         // Through the toggle, so that it shows which lens is in use.
-        CompoundButton toggle = view.findViewById(R.id.toggle);
+        CompoundButton toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
         mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
         mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
         mCameraView.setOnGestureListener(gesture -> {
