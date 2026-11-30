@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@RequiresPermission(Manifest.permission.CAMERA)
+@RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
