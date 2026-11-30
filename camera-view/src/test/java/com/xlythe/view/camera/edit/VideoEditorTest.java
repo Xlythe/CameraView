@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -116,6 +117,74 @@ public class VideoEditorTest {
 
         assertEquals(0, exporter.startCount);
         assertFalse(editor.isRunning());
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals(1, listener.failures);
+    }
+
+    @Test
+    public void aClipThatIsNotThereFailsWithoutAnExport() {
+        VideoEditor editor = newEditor(new VideoEdits.Builder()
+                .addClip(new File(folder.getRoot(), "never-recorded.mp4"), 0, 1_000)
+                .build());
+
+        editor.start();
+
+        assertEquals(0, exporter.startCount);
+        assertFalse(editor.isRunning());
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals(1, listener.failures);
+    }
+
+    @Test
+    public void aCrossfadeThatCannotTimeItsClipsFailsWithoutAnExport() throws IOException {
+        File second = folder.newFile("second.mp4");
+        VideoEditor editor = new VideoEditor(RuntimeEnvironment.getApplication(), input, output,
+                new VideoEdits.Builder().addClip(second, 0, VideoEdits.UNSET_TIME_MS)
+                        .setCrossfadeMs(500).build(),
+                exporter, file -> {
+                    throw new IOException("not a video");
+                });
+        editor.setOnVideoEditedListener(listener);
+
+        editor.start();
+
+        assertEquals(0, exporter.startCount);
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals(1, listener.failures);
+    }
+
+    @Test
+    public void aCrossfadeReadsTheLengthOfAClipThatRunsToItsEnd() throws IOException {
+        File second = folder.newFile("second.mp4");
+        List<File> read = new ArrayList<>();
+        VideoEditor editor = new VideoEditor(RuntimeEnvironment.getApplication(), input, output,
+                new VideoEdits.Builder().setTimeRangeMs(0, 2_000)
+                        .addClip(second, 0, VideoEdits.UNSET_TIME_MS)
+                        .setCrossfadeMs(500).build(),
+                exporter, file -> {
+                    read.add(file);
+                    return 3_000_000;
+                });
+
+        editor.start();
+
+        assertEquals(1, exporter.startCount);
+        assertEquals(Collections.singletonList(second), read);
+        assertEquals(2, exporter.composition.sequences.size());
+    }
+
+    @Test
+    public void theLengthOfAFileThatIsNotAVideoCannotBeRead() throws IOException {
+        File notAVideo = folder.newFile("empty.mp4");
+        VideoEditor editor = new VideoEditor(input, output, new VideoEdits.Builder()
+                .addClip(notAVideo, 0, VideoEdits.UNSET_TIME_MS)
+                .setCrossfadeMs(500)
+                .build(), exporter);
+        editor.setOnVideoEditedListener(listener);
+
+        editor.start();
+
+        assertEquals(0, exporter.startCount);
         ShadowLooper.shadowMainLooper().idle();
         assertEquals(1, listener.failures);
     }
