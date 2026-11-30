@@ -40,8 +40,9 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  * {@link CameraInfo#getSupportedFrameRateRanges} reports for a session at each quality
  * {@link Recorder#getHighSpeedVideoCapabilities} lists, or at each standard quality where it
  * lists none.</p>
+ *
+ * <p>Asked from API 23, where a constrained high-speed session exists, as Camera2 asks.</p>
  */
-@RequiresApi(23)
 final class CameraXSlowMotion {
     /** Every standard quality, largest first, for a camera CameraX lists none for. */
     private static final List<Quality> STANDARD_QUALITIES =
@@ -68,6 +69,7 @@ final class CameraXSlowMotion {
      * The frame rate ranges CameraX records slow motion at on this camera, by quality, largest
      * quality first; empty for a camera that cannot.
      */
+    @RequiresApi(23)
     @NonNull
     static Map<Quality, Set<Range<Integer>>> rangesByQuality(@NonNull CameraInfo cameraInfo) {
         Map<Quality, Set<Range<Integer>>> ranges = new LinkedHashMap<>();
@@ -100,6 +102,7 @@ final class CameraXSlowMotion {
      * none, every standard one. CameraX lists them from the device's high-speed encoder profiles,
      * and a phone can run a high-speed session without publishing those.
      */
+    @RequiresApi(23)
     @NonNull
     private static List<Quality> qualities(@NonNull CameraInfo cameraInfo) {
         VideoCapabilities capabilities = Recorder.getHighSpeedVideoCapabilities(cameraInfo);
@@ -123,6 +126,7 @@ final class CameraXSlowMotion {
      * quality, as {@link SlowMotion#sizeFor} picks among their sizes, and the range that holds
      * it there. Null where no quality reaches it.
      */
+    @RequiresApi(23)
     @Nullable
     static Choice choose(@NonNull CameraInfo cameraInfo,
             @NonNull Map<Quality, Set<Range<Integer>>> ranges, int frameRate,
@@ -167,6 +171,7 @@ final class CameraXSlowMotion {
      * <p>Bare otherwise: the session refuses a recording that names a mirror mode or a frame rate
      * of its own.</p>
      */
+    @RequiresApi(23)
     @NonNull
     static VideoCapture<Recorder> videoCapture(@NonNull Quality quality) {
         Recorder recorder = new Recorder.Builder()
@@ -184,6 +189,7 @@ final class CameraXSlowMotion {
      * @param frameRateRange the range to hold, or null to leave it to CameraX, which is how its
      *     ranges are asked for
      */
+    @RequiresApi(23)
     @NonNull
     static HighSpeedVideoSessionConfig sessionConfig(@NonNull VideoCapture<Recorder> videoCapture,
             @NonNull Preview preview, @Nullable Range<Integer> frameRateRange) {
