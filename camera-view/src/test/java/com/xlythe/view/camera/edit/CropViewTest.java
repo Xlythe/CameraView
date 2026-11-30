@@ -4,9 +4,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
@@ -237,6 +241,82 @@ public class CropViewTest {
     }
 
     @Test
+    public void newFiltersAndOverlaysKeepTheStepsToUndo() {
+        Bitmap overlay = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888);
+        drag(424, 224, 224, 124);
+        view.rotate90(true);
+        assertTrue(view.canUndo());
+        changes.clear();
+        view.setEdits(new PictureEdits.Builder(view.getEdits())
+                .setColorMatrix(ColorMatrix.sepia()).setOverlay(overlay).build());
+        assertTrue("the turn and the crop can still be undone", view.canUndo());
+        assertTrue("nothing about the geometry was told", changes.isEmpty());
+
+        view.undo();
+        assertEquals("undo took back the turn", 0, view.getEdits().getRotationDegrees());
+        assertNotNull(view.getEdits().getCrop());
+        assertSame("and kept the overlay", overlay, view.getEdits().getOverlay());
+        assertNotNull("and the filter", view.getEdits().getColorMatrix());
+        view.undo();
+        assertNull("then the crop", view.getEdits().getCrop());
+        assertSame(overlay, view.getEdits().getOverlay());
+        view.redo();
+        view.redo();
+        assertEquals(90, view.getEdits().getRotationDegrees());
+        assertNotNull(view.getEdits().getCrop());
+        assertSame(overlay, view.getEdits().getOverlay());
+    }
+
+    @Test
+    public void editsWithOtherGeometryStartAgain() {
+        view.rotate90(true);
+        assertTrue(view.canUndo());
+        view.setEdits(new PictureEdits.Builder(view.getEdits()).setRotationDegrees(180).build());
+        assertFalse(view.canUndo());
+        assertEquals(180, view.getEdits().getRotationDegrees());
+    }
+
+    @Test
+    public void theFilterAndOverlayAreDrawnOverThePicture() {
+        Bitmap grey = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888);
+        grey.eraseColor(Color.rgb(64, 64, 64));
+        view.setPicture(grey);
+        // A red block over the middle of the picture, in an overlay of a quarter its size.
+        Bitmap overlay = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        new Canvas(overlay).drawRect(75, 25, 125, 75, solid(Color.RED));
+        view.setEdits(new PictureEdits.Builder().setColorMatrix(ColorMatrix.invert())
+                .setOverlay(overlay).build());
+        Bitmap shown = Bitmap.createBitmap(448, 248, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(shown));
+        // The picture fills 400x200 of the view from (24, 24).
+        int picture = shown.getPixel(24 + 40, 24 + 40);
+        assertEquals("the grey is drawn inverted", 191, Color.red(picture), 3);
+        int sticker = shown.getPixel(24 + 200, 24 + 100);
+        assertEquals("the overlay is drawn over it, unfiltered", 255, Color.red(sticker), 3);
+        assertEquals(0, Color.green(sticker), 3);
+    }
+
+    @Test
+    public void aStickerOverThePageDoesNotHideIt() {
+        float[] corners = {0.18f, 0.12f, 0.80f, 0.20f, 0.86f, 0.90f, 0.12f, 0.82f};
+        Bitmap photo = DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
+                corners);
+        // A dark sticker over the middle of the page, as big as half the page across.
+        Bitmap overlay = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888);
+        new Canvas(overlay).drawCircle(400, 200, 120, solid(Color.rgb(200, 20, 40)));
+        view.setPicture(photo);
+        view.setEdits(new PictureEdits.Builder().setOverlay(overlay).build());
+        assertTrue("the page is found in the picture beneath the sticker", view.hasDocument());
+        assertTrue(view.fitDocument());
+        float[] perspective = view.getEdits().getPerspective();
+        assertNotNull(perspective);
+        for (int i = 0; i < 8; i++) {
+            assertEquals(corners[i], perspective[i], 0.02f);
+        }
+        assertSame("the sticker stays", overlay, view.getEdits().getOverlay());
+    }
+
+    @Test
     public void inPerspectiveModeACornerIsDraggedAndSnapsToThePage() {
         float[] corners = {0.18f, 0.12f, 0.80f, 0.20f, 0.86f, 0.90f, 0.12f, 0.82f};
         view.setPicture(DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
@@ -283,6 +363,12 @@ public class CropViewTest {
     }
 
     /** Where a corner, as fractions of the 800x400 picture, is in the 448x248 view. */
+    private static Paint solid(int color) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(color);
+        return paint;
+    }
+
     private static float[] cornerInView(float[] corners, int corner) {
         return new float[] {24 + corners[corner * 2] * 400, 24 + corners[corner * 2 + 1] * 200};
     }
