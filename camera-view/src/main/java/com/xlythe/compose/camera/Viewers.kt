@@ -8,6 +8,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TranslatedText
 import com.xlythe.view.camera.viewer.ImageLoadListener
 import com.xlythe.view.camera.viewer.LargeImageView
 import com.xlythe.view.camera.viewer.MediaListener
@@ -144,6 +146,37 @@ fun Media(
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
+    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
+        recognizedText = null, translatedText = null, onLoaded = onLoaded, onFailed = onFailed)
+}
+
+/**
+ * Shows a file as [Media] does, with text over the picture: text the user can select and copy,
+ * and text drawn in place of what the picture says, such as a translation. Both follow the
+ * picture as it is zoomed and panned. See [MediaView.setRecognizedText] and
+ * [MediaView.setTranslatedText].
+ *
+ * @param recognizedText Text the user can select, in the picture's upright pixels at its full
+ *     size, or null for none.
+ * @param translatedText Text drawn in place of what the picture says, in the same pixels, or null
+ *     for none.
+ */
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    showError: Boolean = true,
+    recognizedText: RecognizedText? = null,
+    translatedText: TranslatedText? = null,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
     val currentOnLoaded by rememberUpdatedState(onLoaded)
     val currentOnFailed by rememberUpdatedState(onFailed)
     val listener = remember {
@@ -170,6 +203,9 @@ fun Media(
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
             if (file != null) view.setFile(file) else view.setUri(uri)
+            // After the file, which forgets the text of the one before it.
+            view.setRecognizedText(recognizedText)
+            view.setTranslatedText(translatedText)
         },
     )
 }

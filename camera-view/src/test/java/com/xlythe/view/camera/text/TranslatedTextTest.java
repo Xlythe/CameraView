@@ -1,0 +1,199 @@
+package com.xlythe.view.camera.text;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.util.Arrays;
+import java.util.Collections;
+
+/**
+ * Text drawn back into the blocks it was read from: the colours read from the picture around and
+ * inside each block, the box each is drawn into, and the size its text is fitted to.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 37})
+public class TranslatedTextTest {
+    /** A sign's blue. */
+    private static final int SIGN = 0xFF2050A0;
+    /** Its lettering. */
+    private static final int LETTERS = Color.WHITE;
+
+    /**
+     * A blue sign 200 by 100 with white lettering, as strokes three pixels wide, across a block
+     * from (40, 30) to (160, 60), in one line.
+     */
+    private static Bitmap sign() {
+        Bitmap picture = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(SIGN);
+        for (int x = 42; x < 158; x += 8) {
+            for (int stroke = 0; stroke < 3; stroke++) {
+                for (int y = 32; y < 58; y++) {
+                    picture.setPixel(x + stroke, y, LETTERS);
+                }
+            }
+        }
+        return picture;
+    }
+
+    private static float[] box(float left, float top, float right, float bottom) {
+        return new float[] {left, top, right, top, right, bottom, left, bottom};
+    }
+
+    private static RecognizedText.Block block(String text, float[] corners) {
+        RecognizedText.Line line = new RecognizedText.Line(text, corners, 0.9f, "de",
+                Collections.<RecognizedText.Word>emptyList());
+        return new RecognizedText.Block(text, corners, 0.9f, "de",
+                Collections.singletonList(line));
+    }
+
+    @Test
+    public void aBlockIsFilledWithTheColourAroundItAndWrittenInItsInk() {
+        RecognizedText.Block exit = block("Ausgang", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(exit));
+
+        TranslatedText translated = new TranslatedText.Builder(text, sign())
+                .setText(exit, "Exit").build();
+
+        assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
+        assertArrayEquals(new int[] {LETTERS}, translated.inks());
+        assertEquals("Exit", translated.getText());
+    }
+
+    @Test
+    public void inkTooFaintToReadIsDrawnInBlackOrWhite() {
+        Bitmap plain = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        plain.eraseColor(0xFFE0E0E0);
+        RecognizedText.Block block = block("blass", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(block));
+
+        TranslatedText translated = new TranslatedText.Builder(text, plain)
+                .setText(block, "faint").build();
+
+        assertArrayEquals(new int[] {0xFFE0E0E0}, translated.backgrounds());
+        assertArrayEquals("black on a light background", new int[] {Color.BLACK},
+                translated.inks());
+    }
+
+    @Test
+    public void aBlockReachingPastThePictureReadsWhatIsOnIt() {
+        RecognizedText.Block edge = block("Rand", box(-20, -10, 120, 40));
+        RecognizedText text = new RecognizedText(Collections.singletonList(edge));
+        Bitmap picture = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(SIGN);
+
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(edge, "Edge").build();
+
+        assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
+    }
+
+    @Test
+    public void onlyTheBlocksGivenTextAreDrawn() {
+        RecognizedText.Block first = block("Eins", box(10, 10, 60, 30));
+        RecognizedText.Block second = block("Zwei", box(10, 50, 60, 70));
+        RecognizedText text = new RecognizedText(Arrays.asList(first, second));
+
+        TranslatedText none = new TranslatedText.Builder(text, sign()).build();
+        TranslatedText one = new TranslatedText.Builder(text, sign())
+                .setText(second, "Two").build();
+
+        assertTrue(none.isEmpty());
+        assertFalse(one.isEmpty());
+        assertEquals("Two", one.getText());
+        assertEquals(1, one.backgrounds().length);
+    }
+
+    @Test
+    public void aBlockFromOtherTextIsRefused() {
+        RecognizedText text = new RecognizedText(
+                Collections.singletonList(block("Eins", box(10, 10, 60, 30))));
+        RecognizedText.Block elsewhere = block("Fremd", box(100, 10, 160, 30));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new TranslatedText.Builder(text, sign()).setText(elsewhere, "Stranger"));
+    }
+
+    @Test
+    public void transformingMovesTheTextAndKeepsItsColours() {
+        RecognizedText.Block exit = block("Ausgang", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(exit));
+        TranslatedText translated = new TranslatedText.Builder(text, sign())
+                .setText(exit, "Exit").build();
+        Matrix zoom = new Matrix();
+        zoom.setScale(3f, 3f);
+
+        TranslatedText zoomed = translated.transform(zoom);
+
+        assertArrayEquals(translated.backgrounds(), zoomed.backgrounds());
+        assertArrayEquals(translated.inks(), zoomed.inks());
+        assertEquals("Exit", zoomed.getText());
+        // Drawn without the text being laid out again.
+        Bitmap screen = Bitmap.createBitmap(600, 300, Bitmap.Config.ARGB_8888);
+        zoomed.draw(new Canvas(screen));
+    }
+
+    /** The box follows a block that reads downwards, mirrored, as on a front camera's preview. */
+    @Test
+    public void theBoxTurnsAndMirrorsWithTheBlock() {
+        // Top left at (100, 0), reading downwards, with its lines stacked to the right: turned a
+        // quarter clockwise and mirrored.
+        float[] corners = {100, 0, 100, 80, 120, 80, 120, 0};
+        Matrix boxToText = TranslatedText.boxToCorners(80, 20, corners);
+        assertNotNull(boxToText);
+
+        float[] points = {0, 0, 80, 0, 80, 20, 0, 20};
+        boxToText.mapPoints(points);
+        for (int i = 0; i < points.length; i++) {
+            assertEquals(corners[i], points[i], 1e-3f);
+        }
+    }
+
+    @Test
+    public void textIsSizedAsLargeAsFits() {
+        float size = TranslatedText.largestFittingSize(40f, candidate -> candidate <= 13.7f);
+        assertTrue("fits: " + size, size <= 13.7f);
+        assertTrue("within 2%: " + size, size >= 13.7f - 0.02f * 40f);
+
+        assertEquals("never larger than a line", 40f,
+                TranslatedText.largestFittingSize(40f, candidate -> true), 0f);
+        assertTrue("text that fits at no size is drawn tiny",
+                TranslatedText.largestFittingSize(40f, candidate -> false) < 1f);
+    }
+
+    @Test
+    public void theViewReadsOutTheAppsText() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        TranslatedTextView view = new TranslatedTextView(activity);
+        activity.setContentView(view, new ViewGroup.LayoutParams(200, 100));
+        RecognizedText.Block exit = block("Ausgang", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(exit));
+        TranslatedText translated = new TranslatedText.Builder(text, sign())
+                .setText(exit, "Exit").build();
+
+        view.setText(translated);
+        AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain();
+        view.onInitializeAccessibilityNodeInfo(info);
+
+        assertEquals("Exit", String.valueOf(info.getText()));
+        assertEquals(translated, view.getText());
+        view.draw(new Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)));
+    }
+}

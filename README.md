@@ -429,6 +429,33 @@ TextEntities.extract(text.getText(), new TextEntities.Callback() {
   @Override public void onFailure() {}
 });
 ```
+To show a picture's text in another language, Google Lens style, translate each block yourself,
+with ML Kit's on-device translator or any service, and build a TranslatedText from the picture the
+text was read from. Each block is filled with the colour around it, and your text is drawn in the
+colour of its ink, sized to the block and turned with it. A TranslatedTextView draws it over the
+camera view, where the picture is the preview as the view shows it.
+```java
+TranslatedText.Builder builder =
+    new TranslatedText.Builder(text, mCameraView.asTextureView().getBitmap());
+for (RecognizedText.Block block : text.getBlocks()) {
+  builder.setText(block, translations.get(block));
+}
+mTranslationView.setText(builder.build());
+```
+MediaView takes text in a picture's own pixels, upright and at its full size, and keeps it on the
+picture as it is zoomed: the user selects and copies with a long press, and a translation is drawn
+in place of what the picture says.
+```java
+mMediaView.setRecognizedText(text);
+mMediaView.setTranslatedText(translated);
+```
+To burn a translation into an edited picture, draw it into a bitmap the size of the upright
+picture and give that to the edit as its overlay.
+```java
+Bitmap overlay = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+translated.draw(new Canvas(overlay));
+PictureEdits edits = new PictureEdits.Builder().setOverlay(overlay).build();
+```
 
 
 Burst

@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -27,6 +28,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
@@ -72,6 +74,8 @@ public class TextSelectionView extends View {
     @Nullable private TextSelection mSelection;
     /** The text given, or null. */
     @Nullable private RecognizedText mText;
+    /** Maps the text given into this view, where something it was read from moves. */
+    private final Matrix mTextMatrix = new Matrix();
     /** Fills the selected words. */
     private final Paint mHighlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** Reused to outline each selected word. */
@@ -159,7 +163,7 @@ public class TextSelectionView extends View {
     @MainThread
     public void setText(@Nullable RecognizedText text) {
         mText = text;
-        mSelection = text == null ? null : new TextSelection(text);
+        mSelection = text == null ? null : new TextSelection(shown(text));
         mDragging = DRAG_NONE;
         finishActionMode();
         mAccessibility.invalidateRoot();
@@ -172,6 +176,74 @@ public class TextSelectionView extends View {
     @Nullable
     public RecognizedText getText() {
         return mText;
+    }
+
+    /**
+     * Moves the text with what it was read from, such as a picture being zoomed, keeping what is
+     * selected: the text given is mapped through the matrix into this view.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setTextMatrix(@NonNull Matrix matrix) {
+        if (matrix.equals(mTextMatrix)) {
+            return;
+        }
+        mTextMatrix.set(matrix);
+        TextSelection old = mSelection;
+        RecognizedText text = mText;
+        if (old == null || text == null) {
+            return;
+        }
+        TextSelection moved = new TextSelection(shown(text));
+        if (old.hasSelection()) {
+            moved.select(old.getStart(), old.getEnd());
+        }
+        mSelection = moved;
+        mAccessibility.invalidateRoot();
+        if (mActionMode != null && Build.VERSION.SDK_INT >= 23) {
+            mActionMode.invalidateContentRect();
+        }
+        invalidate();
+    }
+
+    /**
+     * Whether a touch at a point is the selection's: a handle, or anywhere while something is
+     * selected, where a tap clears it. A view beneath that pans and zooms keeps the others.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean claimsTouchAt(float x, float y) {
+        TextSelection selection = mSelection;
+        return isEnabled() && selection != null
+                && (selection.hasSelection() || handleAt(x, y) != DRAG_NONE);
+    }
+
+    /**
+     * Selects the word at a point, as a long press on it does, for a view that decides for itself
+     * which touches are a long press.
+     *
+     * @return whether there was a word there
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean selectWordIfAt(float x, float y) {
+        TextSelection selection = mSelection;
+        if (!isEnabled() || selection == null || selection.wordAt(x, y, mTouchSlop) < 0) {
+            return false;
+        }
+        selectWordAt(x, y);
+        return true;
+    }
+
+    /** The text as it shows in this view. */
+    @NonNull
+    private RecognizedText shown(@NonNull RecognizedText text) {
+        return mTextMatrix.isIdentity() ? text : text.transform(mTextMatrix);
     }
 
     /** What is selected, as it reads, or empty for nothing. */
@@ -596,9 +668,9 @@ public class TextSelectionView extends View {
 
         @NonNull
         private List<RecognizedText.Block> blocks() {
-            RecognizedText text = mText;
-            return text == null ? java.util.Collections.<RecognizedText.Block>emptyList()
-                    : text.getBlocks();
+            TextSelection selection = mSelection;
+            return selection == null ? java.util.Collections.<RecognizedText.Block>emptyList()
+                    : selection.getText().getBlocks();
         }
     }
 }
