@@ -96,4 +96,42 @@ public final class CameraDeviceSmokeTest {
             });
         }
     }
+
+    /**
+     * A camera still open when its activity goes is closed as its preview's surface goes,
+     * without the app crashing as the preview is detached.
+     */
+    @Test
+    public void aCameraLeftOpenClosesAsItsActivityGoes() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        Assume.assumeTrue(context.getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_CAMERA_ANY));
+
+        CountDownLatch opened = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        // Closed without closing the camera first, so the activity goes with it open.
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            scenario.onActivity(activity -> {
+                CameraView cameraView = activity.getCameraView();
+                cameraView.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override
+                            public void onCameraOpened() {
+                                opened.countDown();
+                            }
+
+                            @Override
+                            public void onCameraClosed() {
+                                closed.countDown();
+                            }
+                        });
+                cameraView.open();
+            });
+            assertTrue("CameraView did not reach OPEN within 15 seconds",
+                    opened.await(15, TimeUnit.SECONDS));
+        }
+        assertTrue("CameraView was not closed as its activity went",
+                closed.await(15, TimeUnit.SECONDS));
+    }
 }

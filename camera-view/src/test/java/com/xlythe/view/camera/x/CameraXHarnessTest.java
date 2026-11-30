@@ -18,11 +18,14 @@ import android.hardware.camera2.params.SessionConfiguration;
 import android.os.Build;
 import android.util.Range;
 import android.util.Rational;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
 
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
@@ -353,8 +356,11 @@ public class CameraXHarnessTest {
                 ReflectionHelpers.ClassParameter.from(CameraXFrameAnalyzer.class, analyzer),
                 ReflectionHelpers.ClassParameter.from(String.class, "Harness"));
         assertTrue("analysis has to rebind", FakeCameraXHost.awaitBind(module));
-        assertNotNull("frames are analyzed",
-                ReflectionHelpers.getField(module, "mImageAnalysis"));
+        ImageAnalysis analysis = ReflectionHelpers.getField(module, "mImageAnalysis");
+        assertNotNull("frames are analyzed", analysis);
+        ResolutionSelector selector = analysis.getResolutionSelector();
+        assertEquals("at no more than the analyzer asked for", RecordingAnalyzer.MAX_SIZE,
+                selector.getResolutionStrategy().getBoundSize());
         assertNotNull("and a picture can be taken beside them",
                 ReflectionHelpers.getField(module, "mImageCapture"));
         assertEquals("the analyzer is told whether its lens is shown mirrored",
@@ -377,6 +383,8 @@ public class CameraXHarnessTest {
 
     /** An analyzer that drops every frame and remembers what it was told. */
     private static final class RecordingAnalyzer implements CameraXFrameAnalyzer {
+        /** The largest frame it asks for. */
+        static final Size MAX_SIZE = new Size(640, 640);
         /** Whether it has been closed. */
         volatile boolean closed;
         /** What it was last told about mirroring, or null before it was told anything. */
@@ -390,6 +398,11 @@ public class CameraXHarnessTest {
         @Override
         public void analyze(@NonNull ImageProxy image) {
             image.close();
+        }
+
+        @Override
+        public Size getMaxSize() {
+            return MAX_SIZE;
         }
 
         @Override
@@ -506,6 +519,10 @@ public class CameraXHarnessTest {
         // than throw: an app asks them to decide whether to show a button.
         module.isSnapshotWhileRecordingSupported();
 
+        // A camera that does not publish that it cannot hold its exposure is asked to, so a
+        // sweep's metadata says it was held.
+        assertTrue(module.canLockExposure());
+
         // This backend has somewhere to put a processor between the camera and its outputs, which
         // is what the probe answers. Whether one can actually be bound here is a different
         // question, and the answer is no for the reason recorded on this class.
@@ -595,7 +612,10 @@ public class CameraXHarnessTest {
     private static void exerciseExposureAcrossARebind(CameraXModule module) throws Exception {
         module.setLensFacing(CameraView.LensFacing.BACK);
         assertTrue(FakeCameraXHost.awaitBind(module));
-        assertTrue("the back camera publishes a range", module.isExposureCompensationSupported());
+        // Awaited as well: under a loaded build this read as unsupported straight after the
+        // bind, and that run left no log to say why.
+        assertTrue("the back camera publishes a range",
+                FakeCameraXHost.await(module::isExposureCompensationSupported));
         assertEquals(-12, module.getMinExposureCompensation());
         assertEquals(12, module.getMaxExposureCompensation());
         assertEquals("and a step of its own", 1 / 6f, module.getExposureCompensationStep(), 1e-6f);

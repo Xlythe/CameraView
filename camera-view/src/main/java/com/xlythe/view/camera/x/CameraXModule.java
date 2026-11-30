@@ -108,6 +108,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
@@ -1352,6 +1353,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }, mMainExecutor);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "This camera cannot hold its exposure", error);
+        }
+    }
+
+    /** Whether the bound camera can hold its exposure, as its camera2 characteristics say. */
+    @MainThread
+    @Override
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public boolean canLockExposure() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            Log.w(TAG, "Could not tell whether the camera can hold its exposure", error);
+            return false;
         }
     }
 
@@ -3360,8 +3382,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (executor == null || analyzer == null) {
             throw new IllegalStateException("Barcode analysis requested without an analyzer executor");
         }
+        Size maxSize = analyzer.getMaxSize();
         ImageAnalysis analysis = new ImageAnalysis.Builder()
-                .setResolutionSelector(createResolutionSelector())
+                .setResolutionSelector(maxSize == null
+                        ? createResolutionSelector()
+                        : createStreamResolutionSelector(maxSize))
                 .setTargetRotation(getTargetRotation())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
@@ -3378,6 +3403,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             long generation, boolean sdr) {
         Map<VideoRecorder.SurfaceProvider, Preview> previews = new LinkedHashMap<>();
         for (VideoRecorder.SurfaceProvider surfaceProvider : mSurfaceProviders) {
+            if (!shouldBindStream(surfaceProvider, mVideoCapture != null)) {
+                continue;
+            }
             Size maxSize = surfaceProvider.getMaxSize();
             Preview.Builder builder = new Preview.Builder()
                     .setResolutionSelector(maxSize == null
@@ -3410,6 +3438,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             previews.put(surfaceProvider, preview);
         }
         return previews;
+    }
+
+    /**
+     * Whether a stream is bound now: frame analysis gives way to a recording, as the module's own
+     * analysis does, and joins the bind made once it ends.
+     *
+     * <p>A recording beside a stream is more outputs than most cameras hold, and CameraX then
+     * shares one stream among them, copying it to each with OpenGL. That suits an encoder's
+     * surface, but not a reader of YUV planes, which is handed buffers it cannot lock.</p>
+     */
+    @VisibleForTesting
+    static boolean shouldBindStream(
+            @NonNull VideoRecorder.SurfaceProvider surfaceProvider, boolean recording) {
+        return !recording || !(surfaceProvider instanceof FrameStream.FrameSurfaceProvider);
     }
 
     /**
