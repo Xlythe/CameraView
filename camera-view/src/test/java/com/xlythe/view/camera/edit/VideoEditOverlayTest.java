@@ -141,8 +141,22 @@ public class VideoEditOverlayTest {
         ByteBuffer buffer = ByteBuffer.allocate(bitmap.getByteCount());
         bitmap.copyPixelsToBuffer(buffer);
         int at = (y * bitmap.getWidth() + x) * 4;
-        return new int[] {buffer.get(at) & 0xFF, buffer.get(at + 1) & 0xFF,
+        int[] bytes = {buffer.get(at) & 0xFF, buffer.get(at + 1) & 0xFF,
                 buffer.get(at + 2) & 0xFF, buffer.get(at + 3) & 0xFF};
+        return redFirst() ? bytes : new int[] {bytes[2], bytes[1], bytes[0], bytes[3]};
+    }
+
+    /**
+     * Whether ARGB_8888 memory holds red in its first byte. A device keeps it as red, green, blue,
+     * alpha, which is what GL uploads; Robolectric's native graphics on a desktop may keep blue
+     * first. The order is read from a probe pixel rather than assumed.
+     */
+    private static boolean redFirst() {
+        Bitmap probe = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        probe.setPixel(0, 0, Color.RED);
+        ByteBuffer buffer = ByteBuffer.allocate(4);
+        probe.copyPixelsToBuffer(buffer);
+        return (buffer.get(0) & 0xFF) == 255;
     }
 
     /** media3's overlay blend: the overlay's colour by its alpha over the video's. */
