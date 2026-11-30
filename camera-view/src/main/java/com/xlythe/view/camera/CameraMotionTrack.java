@@ -2,7 +2,6 @@ package com.xlythe.view.camera;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.VisibleForTesting;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -23,7 +22,6 @@ final class CameraMotionTrack {
     static final String SAMPLE_ENTRY = "camm";
 
     /** How a sample's time is counted: in microseconds, which keeps a gyroscope's rate. */
-    @VisibleForTesting
     static final int TIMESCALE = 1_000_000;
 
     /** What the handler box names the track's handler. */

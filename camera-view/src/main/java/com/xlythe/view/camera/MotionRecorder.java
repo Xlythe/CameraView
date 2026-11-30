@@ -42,19 +42,16 @@ final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
 
     /** How often the gyroscope is read: 200 times a second, the most without a permission. */
-    @VisibleForTesting
-    static final int GYROSCOPE_PERIOD_US = 5_000;
+    private static final int GYROSCOPE_PERIOD_US = 5_000;
 
     /** How often the accelerometer is read: 50 times a second, enough for which way is down. */
-    @VisibleForTesting
-    static final int ACCELEROMETER_PERIOD_US = 20_000;
+    private static final int ACCELEROMETER_PERIOD_US = 20_000;
 
     /** The most readings kept: an hour of both sensors, about 64 MB of moov at most. */
     private static final int MAX_READINGS = 3600 * (1_000_000 / GYROSCOPE_PERIOD_US
             + 1_000_000 / ACCELEROMETER_PERIOD_US);
 
     /** One reading, already in the camera's axes. */
-    @VisibleForTesting
     static final class Reading {
         /** A gyroscope's or accelerometer's type, as CAMM numbers them. */
         @MediaTags.MotionSample.Type
