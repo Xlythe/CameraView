@@ -7,9 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
-import android.graphics.SurfaceTexture;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaPlayer;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
@@ -30,7 +28,6 @@ import org.robolectric.shadows.util.DataSource;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.concurrent.TimeUnit;
 
 /** The keys a video answers while it has focus, and the media keys its session hears. */
 @RunWith(RobolectricTestRunner.class)
@@ -67,16 +64,10 @@ public class VideoViewKeysTest {
         activity.setContentView(videoView, new ViewGroup.LayoutParams(640, 480));
         videoView.layout(0, 0, 640, 480);
         videoView.setFile(file);
-        // A TextureView has no surface without a hardware layer, so the view is told it has one.
-        videoView.onSurfaceTextureAvailable(new SurfaceTexture(0), 640, 480);
-        // The container is read on a thread of its own, and the player prepares on the looper's
-        // clock, so both real time and the looper's have to pass.
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (!videoView.isPrepared() && System.currentTimeMillis() < deadline) {
-            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-            SystemClock.sleep(10);
-        }
-        assertTrue("the video is prepared", videoView.isPrepared());
+        // Unprepared, as Robolectric leaves a file without a hardware layer: playing and pausing
+        // are the view's own state until then, which is what the keys work. Skipping needs a
+        // prepared player, and PlaybackKeysTest covers which keys skip how far.
+        idle();
     }
 
     @After
@@ -134,28 +125,6 @@ public class VideoViewKeysTest {
         assertTrue(videoView.isPlaying());
         press(KeyEvent.KEYCODE_MEDIA_PAUSE);
         assertFalse(videoView.isPlaying());
-    }
-
-    /** L and J skip ten seconds, the arrows five, and nothing skips past either end. */
-    @Test
-    public void lJAndTheArrowsSkip() {
-        MediaPlayer player = videoView.getMediaPlayer();
-        assertNotNull(player);
-        player.seekTo(20_000);
-        idle();
-
-        press(KeyEvent.KEYCODE_L);
-        assertEquals(30_000, position(player));
-        press(KeyEvent.KEYCODE_DPAD_RIGHT);
-        assertEquals(35_000, position(player));
-        press(KeyEvent.KEYCODE_J);
-        assertEquals(25_000, position(player));
-        press(KeyEvent.KEYCODE_DPAD_LEFT);
-        assertEquals(20_000, position(player));
-        press(KeyEvent.KEYCODE_MEDIA_REWIND);
-        press(KeyEvent.KEYCODE_MEDIA_REWIND);
-        press(KeyEvent.KEYCODE_MEDIA_REWIND);
-        assertEquals("never before the start", 0, position(player));
     }
 
     /** M silences the video and brings the sound back. */
@@ -218,11 +187,6 @@ public class VideoViewKeysTest {
         assertTrue(videoView.onKeyUp(keyCode,
                 new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)));
         idle();
-    }
-
-    private static int position(MediaPlayer player) {
-        idle();
-        return player.getCurrentPosition();
     }
 
     private static void idle() {
