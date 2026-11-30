@@ -39,6 +39,8 @@ import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FrameRenderer
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextRecognizer
 import java.io.File
 
 private const val TAG = "Camera"
@@ -256,6 +258,26 @@ interface CameraController {
     fun rejectVideo()
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
     fun exitBarcodeScanner()
+
+    /**
+     * Reports the text the camera can see, on the main thread, until [exitTextRecognizer]. Its
+     * corners are in [Camera]'s coordinates, so a [TextSelection] the same size as the camera
+     * lets the user select and copy it.
+     *
+     * @param script which model reads it, one of [TextRecognizer]'s scripts. Each is an optional
+     *   dependency the app includes.
+     * @return whether recognition started. False while the barcode scanner is running or the
+     *   background is being replaced, when the app does not include the script's model, or when
+     *   the model is not available on this device.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun enterTextRecognizer(
+        @TextRecognizer.Script script: Int = TextRecognizer.SCRIPT_LATIN,
+        listener: (RecognizedText) -> Unit
+    ): Boolean = false
+
+    /** Stops recognising text. */
+    fun exitTextRecognizer() {}
 
     /**
      * Focuses and exposes for an area of the preview, in coordinates from -1000 to 1000.
@@ -520,6 +542,24 @@ private class CameraControllerImpl(
     override fun exitBarcodeScanner() {
         getView()?.exitBarcodeScanner()
             ?: Log.e(TAG, "View not available for exitBarcodeScanner")
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterTextRecognizer(
+        @TextRecognizer.Script script: Int,
+        listener: (RecognizedText) -> Unit
+    ): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for enterTextRecognizer")
+            return false
+        }
+        return view.enterTextRecognizer({ text -> listener(text) }, script)
+    }
+
+    override fun exitTextRecognizer() {
+        getView()?.exitTextRecognizer()
+            ?: Log.e(TAG, "View not available for exitTextRecognizer")
     }
 
     override fun focus(focusArea: Rect, meteringArea: Rect) {

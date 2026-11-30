@@ -396,6 +396,25 @@ mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
 ```
 
+Recognises the text the camera can see, on the device, and lets the user select and copy it.
+Add the model for each script you read to your own dependencies:
+`com.google.mlkit:text-recognition` for Latin script, or `text-recognition-chinese`,
+`-devanagari`, `-japanese` or `-korean`, each of which reads Latin script too.
+TextRecognizer.isAvailable says which are there. The text comes in blocks, lines and words, each
+with its four corners in the camera view's coordinates. A TextSelectionView laid over the camera
+view at the same size lets the user long-press a word, drag the handles and copy from the
+platform's own toolbar; pause the camera first, so the words hold still.
+```java
+mCameraView.enterTextRecognizer(text -> mSelectionView.setText(text),
+        TextRecognizer.SCRIPT_LATIN);
+mCameraView.exitTextRecognizer();
+```
+For a picture, TextRecognizer.recognize reads a bitmap, the right way up, and gives its corners
+in the bitmap's pixels. Map them to where the picture is shown with RecognizedText.transform.
+```java
+TextRecognizer.recognize(bitmap, TextRecognizer.SCRIPT_LATIN, callback);
+```
+
 
 Burst
 -----------------
