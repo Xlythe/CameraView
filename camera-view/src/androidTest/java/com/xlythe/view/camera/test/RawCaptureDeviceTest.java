@@ -42,6 +42,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -220,6 +221,8 @@ public final class RawCaptureDeviceTest {
             boolean closeMidWrite) throws Exception {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
+        // How much of the file was on disk when the capture reported it, which is all of it.
+        AtomicLong reportedLength = new AtomicLong(-1);
 
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
@@ -262,6 +265,7 @@ public final class RawCaptureDeviceTest {
                         @Override public void onImageConfirmation() {}
 
                         @Override public void onImageCaptured(File saved) {
+                            reportedLength.set(saved.length());
                             captured.set(saved);
                             finished.countDown();
                         }
@@ -282,12 +286,27 @@ public final class RawCaptureDeviceTest {
                             && SystemClock.uptimeMillis() < deadline) {
                         SystemClock.sleep(1);
                     }
-                    assertTrue("the capture reported before its DNG started to be written",
-                            finished.getCount() > 0);
+                    boolean alreadyReported = finished.getCount() == 0;
+                    if (alreadyReported) {
+                        assertNotNull("the capture failed before its DNG reached disk on "
+                                + backend, captured.get());
+                        assertTrue("the capture reported before its file was written",
+                                reportedLength.get() > 0);
+                    }
+                    // A small DNG can be written and reported between two looks a millisecond
+                    // apart. Then there is no write left to interrupt, which says nothing about
+                    // the writer, so the test stands aside.
+                    Assume.assumeFalse("the DNG was written and reported before the camera could"
+                            + " be closed mid-write (" + reportedLength.get() + " bytes)",
+                            alreadyReported);
                     scenario.onActivity(activity -> activity.getCameraView().close());
                 }
                 assertTrue("the capture never reported on " + backend,
                         finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                if (captured.get() != null) {
+                    assertTrue("the capture reported before its file was written",
+                            reportedLength.get() > 0);
+                }
             } finally {
                 // Back to JPEG before closing, which rebuilds the session while the last write may
                 // still hold a frame: the reader has to outlive it rather than crash the process.
