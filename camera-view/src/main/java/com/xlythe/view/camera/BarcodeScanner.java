@@ -6,8 +6,8 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
+import androidx.annotation.WorkerThread;
 
-import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions;
 import com.google.mlkit.vision.barcode.BarcodeScanning;
 import com.google.mlkit.vision.common.InputImage;
@@ -16,9 +16,8 @@ import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -29,12 +28,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>This is an ML Kit analyzer on top of {@link FrameStream}, which owns the camera frames; the
  * same stream is public, so any other detector can be run the same way.</p>
  */
-@RequiresApi(18)
+@RequiresApi(21)
 class BarcodeScanner {
   private static final String TAG = CameraView.class.getSimpleName();
 
-  /** Maximum time allowed for a single ML Kit scan. */
-  private static final long OPERATION_TIMEOUT_SECONDS = 10;
+  /** Loaded to learn whether ML Kit is on the classpath, which an app on the core build adds. */
+  private static final String ML_KIT_CLASS = "com.google.mlkit.vision.barcode.BarcodeScanning";
+
+  /** How long a scan may take before it is logged as slow. It is waited for regardless. */
+  private static final long SLOW_SCAN_MILLIS = 10_000;
 
   /** The camera's frames. */
   private final FrameStream mFrames;
@@ -60,6 +62,21 @@ class BarcodeScanner {
             canvas, cameraView, new FrameStream.Params(), this::processFrame);
   }
 
+  /**
+   * Whether ML Kit's barcode scanning can be loaded.
+   *
+   * <p>Checked by name and without initializing the class, so a missing dependency is a false here
+   * rather than a NoClassDefFoundError out of the constructor.</p>
+   */
+  static boolean isAvailable() {
+    try {
+      Class.forName(ML_KIT_CLASS, false, BarcodeScanner.class.getClassLoader());
+      return true;
+    } catch (ClassNotFoundException | LinkageError error) {
+      return false;
+    }
+  }
+
   /** @return True if actively scanning. False otherwise. */
   public boolean isScanning() {
     return mFrames.isAnalyzing();
@@ -83,22 +100,28 @@ class BarcodeScanner {
     }
   }
 
+  @WorkerThread
   private void processFrame(FrameStream.Frame frame) {
     if (mStopped.get()) {
       return;
     }
     InputImage image = InputImage.fromMediaImage(
             frame.getImage(), frame.getRotationDegrees());
+    List<com.google.mlkit.vision.barcode.common.Barcode> barcodes;
     try {
-      List<com.google.mlkit.vision.barcode.common.Barcode> barcodes =
-              Tasks.await(mScanner.process(image), OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-      List<Barcode> list = new ArrayList<>(barcodes.size());
-      for (com.google.mlkit.vision.barcode.common.Barcode barcode : barcodes) {
-        list.add(new Barcode(barcode));
-      }
-      mListener.onBarcodeFound(list);
-    } catch (ExecutionException | InterruptedException | TimeoutException e) {
+      barcodes = MlKitTasks.awaitFrameRead(mScanner.process(image), SLOW_SCAN_MILLIS,
+              "A barcode scan");
+    } catch (ExecutionException | CancellationException e) {
       Log.w(TAG, "Barcode processing failed", e);
+      return;
     }
+    if (mStopped.get()) {
+      return;
+    }
+    List<Barcode> list = new ArrayList<>(barcodes.size());
+    for (com.google.mlkit.vision.barcode.common.Barcode barcode : barcodes) {
+      list.add(new Barcode(barcode));
+    }
+    mListener.onBarcodeFound(list);
   }
 }

@@ -3,6 +3,7 @@ package com.xlythe.compose.camera
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraView
@@ -10,6 +11,7 @@ import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.VideoView
+import com.xlythe.view.camera.gl.BackgroundReplacer
 import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
@@ -67,6 +69,23 @@ class ComposeControllersTest {
                 cameraView.takePicture(file)
             }
 
+            override fun startBurst(
+                count: Int,
+                onImageSaved: (uri: Uri) -> Unit,
+                onFinished: (count: Int) -> Unit
+            ) {}
+
+            override fun startBurst(
+                directory: File,
+                count: Int,
+                onImageCaptured: (file: File) -> Unit,
+                onFinished: (count: Int) -> Unit
+            ) {}
+
+            override fun stopBurst() {
+                cameraView.stopBurst()
+            }
+
             override fun startRecording() {
                 cameraView.startRecording()
             }
@@ -121,6 +140,28 @@ class ComposeControllersTest {
             override fun setFaceDetectionListener(
                 listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
             ): Boolean = false
+
+            override fun startPanorama(
+                mode: PanoramaMode,
+                onProgress: (progress: Float) -> Unit,
+                onSaved: (uri: Uri) -> Unit,
+                onFailed: () -> Unit
+            ): Boolean = false
+
+            override fun startPanorama(
+                file: File,
+                mode: PanoramaMode,
+                onProgress: (progress: Float) -> Unit,
+                onCaptured: (file: File) -> Unit,
+                onFailed: () -> Unit
+            ): Boolean = false
+
+            override fun stopPanorama() {}
+
+            override fun cancelPanorama() {}
+            override fun enterBackgroundReplacement(replacer: BackgroundReplacer): Boolean = false
+
+            override fun exitBackgroundReplacement() {}
         }
 
         controllerState.value = controller

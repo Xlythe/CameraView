@@ -7,43 +7,49 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
-import android.media.Image;
+import android.media.MediaActionSound;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.util.Log;
-import android.util.Size;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
+import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.UiThread;
 
+import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
-import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public abstract class ICameraModule {
     public static final String TAG = CameraView.TAG;
     public static final boolean DEBUG = CameraView.DEBUG;
-    /**
-     * The largest frame the subject tracker asks for. It averages anything larger down to a few
-     * hundred pixels before reading it, so a bigger frame only costs the camera bandwidth.
-     */
-    private static final int LUMA_FRAME_MAX_WIDTH = 640;
-    /** See {@link #LUMA_FRAME_MAX_WIDTH}. */
-    private static final int LUMA_FRAME_MAX_HEIGHT = 480;
     /** Maximum wait for a backend to detach a custom encoder surface on the main thread. */
     private static final long SURFACE_DETACH_TIMEOUT_SECONDS = 2;
+
+    /** The location role that says a video was recorded there, rather than that it shows it. */
+    private static final String LOCATION_ROLE_SHOOTING = "0";
 
     /** Owning CameraView used for view state and callbacks. */
     private final CameraView mView;
@@ -66,24 +72,42 @@ public abstract class ICameraModule {
     private boolean mStabilizationEnabled;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
+    /** Whether auto-exposure and auto white balance are held where they settled. */
+    private boolean mExposureLocked;
     /** Whether continuous torch illumination is requested. */
     private boolean mTorchEnabled;
-    /** Whether CameraX low-light boost is requested. */
+    /** Whether low-light boost is requested. */
     private boolean mLowLightBoostEnabled;
+    /** Whether the camera's sounds are wanted. Set from any thread, read on the camera's. */
+    private volatile boolean mShutterSoundEnabled = true;
+    /** The click and recording tones, for a backend the platform plays none for. */
+    private final CameraSounds mSounds = new CameraSounds();
+    /** The sound of the burst being taken, or null while none is or it is silent. */
+    @Nullable private BurstSound mBurstSound;
+    /** How many pictures a second the last burst took, or 0 before one has taken two. */
+    private float mMeasuredBurstRate;
     /** Listener receiving still-image terminal callbacks. */
     private CameraView.OnImageCapturedListener mOnImageCapturedListener;
     /** Listener receiving video terminal callbacks. */
     private CameraView.OnVideoCapturedListener mOnVideoCapturedListener;
 
-    /**
-     * The frames {@link #startLumaFrames} reads, while they run. Held as a Closeable because
-     * FrameStream needs API 19 and this class must still load below it.
-     */
-    @Nullable
-    private Closeable mLumaFrames;
-
     /** Whether pictures and videos should match the preview aspect ratio. */
     private boolean mMatchPreviewAspectRatio = true;
+
+    /** Whether pictures are asked to carry a clip. See {@link #setMotionPhotoEnabled}. */
+    private boolean mMotionPhotoEnabled;
+
+    /**
+     * The encoder a backend feeds for motion photos, or null while none is. Only ever a
+     * {@link MotionPhotoRecorder}, which needs API 21; held as an Object so that nothing on older
+     * releases loads the class. Touched on the main thread only.
+     */
+    @Nullable
+    private Object mMotionPhotoRecorder;
+
+    /** Holds each picture back until its clip is written into it. */
+    @Nullable
+    private MotionPhotos mMotionPhotos;
 
     public ICameraModule(CameraView view) {
         mView = view;
@@ -126,6 +150,148 @@ public abstract class ICameraModule {
 
     }
 
+    /**
+     * Detaches a custom surface, then runs {@code released} once the camera no longer fills it,
+     * which is when its owner may close it. Most cameras stop with the detach.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        released.run();
+    }
+
+    /**
+     * Asks for pictures to carry the moments around the shutter as a clip, written into the JPEG
+     * as a motion photo. A backend that can feed an encoder says so in
+     * {@link #isMotionPhotoSupported}, and is told of a change in {@link #onMotionPhotoChanged}.
+     */
+    @MainThread
+    public void setMotionPhotoEnabled(boolean enabled) {
+        if (mMotionPhotoEnabled == enabled) {
+            return;
+        }
+        mMotionPhotoEnabled = enabled;
+        if (!enabled) {
+            releaseMotionPhotoRecorder();
+        }
+        onMotionPhotoChanged();
+    }
+
+    /** Whether motion photos were asked for, whether or not this camera can take them. */
+    public boolean isMotionPhotoEnabled() {
+        return mMotionPhotoEnabled;
+    }
+
+    /** Whether this camera can feed an encoder beside its preview and its still. */
+    public boolean isMotionPhotoSupported() {
+        return false;
+    }
+
+    /**
+     * Called when motion photos are turned on or off, for a backend to rebuild its outputs around
+     * {@link #getMotionPhotoRecorder}. A recording keeps the outputs it started with.
+     */
+    @MainThread
+    protected void onMotionPhotoChanged() {}
+
+    /**
+     * The encoder to feed with every preview frame, or null when pictures are not to carry a clip
+     * now. A backend asks each time it builds its outputs.
+     *
+     * <p>A motion photo is a JPEG, a picture first and a clip second, so the clip gives way: in
+     * another picture format, while frames are drawn, and with a vendor extension, there is none,
+     * and the encoder stops until there is one again.</p>
+     */
+    @RequiresApi(21)
+    @MainThread
+    @Nullable
+    protected final MotionPhotoRecorder getMotionPhotoRecorder() {
+        if (!mMotionPhotoEnabled || !isMotionPhotoSupported() || !takesMotionPhotos()) {
+            releaseMotionPhotoRecorder();
+            return null;
+        }
+        if (mMotionPhotoRecorder == null) {
+            mMotionPhotoRecorder = new MotionPhotoRecorder();
+        }
+        return (MotionPhotoRecorder) mMotionPhotoRecorder;
+    }
+
+    /** Whether the settings other than the switch itself leave room for a clip. */
+    private boolean takesMotionPhotos() {
+        return getPictureFormat() == CameraView.PictureFormat.JPEG && !isDrawingFrames()
+                && getExtension() == CameraView.Extension.NONE;
+    }
+
+    /**
+     * Stops the motion photo encoder, as the camera closes. A picture whose clip is still being
+     * cut gets the frames already in.
+     */
+    @MainThread
+    void releaseMotionPhotoRecorder() {
+        Object recorder = mMotionPhotoRecorder;
+        mMotionPhotoRecorder = null;
+        if (recorder != null && Build.VERSION.SDK_INT >= 21) {
+            ((MotionPhotoRecorder) recorder).release();
+        }
+    }
+
+    /**
+     * Starts the clip of a picture about to be taken into a file, if frames are being fed.
+     *
+     * @return whether the picture will be a motion photo, which holds it back about a second
+     */
+    @MainThread
+    boolean beginMotionPhoto(@NonNull File file) {
+        if (!mMotionPhotoEnabled || Build.VERSION.SDK_INT < 21 || isRecording()
+                || !takesMotionPhotos()) {
+            return false;
+        }
+        Object recorder = mMotionPhotoRecorder;
+        if (recorder == null) {
+            Log.w(TAG, "Nothing is feeding the motion photo encoder, so this picture has no clip");
+            return false;
+        }
+        boolean begun = motionPhotos().begin(file, clipSource((MotionPhotoRecorder) recorder));
+        if (!begun) {
+            Log.w(TAG, "No frames reached the motion photo encoder in the last second, so this"
+                    + " picture has no clip");
+        }
+        return begun;
+    }
+
+    @NonNull
+    private MotionPhotos motionPhotos() {
+        if (mMotionPhotos == null) {
+            mMotionPhotos = new MotionPhotos(getContext().getCacheDir());
+        }
+        return mMotionPhotos;
+    }
+
+    /** The recorder, as the clips {@link MotionPhotos} asks for. */
+    @RequiresApi(21)
+    @NonNull
+    private static MotionPhotos.ClipSource clipSource(@NonNull MotionPhotoRecorder recorder) {
+        return listener -> {
+            MotionPhotoRecorder.Capture capture = recorder.capture(
+                    clip -> listener.onClip(clip == null ? null : new MotionPhotos.ClipFile() {
+                        @Override
+                        public long getPresentationTimestampUs() {
+                            return clip.getPresentationTimestampUs();
+                        }
+
+                        @Override
+                        public void writeTo(@NonNull File mp4) throws IOException {
+                            clip.writeTo(mp4, MotionPhotoWriter.METADATA_TRACK_MIME,
+                                    MotionPhotoWriter.metadataTrackSample(
+                                            clip.getPresentationTimestampUs()));
+                        }
+                    }));
+            return capture == null ? null : capture::cancel;
+        };
+    }
+
     protected boolean startBarcodeScanner(
             CameraView.BarcodeDetectorListener listener,
             @Barcode.Format int format,
@@ -135,72 +301,112 @@ public abstract class ICameraModule {
 
     protected void stopBarcodeScanner() {}
 
+    /** Receives preview frames as the original camera API delivers them. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public interface PreviewFrameListener {
+        /**
+         * Called on the main thread with each preview frame.
+         *
+         * @param nv21 the frame, which the listener may keep
+         * @param rotationDegrees the clockwise turn that stands the frame upright
+         * @param frontFacing whether the frame came from a lens facing the user
+         */
+        @UiThread
+        void onPreviewFrame(@NonNull byte[] nv21, int width, int height, int rotationDegrees,
+                boolean frontFacing);
+    }
+
     /**
-     * Attaches a surface whose frames are only read, never encoded or shown.
+     * Hands every preview frame to a listener as NV21 bytes, or stops when given null.
      *
-     * <p>Separate from {@link #attachSurface} so that a backend can carry it beside a still
-     * capture rather than in place of one, as the subject tracker needs: tracking a subject and
-     * then photographing it is the point. A backend that makes no such distinction attaches it
-     * like any other surface.</p>
+     * <p>For a backend whose frames cannot reach an ImageReader, which is how a sweep reads the
+     * original camera API. Backends built on camera2 hand out a surface instead, and say no.</p>
+     *
+     * @return whether frames will be delivered
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    protected void attachAnalysisSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        attachSurface(surfaceProvider);
+    protected boolean setPreviewFrameListener(@Nullable PreviewFrameListener listener) {
+        return false;
     }
 
-    /** Detaches a surface attached by {@link #attachAnalysisSurface}. */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    protected void detachAnalysisSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        detachSurface(surfaceProvider);
+    /**
+     * Starts handing frames to a segmenter, which reports each mask to {@code listener}.
+     *
+     * @return whether it started. False where this camera cannot segment.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    protected boolean startSegmentation(CameraView.SegmentationListener listener) {
+        return false;
     }
 
+    /** Stops handing frames to a segmenter and releases the model. */
+    protected void stopSegmentation() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
-        return createCanvas(this::attachSurface, this::detachSurface);
-    }
-
-    /** A canvas for a surface that only reads frames. See {@link #attachAnalysisSurface}. */
-    @RequiresApi(18)
-    private VideoRecorder.Canvas getAnalysisCanvas() {
-        return createCanvas(this::attachAnalysisSurface, this::detachAnalysisSurface);
-    }
-
-    /** Something done to a surface provider on the main thread. */
-    private interface SurfaceAction {
-        void run(VideoRecorder.SurfaceProvider surfaceProvider);
-    }
-
-    /** A canvas that attaches and detaches on the main thread, where every backend expects it. */
-    @RequiresApi(18)
-    private VideoRecorder.Canvas createCanvas(
-            @NonNull SurfaceAction attach, @NonNull SurfaceAction detach) {
         return new VideoRecorder.Canvas() {
+            /**
+             * Surfaces whose attach is waiting on the main thread. One detached before its attach
+             * runs is never attached: the stream that would fill it has stopped, and attaching it
+             * would hold the main thread until the wait for its surface gave up, then fail the
+             * session and with it the camera.
+             */
+            private final Set<VideoRecorder.SurfaceProvider> mPendingAttaches = new HashSet<>();
+
             @Override
             public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-                new Handler(Looper.getMainLooper()).post(() -> attach.run(surfaceProvider));
+                synchronized (mPendingAttaches) {
+                    mPendingAttaches.add(surfaceProvider);
+                }
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    synchronized (mPendingAttaches) {
+                        if (!mPendingAttaches.remove(surfaceProvider)) {
+                            return;
+                        }
+                    }
+                    ICameraModule.this.attachSurface(surfaceProvider);
+                });
             }
 
             @Override
             public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                synchronized (mPendingAttaches) {
+                    if (mPendingAttaches.remove(surfaceProvider)) {
+                        return;
+                    }
+                }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
-                    detach.run(surfaceProvider);
+                    // The main thread cannot wait on itself for the camera to let go.
+                    ICameraModule.this.detachSurface(surfaceProvider, () -> {});
                     return;
                 }
                 CountDownLatch detached = new CountDownLatch(1);
                 new Handler(Looper.getMainLooper()).post(() -> {
                     try {
-                        detach.run(surfaceProvider);
-                    } finally {
+                        ICameraModule.this.detachSurface(surfaceProvider, detached::countDown);
+                    } catch (RuntimeException error) {
                         detached.countDown();
+                        throw error;
                     }
                 });
-                try {
-                    if (!detached.await(SURFACE_DETACH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                        Log.w(TAG, "Timed out detaching custom camera surface");
+                // The caller closes the surface once this returns, so it waits out an interrupt
+                // too: a stream stopping interrupts its own thread, and returning early let the
+                // camera fill a surface that had been closed. The interrupt is kept for after.
+                long deadline = SystemClock.elapsedRealtime()
+                        + TimeUnit.SECONDS.toMillis(SURFACE_DETACH_TIMEOUT_SECONDS);
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        long left = deadline - SystemClock.elapsedRealtime();
+                        if (left <= 0 || !detached.await(left, TimeUnit.MILLISECONDS)) {
+                            Log.w(TAG, "Timed out detaching custom camera surface");
+                        }
+                        break;
+                    } catch (InterruptedException error) {
+                        interrupted = true;
                     }
-                } catch (InterruptedException error) {
+                }
+                if (interrupted) {
                     Thread.currentThread().interrupt();
-                    Log.w(TAG, "Interrupted while detaching custom camera surface", error);
                 }
             }
         };
@@ -249,12 +455,167 @@ public abstract class ICameraModule {
      * Informs the CameraView to pause and show the taken photo
      */
     public void showImageConfirmation(File file) {
-        mView.showImageConfirmation(file);
+        showImageConfirmation(file, Collections.singletonList(file));
+    }
+
+    /**
+     * Shows a photo that wrote more than one file, as RAW_JPEG writes a JPEG and a DNG.
+     *
+     * @param file the file the photo is reported as
+     * @param files every file the photo wrote, in the order they are filed in the gallery
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        MotionPhotos motionPhotos = mMotionPhotos;
+        if (motionPhotos != null
+                && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
+            return;
+        }
+        mView.showImageConfirmation(file, files);
     }
 
     public void onImageFailed() {
+        MotionPhotos motionPhotos = mMotionPhotos;
+        if (motionPhotos != null) {
+            motionPhotos.fail();
+        }
         mView.onImageFailed();
     }
+
+    /** Called as a picture is exposed: the click plays, and the listener hears of it. */
+    public void onShutter() {
+        if (playsOwnClick()) {
+            mSounds.play(getContext(), MediaActionSound.SHUTTER_CLICK, mShutterSoundEnabled);
+        }
+        mView.onShutter();
+    }
+
+    /**
+     * Called as each picture of a burst is exposed. No picture clicks: the burst's own sound
+     * starts with the first, and the image listener is not told, since the burst reports its own.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void onBurstShutter() {
+        BurstSound sound = mBurstSound;
+        if (sound != null) {
+            sound.onPictureExposed();
+        }
+    }
+
+    /**
+     * Takes a burst, with its sound where the shutter sound is on or required: a click looped at
+     * the burst's rate while it runs, and a tone once it ends. The rate is the last burst's, or
+     * what the camera reports, or 10 a second.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void takeBurst(@NonNull Burst burst) {
+        boolean required = CameraSounds.isRequired();
+        if (mShutterSoundEnabled || required) {
+            float rate = mMeasuredBurstRate > 0 ? mMeasuredBurstRate : getReportedBurstRate();
+            BurstSound sound = new BurstSound(burst, required, this::platformClicksBurstPictures,
+                    BurstSound.framePeriodMillis(rate), measured -> mMeasuredBurstRate = measured);
+            mBurstSound = sound;
+            burst.whenFinished(() -> {
+                if (mBurstSound == sound) {
+                    mBurstSound = null;
+                }
+            });
+        }
+        startBurst(burst);
+    }
+
+    /**
+     * How many pictures a second the camera says a burst can take, or 0 when it does not say.
+     * Asked as a burst starts.
+     */
+    @MainThread
+    protected float getReportedBurstRate() {
+        return 0f;
+    }
+
+    /**
+     * Whether the platform clicks for every picture of the running burst itself, as the old
+     * camera API does where the click cannot be silenced. Asked as its first picture is exposed.
+     */
+    @MainThread
+    protected boolean platformClicksBurstPictures() {
+        return false;
+    }
+
+    /**
+     * Called just before the recorder starts. The tone plays first so that as little of it as
+     * possible ends up in the recording.
+     */
+    public void onRecordingStarting() {
+        if (!playsSystemSounds()) {
+            mSounds.play(getContext(), MediaActionSound.START_VIDEO_RECORDING,
+                    mShutterSoundEnabled);
+        }
+    }
+
+    /** Called once the recorder has stopped, so the tone is not in the recording. */
+    public void onRecordingStopped() {
+        if (!playsSystemSounds()) {
+            mSounds.play(getContext(), MediaActionSound.STOP_VIDEO_RECORDING,
+                    mShutterSoundEnabled);
+        }
+    }
+
+    /** Whether the platform plays this backend's camera sounds, as it does for the old API. */
+    protected boolean playsSystemSounds() {
+        return false;
+    }
+
+    /**
+     * Whether the library plays the shutter click. A backend whose platform plays its own may
+     * still hand the click over, to play the app's sound in its place.
+     */
+    protected boolean playsOwnClick() {
+        return !playsSystemSounds();
+    }
+
+    /** Sets a sound of the app's own for the shutter, or 0 for the platform's click. */
+    public void setShutterSound(@RawRes int soundRes) {
+        mSounds.setShutterSound(soundRes);
+    }
+
+    @RawRes
+    public int getShutterSound() {
+        return mSounds.getShutterSound();
+    }
+
+    public void setShutterSoundEnabled(boolean enabled) {
+        mShutterSoundEnabled = enabled;
+    }
+
+    public boolean isShutterSoundEnabled() {
+        return mShutterSoundEnabled;
+    }
+
+    /** Loads the sounds as the camera opens, so the first picture's click is not late. */
+    void loadSounds() {
+        if (playsOwnClick() && (mShutterSoundEnabled || CameraSounds.isRequired())) {
+            mSounds.load(getContext());
+        }
+    }
+
+    void releaseSounds() {
+        mSounds.release();
+    }
+
+    /**
+     * Takes the pictures of a burst as fast as the camera allows, asking the burst where each
+     * goes and reporting each to it, until it hands out no more files. A backend that cannot take
+     * one right now ends it.
+     *
+     * <p>Every picture is saved and tagged like one from {@link #takePicture}, but without the
+     * flash. Each calls {@link #onBurstShutter} as it is exposed, rather than
+     * {@link #onShutter}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected abstract void startBurst(@NonNull Burst burst);
 
     /**
      * Records a video. Set a OnVideoCapturedListener to be notified of when
@@ -277,7 +638,47 @@ public abstract class ICameraModule {
      * Informs the CameraView to pause and show the taken video
      */
     public void showVideoConfirmation(File file) {
+        attachVideoMetadata(file);
         mView.showVideoConfirmation(file);
+    }
+
+    /**
+     * Writes which device recorded the video, when, and where if the app may know, which
+     * MediaRecorder leaves out, as both user data and keyed metadata. Done before the caller is
+     * told, so it is handed a finished file.
+     */
+    private void attachVideoMetadata(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        VideoMetadata.Builder metadata = new VideoMetadata.Builder()
+                .set(VideoMetadata.Tag.MAKE, Build.MANUFACTURER)
+                .set(VideoMetadata.Tag.MODEL, Build.MODEL)
+                .set(VideoMetadata.Tag.SOFTWARE, Exif.softwareName(getContext()))
+                .set(VideoMetadata.Tag.CREATION_DATE, isoDate(now))
+                .set(VideoMetadata.Tag.YEAR, year(now));
+        Location location = getLocation();
+        if (location != null) {
+            metadata.setLocation(location.getLatitude(), location.getLongitude())
+                    .set(VideoMetadata.Tag.LOCATION_ROLE, LOCATION_ROLE_SHOOTING);
+            if (location.getTime() > 0) {
+                metadata.set(VideoMetadata.Tag.LOCATION_DATE, isoDate(location.getTime()));
+            }
+        }
+        VideoMetadata.write(file, metadata);
+    }
+
+    /** ISO 8601, which is what a reader expects to find in the creation-date box. */
+    private static String isoDate(long timestamp) {
+        SimpleDateFormat format =
+                new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US);
+        return format.format(new Date(timestamp));
+    }
+
+    /** The year, in the timezone the recording was made in. */
+    private static String year(long timestamp) {
+        return new SimpleDateFormat("yyyy", Locale.US).format(new Date(timestamp));
     }
 
     public void onVideoFailed() {
@@ -298,13 +699,54 @@ public abstract class ICameraModule {
 
     public abstract void focus(Rect focus, Rect metering);
 
-    public abstract void setZoomLevel(int zoomLevel);
+    /**
+     * Zooms to a ratio in the camera's own terms, where 1 is the main lens, held to
+     * {@link #getMinZoomRatio} and {@link #getMaxZoomRatio}. A backend calls
+     * {@link #onZoomChanged} whenever the ratio it answers {@link #getZoomRatio} with changes.
+     */
+    public abstract void setZoomRatio(float zoomRatio);
 
-    public abstract int getZoomLevel();
+    public abstract float getZoomRatio();
 
-    public abstract int getMaxZoomLevel();
+    /** Below 1 on a camera that can switch to an ultra-wide lens, and otherwise 1. */
+    public abstract float getMinZoomRatio();
 
-    public abstract boolean isZoomSupported();
+    /** 1 on a camera that cannot zoom. */
+    public abstract float getMaxZoomRatio();
+
+    /**
+     * The exact ratios worth a button, in increasing order. See {@link ZoomMath#presets}.
+     * CameraView labels them.
+     */
+    @NonNull
+    public abstract float[] getZoomPresets();
+
+    /**
+     * Zooms to a position in the camera's range, from 0 to {@link #getMaxZoomLevel}.
+     *
+     * <p>Worked out from the ratio here rather than by each backend, so that a level is the same
+     * zoom on all of them.</p>
+     */
+    public final void setZoomLevel(int zoomLevel) {
+        setZoomRatio(ZoomMath.ratioForLevel(zoomLevel, getMinZoomRatio(), getMaxZoomRatio()));
+    }
+
+    public final int getZoomLevel() {
+        return ZoomMath.levelForRatio(getZoomRatio(), getMinZoomRatio(), getMaxZoomRatio());
+    }
+
+    public final int getMaxZoomLevel() {
+        return ZoomMath.MAX_ZOOM_LEVEL;
+    }
+
+    public final boolean isZoomSupported() {
+        return getMaxZoomRatio() > getMinZoomRatio();
+    }
+
+    /** Tells the view the zoom is now at this ratio. */
+    protected final void onZoomChanged(float zoomRatio) {
+        onMainThread(() -> getView().onZoomChanged(zoomRatio));
+    }
 
     protected abstract int getRelativeCameraOrientation();
 
@@ -386,8 +828,9 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Whether a recording from the user-facing lens is written mirrored, as its preview shows it.
-     * False where the backend cannot yet flip the frames it encodes.
+     * Whether the recording just made from the user-facing lens is written mirrored, as its
+     * preview shows it. False where its frames could not be flipped, which leaves the
+     * confirmation to flip it for display.
      */
     public boolean isFrontVideoMirrored() {
         return false;
@@ -421,20 +864,57 @@ public abstract class ICameraModule {
         return 0;
     }
 
+    /** How many EV one exposure compensation index is worth, or 0 where there is none. */
+    public synchronized float getExposureCompensationStep() {
+        return 0f;
+    }
+
     public synchronized boolean isExposureCompensationSupported() {
         return false;
     }
 
+    /**
+     * Holds auto-exposure and auto white balance where they have settled, or lets them run again.
+     *
+     * <p>A sweep holds them, so every frame of it is exposed and coloured alike. Left running,
+     * they follow each part of the room as the phone turns, and the frames' outlines show
+     * wherever the stitcher's gain compensation cannot quite undo it. Each backend applies it to
+     * every repeating request, and again to a camera it reopens.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public synchronized void setExposureLocked(boolean locked) {
+        mExposureLocked = locked;
+    }
+
+    /** Whether auto-exposure and auto white balance are being held. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isExposureLocked() {
+        return mExposureLocked;
+    }
+
+    /**
+     * Turns low-light boost off when the torch goes on, on every backend: each needs the
+     * auto-exposure mode to itself.
+     */
     public synchronized void setTorchEnabled(boolean enabled) {
         mTorchEnabled = enabled;
+        if (enabled) {
+            mLowLightBoostEnabled = false;
+        }
     }
 
     public synchronized boolean isTorchEnabled() {
         return mTorchEnabled;
     }
 
+    /** Turns the torch off when low-light boost goes on, for the same reason. */
     public synchronized void setLowLightBoostEnabled(boolean enabled) {
         mLowLightBoostEnabled = enabled;
+        if (enabled) {
+            mTorchEnabled = false;
+        }
     }
 
     public synchronized boolean isLowLightBoostEnabled() {
@@ -545,6 +1025,49 @@ public abstract class ICameraModule {
         return true;
     }
 
+    /** What draws each camera frame on its way out, or null to leave the frames alone. */
+    @Nullable private FrameRenderer mFrameRenderer;
+
+    /** Who owns the texture the camera renders into, or null for the library's own. */
+    @Nullable private CameraTextureProvider mCameraTextureProvider;
+
+    /**
+     * Whether this camera can draw its frames through a renderer or a texture provider on their
+     * way to the preview, the recording and the pictures. One that cannot keeps both and shows its
+     * own frames.
+     */
+    public boolean isFrameEffectSupported() {
+        return false;
+    }
+
+    /**
+     * Whether frames are being drawn now, for a renderer, a filter or a mask, in which case a
+     * picture is drawn as the preview shows it and written as a JPEG.
+     */
+    protected boolean isDrawingFrames() {
+        return false;
+    }
+
+    /** Sets what draws each frame, or null for the camera's own frames. */
+    public void setFrameRenderer(@Nullable FrameRenderer renderer) {
+        mFrameRenderer = renderer;
+    }
+
+    @Nullable
+    public final FrameRenderer getFrameRenderer() {
+        return mFrameRenderer;
+    }
+
+    /** Sets who creates the texture the camera renders into. See {@link CameraTextureProvider}. */
+    public void setCameraTextureProvider(@Nullable CameraTextureProvider provider) {
+        mCameraTextureProvider = provider;
+    }
+
+    @Nullable
+    public final CameraTextureProvider getCameraTextureProvider() {
+        return mCameraTextureProvider;
+    }
+
     /** Whether this camera can report the faces it is already tracking. */
     public boolean isFaceDetectionSupported() {
         return false;
@@ -603,71 +1126,6 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
-     * and an area to focus or meter on to keep it sharp and exposed.
-     */
-    public boolean isSubjectTrackingSupported() {
-        return false;
-    }
-
-    /**
-     * Starts handing the subject tracker each preview frame's brightness, on a background thread.
-     *
-     * <p>Frames come from frame analysis by default, attached as a surface that is only read so
-     * that a backend can keep its still capture alongside it. A backend whose frames reach it some
-     * other way overrides this.</p>
-     *
-     * @return whether frames will arrive
-     */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @RequiresPermission(Manifest.permission.CAMERA)
-    @MainThread
-    protected boolean startLumaFrames(@NonNull LumaFrame.Listener listener) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || !isFrameAnalysisSupported()) {
-            return false;
-        }
-        stopLumaFrames();
-        FrameStream frames = new FrameStream(getAnalysisCanvas(), getView(),
-                new FrameStream.Params().setMaxSize(new Size(
-                        LUMA_FRAME_MAX_WIDTH, LUMA_FRAME_MAX_HEIGHT)),
-                frame -> {
-                    Image.Plane luma = frame.getImage().getPlanes()[0];
-                    listener.onFrame(new LumaFrame(luma.getBuffer(), frame.getWidth(),
-                            frame.getHeight(), luma.getRowStride(), frame.getRotationDegrees(),
-                            frame.isMirrored()));
-                });
-        mLumaFrames = frames;
-        frames.start();
-        return true;
-    }
-
-    /** Stops the frames started by {@link #startLumaFrames}. */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    protected void stopLumaFrames() {
-        Closeable frames = mLumaFrames;
-        mLumaFrames = null;
-        if (frames != null) {
-            try {
-                frames.close();
-            } catch (IOException error) {
-                Log.w(TAG, "Unable to stop the subject tracker's frames", error);
-            }
-        }
-    }
-
-    /**
-     * Keeps focus and exposure on an area that moves, in the space {@link #focus} takes it in.
-     *
-     * <p>Unlike {@link #focus}, nothing is announced: the area follows a subject many times a
-     * second, and the app hears about the subject instead. Null hands the choice back to the
-     * camera.</p>
-     */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    protected void setSubjectArea(@Nullable Rect area) {}
-
-    /**
      * Runs something on the main thread, where every listener is documented to arrive.
      *
      * <p>Backends read results on whichever thread the camera delivers them on. Posting through a
@@ -724,6 +1182,14 @@ public abstract class ICameraModule {
      * layout arriving at its answer all produce a run of layout passes at different sizes.</p>
      */
     public void onLayoutSettled() {}
+
+    /**
+     * Called on the main thread each time the view shows a new preview frame. The old camera API's
+     * burst waits for one before asking for its next picture.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void onPreviewFrameShown() {}
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;
