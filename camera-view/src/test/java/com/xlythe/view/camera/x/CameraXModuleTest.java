@@ -58,6 +58,20 @@ public final class CameraXModuleTest {
     /** The whole buffer, which is the crop CameraX reports when no ViewPort is set. */
     private static final Rect FULL_CROP = new Rect(0, 0, 1920, 1080);
 
+    /**
+     * Asked for a lens the device lacks, CameraX opens the one it has, as Camera2 and the old API
+     * do, rather than failing to bind.
+     */
+    @Test
+    public void aMissingLensGivesWayToTheOneThereIs() {
+        assertFalse("no front camera", CameraXModule.lensToOpen(true, false, true));
+        assertTrue("no back camera", CameraXModule.lensToOpen(false, true, false));
+        assertTrue(CameraXModule.lensToOpen(true, true, true));
+        assertFalse(CameraXModule.lensToOpen(false, true, true));
+        assertTrue("with neither, the request stands",
+                CameraXModule.lensToOpen(true, false, false));
+    }
+
     @Test
     public void surfaceCoordinatesConvertCameraViewRangeAndClamp() {
         assertEquals(0f, CameraXMath.toSurfaceCoordinate(-1000, 400), 0f);

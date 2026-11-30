@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.hardware.Camera;
 import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.SystemClock;
@@ -181,6 +182,63 @@ public final class BackendMatrixDeviceTest {
         assertNotNull(actual.get());
         assertTrue("asked for " + backend + " and got " + actual.get(),
                 actual.get() == backend || backend == CameraView.Backend.AUTO);
+    }
+
+    /**
+     * Asked for the front camera on a device without one, every backend opens the camera there is
+     * and says it is not the front one. CI's emulators have only a back camera; a device with a
+     * front camera skips.
+     */
+    @Test
+    public void aMissingFrontCameraOpensTheOneThereIs() throws Exception {
+        Assume.assumeFalse("this device has a front camera", hasAFrontCamera());
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CountDownLatch opened = new CountDownLatch(1);
+            AtomicReference<CameraView> held = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                // A view of its own, asked for the lens as it is made, as an app's layout asks:
+                // before CameraX can have listed the cameras.
+                CameraView camera = new CameraView(activity);
+                camera.setLensFacing(CameraView.LensFacing.FRONT);
+                activity.setContentView(camera);
+                held.set(camera);
+                camera.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override public void onCameraOpened() {
+                                opened.countDown();
+                            }
+
+                            @Override public void onCameraClosed() {}
+                        });
+                camera.open();
+            });
+
+            assertTrue(backend + " did not open the camera there is",
+                    opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            AtomicBoolean front = new AtomicBoolean(true);
+            AtomicReference<CameraView.LensFacing> facing = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                CameraView camera = held.get();
+                front.set(camera.isUsingFrontFacingCamera());
+                facing.set(camera.getLensFacing());
+                camera.close();
+            });
+            assertFalse(backend + " claims a front camera the device lacks", front.get());
+            assertEquals(CameraView.LensFacing.BACK, facing.get());
+        }
+    }
+
+    /** Whether any camera on the device faces the user, as the oldest API lists them. */
+    private static boolean hasAFrontCamera() {
+        for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A capture produces a file on every backend, which is the library's whole proposition. */
