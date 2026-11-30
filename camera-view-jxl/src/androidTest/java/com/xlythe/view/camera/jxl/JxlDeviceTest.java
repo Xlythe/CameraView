@@ -196,6 +196,48 @@ public class JxlDeviceTest {
     }
 
     @Test
+    public void aCodestreamInPartsDecodesAsTheWholeOneDoes() throws IOException {
+        // The unit tests' partial codestream files: the same pictures with their codestream in
+        // jxlp boxes, as an encoder that streams its output writes it.
+        byte[] oriented = asset(ORIENTED);
+        File parts = file("oriented-in-parts.jxl", inParts(oriented, 4, 16));
+        assertTrue(decode(oriented).sameAs(decode(read(parts))));
+
+        // A new packet and a turn, written again with the parts carried over, decode as the
+        // whole codestream given the same changes does.
+        File whole = copy(ORIENTED);
+        for (File file : new File[] {parts, whole}) {
+            MediaTags tags = MediaTags.open(file);
+            assertTrue(tags.setXmp("http://ns.adobe.com/xap/1.0/", "Label", "In parts"));
+            assertTrue(tags.setOrientation(90, false));
+            tags.save();
+        }
+        Bitmap turned = decode(read(whole));
+        assertEquals(606, turned.getWidth());
+        assertTrue(turned.sameAs(decode(read(parts))));
+
+        // The sunset in a container, in parts, turned in place across them.
+        File sunset = copy(SUNSET);
+        MediaTags tags = MediaTags.open(sunset);
+        assertTrue(tags.setXmp("http://ns.adobe.com/xap/1.0/", "Label", "In parts"));
+        tags.save();
+        File sunsetParts = file("sunset-in-parts.jxl", inParts(read(sunset), 3, 16));
+        assertTrue(decode(asset(SUNSET)).sameAs(decode(read(sunsetParts))));
+        long length = sunsetParts.length();
+        tags = MediaTags.open(sunsetParts);
+        assertTrue(tags.setOrientation(0, false));
+        tags.save();
+        assertEquals(length, sunsetParts.length());
+        Bitmap stored = decode(read(sunsetParts));
+        assertEquals(1386, stored.getWidth());
+        File sunsetWhole = copy(SUNSET);
+        tags = MediaTags.open(sunsetWhole);
+        assertTrue(tags.setOrientation(0, false));
+        tags.save();
+        assertTrue(decode(read(sunsetWhole)).sameAs(stored));
+    }
+
+    @Test
     public void aSampleSizeKeepsEveryNthPixel() throws IOException {
         byte[] bytes = asset(SUNSET);
         Bitmap full = decode(bytes);
@@ -459,6 +501,26 @@ public class JxlDeviceTest {
             }
         }
         return null;
+    }
+
+    /**
+     * A container with its codestream box split into partial codestream boxes at the given
+     * offsets: each piece after its index, the last one's with the high bit set.
+     */
+    private static byte[] inParts(byte[] file, int... cuts) {
+        byte[] codestream = boxContents(file, "jxlc");
+        ByteArrayOutputStream parts = new ByteArrayOutputStream();
+        int from = 0;
+        for (int i = 0; i <= cuts.length; i++) {
+            int to = i < cuts.length ? cuts[i] : codestream.length;
+            int index = i < cuts.length ? i : 0x80000000 | i;
+            byte[] part = box("jxlp", concat(new byte[] {(byte) (index >> 24),
+                    (byte) (index >> 16), (byte) (index >> 8), (byte) index},
+                    Arrays.copyOfRange(codestream, from, to)));
+            parts.write(part, 0, part.length);
+            from = to;
+        }
+        return replaceBox(file, "jxlc", parts.toByteArray());
     }
 
     private static byte[] replaceBox(byte[] file, String type, byte[] with) {
