@@ -353,7 +353,7 @@ public final class LiveCaptions {
         Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, mLanguage.toLanguageTag())
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag(mLanguage))
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
@@ -608,6 +608,16 @@ public final class LiveCaptions {
         }
         String text = texts.get(0).trim();
         return text.isEmpty() ? null : text;
+    }
+
+    /** A BCP 47 tag, which is what a recognizer reads. Locale#toLanguageTag needs API 21. */
+    @NonNull
+    static String languageTag(@NonNull Locale locale) {
+        if (Build.VERSION.SDK_INT >= 21) {
+            return locale.toLanguageTag();
+        }
+        return locale.getCountry().isEmpty()
+                ? locale.getLanguage() : locale.getLanguage() + "-" + locale.getCountry();
     }
 
     /** Milliseconds since captioning started. */
