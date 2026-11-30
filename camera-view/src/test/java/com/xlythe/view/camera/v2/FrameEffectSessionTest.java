@@ -53,6 +53,7 @@ import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -213,6 +214,84 @@ public class FrameEffectSessionTest {
 
         assertNull(module.getEffect());
         assertEquals(1, renderer.stopped.get());
+    }
+
+    /**
+     * A picture asked for on the line after the renderer is set is drawn by it. The session is
+     * rebuilt around the renderer's still input, and the picture waits for that session rather
+     * than going to the one being replaced, which has no input to draw from.
+     */
+    @Test
+    public void aPictureTakenStraightAfterSettingARendererIsDrawn() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.setFrameRenderer(renderer);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        deliverDrawnPicture(stillInput(effect));
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+        assertNotNull("a JPEG was written from the drawing",
+                BitmapFactory.decodeFile(output.getPath()));
+    }
+
+    /**
+     * The same once the renderer is running but the camera has yet to configure the session
+     * built for it: the session still active was built without the renderer's still input.
+     */
+    @Test
+    public void aPictureTakenBeforeTheRenderersSessionConfiguresWaitsForIt() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.setFrameRenderer(renderer);
+        // One task: the renderer comes up and the new session is asked for, not configured.
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).runOneTask();
+        module.takePicture(output);
+
+        assertFalse("the picture waits rather than failing", failed.get());
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        deliverDrawnPicture(stillInput(effect));
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+    }
+
+    /**
+     * A picture asked for on the line after the renderer is cleared is the camera's own JPEG,
+     * from the session rebuilt without the renderer, rather than a request aimed at the reader
+     * the outgoing session was never configured with.
+     */
+    @Test
+    public void aPictureTakenStraightAfterClearingTheRendererIsTheCamerasOwn() throws IOException {
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        assertNotNull(module.getEffect());
+
+        module.setFrameRenderer(null);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+
+        assertNull(module.getEffect());
+        assertEquals("one still, asked of the session without the renderer", 1, stills().size());
+        ImageReader jpeg = ShadowInjectableImageReader.latestReader(ImageFormat.JPEG);
+        assertNotNull(jpeg);
+        ShadowInjectableImageReader.offerImage(jpeg,
+                FakeImage.jpeg(STILL.getWidth(), STILL.getHeight(), cameraJpeg()));
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+        assertNotNull("the camera's JPEG was written",
+                BitmapFactory.decodeFile(output.getPath()));
     }
 
     /**
@@ -584,6 +663,17 @@ public class FrameEffectSessionTest {
         public void onBurstFinished() {
             finishes++;
         }
+    }
+
+    /** A JPEG as the camera would write one at the still's size, a flat grey. */
+    private static byte[] cameraJpeg() throws IOException {
+        Bitmap frame = Bitmap.createBitmap(
+                STILL.getWidth(), STILL.getHeight(), Bitmap.Config.ARGB_8888);
+        frame.eraseColor(Color.GRAY);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(frame.compress(Bitmap.CompressFormat.JPEG, 90, bytes));
+        frame.recycle();
+        return bytes.toByteArray();
     }
 
     /** Lands the still's frame on the renderer's input, and hands back what it drew. */
