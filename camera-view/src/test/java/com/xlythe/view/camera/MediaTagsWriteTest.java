@@ -226,6 +226,22 @@ public class MediaTagsWriteTest {
             // Adobe's magic trailer ends the packet.
             assertTrue(name, Bytes.indexOf(written, GifContainer.magicTrailer(), 0) > 0);
             assertSameFrames(name, original, written);
+            // Both come ahead of the first frame, where readers that stop at the frames look.
+            List<int[]> blocks = gifBlocks(written);
+            int comment = -1;
+            int packet = -1;
+            int frame = -1;
+            for (int[] block : blocks) {
+                if (block[1] == 0xFE && comment < 0) {
+                    comment = block[0];
+                } else if (block[1] == 0xFF
+                        && Bytes.startsWith(written, block[0] + 3, "XMP DataXMP")) {
+                    packet = block[0];
+                } else if ((block[1] == 0xF9 || block[1] == 0x2C) && frame < 0) {
+                    frame = block[0];
+                }
+            }
+            assertTrue(name, comment > 0 && packet > comment && frame > packet);
 
             // Text the comment cannot hold goes in XMP instead, and none is left in a comment.
             assertTrue(name, after.setDescription("Carte de test, été"));
@@ -280,6 +296,33 @@ public class MediaTagsWriteTest {
         return new byte[] {0x21, (byte) 0xF9, 4, 0, (byte) delay, 0, 0, 0,
                 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
                 2, 2, (byte) 0x84, 0x51, 0};
+    }
+
+    /**
+     * A GIF's blocks after its header and colour table, each where it starts and what it is:
+     * 0x2C for an image, and an extension's label for an extension.
+     */
+    private static List<int[]> gifBlocks(byte[] gif) {
+        List<int[]> blocks = new ArrayList<>();
+        int at = 13 + ((gif[10] & 0x80) != 0 ? 3 << ((gif[10] & 0x07) + 1) : 0);
+        while (at < gif.length && gif[at] != 0x3B) {
+            int start = at;
+            int kind;
+            if (gif[at] == 0x2C) {
+                kind = 0x2C;
+                int local = gif[at + 9] & 0xFF;
+                at += 10 + ((local & 0x80) != 0 ? 3 << ((local & 0x07) + 1) : 0) + 1;
+            } else {
+                kind = gif[at + 1] & 0xFF;
+                at += 2;
+            }
+            while (gif[at] != 0) {
+                at += 1 + (gif[at] & 0xFF);
+            }
+            at++;
+            blocks.add(new int[] {start, kind});
+        }
+        return blocks;
     }
 
     /** A GIF without its comment and XMP extensions, every other block as it was. */

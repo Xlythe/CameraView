@@ -21,8 +21,9 @@ import java.util.List;
  * turn.
  *
  * <p>Writing copies every block as it is but the old comments and packet, and puts the new
- * ones just ahead of the trailer, so the frames and their timing never change. A GIF87a becomes a
- * GIF89a, the version extensions arrived in.</p>
+ * ones just ahead of the first frame, where readers that stop at the frames, as Pillow does,
+ * still find them; the frames and their timing never change. A GIF87a becomes a GIF89a, the
+ * version extensions arrived in.</p>
  */
 final class GifContainer extends MediaContainer {
     /** The block that starts an image. */
@@ -33,6 +34,12 @@ final class GifContainer extends MediaContainer {
 
     /** The block that ends the file. */
     private static final int TRAILER = 0x3B;
+
+    /** The label of a graphic control extension, which goes with the frame after it. */
+    private static final int GRAPHIC_CONTROL = 0xF9;
+
+    /** The label of a plain text extension, a frame of text. */
+    private static final int PLAIN_TEXT = 0x01;
 
     /** The label of a comment extension. */
     private static final int COMMENT = 0xFE;
@@ -67,6 +74,12 @@ final class GifContainer extends MediaContainer {
     /** Where the trailer is. */
     private final long mTrailer;
 
+    /**
+     * Where the first frame starts, with the graphic control extension that goes with it, or
+     * the trailer when there is none.
+     */
+    private final long mFirstFrame;
+
     private GifContainer(@NonNull Structure structure, boolean writable) {
         mFrames = structure.frames;
         mWritable = writable && structure.trailer >= 0;
@@ -74,6 +87,7 @@ final class GifContainer extends MediaContainer {
         mXmp = structure.xmp == null ? Xmp.empty() : structure.xmp;
         mOldMetadata = structure.metadata;
         mTrailer = structure.trailer;
+        mFirstFrame = structure.firstFrame >= 0 ? structure.firstFrame : structure.trailer;
     }
 
     /** Reads a GIF's structure, its frames, comments and packet. */
@@ -110,6 +124,12 @@ final class GifContainer extends MediaContainer {
         /** Where the trailer is, or -1 if a block could not be read before one was found. */
         long trailer = -1;
 
+        /**
+         * Where the first frame starts, with any graphic control extension ahead of it, or -1
+         * if there is none.
+         */
+        long firstFrame = -1;
+
         @WorkerThread
         Structure(@NonNull ByteSource source) throws IOException {
             byte[] screen = source.bytesUpTo(0, 13);
@@ -130,6 +150,9 @@ final class GifContainer extends MediaContainer {
                     if (descriptor.length < 10) {
                         break;
                     }
+                    if (firstFrame < 0) {
+                        firstFrame = at;
+                    }
                     frames++;
                     at += 10;
                     int local = Bytes.u8(descriptor, 9);
@@ -144,6 +167,9 @@ final class GifContainer extends MediaContainer {
                     long end = skipSubBlocks(source, at + 2);
                     if (end < 0) {
                         break;
+                    }
+                    if ((label == GRAPHIC_CONTROL || label == PLAIN_TEXT) && firstFrame < 0) {
+                        firstFrame = at;
                     }
                     if (label == COMMENT) {
                         String text = text(subBlocks(source, at + 2, end));
@@ -323,13 +349,23 @@ final class GifContainer extends MediaContainer {
                 }
                 out.write(header);
                 long at = 6;
+                boolean written = false;
                 for (long[] old : mOldMetadata) {
+                    if (!written && mFirstFrame <= old[0]) {
+                        MediaFiles.copy(source, at, mFirstFrame, out);
+                        out.write(metadata);
+                        at = mFirstFrame;
+                        written = true;
+                    }
                     MediaFiles.copy(source, at, old[0], out);
                     at = old[1];
                 }
-                MediaFiles.copy(source, at, mTrailer, out);
-                out.write(metadata);
-                MediaFiles.copy(source, mTrailer, source.length(), out);
+                if (!written) {
+                    MediaFiles.copy(source, at, mFirstFrame, out);
+                    out.write(metadata);
+                    at = mFirstFrame;
+                }
+                MediaFiles.copy(source, at, source.length(), out);
             });
         }
         saved();
