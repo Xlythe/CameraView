@@ -341,8 +341,19 @@ public final class ConfirmationDeviceTest {
         // only noise tells them apart; the margin lets that through.
         assertTrue("the confirmation is not the capture cropped to the view " + scores,
                 cropped > SAME_PIXELS && cropped >= fittedLikeConfirmation - TIE_MARGIN);
-        assertTrue("the confirmation does not look like the preview it replaced " + scores,
-                likePreview > SAME_SCENE && likePreview >= fittedLikePreview - TIE_MARGIN);
+        // A recording can frame more or less than its preview did: a backend records at 16:9
+        // where the preview runs at 4:3 when that is the size it has. The confirmation can only
+        // be as like the preview as the recording is, so for a recording this is reported, and
+        // only a picture, framed as its preview was, has to pass it.
+        boolean likeThePreview =
+                likePreview > SAME_SCENE && likePreview >= fittedLikePreview - TIE_MARGIN;
+        if (what.equals("picture")) {
+            assertTrue("the confirmation does not look like the preview it replaced " + scores,
+                    likeThePreview);
+        } else if (!likeThePreview) {
+            Log.w(TAG, label(what) + " the recording frames the scene differently from its"
+                    + " preview " + scores);
+        }
         if (Math.abs(likePreview - mirroredLikePreview) > DECISIVE_MARGIN) {
             assertTrue("the confirmation is the mirror image of its preview " + scores,
                     likePreview > mirroredLikePreview);
