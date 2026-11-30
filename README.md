@@ -20,15 +20,13 @@ dependencies {
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
-If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
-cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
-pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
-your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
-`com.google.mlkit:barcode-scanning` in your own dependencies, background replacement API 21 and
-`com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
-and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
-`startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`onFailure`.
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
+covers API 14 and up, and leaves out the parts that cannot reach that far back: barcode scanning
+needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, background
+replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
+API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
+`enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
+`startRecording` reports `onFailure`.
 
 Permissions
 -----------------
@@ -77,6 +75,13 @@ stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabl
 frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
 [CameraTextureProvider]. Not every camera can
 do all of these, so CameraState below says which this one supports.
+
+While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
+preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
+can stream it. The window is put into HDR colour mode meanwhile, and the mode it had before comes
+back when the HDR preview ends, the camera closes or the Camera leaves the composition. The
+preview is drawn as an SDR one is, so every modifier applies to it as before. While the window is
+in HDR colour mode, a fade over a saturated colour blends a little differently.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -310,6 +315,14 @@ exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
+While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
+ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
+CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
+comes back when the HDR preview ends, the camera closes or the view is removed from the window.
+The preview is drawn as an SDR one is, so the view and its parents clip, turn and mirror it as
+before. While the view or a parent is faded, or the window is translucent, the window keeps its
+own mode and the preview shows tone-mapped, exactly as before.
+
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
 
@@ -403,9 +416,9 @@ mCameraView.stopBurst();
 
 Video snapshot
 -----------------
-takePicture works during a recording, where the camera can hold a preview, a recording and a still
-at once - which is most of them, but not a LEGACY camera2 device. Ask before showing the button;
-where it is false the picture is refused and the recording carries on.
+takePicture works during a recording on a camera that can hold a preview, a recording and a still
+at once, which most can. Ask before showing the button; where it is false the picture is refused
+and the recording carries on.
 ```java
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
@@ -506,6 +519,20 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
+A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
+then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
+setIntensity takes it from none to full.
+```java
+ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
+Look look = new Look.Builder()
+    .setToneCurve(ToneCurve.fade(0.3f))
+    .setLut(lut)
+    .setVignette(0.4f, 0.5f)
+    .setGrain(0.5f, 0.002f)
+    .build();
+mCameraView.setFrameRenderer(new LookFilter(look));
+```
+
 A renderer draws the picture the right way up as it is shown. Whatever it draws at the top is at
 the top of the preview, the recording and the picture, and left stays left, from either camera
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
@@ -523,6 +550,12 @@ mCameraView.exitBackgroundReplacement();
 ```
 To use a segmentation model of your own, set a BackgroundReplacer with setFrameRenderer and hand
 it each SegmentationMask with setMask.
+
+setBackgroundLook keeps the camera's own background and draws it through a Look instead: grey
+behind a subject in colour, or darkened behind a clean one.
+```java
+replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
@@ -641,6 +674,12 @@ mVideoView.play();
 mVideoView.pause();
 ```
 
+An HDR video, one whose frames are HLG or PQ, plays in HDR from Android 14 on a display that can
+show it, and the window is in HDR colour mode while it does. It is drawn as an SDR video is, so
+the view and its parents clip, turn and mirror it as before. While the view or a parent is faded,
+or the window is translucent, it plays tone-mapped, exactly as before, and so it does before
+Android 14.
+
 Viewing pictures
 -----------------
 Three views show the pictures the camera takes, from a file or from a uri such as the one
@@ -673,8 +712,8 @@ Viewing any media
 MediaView shows whatever a file turns out to be, worked out from its contents: a picture to zoom
 into, a panorama to pan along, a photo sphere to look around, a video, a motion photo whose clip
 plays while it is held, a 360° video, a recording, or an animated picture. A tap plays and pauses;
-a thin line along the bottom shows how far it has played. HDR pictures show in HDR
-where the screen can; an HDR video puts the window in HDR mode, but is drawn in standard range.
+a thin line along the bottom shows how far it has played. HDR pictures and videos, 360° videos
+included, show in HDR where the screen can.
 ```java
 mMediaView.setUri(uri);                  // or setFile(file)
 mMediaView.setMediaListener(new MediaListener() {
@@ -702,6 +741,8 @@ What shows depends on what the device decodes:
 | DNG | Android 7.0 and newer; before that, the preview it carries, if any |
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
+| HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
@@ -710,8 +751,9 @@ Editing pictures
 -----------------
 PictureEditor writes an edited copy of a picture, leaving the original alone and keeping its
 metadata. Describe the changes with PictureEdits: a perspective, a quarter turn, flips, a
-straightening, a crop, a colour matrix, and a drawing or stickers to lay over it. It can write
-JPEG, PNG, WebP, and HEIF or AVIF where the device has an encoder for them.
+straightening, a crop, a colour matrix, a Look, and a drawing or stickers to lay over it. A Look
+comes out as LookFilter showed it live. It can write JPEG, PNG, WebP, and HEIF or AVIF where the
+device has an encoder for them.
 ```java
 PictureEditor editor = new PictureEditor(context, uri, output, new PictureEdits.Builder()
     .setRotationDegrees(90)

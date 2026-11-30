@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.gl;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 
 import java.nio.ByteBuffer;
@@ -25,6 +26,16 @@ public final class SegmentationMask {
     private final int mHeight;
     /** Whether the mask came from a mirrored frame, so a view lookup is flipped to find it. */
     private final boolean mMirrored;
+    /**
+     * When the frame the mask was made from was taken, on the camera's clock in nanoseconds, or
+     * 0 when that is not known.
+     */
+    private final long mTimestampNanos;
+    /**
+     * Whether the mask is of a frame of its own shape, sharing its centre with the frame it is
+     * drawn over, as this library's own masks are; otherwise it is stretched over that frame.
+     */
+    private final boolean mCentred;
 
     /**
      * @param confidence one float per sample, row major, each between nought and one
@@ -35,10 +46,35 @@ public final class SegmentationMask {
      */
     public SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
             boolean mirrored) {
+        this(confidence, width, height, mirrored, 0, false);
+    }
+
+    /**
+     * A mask this library made from an analysis frame. It says when its frame was taken, so a
+     * picture is drawn with the mask made nearest to it rather than whichever arrived last.
+     *
+     * <p>Its frame may be another shape from the frame it is drawn over: analysis frames are
+     * small, and a camera may have no small size of the preview's shape. A camera crops each
+     * stream to its own shape about the same centre, so the mask is drawn cropped the same way.
+     * </p>
+     *
+     * @param timestampNanos when the frame was taken, on the camera's clock in nanoseconds
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
+            boolean mirrored, long timestampNanos) {
+        this(confidence, width, height, mirrored, timestampNanos, true);
+    }
+
+    private SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
+            boolean mirrored, long timestampNanos, boolean centred) {
         mConfidence = confidence.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer();
         mWidth = width;
         mHeight = height;
         mMirrored = mirrored;
+        mTimestampNanos = timestampNanos;
+        mCentred = centred;
     }
 
     /** The mask's width in samples, which is not the view's. */
@@ -54,6 +90,16 @@ public final class SegmentationMask {
     /** Whether the mask was made from a mirrored frame, so it is read flipped left to right. */
     boolean isMirrored() {
         return mMirrored;
+    }
+
+    /** When the frame the mask was made from was taken, in nanoseconds, or 0 if not known. */
+    long getTimestampNanos() {
+        return mTimestampNanos;
+    }
+
+    /** Whether the mask is drawn cropped about its centre to a frame's shape. */
+    boolean isCentred() {
+        return mCentred;
     }
 
     /**

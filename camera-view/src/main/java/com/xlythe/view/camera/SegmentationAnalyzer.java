@@ -1,6 +1,7 @@
 package com.xlythe.view.camera;
 
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -51,6 +52,22 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     /** How long a frame may take before it is logged as slow. It is waited for regardless. */
     private static final long SLOW_FRAME_MILLIS = 10_000;
 
+    /**
+     * The longest side of a frame the segmenter is given, on every backend.
+     *
+     * <p>The selfie model reads a frame of about 256 pixels a side, so a larger frame buys no
+     * better mask. It costs a great deal, though: the mask comes back the size of the frame, a
+     * float per pixel, and a phone's full analysis frame made each one 30 MB. The heap ran out,
+     * segmenting stalled for seconds, and so did every picture drawn with the replacement.</p>
+     */
+    public static final int MAX_FRAME_SIDE = 640;
+
+    /** The bound {@link #MAX_FRAME_SIDE} puts on a frame, as a backend's stream takes it. */
+    @NonNull
+    public static Size maxFrameSize() {
+        return new Size(MAX_FRAME_SIDE, MAX_FRAME_SIDE);
+    }
+
     /** The ML Kit selfie segmenter, released by {@link #close}. */
     private final Segmenter mSegmenter;
     /** Hears each mask, on {@link #mCallbackExecutor}. */
@@ -94,6 +111,8 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
         if (mClosed.get()) {
             return;
         }
+        // Read now, since the frame is closed once the model has read it.
+        long timestampNanos = frame.getImage().getTimestamp();
         Task<com.google.mlkit.vision.segmentation.SegmentationMask> segmented;
         try {
             segmented = mSegmenter.process(InputImage.fromMediaImage(
@@ -109,8 +128,8 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
             Log.w(TAG, "Segmentation failed", error);
             return;
         }
-        SegmentationMask result = new SegmentationMask(
-                mask.getBuffer(), mask.getWidth(), mask.getHeight(), frame.isMirrored());
+        SegmentationMask result = new SegmentationMask(mask.getBuffer(), mask.getWidth(),
+                mask.getHeight(), frame.isMirrored(), timestampNanos);
         mCallbackExecutor.execute(() -> {
             if (!mClosed.get()) {
                 mListener.onSegmentation(result);
