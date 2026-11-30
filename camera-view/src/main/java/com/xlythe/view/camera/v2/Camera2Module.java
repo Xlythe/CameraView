@@ -574,8 +574,9 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         try {
-            FrameStream stream = FrameStream.forLibrary(
-                    getCanvas(), new FrameStream.Params(), analyzer);
+            FrameStream stream = FrameStream.forLibrary(getCanvas(),
+                    new FrameStream.Params().setMaxSize(SegmentationAnalyzer.maxFrameSize()),
+                    analyzer);
             stream.start();
             mSegmentationStream = stream;
             mSegmentationAnalyzer = analyzer;
