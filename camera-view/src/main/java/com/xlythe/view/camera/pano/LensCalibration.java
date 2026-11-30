@@ -21,6 +21,12 @@ import java.util.List;
  * the second; the focal length that makes the two pictures agree is the lens's own. Each pair of
  * frames gives one estimate, as a scale on the published focal length, and the scale is settled
  * once a few of them agree.</p>
+ *
+ * <p>Settling quickly means settling roughly: the first frames are small and taken on the turn,
+ * and a few percent out is a dot that slides a few pixels against the wall for every ten degrees
+ * the phone turns. So the scale goes on being refined after it settles, from frames taken while
+ * the phone was held still, larger, and each compared with every earlier still frame it overlaps.
+ * Their median takes over once it says something the settled scale does not.</p>
  */
 @WorkerThread
 final class LensCalibration {
@@ -63,6 +69,30 @@ final class LensCalibration {
     /** The fewest overlapping samples a comparison is worth making on. */
     private static final int MIN_OVERLAP = 300;
 
+    /** Still frames are compared this size along their long side, to refine the settled scale. */
+    static final int REFINING_SIDE = 320;
+
+    /** How far either side of the scale in use refining looks, as a share of it. */
+    static final float REFINING_REACH = 0.12f;
+
+    /** How many scales refining tries across its reach. */
+    private static final int REFINING_STEPS = 48;
+
+    /** How many still frames are kept to compare new ones with. */
+    static final int REFINING_FRAMES = 24;
+
+    /** How many refined estimates it takes before their median is used. */
+    static final int REFINED_ESTIMATES = 3;
+
+    /** How far the median of the refined estimates has to be from the scale in use to replace it. */
+    static final float REFINED_CHANGE = 0.01f;
+
+    /** The still frames refining compares new ones with, oldest first. */
+    private final List<Thumbnail> mStillFrames = new ArrayList<>();
+
+    /** Every refined estimate so far. */
+    private final List<Float> mRefined = new ArrayList<>();
+
     /** Every estimate so far. */
     private final List<Float> mEstimates = new ArrayList<>();
 
@@ -104,6 +134,76 @@ final class LensCalibration {
             settle();
         }
         mPrevious = current;
+    }
+
+    /**
+     * Takes a frame the phone was held still for, once measuring is done, and compares it with
+     * the earlier still frames it overlaps.
+     *
+     * @param pose where the frame looked, with the focal length in use scaled to its size
+     * @param scale what the published focal length is multiplied by in that pose
+     * @return the scale to use from now on, or NaN to keep the one in use
+     */
+    float refine(@NonNull ArgbImage image, @NonNull float[] rotation, @NonNull CameraPose pose,
+            float scale) {
+        if (!mDone) {
+            return Float.NaN;
+        }
+        Thumbnail current = new Thumbnail(image, rotation, pose, REFINING_SIDE, scale);
+        // Frames further apart than this share too little to compare.
+        float apart = (float) Math.toDegrees(2 * Math.atan(
+                Math.min(current.width, current.height) / (2.0 * current.focal * scale)));
+        for (Thumbnail earlier : mStillFrames) {
+            float angle = SphereMath.angleBetween(earlier.forward, current.forward);
+            if (angle < MIN_TURN_DEGREES || angle > apart) {
+                continue;
+            }
+            float estimate = estimateNear(earlier, current, scale);
+            if (!Float.isNaN(estimate)) {
+                mRefined.add(estimate);
+            }
+        }
+        mStillFrames.add(current);
+        if (mStillFrames.size() > REFINING_FRAMES) {
+            mStillFrames.remove(0);
+        }
+        if (mRefined.size() < REFINED_ESTIMATES) {
+            return Float.NaN;
+        }
+        List<Float> sorted = new ArrayList<>(mRefined);
+        Collections.sort(sorted);
+        float median = sorted.get(sorted.size() / 2);
+        return Math.abs(median / scale - 1f) > REFINED_CHANGE ? median : Float.NaN;
+    }
+
+    /**
+     * The scale that best lines two still frames up, looked for within {@link #REFINING_REACH}
+     * of the one in use, to a fraction of a step by a parabola through the best and its
+     * neighbours.
+     *
+     * @return the scale, or NaN when the frames do not agree anywhere in reach, or agree best at
+     *     its edge
+     */
+    static float estimateNear(@NonNull Thumbnail from, @NonNull Thumbnail to, float scale) {
+        double low = Math.log(scale * (1 - REFINING_REACH));
+        double step = (Math.log(scale * (1 + REFINING_REACH)) - low) / REFINING_STEPS;
+        float[] scores = new float[REFINING_STEPS + 1];
+        int best = -1;
+        for (int i = 0; i <= REFINING_STEPS; i++) {
+            scores[i] = correlation(from, to, (float) Math.exp(low + i * step));
+            if (best < 0 || scores[i] > scores[best]) {
+                best = i;
+            }
+        }
+        if (scores[best] < MIN_CORRELATION || best == 0 || best == REFINING_STEPS) {
+            return Float.NaN;
+        }
+        float before = scores[best - 1];
+        float after = scores[best + 1];
+        float curve = before - 2 * scores[best] + after;
+        double offset = curve < 0 ? Math.max(-0.5, Math.min(0.5, (before - after) / (2 * curve)))
+                : 0;
+        return (float) Math.exp(low + (best + offset) * step);
     }
 
     /** Whether measuring has stopped, whether or not it settled on a scale. */
@@ -260,8 +360,16 @@ final class LensCalibration {
         final float[] forward;
 
         Thumbnail(@NonNull ArgbImage image, @NonNull float[] rotation, @NonNull CameraPose pose) {
-            int step = Math.max(1,
-                    (Math.max(image.width, image.height) + THUMBNAIL_SIDE - 1) / THUMBNAIL_SIDE);
+            this(image, rotation, pose, THUMBNAIL_SIDE, 1f);
+        }
+
+        /**
+         * @param side how long the thumbnail's long side is at most
+         * @param scale what the published focal length is multiplied by in the pose
+         */
+        Thumbnail(@NonNull ArgbImage image, @NonNull float[] rotation, @NonNull CameraPose pose,
+                int side, float scale) {
+            int step = Math.max(1, (Math.max(image.width, image.height) + side - 1) / side);
             width = image.width / step;
             height = image.height / step;
             luma = new float[width * height];
@@ -281,7 +389,7 @@ final class LensCalibration {
             this.rotation = rotation.clone();
             sensorRotation = pose.sensorRotation;
             frontFacing = pose.frontFacing;
-            focal = pose.focal * width / image.width;
+            focal = pose.focal / scale * width / image.width;
             forward = pose.forward.clone();
         }
 

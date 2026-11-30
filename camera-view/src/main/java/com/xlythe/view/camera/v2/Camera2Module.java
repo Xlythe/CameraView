@@ -2288,30 +2288,31 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The angle of view, worked out from the sensor's size and the lens in front of it.
+     * The angle of view, worked out from the lens's calibration, or else from the sensor's size
+     * and the lens in front of it.
      *
-     * <p>The shortest focal length is the one used: a camera that publishes several is either a
-     * zoom lens, where the shortest is the widest view it can give, or a logical camera standing
-     * for several physical ones, where the shortest belongs to the widest of them. Zoom is then
-     * applied on top, since the request this session is issuing is what decides how much of that
-     * view is actually being shown.</p>
+     * <p>Zoom is applied on top, since the request this session is issuing is what decides how
+     * much of that view is actually being shown.</p>
      */
     private float fieldOfView(boolean horizontal) {
         try {
             CameraCharacteristics characteristics =
                     mCameraManager.getCameraCharacteristics(getActiveCamera());
-            SizeF sensor = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
             float[] focalLengths =
                     characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-            if (sensor == null || focalLengths == null || focalLengths.length == 0) {
-                return 0f;
-            }
             // The first focal length, not the shortest: a zoom ratio of one means the lens the
             // camera uses by default, and that is the one this array leads with. On a logical
             // camera the shortest belongs to the ultra-wide, which the ratio reaches by going
             // below one - so taking it here and then applying the ratio would count it twice.
-            float full = TransformMath.fieldOfViewDegrees(
-                    horizontal ? sensor.getWidth() : sensor.getHeight(), focalLengths[0]);
+            float focalLength = focalLengths == null || focalLengths.length == 0
+                    ? 0f : focalLengths[0];
+            float full = TransformMath.fieldOfViewDegrees(horizontal,
+                    Build.VERSION.SDK_INT >= 23 ? characteristics.get(
+                            CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) : null,
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                    focalLength);
             // The ratio means the same thing whether the camera zooms by ratio or by crop, so the
             // one every request carries is the one the picture was taken at.
             return TransformMath.zoomedFieldOfViewDegrees(full, mZoomRatio);
