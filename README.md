@@ -74,9 +74,9 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can
-do all of these, so CameraState below says which this one supports.
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], frameRenderer [FrameRenderer,
+see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera
+can do all of these, so CameraState below says which this one supports.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -102,7 +102,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground and isCapturingPanorama.
+isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -410,6 +410,24 @@ where it is false the picture is refused and the recording carries on.
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
 }
+```
+
+Slow motion
+-----------------
+Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
+second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
+reports, which are none on many cameras and on front cameras. The rate is read when a recording
+starts, and pictures are refused while a slow-motion recording runs.
+```java
+List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
+if (!rates.isEmpty()) {
+  mCameraView.setSlowMotionFrameRate(rates.get(rates.size() - 1));
+  mCameraView.startRecording();
+}
+```
+```kotlin
+Camera(controller = cameraController, state = cameraState,
+    slowMotionFrameRate = cameraState.value?.supportedSlowMotionFrameRates?.lastOrNull() ?: 0)
 ```
 
 Focus
