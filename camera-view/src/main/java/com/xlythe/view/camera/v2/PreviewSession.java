@@ -51,7 +51,7 @@ class PreviewSession extends SessionImpl {
 
     @Override
     public void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException {
-        mPreviewSurface.initialize(map, recordsHdr(), framesHdr());
+        mPreviewSurface.initialize(map, recordsHdr(), framesHdr(), allowsHlgIntoEffect());
         transformPreview(mPreviewSurface.getWidth(), mPreviewSurface.getHeight());
     }
 
@@ -80,6 +80,16 @@ class PreviewSession extends SessionImpl {
      */
     protected boolean framesHdr() {
         return getModule().recordsHdr();
+    }
+
+    /**
+     * Whether the camera may stream HLG into an effect in this session. Not where the session
+     * has an output of its own that the camera writes to directly and that has to stay SDR: a
+     * camera may write HLG into every output in a session with an HLG stream whose format it
+     * chooses, as the Galaxy S25 Ultra does, and nothing draws those back to SDR.
+     */
+    protected boolean allowsHlgIntoEffect() {
+        return true;
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
@@ -193,15 +203,18 @@ class PreviewSession extends SessionImpl {
 
         @Override
         void initialize(StreamConfigurationMap map) {
-            initialize(map, false, false);
+            initialize(map, false, false, false);
         }
 
         /**
          * @param recordsHdr whether the session records in HDR, which the preview then streams in
          * @param framesHdr whether the session captures HDR, which makes the preview worth showing
          *     in HDR where the display can
+         * @param hlgIntoEffect whether the camera may stream HLG into an effect, which it then does
+         *     where the effect and the camera can
          */
-        void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr) {
+        void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr,
+                boolean hlgIntoEffect) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
             super.initialize(chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
 
@@ -218,6 +231,11 @@ class PreviewSession extends SessionImpl {
             if (effect != null) {
                 mThroughGl = initializeThroughGl(effect, texture);
                 if (mThroughGl) {
+                    if (Build.VERSION.SDK_INT >= 33 && hlgIntoEffect) {
+                        // HLG into the effect where it can draw it. Every output stays SDR,
+                        // tone-mapped by the effect, so no window is held in HDR.
+                        mProfile = mCameraView.effectInputProfile();
+                    }
                     return;
                 }
                 // The renderer came up and then would not give us a texture, which leaves the
