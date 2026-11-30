@@ -15,6 +15,7 @@ import android.os.Parcelable;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
@@ -77,6 +78,11 @@ public abstract class ICameraModule {
     private boolean mTorchEnabled;
     /** Whether low-light boost is requested. */
     private boolean mLowLightBoostEnabled;
+    /**
+     * How many frames a second the next recording is taken at for slow motion, or 0 to record
+     * normally. Read once when a recording starts. See {@link CameraView#setSlowMotionFrameRate}.
+     */
+    private int mSlowMotionFrameRate;
     /** Whether the camera's sounds are wanted. Set from any thread, read on the camera's. */
     private volatile boolean mShutterSoundEnabled = true;
     /** The click and recording tones, for a backend the platform plays none for. */
@@ -952,6 +958,35 @@ public abstract class ICameraModule {
      */
     public boolean isSnapshotWhileRecordingSupported() {
         return false;
+    }
+
+    /** See {@link CameraView#setSlowMotionFrameRate}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            throw new IllegalArgumentException(
+                    "Slow-motion frame rate cannot be negative: " + framesPerSecond);
+        }
+        mSlowMotionFrameRate = framesPerSecond;
+    }
+
+    /** The frame rate the next recording is taken at for slow motion, or 0 to record normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 0)
+    public synchronized int getSlowMotionFrameRate() {
+        return mSlowMotionFrameRate;
+    }
+
+    /**
+     * The frame rates the active camera records slow motion at, slowest first; empty for a
+     * backend or a camera that cannot.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return Collections.emptyList();
     }
 
     /**
