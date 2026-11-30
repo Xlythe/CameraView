@@ -13,10 +13,12 @@ import android.util.Size;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import com.xlythe.view.camera.stream.VideoRecorder;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -173,7 +175,12 @@ class StreamSession extends PictureSession {
             Size[] supported = map.getOutputSizes(MediaCodec.class);
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
-                super.initialize(Collections.max(candidates, new CompareSizesByArea()));
+                // The preview's shape where the camera offers it, as CameraX picks: a camera crops
+                // each stream to its own shape, so a frame of another shape shows another view.
+                List<Size> previewShaped = sameShape(candidates, mPreviewSurface.mSize);
+                super.initialize(Collections.max(
+                        previewShaped.isEmpty() ? candidates : previewShaped,
+                        new CompareSizesByArea()));
                 return;
             }
 
@@ -187,6 +194,23 @@ class StreamSession extends PictureSession {
             }
             Log.w(TAG, "Camera reports no MediaCodec sizes, falling back to the preview");
             super.initialize(mPreviewSurface.mSize);
+        }
+
+        /** The sizes the shape of the given one, to within a percent, or none if it is null. */
+        @NonNull
+        private static List<Size> sameShape(@NonNull List<Size> sizes, @Nullable Size shape) {
+            List<Size> same = new ArrayList<>();
+            if (shape == null) {
+                return same;
+            }
+            for (Size size : sizes) {
+                long across = (long) size.getWidth() * shape.getHeight();
+                long down = (long) shape.getWidth() * size.getHeight();
+                if (Math.abs(across - down) * 100 <= down) {
+                    same.add(size);
+                }
+            }
+            return same;
         }
 
         @Override
