@@ -8,8 +8,10 @@ import android.util.Log;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
+import androidx.annotation.UiThread;
 import androidx.annotation.WorkerThread;
 
 import com.google.mlkit.vision.common.InputImage;
@@ -24,9 +26,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Recognises the text the camera can see, as {@link BarcodeScanner} scans its barcodes: an ML
- * Kit analyzer on top of a {@link FrameStream}, for a backend whose frames are read that way.
- * Each result is mapped onto the view and handed over on the main thread.
+ * Recognises the text the camera can see, as {@link BarcodeScanner} scans its barcodes, for a
+ * backend without an analysis use case of its own. Frames come from a {@link FrameStream} where
+ * the backend can fill one, and otherwise from the preview frames the original camera API hands
+ * over, as a sweep reads them. Each result is mapped onto the view and handed over on the main
+ * thread.
  */
 @RequiresApi(21)
 final class TextScanner {
@@ -36,8 +40,6 @@ final class TextScanner {
     /** How long recognition may take before it is logged as slow. It is waited for regardless. */
     private static final long SLOW_RECOGNITION_MILLIS = 10_000;
 
-    /** The camera's frames. */
-    private final FrameStream mFrames;
     /** The view the frames are previewed on, which results are mapped onto. */
     @NonNull private final CameraView mCameraView;
     /** The model. */
@@ -48,29 +50,56 @@ final class TextScanner {
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     /** Ensures the model is closed once, and nothing is reported after it is. */
     private final AtomicBoolean mStopped = new AtomicBoolean();
+    /** The stream frames are read from, or null when they come from preview frames. */
+    @Nullable private FrameStream mFrames;
+    /** The backend handing over preview frames, or null when they come from a stream. */
+    @Nullable private ICameraModule mPreviewFrameSource;
+    /** Whether a preview frame is being read, so the ones arriving meanwhile are dropped. */
+    private boolean mReadingPreviewFrame;
 
-    TextScanner(@NonNull VideoRecorder.Canvas canvas, @NonNull CameraView cameraView,
+    /**
+     * @throws RuntimeException if ML Kit cannot build the model's client on this device
+     */
+    TextScanner(@NonNull CameraView cameraView,
             @NonNull CameraView.TextRecognitionListener listener,
             @TextRecognizer.Script int script) {
         mClient = MlKitText.client(script);
         mCameraView = cameraView;
         mListener = listener;
-        mFrames = new FrameStream(canvas, cameraView, new FrameStream.Params(), this::processFrame);
     }
 
-    /** Starts reading frames. */
+    /** Starts reading the frames of a backend that fills a stream. */
     @RequiresPermission(Manifest.permission.CAMERA)
-    void start() {
-        if (mStopped.get()) {
-            Log.w(TAG, "A text scanner cannot be restarted");
-            return;
+    void startFrames(@NonNull VideoRecorder.Canvas canvas) {
+        FrameStream frames =
+                new FrameStream(canvas, mCameraView, new FrameStream.Params(), this::processFrame);
+        mFrames = frames;
+        frames.start();
+    }
+
+    /**
+     * Starts reading the preview frames of a backend that hands them over.
+     *
+     * @return whether the backend will hand them over
+     */
+    @UiThread
+    boolean startPreviewFrames(@NonNull ICameraModule module) {
+        if (!module.setPreviewFrameListener(this::processPreviewFrame)) {
+            return false;
         }
-        mFrames.start();
+        mPreviewFrameSource = module;
+        return true;
     }
 
     /** Stops reading frames and releases the model. */
+    @UiThread
     void stop() {
-        mFrames.close();
+        if (mFrames != null) {
+            mFrames.close();
+        }
+        if (mPreviewFrameSource != null) {
+            mPreviewFrameSource.setPreviewFrameListener(null);
+        }
         if (mStopped.compareAndSet(false, true)) {
             mClient.close();
         }
@@ -90,11 +119,48 @@ final class TextScanner {
             Log.w(TAG, "Text recognition failed", e);
             return;
         }
-        // The model reads the frame stood upright for the device's natural orientation, which the
-        // preview turns once more for the display's.
         Size upright = frame.getUprightSize();
-        Matrix toView = TextRecognizer.uprightToView(upright.getWidth(), upright.getHeight(),
-                mCameraView.getDisplayRotation(), frame.isMirrored(), mCameraView.getWidth(),
+        deliver(text, upright.getWidth(), upright.getHeight(), frame.isMirrored());
+    }
+
+    /**
+     * Reads one preview frame, unless one is being read already. The camera hands over a buffer
+     * of its own each time, so this one can be read after the callback returns.
+     */
+    @UiThread
+    private void processPreviewFrame(@NonNull byte[] nv21, int width, int height,
+            int rotationDegrees, boolean frontFacing) {
+        if (mStopped.get() || mReadingPreviewFrame) {
+            return;
+        }
+        mReadingPreviewFrame = true;
+        boolean transposed = rotationDegrees % 180 != 0;
+        int uprightWidth = transposed ? height : width;
+        int uprightHeight = transposed ? width : height;
+        try {
+            mClient.process(InputImage.fromByteArray(nv21, width, height, rotationDegrees,
+                            InputImage.IMAGE_FORMAT_NV21))
+                    .addOnSuccessListener(mMainHandler::post,
+                            text -> deliver(text, uprightWidth, uprightHeight, frontFacing))
+                    .addOnFailureListener(mMainHandler::post,
+                            error -> Log.w(TAG, "Text recognition failed", error))
+                    .addOnCompleteListener(mMainHandler::post,
+                            ignored -> mReadingPreviewFrame = false);
+        } catch (RuntimeException error) {
+            mReadingPreviewFrame = false;
+            Log.w(TAG, "Text recognition could not start", error);
+        }
+    }
+
+    /**
+     * Maps what the model read onto the view and hands it over on the main thread. The model
+     * reads the frame stood upright for the device's natural orientation, which the preview
+     * turns once more for the display's.
+     */
+    private void deliver(@NonNull Text text, int uprightWidth, int uprightHeight,
+            boolean mirrored) {
+        Matrix toView = TextRecognizer.uprightToView(uprightWidth, uprightHeight,
+                mCameraView.getDisplayRotation(), mirrored, mCameraView.getWidth(),
                 mCameraView.getHeight());
         RecognizedText recognized = MlKitText.map(text, toView);
         mMainHandler.post(() -> {

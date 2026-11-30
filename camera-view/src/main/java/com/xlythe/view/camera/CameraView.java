@@ -1868,16 +1868,24 @@ public class CameraView extends FrameLayout {
         if (mUsingModuleTextRecognizer) {
             return true;
         }
+        TextScanner scanner;
         try {
-            mTextScanner = new TextScanner(mCameraModule.getCanvas(), this, listener, script);
+            scanner = new TextScanner(this, listener, script);
         } catch (RuntimeException | LinkageError error) {
             // Building the client is what reaches for the model, and it throws rather than
             // returning anything when ML Kit was never initialised.
             Log.w(TAG, "Text recognition is unavailable on this device", error);
-            mTextScanner = null;
             return false;
         }
-        mTextScanner.start();
+        if (mCameraModule.isFrameAnalysisSupported()) {
+            scanner.startFrames(mCameraModule.getCanvas());
+        } else if (!scanner.startPreviewFrames(mCameraModule)) {
+            // The original camera API hands its frames over directly, as a sweep reads them.
+            Log.w(TAG, "The " + getBackend() + " backend cannot hand frames to a recogniser");
+            scanner.stop();
+            return false;
+        }
+        mTextScanner = scanner;
         return true;
     }
 
@@ -2164,7 +2172,8 @@ public class CameraView extends FrameLayout {
      *     camera that does not publish its angle of view, before API 19, and while the background
      *     is being replaced.
      * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
-     *     camera's frames are already going to a barcode scanner, a frame analyzer or a recording
+     *     camera's frames are already going to a barcode scanner, text recognition, a frame
+     *     analyzer or a recording
      */
     @UiThread
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -2187,7 +2196,7 @@ public class CameraView extends FrameLayout {
             throw new IllegalStateException("A panorama cannot be started twice");
         }
         if (mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
-                || isRecording()) {
+                || isRecognizingText() || isRecording()) {
             throw new IllegalStateException("The camera's frames are already in use");
         }
         if (mReplacingBackground) {
