@@ -41,14 +41,23 @@ import java.util.Locale;
 public final class DeviceState {
     /** The fake camera HAL in emulator images older than API 29. */
     private static final String CAMERA_HAL_TAG = "EmulatedCamera_FakeCamera3";
+    /** Where cameraserver logs what it saw of the HAL. */
+    private static final String CAMERA_DEVICE_TAG = "Camera3-Device";
     /**
-     * What that HAL logs when it has stopped completing capture requests: its readout falling
-     * behind, or a picture asked for while the last one's JPEG has not come back from its
-     * compressor in five seconds, which also fails the camera device.
+     * What is logged when that HAL has stopped completing capture requests:
+     * <ul>
+     *   <li>by the HAL, its readout falling behind;</li>
+     *   <li>by the HAL, a picture asked for while the last one's JPEG has not come back from its
+     *   compressor in five seconds, which also fails the camera device;</li>
+     *   <li>by cameraserver, the HAL not handing back the requests in flight before a new
+     *   session, which fails the camera device. The HAL's own line for that stall can come only
+     *   after the test has failed.</li>
+     * </ul>
      */
     private static final String[] CAMERA_HAL_STALLS = {
             "waitForReadout: Timed out waiting for in-flight queue to shrink",
             "processCaptureRequest: Timeout waiting for JPEG compression to complete!",
+            "waitUntilDrainedLocked: Error waiting for HAL to drain",
     };
     /** Room in the log for two tests' worth of camera logging, which is what is searched. */
     private static final String LOG_BUFFER_SIZE = "16M";
@@ -155,11 +164,11 @@ public final class DeviceState {
      * Skips a test that failed because the emulator's camera HAL stalled.
      *
      * <p>The fake camera HAL in emulator images older than API 29 stops completing capture requests
-     * at random on a slow host: it logs one of {@link #CAMERA_HAL_STALLS}, fails the camera
-     * device, and cameraserver then takes seconds to close it. Whichever test had the camera fails,
-     * and so can the next one, whose open collides with that close. A failing test is skipped only
-     * when the HAL logged that stall while it or the test before it ran; every other failure still
-     * fails, and on a phone or a newer emulator the rule does nothing.</p>
+     * at random on a slow host: it or cameraserver logs one of {@link #CAMERA_HAL_STALLS}, the
+     * camera device fails, and cameraserver then takes seconds to close it. Whichever test had the
+     * camera fails, and so can the next one, whose open collides with that close. A failing test is
+     * skipped only when that stall was logged while it or the test before it ran; every other
+     * failure still fails, and on a phone or a newer emulator the rule does nothing.</p>
      */
     @NonNull
     public static TestRule skipWhenTheEmulatorCameraHalStalls() {
@@ -202,15 +211,15 @@ public final class DeviceState {
         }
     }
 
-    /** What the camera HAL logged of a stall at or after the given epoch time, or null. */
+    /** What was logged of a camera HAL stall at or after the given epoch time, or null. */
     @Nullable
     private static String theCameraHalStallSince(long sinceMillis) throws IOException {
         // Epoch stamps arrived with Android 7.0. Before it, logcat turns that format down and
         // prints nothing, so the time format is read instead.
         boolean epoch = Build.VERSION.SDK_INT >= 24;
         String format = epoch ? "epoch" : "time";
-        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E")
-                .split("\n")) {
+        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E "
+                + CAMERA_DEVICE_TAG + ":E").split("\n")) {
             String stall = stallIn(line);
             if (stall == null) {
                 continue;
