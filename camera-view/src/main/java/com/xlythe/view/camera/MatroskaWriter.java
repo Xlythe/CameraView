@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +22,10 @@ import java.util.zip.CRC32;
  * was, or in the room Void elements leave ahead of the clusters, or at the end of the segment,
  * with the SeekHead pointed at where each one went. The clusters and cues never move, since
  * cues and seek entries find them by where they are.
+ *
+ * <p>When the SeekHead outgrows its room, the entries that do not fit go in a second SeekHead
+ * at the end of the segment, which the first points to, as Matroska allows and mkvpropedit
+ * does. The first keeps the cues' entry ahead of the rest, for readers that look no further.</p>
  *
  * <p>Only a segment that nothing finds by position, with neither a SeekHead nor cues, as a live
  * recording has, is written again whole, with the new elements ahead of its first cluster.</p>
@@ -277,8 +282,7 @@ final class MatroskaWriter {
         Element seekHeadElement = layout.first(ID_SEEK_HEAD);
         SeekHead seekHead = seekHeadElement == null
                 || seekHeadElement.end - seekHeadElement.start > MAX_SEEK_HEAD ? null
-                : SeekHead.parse(source.bytes(seekHeadElement.start,
-                        seekHeadElement.end - seekHeadElement.start));
+                : SeekHead.read(source, layout, seekHeadElement);
         boolean seekHeadRequired = false;
         List<Integer> movedAhead = new ArrayList<>();
         boolean appendable = layout.complete && layout.end == length;
@@ -296,12 +300,7 @@ final class MatroskaWriter {
                 continue;
             }
             if (old != null) {
-                Room room = new Room(old.start, old.end);
-                for (Room free : rooms) {
-                    if (free.start == room.end) {
-                        room.end = free.end;
-                    }
-                }
+                Room room = roomAt(rooms, old);
                 if (fits(bytes.length, room.size())) {
                     put(plan, rooms, room, bytes, false);
                     continue;
@@ -312,7 +311,7 @@ final class MatroskaWriter {
             if (room != null) {
                 long at = put(plan, rooms, room, bytes, true);
                 if (seekHead != null) {
-                    seekHead.move(id, at - layout.data);
+                    seekHead.put(id, at - layout.data);
                     movedAhead.add(id);
                 }
                 continue;
@@ -326,6 +325,20 @@ final class MatroskaWriter {
             seekHead.put(id, at - layout.data);
             seekHeadRequired = true;
         }
+        if (seekHead != null && seekHead.changed
+                && !writeSeekHeads(plan, rooms, layout, seekHeadElement, seekHead, appendable)) {
+            if (seekHeadRequired) {
+                return null;
+            }
+            // Readers find what is ahead of the clusters without an entry, so the entries
+            // that moved there go rather than point to room that holds nothing now.
+            for (int id : movedAhead) {
+                seekHead.remove(id);
+            }
+            if (!writeSeekHeads(plan, rooms, layout, seekHeadElement, seekHead, appendable)) {
+                return null;
+            }
+        }
         if (plan.appended.size() > 0) {
             if (layout.unknownSize) {
                 plan.sizeAt = -1;
@@ -338,30 +351,122 @@ final class MatroskaWriter {
                 plan.sizeLength = layout.sizeLength;
             }
         }
-        if (seekHead != null && seekHead.changed) {
-            Room room = new Room(seekHeadElement.start, seekHeadElement.end);
-            for (Room free : rooms) {
-                if (free.start == room.end) {
-                    room.end = free.end;
-                }
+        return plan;
+    }
+
+    /**
+     * Writes the SeekHead's entries: all in the first SeekHead's room when they fit, and
+     * otherwise as many as fit there, with the rest in a second SeekHead the first points to.
+     * The second goes where one already was, when it fits there, or at the end of the segment.
+     *
+     * @return false, with nothing planned, if they fit nowhere
+     */
+    private static boolean writeSeekHeads(@NonNull Plan plan, @NonNull List<Room> rooms,
+            @NonNull Layout layout, @NonNull Element first, @NonNull SeekHead seekHead,
+            boolean appendable) {
+        Room front = roomAt(rooms, first);
+        byte[] all = SeekHead.toBytes(seekHead.entries, seekHead.crc);
+        if (fits(all.length, front.size())) {
+            put(plan, rooms, front, all, false);
+            if (seekHead.second != null) {
+                voidOut(plan, rooms, seekHead.second.start, seekHead.second.end);
             }
-            byte[] bytes = seekHead.toBytes();
-            if (!fits(bytes.length, room.size())) {
-                if (seekHeadRequired) {
-                    return null;
+            return true;
+        }
+        if (seekHead.second != null) {
+            Room room = roomAt(rooms, seekHead.second);
+            List<List<Seek>> split = split(seekHead, layout, front.size(),
+                    seekHead.second.start - layout.data);
+            if (split != null) {
+                byte[] tail = SeekHead.toBytes(split.get(1), seekHead.crc);
+                if (fits(tail.length, room.size())) {
+                    put(plan, rooms, front, SeekHead.toBytes(split.get(0), seekHead.crc), false);
+                    put(plan, rooms, room, tail, false);
+                    return true;
                 }
-                // Readers find what is ahead of the clusters without an entry, so the entries
-                // that moved there go rather than point to room that holds nothing now.
-                for (int id : movedAhead) {
-                    seekHead.remove(id);
-                }
-                bytes = seekHead.toBytes();
-            }
-            if (fits(bytes.length, room.size())) {
-                put(plan, rooms, room, bytes, false);
             }
         }
-        return plan;
+        if (!appendable) {
+            return false;
+        }
+        long at = layout.end + plan.appended.size();
+        List<List<Seek>> split = split(seekHead, layout, front.size(), at - layout.data);
+        if (split == null) {
+            return false;
+        }
+        byte[] tail = SeekHead.toBytes(split.get(1), seekHead.crc);
+        plan.appended.write(tail, 0, tail.length);
+        put(plan, rooms, front, SeekHead.toBytes(split.get(0), seekHead.crc), false);
+        if (seekHead.second != null) {
+            voidOut(plan, rooms, seekHead.second.start, seekHead.second.end);
+        }
+        return true;
+    }
+
+    /** An element's place and the free room just after it. */
+    @NonNull
+    private static Room roomAt(@NonNull List<Room> rooms, @NonNull Element element) {
+        Room room = new Room(element.start, element.end);
+        for (Room free : rooms) {
+            if (free.start == room.end) {
+                room.end = free.end;
+            }
+        }
+        return room;
+    }
+
+    /**
+     * Shares the entries between a first SeekHead of a size and a second at a position: the
+     * first points to the second and keeps, of the rest, the cues' entry first, then those of
+     * the other elements after the clusters, then those ahead of them, and last any cluster's,
+     * as many as fit; the second holds the others.
+     *
+     * @return the first's entries and the second's, each in the order they were, or null if
+     *     the first cannot even point to the second
+     */
+    @Nullable
+    private static List<List<Seek>> split(@NonNull SeekHead seekHead, @NonNull Layout layout,
+            long room, long secondAt) {
+        List<Seek> byNeed = new ArrayList<>(seekHead.entries);
+        Collections.sort(byNeed, (left, right) -> Integer.compare(need(left, layout),
+                need(right, layout)));
+        Seek link = new Seek(ID_SEEK_HEAD, secondAt);
+        List<Seek> kept = new ArrayList<>();
+        kept.add(link);
+        if (!fits(SeekHead.toBytes(kept, seekHead.crc).length, room)) {
+            return null;
+        }
+        for (Seek seek : byNeed) {
+            kept.add(seek);
+            if (!fits(SeekHead.toBytes(kept, seekHead.crc).length, room)) {
+                kept.remove(kept.size() - 1);
+            }
+        }
+        List<Seek> first = new ArrayList<>();
+        List<Seek> second = new ArrayList<>();
+        for (Seek seek : seekHead.entries) {
+            if (kept.contains(seek)) {
+                first.add(seek);
+            } else {
+                second.add(seek);
+            }
+        }
+        first.add(link);
+        List<List<Seek>> split = new ArrayList<>();
+        split.add(first);
+        split.add(second);
+        return split;
+    }
+
+    /** How much readers need an entry in the first SeekHead, the most needed lowest. */
+    private static int need(@NonNull Seek seek, @NonNull Layout layout) {
+        if (seek.id == ID_CUES) {
+            return 0;
+        }
+        if (seek.id == MatroskaContainer.ID_CLUSTER) {
+            return 3;
+        }
+        return layout.data + seek.position >= layout.firstCluster ? 1 : 2;
     }
 
     /**
@@ -469,28 +574,92 @@ final class MatroskaWriter {
         return bytes;
     }
 
-    /** The SeekHead, as entries that can be moved, added and taken out. */
-    private static final class SeekHead {
-        /** Each entry's position by the ID it finds, in order. */
-        final Map<Integer, Long> entries = new LinkedHashMap<>();
+    /** A seek entry: where an element of an ID is, from the start of the segment's data. */
+    private static final class Seek {
+        /** The ID of the element it finds. */
+        final int id;
 
-        /** Whether it had a CRC-32 element, which it keeps. */
+        /** Where the element is. */
+        long position;
+
+        Seek(int id, long position) {
+            this.id = id;
+            this.position = position;
+        }
+    }
+
+    /**
+     * The SeekHead's entries, as entries that can be moved, added and taken out: the first
+     * SeekHead's, and those of any second one it points to, as one list.
+     */
+    private static final class SeekHead {
+        /** Every entry but those that point to the second SeekHead, in order. */
+        final List<Seek> entries = new ArrayList<>();
+
+        /** The second SeekHead the first points to, or null. */
+        @Nullable
+        Element second;
+
+        /** Whether the first had a CRC-32 element, which every SeekHead written keeps. */
         boolean crc;
 
         /** Whether an entry has changed. */
         boolean changed;
 
+        /** Reads the first SeekHead, and the second if it points to one. */
+        @WorkerThread
         @NonNull
-        static SeekHead parse(@NonNull byte[] element) {
+        static SeekHead read(@NonNull ByteSource source, @NonNull Layout layout,
+                @NonNull Element first) throws IOException {
             SeekHead seekHead = new SeekHead();
+            List<Seek> links = new ArrayList<>();
+            seekHead.crc = parse(bytesOf(source, first), seekHead.entries, links);
+            for (Seek link : links) {
+                Element second = null;
+                for (Element element : layout.elements) {
+                    if (element != first && element.id == ID_SEEK_HEAD
+                            && element.start == layout.data + link.position) {
+                        second = element;
+                    }
+                }
+                byte[] bytes = second == null || seekHead.second != null ? new byte[0]
+                        : bytesOf(source, second);
+                if (bytes.length > 0) {
+                    parse(bytes, seekHead.entries, new ArrayList<>());
+                    seekHead.second = second;
+                } else {
+                    // A link this cannot follow stays as it is.
+                    seekHead.entries.add(link);
+                }
+            }
+            return seekHead;
+        }
+
+        /** An element's bytes, or none when it is too large to be a SeekHead this rewrites. */
+        @WorkerThread
+        @NonNull
+        private static byte[] bytesOf(@NonNull ByteSource source, @NonNull Element element)
+                throws IOException {
+            long size = element.end - element.start;
+            return size > MAX_SEEK_HEAD ? new byte[0] : source.bytes(element.start, size);
+        }
+
+        /**
+         * Adds a SeekHead's entries to a list, and those that point to a SeekHead to another.
+         *
+         * @return whether it had a CRC-32 element
+         */
+        private static boolean parse(@NonNull byte[] element, @NonNull List<Seek> entries,
+                @NonNull List<Seek> links) {
             MatroskaContainer.Header header = MatroskaContainer.header(element, 0,
                     element.length);
             if (header == null) {
-                return seekHead;
+                return false;
             }
+            boolean crc = false;
             for (MatroskaContainer.Header child : MatroskaContainer.children(element, header)) {
                 if (child.id == ID_CRC32) {
-                    seekHead.crc = true;
+                    crc = true;
                 } else if (child.id == ID_SEEK) {
                     int id = -1;
                     long position = -1;
@@ -502,37 +671,45 @@ final class MatroskaWriter {
                             position = MatroskaContainer.unsigned(element, field);
                         }
                     }
-                    if (id != -1 && position >= 0 && !seekHead.entries.containsKey(id)) {
-                        seekHead.entries.put(id, position);
+                    if (id != -1 && position >= 0) {
+                        (id == ID_SEEK_HEAD ? links : entries).add(new Seek(id, position));
                     }
                 }
             }
-            return seekHead;
+            return crc;
         }
 
-        /** Points an entry the SeekHead has to a new position. */
-        void move(int id, long position) {
-            if (entries.containsKey(id)) {
-                put(id, position);
+        /** Points the first entry for an ID to a new position, adding one if there is none. */
+        void put(int id, long position) {
+            for (Seek seek : entries) {
+                if (seek.id == id) {
+                    changed |= seek.position != position;
+                    seek.position = position;
+                    return;
+                }
+            }
+            entries.add(new Seek(id, position));
+            changed = true;
+        }
+
+        /** Takes out every entry for an ID. */
+        void remove(int id) {
+            Iterator<Seek> iterator = entries.iterator();
+            while (iterator.hasNext()) {
+                if (iterator.next().id == id) {
+                    iterator.remove();
+                    changed = true;
+                }
             }
         }
 
-        /** Points an entry to a position, adding it if it is new. */
-        void put(int id, long position) {
-            Long old = entries.put(id, position);
-            changed |= old == null || old != position;
-        }
-
-        void remove(int id) {
-            changed |= entries.remove(id) != null;
-        }
-
+        /** A SeekHead element of entries, with a CRC-32 element first if asked. */
         @NonNull
-        byte[] toBytes() {
+        static byte[] toBytes(@NonNull List<Seek> entries, boolean crc) {
             ByteArrayOutputStream seeks = new ByteArrayOutputStream();
-            for (Map.Entry<Integer, Long> entry : entries.entrySet()) {
-                byte[] seek = element(ID_SEEK, element(ID_SEEK_ID, idBytes(entry.getKey())),
-                        element(ID_SEEK_POSITION, uint(entry.getValue())));
+            for (Seek entry : entries) {
+                byte[] seek = element(ID_SEEK, element(ID_SEEK_ID, idBytes(entry.id)),
+                        element(ID_SEEK_POSITION, uint(entry.position)));
                 seeks.write(seek, 0, seek.length);
             }
             byte[] data = seeks.toByteArray();

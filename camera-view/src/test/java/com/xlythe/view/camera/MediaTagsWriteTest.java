@@ -361,6 +361,100 @@ public class MediaTagsWriteTest {
     }
 
     /**
+     * The libwebm VP9 file leaves 110 bytes for its SeekHead, and the device proof's fields and
+     * cover need more once Info takes the room after it: the entries that do not fit go in a
+     * second SeekHead at the end, which the first points to. Every length of text around that
+     * size saves, and a second save, which moves the tags again, keeps every entry right.
+     */
+    @Test
+    public void aSeekHeadThatOutgrowsItsRoomGainsASecond() throws IOException {
+        byte[] cover = corpus("skia_non_interleaved_420_64x64.jpg");
+        boolean split = false;
+        for (int extra = 0; extra <= 40; extra += 4) {
+            String name = "software +" + extra;
+            File file = copy("chromium_bear-320x240-vp9_profile2.webm", ".webm");
+            byte[] original = read(file);
+            char[] more = new char[extra];
+            Arrays.fill(more, '!');
+            String software = "CameraView device proof" + new String(more);
+            MediaTags tags = MediaTags.open(file);
+            assertTrue(name, tags.setTitle("Proof title"));
+            assertTrue(name, tags.setDescription("Proof description"));
+            assertTrue(name, tags.setAuthor("Proof author"));
+            assertTrue(name, tags.setCopyright("CC0 proof"));
+            assertTrue(name, tags.setSoftware(software));
+            assertTrue(name, tags.setCaptureTime(1_600_000_000_000L));
+            assertTrue(name, tags.setCoverArt(cover));
+            tags.save();
+
+            byte[] written = read(file);
+            MediaTags after = MediaTags.open(file);
+            assertEquals(name, "Proof title", after.getTitle());
+            assertEquals(name, "Proof description", after.getDescription());
+            assertEquals(name, software, after.getSoftware());
+            assertEquals(name, 1_600_000_000_000L, after.getCaptureTime());
+            assertArrayEquals(name, cover, after.getCoverArt());
+            assertSameMedia(name, original, written);
+            assertListed(name, written, MatroskaWriter.ID_CUES, MatroskaContainer.ID_INFO,
+                    MatroskaContainer.ID_TAGS, MatroskaContainer.ID_ATTACHMENTS);
+            int seekHeads = 0;
+            for (MatroskaWriter.Element element
+                    : MatroskaWriter.layout(ByteSource.of(written)).elements) {
+                seekHeads += element.id == MatroskaWriter.ID_SEEK_HEAD ? 1 : 0;
+            }
+            assertTrue(name, seekHeads <= 2);
+            split |= seekHeads == 2;
+            // The first SeekHead keeps the cues' entry, for readers that look no further.
+            assertTrue(name, firstSeekHead(written).containsKey((long) MatroskaWriter.ID_CUES));
+
+            assertTrue(name, after.setDescription("A much longer description than before, "
+                    + "which no longer fits where the tags were"));
+            assertTrue(name, after.setAuthor(null));
+            after.save();
+            byte[] again = read(file);
+            MediaTags reread = MediaTags.open(file);
+            assertNull(name, reread.getAuthor());
+            assertEquals(name, software, reread.getSoftware());
+            assertArrayEquals(name, cover, reread.getCoverArt());
+            assertSameMedia(name, original, again);
+            assertListed(name, again, MatroskaWriter.ID_CUES, MatroskaContainer.ID_INFO,
+                    MatroskaContainer.ID_TAGS, MatroskaContainer.ID_ATTACHMENTS);
+        }
+        assertTrue(split);
+    }
+
+    @Test
+    public void aCoverAheadOfTheClustersIsInTheSeekHead() throws IOException {
+        File file = copy("androidx_sample.mkv", ".mkv");
+        byte[] original = read(file);
+        byte[] cover = corpus("skia_non_interleaved_420_64x64.jpg");
+        MediaTags tags = MediaTags.open(file);
+        assertTrue(tags.setCoverArt(cover));
+        tags.save();
+        byte[] written = read(file);
+        MatroskaWriter.Layout layout = MatroskaWriter.layout(ByteSource.of(written));
+        MatroskaWriter.Element attachments = layout.first(MatroskaContainer.ID_ATTACHMENTS);
+        assertNotNull(attachments);
+        // In the Void mkvmerge leaves ahead of the clusters, and listed as Matroska asks.
+        assertTrue(attachments.end <= layout.firstCluster);
+        assertEquals(Long.valueOf(attachments.start - layout.data),
+                firstSeekHead(written).get((long) MatroskaContainer.ID_ATTACHMENTS));
+        assertSameMedia("androidx_sample.mkv", original, written);
+        assertArrayEquals(cover, MediaTags.open(file).getCoverArt());
+    }
+
+    /** Asserts a seek entry for each ID finds an element of it. */
+    private static void assertListed(String name, byte[] matroska, int... ids)
+            throws IOException {
+        Map<Long, Long> seeks = seeks(matroska);
+        for (int id : ids) {
+            Long position = seeks.get((long) id);
+            assertNotNull(name + " lists " + Integer.toHexString(id), position);
+            assertTrue(name + " finds " + Integer.toHexString(id), finds(matroska, id, position));
+        }
+    }
+
+    /**
      * Asserts the clusters and cues of two Matroska files are the same bytes, and that every
      * seek entry of the second finds an element of the ID it names.
      */
@@ -385,14 +479,39 @@ public class MediaTagsWriteTest {
                         .first(MatroskaWriter.ID_SEEK_HEAD) != null);
     }
 
-    /** The first SeekHead's entries: each position by the ID it finds. */
+    /**
+     * The SeekHead's entries, each position by the ID it finds: the first SeekHead's, and those
+     * of a second one it points to.
+     */
     private static Map<Long, Long> seeks(byte[] matroska) throws IOException {
-        Map<Long, Long> seeks = new HashMap<>();
+        Map<Long, Long> seeks = firstSeekHead(matroska);
+        Long second = seeks.get((long) MatroskaWriter.ID_SEEK_HEAD);
+        if (second != null) {
+            MatroskaWriter.Layout layout = MatroskaWriter.layout(ByteSource.of(matroska));
+            for (MatroskaWriter.Element element : layout.elements) {
+                if (element.start == layout.data + second
+                        && element.id == MatroskaWriter.ID_SEEK_HEAD) {
+                    for (Map.Entry<Long, Long> seek : seekHead(matroska, element).entrySet()) {
+                        if (!seeks.containsKey(seek.getKey())) {
+                            seeks.put(seek.getKey(), seek.getValue());
+                        }
+                    }
+                }
+            }
+        }
+        return seeks;
+    }
+
+    /** The first SeekHead's entries: each position by the ID it finds. */
+    private static Map<Long, Long> firstSeekHead(byte[] matroska) throws IOException {
         MatroskaWriter.Layout layout = MatroskaWriter.layout(ByteSource.of(matroska));
         MatroskaWriter.Element seekHead = layout.first(MatroskaWriter.ID_SEEK_HEAD);
-        if (seekHead == null) {
-            return seeks;
-        }
+        return seekHead == null ? new HashMap<>() : seekHead(matroska, seekHead);
+    }
+
+    /** A SeekHead's entries: each position by the ID it finds. */
+    private static Map<Long, Long> seekHead(byte[] matroska, MatroskaWriter.Element seekHead) {
+        Map<Long, Long> seeks = new HashMap<>();
         byte[] head = Arrays.copyOfRange(matroska, (int) seekHead.start, (int) seekHead.end);
         MatroskaContainer.Header header = MatroskaContainer.header(head, 0, head.length);
         for (MatroskaContainer.Header seek : MatroskaContainer.children(head, header)) {
