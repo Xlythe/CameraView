@@ -190,6 +190,57 @@ public final class BackgroundReplacementDeviceTest {
     }
 
     /**
+     * The segmenter goes on making masks while a recording runs, so a replaced background moves
+     * in the recording as it does in the preview, rather than freezing on the last mask before
+     * it started. Read off the preview, which the recording is drawn from.
+     */
+    @Test
+    public void theBackgroundIsReplacedWhileRecording() throws Exception {
+        BackgroundReplacer replacer = magentaReplacer();
+        File video = File.createTempFile("replaced", ".mp4",
+                ApplicationProvider.getApplicationContext().getCacheDir());
+        try {
+            withOpenCamera(null, (scenario, camera) -> {
+                assumeReplacing(scenario, replacer);
+                Assume.assumeTrue("the segmenter never replaced most of this scene",
+                        awaitSegmenting(replacer, camera));
+                CountDownLatch finished = new CountDownLatch(1);
+                AtomicBoolean recorded = new AtomicBoolean();
+                scenario.onActivity(activity -> {
+                    CameraView view = activity.getCameraView();
+                    view.setVideoConfirmationEnabled(false);
+                    view.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
+
+                        @Override public void onVideoCaptured(File saved) {
+                            recorded.set(true);
+                            finished.countDown();
+                        }
+
+                        @Override public void onFailure() {
+                            finished.countDown();
+                        }
+                    });
+                    view.startRecording(video);
+                });
+                try {
+                    // Long enough for the recording's session to be running.
+                    Thread.sleep(SETTLE_MILLIS);
+                    assertTrue("the segmenter should go on while recording",
+                            awaitSegmenting(replacer, camera));
+                } finally {
+                    scenario.onActivity(activity -> activity.getCameraView().stopRecording());
+                    assertTrue("the recording never reported",
+                            finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                }
+                assertTrue("the recording failed", recorded.get());
+            });
+        } finally {
+            assertTrue(video.delete() || !video.exists());
+        }
+    }
+
+    /**
      * Hands the replacer a mask that keeps the whole frame and waits for the segmenter to replace
      * most of the preview, which only a running segmenter does.
      */
