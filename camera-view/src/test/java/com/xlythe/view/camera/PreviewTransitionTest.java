@@ -430,18 +430,21 @@ public class PreviewTransitionTest {
     }
 
     @Test
-    public void stoppingBeforeTheGlideHasMovedLeavesThePreviewWhereItIs() {
-        rebuild(zoom(1.3333334f));
-        assertTrue(transition.isGliding());
+    public void stoppingBeforeTheNewSessionDrawsLeavesThePreviewWhereItIs() {
+        // The recording's session is asked for, and the recording stops before it draws. No glide
+        // has begun, so nothing depends on how Robolectric paces the animator.
+        transition.expect();
+        transition.show(zoom(1.3333334f), BUFFER_WIDTH, BUFFER_HEIGHT, VIEW_WIDTH, VIEW_HEIGHT);
+        assertTrue(transition.isWaitingForFrame());
 
-        // The recording stops before a frame of the glide has been drawn.
         rebuild(new Matrix());
+        assertFalse(transition.isWaitingForFrame());
         assertFalse(transition.isGliding());
-        int count = shown.size();
         assertNothingMoved();
 
+        int count = shown.size();
         advance(GLIDE_MILLIS * 2);
-        assertEquals("the stopped glide must not draw again", count, shown.size());
+        assertEquals("nothing is left to draw", count, shown.size());
     }
 
     @Test
