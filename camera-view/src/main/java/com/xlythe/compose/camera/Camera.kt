@@ -831,6 +831,9 @@ private fun Extension.toCameraView() = when (this) {
  *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
+ * @param timeLapseSpeed How many times faster than real time a recording plays back, where 1
+ *  records normally. Above 1, a recording keeps one frame in that many, plays them at the normal
+ *  frame rate and has no sound. Read when [CameraController.startRecording] is called.
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
@@ -880,6 +883,7 @@ fun Camera(
     stabilizationEnabled: Boolean = false,
     lowLightBoostEnabled: Boolean = false,
     motionPhotoEnabled: Boolean = false,
+    timeLapseSpeed: Int = 1,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
     frameRenderer: FrameRenderer? = null,
@@ -924,6 +928,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = motionPhotoEnabled,
+        timeLapseSpeed = timeLapseSpeed,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -1019,6 +1024,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = false,
+        timeLapseSpeed = 1,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -1137,6 +1143,7 @@ private fun CameraImpl(
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
+    timeLapseSpeed: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     controller: MutableState<CameraController?>,
@@ -1371,6 +1378,7 @@ private fun CameraImpl(
         view.isStabilizationEnabled = stabilizationEnabled
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
+        view.timeLapseSpeed = timeLapseSpeed
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

@@ -74,9 +74,9 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can
-do all of these, so CameraState below says which this one supports.
+timeLapseSpeed [1 or more], frameRenderer [FrameRenderer, see Filters and masks below] and
+cameraTextureProvider [CameraTextureProvider]. Not every camera can do all of these, so
+CameraState below says which this one supports.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -410,6 +410,19 @@ where it is false the picture is refused and the recording carries on.
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
 }
+```
+
+Time-lapse
+-----------------
+Set a speed above 1 and recordings become time-lapses: one frame is kept in every that many, and
+they play back at the normal frame rate without sound. At 30, a minute of recording plays for
+two seconds. The speed is read when a recording starts.
+```java
+mCameraView.setTimeLapseSpeed(30);
+mCameraView.startRecording();
+```
+```kotlin
+Camera(controller = cameraController, timeLapseSpeed = 30)
 ```
 
 Focus
