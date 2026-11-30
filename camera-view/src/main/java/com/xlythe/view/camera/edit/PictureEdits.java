@@ -17,10 +17,14 @@ import java.util.Arrays;
  * The changes to make to a picture. {@link PictureEditor} applies them.
  *
  * <p>They apply to the picture as it is meant to be seen, already turned the way its metadata
- * says, in this order: the quarter turn, then the flips, then the straightening, then the crop.
- * Each is described as it looks after the ones before it, the way an editing screen shows them:
- * a horizontal flip mirrors the turned picture left to right, and the crop is a part of the
- * turned, flipped and straightened picture.</p>
+ * says, in this order: the perspective, then the quarter turn, then the flips, then the
+ * straightening, then the crop. Each is described as it looks after the ones before it, the way
+ * an editing screen shows them: a horizontal flip mirrors the turned picture left to right, and
+ * the crop is a part of the turned, flipped and straightened picture.</p>
+ *
+ * <p>The perspective squares up something photographed at an angle, such as a page or a card:
+ * four corners of the picture become the corners of a rectangle of the proportions the thing
+ * really has.</p>
  *
  * <p>The colour matrix applies to the picture alone unless {@link #isOverlayFiltered()}, and
  * the overlay is drawn over the picture before any of the geometry, so a drawing on it stays
@@ -43,6 +47,13 @@ public final class PictureEdits {
     @Nullable private final Bitmap mOverlay;
     /** Whether the colour matrix applies to the overlay as well. */
     private final boolean mOverlayFiltered;
+    /**
+     * The four corners that become the picture's, as fractions of the upright picture, top
+     * left, top right, bottom right then bottom left, x before y; or null for none.
+     */
+    @Nullable private final float[] mPerspective;
+    /** Whether the picture is cleaned up as a scanned page: paper whitened, ink darkened. */
+    private final boolean mDocumentCleanup;
 
     private PictureEdits(@NonNull Builder builder) {
         mRotationDegrees = builder.mRotationDegrees;
@@ -53,6 +64,8 @@ public final class PictureEdits {
         mColorMatrix = builder.mColorMatrix == null ? null : builder.mColorMatrix.clone();
         mOverlay = builder.mOverlay;
         mOverlayFiltered = builder.mOverlayFiltered;
+        mPerspective = builder.mPerspective == null ? null : builder.mPerspective.clone();
+        mDocumentCleanup = builder.mDocumentCleanup;
     }
 
     /** How far the picture is turned clockwise: 0, 90, 180 or 270 degrees. */
@@ -112,6 +125,23 @@ public final class PictureEdits {
         return mOverlayFiltered;
     }
 
+    /**
+     * The four corners of the upright picture that become the edited picture's corners, as
+     * fractions of it: top left, top right, bottom right then bottom left, each x then y. Null
+     * when the perspective is left as it is.
+     */
+    @AnyThread
+    @Nullable
+    public float[] getPerspective() {
+        return mPerspective == null ? null : mPerspective.clone();
+    }
+
+    /** Whether the picture is cleaned up as a scanned page: paper whitened, ink darkened. */
+    @AnyThread
+    public boolean isDocumentCleanup() {
+        return mDocumentCleanup;
+    }
+
     /** Whether nothing changes at all. */
     @AnyThread
     boolean isEmpty() {
@@ -125,13 +155,16 @@ public final class PictureEdits {
      */
     @AnyThread
     boolean changesOnlyOrientation() {
-        return keepsFraming() && mColorMatrix == null && mOverlay == null;
+        return keepsFraming() && mColorMatrix == null && mOverlay == null && !mDocumentCleanup;
     }
 
-    /** Whether every pixel of the picture stays in the result: no crop and no straightening. */
+    /**
+     * Whether every pixel of the picture stays in the result, where it was: no crop, no
+     * straightening and no perspective.
+     */
     @AnyThread
     boolean keepsFraming() {
-        return mCrop == null && mStraightenDegrees == 0f;
+        return mCrop == null && mStraightenDegrees == 0f && mPerspective == null;
     }
 
     @Override
@@ -147,14 +180,16 @@ public final class PictureEdits {
                 && (mCrop == null ? edits.mCrop == null : mCrop.equals(edits.mCrop))
                 && Arrays.equals(mColorMatrix, edits.mColorMatrix)
                 && mOverlay == edits.mOverlay
-                && mOverlayFiltered == edits.mOverlayFiltered;
+                && mOverlayFiltered == edits.mOverlayFiltered
+                && Arrays.equals(mPerspective, edits.mPerspective)
+                && mDocumentCleanup == edits.mDocumentCleanup;
     }
 
     @Override
     public int hashCode() {
         return Arrays.hashCode(new Object[] {mRotationDegrees, mFlippedHorizontally,
                 mFlippedVertically, mStraightenDegrees, mCrop, Arrays.hashCode(mColorMatrix),
-                mOverlay, mOverlayFiltered});
+                mOverlay, mOverlayFiltered, Arrays.hashCode(mPerspective), mDocumentCleanup});
     }
 
     @NonNull
@@ -163,7 +198,8 @@ public final class PictureEdits {
         return "PictureEdits{rotation=" + mRotationDegrees + ", flipH=" + mFlippedHorizontally
                 + ", flipV=" + mFlippedVertically + ", straighten=" + mStraightenDegrees
                 + ", crop=" + mCrop + ", filtered=" + (mColorMatrix != null) + ", overlay="
-                + (mOverlay != null) + "}";
+                + (mOverlay != null) + ", perspective=" + Arrays.toString(mPerspective)
+                + ", documentCleanup=" + mDocumentCleanup + "}";
     }
 
     /** Builds the changes. Nothing changes until something is set. */
@@ -184,6 +220,10 @@ public final class PictureEdits {
         @Nullable private Bitmap mOverlay;
         /** Whether the colour matrix applies to the overlay. */
         private boolean mOverlayFiltered;
+        /** The perspective's four corners, or null. */
+        @Nullable private float[] mPerspective;
+        /** Whether the picture is cleaned up as a scanned page. */
+        private boolean mDocumentCleanup;
 
         /** Starts with nothing changed. */
         public Builder() {}
@@ -198,6 +238,8 @@ public final class PictureEdits {
             mColorMatrix = edits.mColorMatrix == null ? null : edits.mColorMatrix.clone();
             mOverlay = edits.mOverlay;
             mOverlayFiltered = edits.mOverlayFiltered;
+            mPerspective = edits.mPerspective == null ? null : edits.mPerspective.clone();
+            mDocumentCleanup = edits.mDocumentCleanup;
         }
 
         /**
@@ -297,6 +339,41 @@ public final class PictureEdits {
         @NonNull
         public Builder setOverlayFiltered(boolean filtered) {
             mOverlayFiltered = filtered;
+            return this;
+        }
+
+        /**
+         * Squares up something photographed at an angle: four points of the upright picture,
+         * as fractions of it, become the corners of the edited picture, which takes the
+         * proportions of the rectangle they show. Give them clockwise from the top left: top
+         * left, top right, bottom right, bottom left, each x then y. The picture's own corners,
+         * or null, leave the perspective as it is.
+         *
+         * @throws IllegalArgumentException if there are not eight fractions, or the corners do
+         *     not make a convex shape in that order
+         */
+        @NonNull
+        public Builder setPerspective(@Nullable float[] corners) {
+            if (corners == null || Arrays.equals(corners, Perspective.WHOLE)) {
+                mPerspective = null;
+                return this;
+            }
+            if (!Perspective.isValid(corners)) {
+                throw new IllegalArgumentException("A perspective is four clockwise corners, "
+                        + "as fractions of the picture: " + Arrays.toString(corners));
+            }
+            mPerspective = corners.clone();
+            return this;
+        }
+
+        /**
+         * Cleans the picture up as a scanned page: shadows and uneven light are lifted off the
+         * paper, which turns white, and the ink is darkened, so text reads clearly. Meant for
+         * documents, with the perspective set to the page.
+         */
+        @NonNull
+        public Builder setDocumentCleanup(boolean cleanup) {
+            mDocumentCleanup = cleanup;
             return this;
         }
 

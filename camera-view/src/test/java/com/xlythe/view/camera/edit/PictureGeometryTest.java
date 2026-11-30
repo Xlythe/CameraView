@@ -194,6 +194,32 @@ public class PictureGeometryTest {
         }
     }
 
+    @Test
+    public void thePerspectiveSquaresUpBeforeTheTurn() {
+        // A shape with no perspective to read, so its proportions are its sides': 300 by 200.
+        float[] corners = {0.1f, 0.2f, 0.4f, 0.2f, 0.4f, 0.6f, 0.1f, 0.6f};
+        float width = 0.3f * WIDTH;
+        float height = 0.4f * HEIGHT;
+        PictureGeometry squared = geometry(0, false,
+                new PictureEdits.Builder().setPerspective(corners).build());
+        assertEquals(Math.round(width), squared.getOutputWidth());
+        assertEquals(Math.round(height), squared.getOutputHeight());
+        assertEquals(squared.getOutputWidth(), squared.getFrameWidth(), 0f);
+        Matrix toOutput = squared.uprightToOutput();
+        assertPoint(0, 0, toOutput, 0.1f * WIDTH, 0.2f * HEIGHT);
+        assertPoint(width, height, toOutput, 0.4f * WIDTH, 0.6f * HEIGHT);
+
+        PictureGeometry turned = geometry(0, false, new PictureEdits.Builder()
+                .setPerspective(corners).setRotationDegrees(90).build());
+        assertEquals(squared.getOutputHeight(), turned.getOutputWidth());
+        // Turned clockwise, the shape's top left is at the top right.
+        assertPoint(turned.getOutputWidth(), 0, turned.uprightToOutput(), 0.1f * WIDTH,
+                0.2f * HEIGHT);
+        Rect region = turned.storedRegion();
+        assertTrue("only the shape is read: " + region,
+                region.left >= 0.1f * WIDTH - 2 && region.right <= 0.4f * WIDTH + 2);
+    }
+
     private static PictureGeometry geometry(int rotation, boolean mirrored, PictureEdits edits) {
         return new PictureGeometry(WIDTH, HEIGHT, rotation, mirrored, edits);
     }
