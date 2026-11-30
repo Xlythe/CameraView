@@ -486,7 +486,6 @@ public abstract class ICameraModule {
 
     /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @AnyThread
     public void onImageFailed(@NonNull CameraError error) {
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null) {
@@ -716,7 +715,6 @@ public abstract class ICameraModule {
 
     /** Reports a recording that failed, and why. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @AnyThread
     public void onVideoFailed(@NonNull CameraError error) {
         mView.onVideoFailed(error);
     }

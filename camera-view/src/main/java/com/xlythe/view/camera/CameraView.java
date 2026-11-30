@@ -1182,7 +1182,6 @@ public class CameraView extends FrameLayout {
      * Backends report from their own threads as well as the main one, and listeners are told on
      * the main thread.
      */
-    @AnyThread
     @SuppressWarnings("deprecation")
     void onImageFailed(@NonNull CameraError error) {
         runOnMainThread(() -> {
@@ -1329,7 +1328,6 @@ public class CameraView extends FrameLayout {
      * Reports a recording that failed to the request it answers, and to the video listener, on
      * the main thread.
      */
-    @AnyThread
     @SuppressWarnings("deprecation")
     void onVideoFailed(@NonNull CameraError error) {
         runOnMainThread(() -> {
