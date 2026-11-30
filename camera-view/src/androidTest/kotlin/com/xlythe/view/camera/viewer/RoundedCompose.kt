@@ -25,12 +25,25 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /**
  * A view inside a composition that clips it to a rounded rectangle, as Modifier.clip does, and
- * fades it by [alpha], for the device tests of HDR under Compose's clip and alpha.
+ * fades, turns and mirrors it by [alpha], [rotation] and [scaleX], for the device tests of HDR
+ * under Compose's own transforms.
  */
 object RoundedCompose {
     /** The alpha the view is drawn with. */
     @JvmField
     val alpha = mutableFloatStateOf(1f)
+
+    /** The alpha of a layer around it, as a faded parent composable would draw it. */
+    @JvmField
+    val parentAlpha = mutableFloatStateOf(1f)
+
+    /** How far the view is turned, in degrees. */
+    @JvmField
+    val rotation = mutableFloatStateOf(0f)
+
+    /** The view's horizontal scale; -1 mirrors it. */
+    @JvmField
+    val scaleX = mutableFloatStateOf(1f)
 
     /** The corner radius, in pixels. */
     const val RADIUS = 160f
@@ -53,7 +66,11 @@ object RoundedCompose {
         decor.setViewTreeSavedStateRegistryOwner(owner)
         composeView.setContent {
             AndroidView(factory = { child }, modifier = Modifier.graphicsLayer {
+                this.alpha = RoundedCompose.parentAlpha.floatValue
+            }.graphicsLayer {
                 this.alpha = RoundedCompose.alpha.floatValue
+                this.rotationZ = RoundedCompose.rotation.floatValue
+                this.scaleX = RoundedCompose.scaleX.floatValue
                 this.shape = rounded
                 this.clip = true
             })

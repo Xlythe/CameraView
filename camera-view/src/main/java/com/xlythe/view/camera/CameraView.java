@@ -222,7 +222,6 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_MATCH_PREVIEW_ASPECT_RATIO = "match_preview_aspect_ratio";
     /** Saved-state key for dynamic range. */
     private static final String EXTRA_DYNAMIC_RANGE = "dynamic_range";
-    /** Saved-state key for whether the preview may show in HDR. */
     /** Saved-state key for the CameraX photo extension. */
     private static final String EXTRA_EXTENSION = "extension";
     /** Saved-state key for stabilization. */
@@ -526,18 +525,8 @@ public class CameraView extends FrameLayout {
     private Burst mBurst;
 
     private TextureView mCameraView;
-    /** Takes the preview off the TextureView while the camera streams HDR. */
-    private final HdrSurface mHdrSurface = new HdrSurface(this, new HdrSurface.Host() {
-        @Override
-        public View getSdrView() {
-            return asTextureView();
-        }
-
-        @Override
-        public void onAvailabilityChanged() {
-            mCameraModule.onHdrSurfaceAvailabilityChanged();
-        }
-    });
+    /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
+    private final HdrStreams mHdrStreams = new HdrStreams(this);
     private ImageView mImagePreview;
     private VideoView mVideoPreview;
 
@@ -992,21 +981,14 @@ public class CameraView extends FrameLayout {
         return displayRotation;
     }
 
-    /**
-     * The view the preview is drawn on.
-     *
-     * <p>Except while an HDR recording is being framed on a display that can show HDR: the
-     * TextureView cannot carry an HDR stream, so for that stretch the preview is drawn on a
-     * SurfaceView instead and this view is hidden.</p>
-     */
     public TextureView asTextureView() {
         return mCameraView;
     }
 
-    /** Where a backend shows a preview stream that carries HDR. */
+    /** Shows a preview stream that carries HDR as HDR, where the display can. */
     @NonNull
-    HdrSurface getHdrSurface() {
-        return mHdrSurface;
+    HdrStreams getHdrStreams() {
+        return mHdrStreams;
     }
 
     @UiThread
@@ -1387,7 +1369,7 @@ public class CameraView extends FrameLayout {
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
         mCameraModule.releaseSounds();
-        mHdrSurface.reset();
+        mHdrStreams.reset();
 
         if (!mHasSavedState) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
@@ -1870,6 +1852,8 @@ public class CameraView extends FrameLayout {
         }
         mReplacingBackground = true;
         mBackgroundReplacer = replacer;
+        // A picture then waits, within a bound, for the mask made at its own moment.
+        replacer.setSegmentedByCamera(true);
         return true;
     }
 
@@ -1903,6 +1887,10 @@ public class CameraView extends FrameLayout {
             return;
         }
         mReplacingBackground = false;
+        BackgroundReplacer replacer = mBackgroundReplacer;
+        if (replacer != null) {
+            replacer.setSegmentedByCamera(false);
+        }
         mBackgroundReplacer = null;
         mCameraModule.stopSegmentation();
         setFrameRenderer(null);
@@ -2977,7 +2965,7 @@ public class CameraView extends FrameLayout {
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
         // The window outlives the view, and should not stay in HDR on its behalf.
-        mHdrSurface.reset();
+        mHdrStreams.reset();
     }
 
     @Override

@@ -20,15 +20,13 @@ dependencies {
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
-If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
-cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
-pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
-your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
-`com.google.mlkit:barcode-scanning` in your own dependencies, background replacement API 21 and
-`com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
-and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
-`startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`onFailure`.
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
+covers API 14 and up, and leaves out the parts that cannot reach that far back: barcode scanning
+needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, background
+replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
+API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
+`enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
+`startRecording` reports `onFailure`.
 
 Permissions
 -----------------
@@ -79,11 +77,11 @@ frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProv
 do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
-preview shows in HDR too, on a display that can show it and with a camera that can stream it. The
-window is put into HDR colour mode meanwhile, and the mode it had before comes back when the HDR
-preview ends, the camera closes or the Camera leaves the composition. An HDR preview is clipped
-as the modifiers around it say, rounded shapes included, and follows their scaling and
-translation. While it is turned or mirrored, it shows tone-mapped.
+preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
+can stream it. The window is put into HDR colour mode meanwhile, and the mode it had before comes
+back when the HDR preview ends, the camera closes or the Camera leaves the composition. The
+preview is drawn as an SDR one is, so every modifier applies to it as before. While the window is
+in HDR colour mode, a fade over a saturated colour blends a little differently.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -318,12 +316,12 @@ getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
-ULTRA_HDR, the preview shows in HDR too, where the camera and the display can. CameraView puts
-its window into HDR colour mode meanwhile, and the mode the window had before comes back when the
-HDR preview ends, the camera closes or the view is removed from the window. An HDR preview is
-clipped as the view and its parents are, rounded outlines included, and follows their scaling,
-translation and alpha. While the view or a parent is turned or mirrored, or faded where the
-display cannot fade it, the preview shows tone-mapped.
+ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
+CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
+comes back when the HDR preview ends, the camera closes or the view is removed from the window.
+The preview is drawn as an SDR one is, so the view and its parents clip, turn and mirror it as
+before. While the view or a parent is faded, or the window is translucent, the window keeps its
+own mode and the preview shows tone-mapped, exactly as before.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
@@ -418,9 +416,9 @@ mCameraView.stopBurst();
 
 Video snapshot
 -----------------
-takePicture works during a recording, where the camera can hold a preview, a recording and a still
-at once - which is most of them, but not a LEGACY camera2 device. Ask before showing the button;
-where it is false the picture is refused and the recording carries on.
+takePicture works during a recording on a camera that can hold a preview, a recording and a still
+at once, which most can. Ask before showing the button; where it is false the picture is refused
+and the recording carries on.
 ```java
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
@@ -656,11 +654,11 @@ mVideoView.play();
 mVideoView.pause();
 ```
 
-An HDR video, one whose frames are HLG or PQ, plays in HDR on a display that can show it, and the
-window is in HDR colour mode while it does. It is clipped as the view and its parents are, rounded
-outlines included, and follows their scaling, translation and alpha. A video that is turned or
-mirrored, by the view, a parent or setShouldMirror, plays tone-mapped, as does one faded where the
-display cannot fade it.
+An HDR video, one whose frames are HLG or PQ, plays in HDR from Android 14 on a display that can
+show it, and the window is in HDR colour mode while it does. It is drawn as an SDR video is, so
+the view and its parents clip, turn and mirror it as before. While the view or a parent is faded,
+or the window is translucent, it plays tone-mapped, exactly as before, and so it does before
+Android 14.
 
 Viewing pictures
 -----------------
@@ -724,7 +722,7 @@ What shows depends on what the device decodes:
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
-| HLG and PQ videos, in HDR | Android 8.0 and newer, on a screen that shows HDR; 360° videos from Android 13, on a GPU that samples 10-bit frames |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
@@ -753,10 +751,11 @@ new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).buil
 ```
 
 Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
-straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars,
-and common proportions. FilterStripView offers filters as thumbnails of the picture. DrawingView is
-drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush. OverlayView places
-stickers, animated ones included, and text. EditHistory gives them one undo.
+straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars, and
+common proportions. It draws the filter and overlay of the edits it is given over the picture, so
+the frame crops what will be saved. FilterStripView offers filters as thumbnails of the picture.
+DrawingView is drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush.
+OverlayView places stickers, animated ones included, and text. EditHistory gives them one undo.
 ```java
 EditHistory history = new EditHistory();
 history.attach(mCropView);

@@ -7,7 +7,6 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.pm.ActivityInfo;
-import android.graphics.RectF;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.os.Build;
@@ -43,9 +42,11 @@ import java.util.function.Predicate;
  * HDR framed on an HDR display, on each backend that can stream it: whether the preview really
  * reaches the display as HDR, and whether everything is put back afterwards.
  *
- * <p>A screenshot cannot show HDR, so this asks the platform instead: the window's colour mode
- * and the compositor's own account of the dataspace of the preview's layer, logged under
- * {@link #TAG} as well as asserted, because that is the evidence a device run leaves behind.</p>
+ * <p>The preview stays on the TextureView, which from Android 14 draws a 10-bit stream in its
+ * own dataspace. A screenshot cannot show HDR, so this asks the platform instead: the window's
+ * colour mode, and how far above SDR white the display is driving, which only rises once HDR is
+ * on screen. Both are logged under {@link #TAG} as well as asserted, because that is the
+ * evidence a device run leaves behind.</p>
  *
  * <p>Skipped where there is nothing to show: a display without HDR, or a camera without a 10-bit
  * profile. That is every emulator, where it checks instead that the preview reports HDR preview
@@ -94,9 +95,9 @@ public final class HdrPreviewDeviceTest {
             open(scenario);
             assumeHdr(scenario, name, true);
 
-            // SDR first: the TextureView, and a window left alone.
+            // SDR first: a window left alone.
             scenario.onActivity(activity -> {
-                assertFalse(activity.getCameraView().getHdrSurface().isShowing());
+                assertFalse(activity.getCameraView().getHdrStreams().isShowing());
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
             });
             Thread.sleep(1_500);
@@ -105,16 +106,15 @@ public final class HdrPreviewDeviceTest {
 
             scenario.onActivity(activity ->
                     activity.getCameraView().setDynamicRange(CameraView.DynamicRange.HDR));
-            assertTrue("the preview did not move onto the HDR surface",
-                    waitFor(scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the preview did not go HDR",
+                    waitFor(scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
             Thread.sleep(1_500);
             scenario.onActivity(activity -> {
                 assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.getWindow().getColorMode());
-                assertEquals(View.INVISIBLE, activity.getCameraView().asTextureView().getVisibility());
-                assertCovers(activity.getCameraView());
+                assertOnTexture(activity.getCameraView());
                 logDisplay(activity, name + "-hdr");
             });
-            assertHdrLayer(name + "-hdr");
+            assertHdrShown(scenario, name + "-hdr");
             HdrDeviceEvidence.cameraStreams(TAG, name + "-hdr");
             HdrDeviceEvidence.screenshot(name + "-hdr");
 
@@ -122,7 +122,7 @@ public final class HdrPreviewDeviceTest {
             assertTrue("the picture failed beside an HDR preview",
                     takePicture(scenario, "hdr-preview-" + name + ".jpg") != null);
             assertTrue("taking a picture dropped the HDR preview",
-                    waitFor(scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
+                    waitFor(scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
 
             // A recording, which stays framed in HDR throughout and is itself HLG or PQ.
             CountDownLatch recorded = new CountDownLatch(1);
@@ -141,15 +141,15 @@ public final class HdrPreviewDeviceTest {
                 activity.getCameraView().startRecording(videoFile);
             });
             assertTrue("recording did not start", waitFor(scenario, activity -> activity.getCameraView().isRecording()));
-            assertTrue("the preview left the HDR surface while recording", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the preview left HDR while recording", waitFor(scenario,
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
             Thread.sleep(2_000);
             scenario.onActivity(activity -> {
-                assertTrue("the preview left the HDR surface while recording",
-                        activity.getCameraView().getHdrSurface().isShowing());
+                assertTrue("the preview left HDR while recording",
+                        activity.getCameraView().getHdrStreams().isShowing());
                 assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.getWindow().getColorMode());
             });
-            assertHdrLayer(name + "-recording");
+            assertHdrShown(scenario, name + "-recording");
             HdrDeviceEvidence.cameraStreams(TAG, name + "-recording");
             scenario.onActivity(activity -> activity.getCameraView().stopRecording());
             assertTrue("the recording did not finish", recorded.await(20, TimeUnit.SECONDS));
@@ -159,21 +159,40 @@ public final class HdrPreviewDeviceTest {
             assertTrue("the recording is not HDR: transfer " + transfer,
                     transfer == MediaFormat.COLOR_TRANSFER_HLG
                             || transfer == MediaFormat.COLOR_TRANSFER_ST2084);
-            assertTrue("the preview did not come back onto the HDR surface after recording",
-                    waitFor(scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the preview did not go back to HDR after recording",
+                    waitFor(scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
 
-            // Turned and back, as an app may animate the view: a SurfaceView cannot be turned,
-            // so the preview goes to the TextureView, tone-mapped, and comes back.
-            scenario.onActivity(activity -> activity.getCameraView().setRotation(20f));
-            assertTrue("a turned view kept its HDR preview", waitFor(scenario,
-                    activity -> !activity.getCameraView().getHdrSurface().isShowing()));
+            // Faded, as an app may fade the view: an HDR window would blend the fade differently,
+            // so the window goes back to its own mode while it lasts, and the camera carries on.
+            scenario.onActivity(activity -> activity.getCameraView().setAlpha(0.6f));
+            assertTrue("a faded view kept the window in HDR", waitFor(scenario,
+                    activity -> !activity.getCameraView().getHdrStreams().isShowing()));
             scenario.onActivity(activity -> {
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
-                assertEquals(View.VISIBLE, activity.getCameraView().asTextureView().getVisibility());
+                logDisplay(activity, name + "-faded");
+                activity.getCameraView().setAlpha(1f);
             });
-            scenario.onActivity(activity -> activity.getCameraView().setRotation(0f));
-            assertTrue("the HDR preview did not come back once the view was upright", waitFor(
-                    scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the window did not go HDR again once the view was opaque", waitFor(
+                    scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
+
+            // Turned and mirrored, as an app may animate the view: the TextureView draws it as it
+            // always has, and it stays HDR.
+            scenario.onActivity(activity -> {
+                activity.getCameraView().setRotation(20f);
+                activity.getCameraView().setScaleX(-1f);
+            });
+            Thread.sleep(1_500);
+            scenario.onActivity(activity -> {
+                assertTrue("a turned view lost its HDR preview",
+                        activity.getCameraView().getHdrStreams().isShowing());
+                assertOnTexture(activity.getCameraView());
+            });
+            assertHdrShown(scenario, name + "-hdr-turned");
+            HdrDeviceEvidence.screenshot(name + "-hdr-turned");
+            scenario.onActivity(activity -> {
+                activity.getCameraView().setRotation(0f);
+                activity.getCameraView().setScaleX(1f);
+            });
 
             // A preview smaller than the window: the overflow of the centre crop must not show.
             scenario.onActivity(activity -> {
@@ -182,10 +201,10 @@ public final class HdrPreviewDeviceTest {
                 activity.getCameraView().setLayoutParams(params);
             });
             Thread.sleep(2_500);
-            assertTrue("the resized preview left the HDR surface", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
-            scenario.onActivity(activity -> assertCovers(activity.getCameraView()));
-            assertHdrLayer(name + "-hdr-half");
+            assertTrue("the resized preview left HDR", waitFor(scenario,
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
+            scenario.onActivity(activity -> assertOnTexture(activity.getCameraView()));
+            assertHdrShown(scenario, name + "-hdr-half");
             HdrDeviceEvidence.screenshot(name + "-hdr-half");
             scenario.onActivity(activity -> {
                 ViewGroup.LayoutParams params = activity.getCameraView().getLayoutParams();
@@ -194,24 +213,24 @@ public final class HdrPreviewDeviceTest {
             });
             Thread.sleep(1_500);
 
-            // Landscape, where the compositor rather than the transform turns the stream.
+            // Landscape.
             // Turning recreates the activity, whose new CameraView restores HDR from saved state.
             scenario.onActivity(activity ->
                     activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
             assertTrue("the activity did not turn", waitFor(scenario, activity ->
                     activity.getCameraView().getWidth() > activity.getCameraView().getHeight()));
             open(scenario);
-            assertTrue("the turned preview did not move onto the HDR surface", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the turned preview did not go HDR", waitFor(scenario,
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
             Thread.sleep(2_000);
             scenario.onActivity(activity -> {
-                assertCovers(activity.getCameraView());
+                assertOnTexture(activity.getCameraView());
                 logDisplay(activity, name + "-hdr-landscape");
             });
-            assertHdrLayer(name + "-hdr-landscape");
+            assertHdrShown(scenario, name + "-hdr-landscape");
             HdrDeviceEvidence.screenshot(name + "-hdr-landscape");
             scenario.onActivity(activity -> activity.getCameraView().setDynamicRange(CameraView.DynamicRange.SDR));
-            assertTrue(waitFor(scenario, activity -> !activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue(waitFor(scenario, activity -> !activity.getCameraView().getHdrStreams().isShowing()));
             Thread.sleep(1_500);
             HdrDeviceEvidence.screenshot(name + "-sdr-landscape");
             scenario.onActivity(activity -> {
@@ -222,9 +241,9 @@ public final class HdrPreviewDeviceTest {
                     activity.getCameraView().getWidth() < activity.getCameraView().getHeight()));
             open(scenario);
             assertTrue(waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
 
-            // The front camera, mirrored by the camera on its way to the SurfaceView.
+            // The front camera, mirrored by the TextureView's transform.
             AtomicBoolean front = new AtomicBoolean();
             scenario.onActivity(activity -> {
                 if (activity.getCameraView().hasFrontFacingCamera()) {
@@ -236,35 +255,34 @@ public final class HdrPreviewDeviceTest {
                 Thread.sleep(2_500);
                 assertTrue("the front camera did not frame HDR in HDR", waitFor(scenario,
                         activity -> activity.getCameraView().isUsingFrontFacingCamera()
-                                && activity.getCameraView().getHdrSurface().isShowing()));
+                                && activity.getCameraView().getHdrStreams().isShowing()));
                 Thread.sleep(1_500);
-                scenario.onActivity(activity -> assertCovers(activity.getCameraView()));
-                assertHdrLayer(name + "-hdr-front");
+                scenario.onActivity(activity -> assertOnTexture(activity.getCameraView()));
+                assertHdrShown(scenario, name + "-hdr-front");
                 HdrDeviceEvidence.screenshot(name + "-hdr-front");
                 scenario.onActivity(activity -> activity.getCameraView().toggleCamera());
                 assertTrue(waitFor(scenario, activity -> !activity.getCameraView().isUsingFrontFacingCamera()
-                        && activity.getCameraView().getHdrSurface().isShowing()));
+                        && activity.getCameraView().getHdrStreams().isShowing()));
             }
 
-            // Back to SDR: the TextureView and the window's own mode.
+            // Back to SDR: the window's own mode.
             scenario.onActivity(activity -> activity.getCameraView().setDynamicRange(CameraView.DynamicRange.SDR));
-            assertTrue("the preview did not return to the TextureView",
-                    waitFor(scenario, activity -> !activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue("the preview did not go back to SDR",
+                    waitFor(scenario, activity -> !activity.getCameraView().getHdrStreams().isShowing()));
             scenario.onActivity(activity -> {
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
                 assertEquals(View.VISIBLE, activity.getCameraView().asTextureView().getVisibility());
             });
             Thread.sleep(1_000);
-            String after = HdrDeviceEvidence.compositor(TAG, name + "-sdr-again");
-            assertFalse("an HDR layer outlived the HDR preview", HdrDeviceEvidence.showsHdr(after));
+            scenario.onActivity(activity -> logDisplay(activity, name + "-sdr-again"));
 
             // And closing while HDR puts the window back too.
             scenario.onActivity(activity -> activity.getCameraView().setDynamicRange(CameraView.DynamicRange.HDR));
-            assertTrue(waitFor(scenario, activity -> activity.getCameraView().getHdrSurface().isShowing()));
+            assertTrue(waitFor(scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
             scenario.onActivity(activity -> {
                 activity.getCameraView().close();
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
-                assertFalse(activity.getCameraView().getHdrSurface().isShowing());
+                assertFalse(activity.getCameraView().getHdrStreams().isShowing());
             });
         }
     }
@@ -287,13 +305,13 @@ public final class HdrPreviewDeviceTest {
             scenario.onActivity(activity ->
                     activity.getCameraView().setPictureFormat(CameraView.PictureFormat.ULTRA_HDR));
             assertTrue("an Ultra HDR picture was not framed in HDR", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
             Thread.sleep(1_500);
             scenario.onActivity(activity -> {
                 assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.getWindow().getColorMode());
-                assertCovers(activity.getCameraView());
+                assertOnTexture(activity.getCameraView());
             });
-            assertHdrLayer(name);
+            assertHdrShown(scenario, name);
             HdrDeviceEvidence.cameraStreams(TAG, name);
             HdrDeviceEvidence.screenshot(name);
 
@@ -305,12 +323,12 @@ public final class HdrPreviewDeviceTest {
             assertNotEquals("the picture taken beside the HDR preview has no gain map",
                     MediaTags.GAIN_MAP_NONE, tags.getGainMap());
             assertTrue("taking an Ultra HDR picture dropped the HDR preview", waitFor(scenario,
-                    activity -> activity.getCameraView().getHdrSurface().isShowing()));
+                    activity -> activity.getCameraView().getHdrStreams().isShowing()));
 
             scenario.onActivity(activity ->
                     activity.getCameraView().setPictureFormat(CameraView.PictureFormat.JPEG));
             assertTrue("a JPEG kept the HDR preview", waitFor(scenario,
-                    activity -> !activity.getCameraView().getHdrSurface().isShowing()));
+                    activity -> !activity.getCameraView().getHdrStreams().isShowing()));
             scenario.onActivity(activity -> assertEquals(ActivityInfo.COLOR_MODE_DEFAULT,
                     activity.getWindow().getColorMode()));
         }
@@ -371,7 +389,7 @@ public final class HdrPreviewDeviceTest {
         scenario.onActivity(activity -> {
             CameraView camera = activity.getCameraView();
             assertTrue("the camera closed", camera.isOpen());
-            assertFalse("the preview left the TextureView", camera.getHdrSurface().isShowing());
+            assertFalse("the preview went HDR", camera.getHdrStreams().isShowing());
             assertEquals(View.VISIBLE, camera.asTextureView().getVisibility());
             if (Build.VERSION.SDK_INT >= 26) {
                 assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
@@ -406,11 +424,22 @@ public final class HdrPreviewDeviceTest {
         return saved.get();
     }
 
-    /** The compositor is composing a layer of ours in BT.2020 HLG or PQ. */
-    private static void assertHdrLayer(String label) throws IOException {
-        String dump = HdrDeviceEvidence.compositor(TAG, label);
-        assertTrue("no layer of ours is composed with an HLG or PQ dataspace: "
-                + HdrDeviceEvidence.composedDataspaces(dump), HdrDeviceEvidence.showsHdr(dump));
+    /**
+     * HDR is on screen: the window is in HDR colour mode, and the display is driving above SDR
+     * white, which it only does for HDR content. The camera service's account of its streams is
+     * logged beside it.
+     */
+    private static void assertHdrShown(ActivityScenario<CameraTestActivity> scenario,
+            String label) throws IOException {
+        HdrDeviceEvidence.cameraStreams(TAG, label);
+        AtomicReference<Float> ratio = new AtomicReference<>(0f);
+        scenario.onActivity(activity -> {
+            logDisplay(activity, label);
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.getWindow().getColorMode());
+            ratio.set(activity.getCameraView().getDisplay().getHdrSdrRatio());
+        });
+        assertTrue(label + ": the display is not driving above SDR white, at "
+                + ratio.get(), ratio.get() > 1.01f);
     }
 
     /** Opens the current activity's CameraView, dark and without confirmations. */
@@ -428,23 +457,21 @@ public final class HdrPreviewDeviceTest {
                 waitFor(scenario, activity -> activity.getCameraView().isOpen()));
     }
 
-    /** The preview, as scaled onto the SurfaceView, covers the whole of CameraView. */
-    private static void assertCovers(CameraView camera) {
-        assertTrue("the preview is not on the HDR surface", camera.getHdrSurface().isShowing());
-        SurfaceView surfaceView = camera.getHdrSurface().getSurfaceView();
-        RectF shown = new RectF(
-                surfaceView.getTranslationX(), surfaceView.getTranslationY(),
-                surfaceView.getTranslationX() + surfaceView.getWidth() * surfaceView.getScaleX(),
-                surfaceView.getTranslationY() + surfaceView.getHeight() * surfaceView.getScaleY());
-        Log.i(TAG, "view " + camera.getWidth() + "x" + camera.getHeight() + " surface shown at "
-                + shown + " scale " + surfaceView.getScaleX() + "," + surfaceView.getScaleY());
-        assertTrue("the HDR preview leaves part of the view uncovered: " + shown,
-                shown.left <= 0.5f && shown.top <= 0.5f
-                        && shown.right >= camera.getWidth() - 0.5f
-                        && shown.bottom >= camera.getHeight() - 0.5f);
-        // Centre-cropped, so whichever axis overflows overflows evenly.
-        assertEquals(camera.getWidth() / 2f, shown.centerX(), 2f);
-        assertEquals(camera.getHeight() / 2f, shown.centerY(), 2f);
+    /** The HDR preview is drawn on the TextureView, and there is no other surface. */
+    private static void assertOnTexture(CameraView camera) {
+        assertTrue("the preview is not HDR", camera.getHdrStreams().isShowing());
+        assertEquals(View.VISIBLE, camera.asTextureView().getVisibility());
+        assertNoSurfaceView(camera);
+    }
+
+    private static void assertNoSurfaceView(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            assertFalse("a SurfaceView in " + group, child instanceof SurfaceView);
+            if (child instanceof ViewGroup) {
+                assertNoSurfaceView((ViewGroup) child);
+            }
+        }
     }
 
     private static void logDisplay(CameraTestActivity activity, String label) {

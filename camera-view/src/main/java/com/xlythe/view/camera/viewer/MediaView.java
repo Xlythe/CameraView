@@ -107,7 +107,8 @@ import java.util.concurrent.TimeUnit;
  *       one.</li>
  *   <li>Pictures that are HDR without a gain map - a 10-bit HEIF or AVIF in HLG or PQ, or a PNG
  *       whose cICP chunk names one - in HDR from Android 14. Before it they are tone-mapped.</li>
- *   <li>HLG and PQ videos in HDR from Android 8.0, on a display that can show HDR.</li>
+ *   <li>HLG and PQ videos in HDR from Android 14, on a display that can show HDR. Before it
+ *       they are tone-mapped.</li>
  *   <li>Videos and sound in whichever codecs the device decodes. From Android 4.1 a video's
  *       format, profile and level are checked against the device's decoders before it plays,
  *       and one none of them takes fails. Android 4.0 lists no decoders, so there a video fails
@@ -190,8 +191,6 @@ public class MediaView extends FrameLayout {
 
     /** Whether holding a motion photo plays its clip. */
     private boolean mHoldToPlay = true;
-
-    /** Whether HDR content puts the window in HDR colour mode. */
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;

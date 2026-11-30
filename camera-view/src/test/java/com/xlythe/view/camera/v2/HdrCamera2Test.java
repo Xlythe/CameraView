@@ -26,13 +26,13 @@ import android.media.MediaRecorder;
 import android.util.Size;
 import android.view.Display;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewGroup;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
-import com.xlythe.view.camera.shadow.ShadowSizedSurfaceView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -59,7 +59,6 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, shadows = {
         ShadowConfigurableCameraDevice.class,
-        ShadowSizedSurfaceView.class,
         ShadowCallbackCameraCaptureSession.class,
         ShadowGeotaggingMediaRecorder.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
@@ -72,7 +71,6 @@ public class HdrCamera2Test {
     @Before
     public void setUp() {
         ShadowConfigurableCameraDevice.reset();
-        ShadowSizedSurfaceView.reset();
         ShadowCallbackCameraCaptureSession.reset();
         ShadowGeotaggingMediaRecorder.forgetLocation();
         ShadowMediaCodecList.reset();
@@ -156,7 +154,7 @@ public class HdrCamera2Test {
         module.open();
         settle();
 
-        assertFalse(module.hdrSurface().isShowing());
+        assertFalse(module.hdrStreams().isShowing());
         for (ShadowConfigurableCameraDevice.Session session
                 : ShadowConfigurableCameraDevice.getSessions()) {
             assertNoTenBitOutput(session);
@@ -173,18 +171,19 @@ public class HdrCamera2Test {
         module.open();
         settle();
 
-        assertTrue(module.hdrSurface().isShowing());
+        assertTrue(module.hdrStreams().isShowing());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.getWindow().getColorMode());
         ShadowConfigurableCameraDevice.Session session = lastSession();
         assertEquals(DynamicRangeProfiles.HLG10, (long) session.profiles.get(0));
-        assertEquals("the preview goes to the HDR surface",
-                module.hdrSurface().getSurfaceView().getHolder().getSurface(),
-                session.surfaces.get(0));
+        // The preview stays on the TextureView, which shows it as HDR in an HDR window.
+        assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
+        assertNoSurfaceView(cameraView);
     }
 
-    /** The SurfaceView is scaled to cover the view, which the compositor will not do for it. */
+    /** Before Android 14 a TextureView tone-maps an HDR preview, so it is not streamed for show. */
     @Test
-    public void theHdrPreviewCoversTheView() {
+    @Config(sdk = 33)
+    public void beforeAndroid14ThePreviewStaysSdr() {
         givenTenBitCameras();
         givenMain10Encoder();
         makeTheDisplayHdr();
@@ -193,12 +192,11 @@ public class HdrCamera2Test {
         module.open();
         settle();
 
-        SurfaceView surfaceView = module.hdrSurface().getSurfaceView();
-        float shownWidth = surfaceView.getWidth() * surfaceView.getScaleX();
-        float shownHeight = surfaceView.getHeight() * surfaceView.getScaleY();
-        assertTrue(shownWidth >= 1080 - 0.5f && shownHeight >= 1920 - 0.5f);
-        assertEquals(540f, surfaceView.getTranslationX() + shownWidth / 2, 1f);
-        assertEquals(960f, surfaceView.getTranslationY() + shownHeight / 2, 1f);
+        assertFalse(module.isHdrPreviewSupported());
+        assertFalse(module.hdrStreams().isShowing());
+        assertNoTenBitOutput(lastSession());
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
+        assertNoSurfaceView(cameraView);
     }
 
     /** A camera that cannot stream HDR beside its still keeps the preview SDR. */
@@ -212,12 +210,12 @@ public class HdrCamera2Test {
         module.open();
         settle();
 
-        assertFalse(module.hdrSurface().isShowing());
+        assertFalse(module.hdrStreams().isShowing());
         assertNoTenBitOutput(lastSession());
     }
 
     @Test
-    public void aTurnedViewTakesThePreviewBackToSdrAndBack() {
+    public void aTurnedViewKeepsTheHdrPreview() {
         givenTenBitCameras();
         givenMain10Encoder();
         makeTheDisplayHdr();
@@ -225,25 +223,49 @@ public class HdrCamera2Test {
         module.setDynamicRange(CameraView.DynamicRange.HDR);
         module.open();
         settle();
-        assertTrue(module.hdrSurface().isShowing());
+        assertTrue(module.hdrStreams().isShowing());
+        int sessions = ShadowConfigurableCameraDevice.getSessions().size();
 
-        // A SurfaceView cannot be turned, so a turned view's preview goes back to SDR. The view
-        // tells its own module; this test's module is told the same way.
+        // The TextureView is turned and mirrored as it always is, HDR or not.
         cameraView.setRotation(30f);
-        module.onHdrSurfaceAvailabilityChanged();
+        cameraView.setScaleX(-1f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
         settle();
-        assertFalse(module.hdrSurface().isShowing());
-        assertNoTenBitOutput(lastSession());
+        assertTrue(module.hdrStreams().isShowing());
+        assertTrue(hasTenBitOutput(lastSession()));
+        assertEquals("the session was not built again", sessions,
+                ShadowConfigurableCameraDevice.getSessions().size());
+    }
+
+    /**
+     * Faded, the preview shows tone-mapped, as before HDR, without building the session again,
+     * and HDR comes back once it is opaque.
+     */
+    @Test
+    public void aFadedViewShowsThePreviewAsBeforeWhileItLasts() {
+        givenTenBitCameras();
+        givenMain10Encoder();
+        makeTheDisplayHdr();
+        ShadowConfigurableCameraDevice.setSessionConfigurationSupported(true);
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.open();
+        settle();
+        int sessions = ShadowConfigurableCameraDevice.getSessions().size();
+
+        cameraView.setAlpha(0.5f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(module.hdrStreams().isShowing());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
 
-        cameraView.setRotation(0f);
-        module.onHdrSurfaceAvailabilityChanged();
-        settle();
-        assertTrue(module.hdrSurface().isShowing());
+        cameraView.setAlpha(1f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertTrue(module.hdrStreams().isShowing());
+        assertEquals("the session was not built again", sessions,
+                ShadowConfigurableCameraDevice.getSessions().size());
     }
 
     @Test
-    public void goingBackToSdrPutsTheTextureViewBack() {
+    public void goingBackToSdrPutsTheWindowBack() {
         givenTenBitCameras();
         givenMain10Encoder();
         makeTheDisplayHdr();
@@ -254,7 +276,7 @@ public class HdrCamera2Test {
 
         module.setDynamicRange(CameraView.DynamicRange.SDR);
         settle();
-        assertFalse(module.hdrSurface().isShowing());
+        assertFalse(module.hdrStreams().isShowing());
         assertNoTenBitOutput(lastSession());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
     }
@@ -270,7 +292,7 @@ public class HdrCamera2Test {
         module.open();
         settle();
 
-        assertTrue(module.hdrSurface().isShowing());
+        assertTrue(module.hdrStreams().isShowing());
         assertEquals(DynamicRangeProfiles.HLG10,
                 (long) lastSession().profiles.get(0));
         List<SessionConfiguration> probed = ShadowConfigurableCameraDevice.getProbedConfigurations();
@@ -283,30 +305,6 @@ public class HdrCamera2Test {
             }
         }
         assertTrue("the camera was asked about an HDR preview beside JPEG_R", askedAboutJpegR);
-    }
-
-    /** A surface that never comes, in a window that never shows, gives way to the SDR preview. */
-    @Test
-    public void anHdrSurfaceThatNeverComesGivesWayToSdr() {
-        givenTenBitCameras();
-        givenMain10Encoder();
-        makeTheDisplayHdr();
-        ShadowConfigurableCameraDevice.setSessionConfigurationSupported(true);
-        ShadowSizedSurfaceView.setReportsSurfaces(false);
-        try {
-            module.setDynamicRange(CameraView.DynamicRange.HDR);
-            module.open();
-            FakeCamera2.idleMainLooper();
-            assertTrue("no session while the HDR surface is awaited",
-                    ShadowConfigurableCameraDevice.getSessions().isEmpty()
-                            || !hasTenBitOutput(lastSession()));
-            ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(3));
-
-            assertFalse(module.hdrSurface().isShowing());
-            assertNoTenBitOutput(lastSession());
-        } finally {
-            ShadowSizedSurfaceView.setReportsSurfaces(true);
-        }
     }
 
     // ---------- The recording ----------
@@ -472,6 +470,16 @@ public class HdrCamera2Test {
 
     private static void assertNoTenBitOutput(ShadowConfigurableCameraDevice.Session session) {
         assertFalse("an output streams 10-bit", hasTenBitOutput(session));
+    }
+
+    private static void assertNoSurfaceView(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            assertFalse("a SurfaceView in " + group, child instanceof SurfaceView);
+            if (child instanceof ViewGroup) {
+                assertNoSurfaceView((ViewGroup) child);
+            }
+        }
     }
 
     private static void settle() {

@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * HDR media on an HDR display, as MediaView shows it: videos whose frames are HLG or PQ, and
  * pictures that are HDR through a gain map or through their own colour space.
  *
- * <p>A screenshot cannot show HDR brightness, so each case logs the compositor's account of this
- * app's layers and the window's colour mode, with HDR on and off. The files are pushed to
+ * <p>A screenshot cannot show HDR brightness, so videos are read against SDR white in a copy of
+ * the window, and each case logs the window's colour mode and the display's HDR ratio. The files are pushed to
  * /data/local/tmp/hdr-media; without them, and on a display without HDR, this skips.</p>
  */
 @RunWith(AndroidJUnit4.class)
@@ -48,6 +48,9 @@ public class HdrMediaDeviceTest {
 
     /** Where the files are pushed, which the shell can read and the test cannot. */
     private static final String PUSHED = "/data/local/tmp/hdr-media/";
+
+    /** The white view's side, in pixels. */
+    private static final int WHITE = 120;
 
     /** How long a file is given to load, decode and play. */
     private static final long TIMEOUT_MILLIS = 20_000;
@@ -69,64 +72,112 @@ public class HdrMediaDeviceTest {
     }
 
     /**
-     * An HLG video and a PQ video play on the HDR surface, and only there are they HDR. On a
-     * display without HDR they play on the TextureView, as before.
+     * An HLG video and a PQ video play on the TextureView, and from Android 14, on a display that
+     * can show HDR, they read brighter than SDR white in a copy of the window, turned or not.
+     * Before Android 14, or on a display without HDR, they play as before, tone-mapped.
      */
     @Test
     public void hdrVideosReachTheDisplayAsHdr() throws Exception {
         assumeTrue("no decoder here plays 10-bit HEVC, as the test clips are",
                 HdrDeviceEvidence.decodesHevcMain10());
-        boolean hdrDisplay = isHdrDisplay();
+        boolean hdr = isHdrDisplay() && Build.VERSION.SDK_INT >= 34;
+        // Upright, so that the white view is clear of the bars whichever way the phone lies.
+        onMain(() -> activity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        assertTrue("the activity did not turn upright", waitFor(
+                () -> activity().getRoot().getHeight() > activity().getRoot().getWidth()));
         for (String name : new String[] {"hlg.mp4", "hdr10.mp4"}) {
             File file = pushed(name);
             MediaView view = show(file);
+            View white = addWhite();
             assertTrue(name + " did not load", waitFor(() -> view.getContentView() instanceof VideoView
                     && view.getMediaType() == MediaView.VIDEO));
             VideoView video = (VideoView) view.getContentView();
-            if (!hdrDisplay) {
+            if (!hdr) {
                 onMain(view::play);
                 Thread.sleep(1_500);
                 onMain(() -> {
-                    assertFalse(name + " left the TextureView on a display without HDR",
+                    assertFalse(name + " went HDR where it cannot show",
                             VideoViewAccess.isShowingHdr(video));
                     logWindow(name + "-sdr-display");
                 });
-                HdrDeviceEvidence.compositor(TAG, name + "-sdr-display");
                 HdrDeviceEvidence.screenshot("video-" + name + "-sdr-display");
                 remove(view);
+                remove(white);
                 continue;
             }
-            assertTrue(name + " did not move onto the HDR surface",
-                    waitFor(() -> VideoViewAccess.isShowingHdr(video)));
+            assertTrue(name + " did not go HDR", waitFor(() -> VideoViewAccess.isShowingHdr(video)));
             onMain(view::play);
             Thread.sleep(1_500);
             onMain(() -> {
                 assertEquals(ActivityInfo.COLOR_MODE_HDR, activity().getWindow().getColorMode());
-                logWindow(name + "-surfaceview");
+                logWindow(name + "-hdr");
             });
-            String after = HdrDeviceEvidence.compositor(TAG, name + "-surfaceview");
-            assertTrue(name + " shows no HLG or PQ layer", HdrDeviceEvidence.showsHdr(after));
-            HdrDeviceEvidence.screenshot("video-" + name + "-surfaceview");
+            assertBrighterThanWhite(name + "-hdr", view, white);
 
-            // Turned, which a SurfaceView cannot follow: the video goes to the TextureView.
+            // Turned, which the TextureView draws as it always has.
             onMain(() -> view.setRotation(10f));
-            assertTrue(name + " did not go back to the TextureView",
-                    waitFor(() -> !VideoViewAccess.isShowingHdr(video)));
-            onMain(view::play);
-            Thread.sleep(1_500);
-            onMain(() -> logWindow(name + "-textureview"));
-            String before = HdrDeviceEvidence.compositor(TAG, name + "-textureview");
-            assertFalse(name + " kept an HDR layer on the TextureView",
-                    HdrDeviceEvidence.showsHdr(before));
-            HdrDeviceEvidence.screenshot("video-" + name + "-textureview");
-
+            Thread.sleep(1_000);
+            onMain(() -> assertTrue(name + " left HDR when turned",
+                    VideoViewAccess.isShowingHdr(video)));
+            assertBrighterThanWhite(name + "-turned", view, white);
             onMain(() -> view.setRotation(0f));
-            assertTrue(waitFor(() -> VideoViewAccess.isShowingHdr(video)));
+
             remove(view);
+            remove(white);
             Thread.sleep(500);
             onMain(() -> assertEquals("the window stayed in HDR after the video went",
                     ActivityInfo.COLOR_MODE_DEFAULT, activity().getWindow().getColorMode()));
         }
+    }
+
+    /** A small white view near the top left, for SDR white to be read against. */
+    private View addWhite() {
+        AtomicReference<View> white = new AtomicReference<>();
+        onMain(() -> {
+            View view = new View(activity());
+            view.setBackgroundColor(android.graphics.Color.WHITE);
+            // Over the MediaView, and below the status bar and action bar the content runs under.
+            view.setTranslationZ(100f);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WHITE, WHITE);
+            params.leftMargin = WHITE;
+            params.topMargin = 400;
+            activity().getRoot().addView(view, params);
+            white.set(view);
+        });
+        return white.get();
+    }
+
+    /**
+     * The view's brightest part reads brighter than the white view's in a copy of the window:
+     * HDR, since an HDR window reads SDR white below the display's full range.
+     */
+    private void assertBrighterThanWhite(String label, View view, View white) throws Exception {
+        AtomicReference<android.view.Window> window = new AtomicReference<>();
+        android.graphics.Rect viewRect = new android.graphics.Rect();
+        android.graphics.Rect whiteRect = new android.graphics.Rect();
+        int[] size = new int[2];
+        onMain(() -> {
+            window.set(activity().getWindow());
+            View decor = activity().getWindow().getDecorView();
+            size[0] = decor.getWidth();
+            size[1] = decor.getHeight();
+            int[] at = new int[2];
+            view.getLocationInWindow(at);
+            viewRect.set(at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight());
+            viewRect.inset(view.getWidth() / 10, view.getHeight() / 10);
+            white.getLocationInWindow(at);
+            whiteRect.set(at[0] + WHITE / 4, at[1] + WHITE / 4,
+                    at[0] + WHITE * 3 / 4, at[1] + WHITE * 3 / 4);
+        });
+        Bitmap copy = HdrDeviceEvidence.readWindow(window.get(), size[0], size[1]);
+        float peak = HdrDeviceEvidence.peak(copy, viewRect);
+        float sdrWhite = HdrDeviceEvidence.peak(copy, whiteRect);
+        Log.i(TAG, String.format(java.util.Locale.US, "%s: video peak %.3f, SDR white %.3f,"
+                + " %.2f times", label, peak, sdrWhite, peak / sdrWhite));
+        HdrDeviceEvidence.screenshot("video-" + label);
+        assertTrue(String.format(java.util.Locale.US, "%s: the video peaks at %.3f against SDR"
+                + " white at %.3f, which is not HDR", label, peak, sdrWhite),
+                peak > 1.2f * sdrWhite);
     }
 
     /**

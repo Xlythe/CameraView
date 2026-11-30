@@ -25,6 +25,7 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.VideoStream;
 import com.xlythe.view.camera.ZoomPreset;
 
@@ -209,6 +210,45 @@ public final class BackendMatrixDeviceTest {
 
         assertNotNull("the capture failed on " + backend, captured.get());
         assertTrue(captured.get().length() > 0);
+    }
+
+    /**
+     * An Ultra HDR picture is taken, and carries its gain map, wherever the camera says it writes
+     * one. On the API 37 emulator CameraX took it from kept frames, which that camera cannot
+     * reprocess into Ultra HDR, and the camera failed instead.
+     */
+    @Test
+    public void anUltraHdrPictureIsTaken() throws Exception {
+        File file = temporaryFile(".jpg");
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicReference<File> captured = new AtomicReference<>();
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this camera writes no Ultra HDR on " + backend,
+                    camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
+            camera.setShutterSoundEnabled(false);
+            camera.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
+            sleep(SETTLE_MILLIS);
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onImageConfirmation() {}
+
+                @Override public void onImageCaptured(File saved) {
+                    captured.set(saved);
+                    finished.countDown();
+                }
+
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.takePicture(file);
+            assertTrue("the Ultra HDR capture never reported on " + backend,
+                    finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        });
+
+        assertNotNull("the Ultra HDR capture failed on " + backend, captured.get());
+        assertEquals("no gain map in the Ultra HDR picture on " + backend,
+                MediaTags.GAIN_MAP_ULTRA_HDR, MediaTags.open(captured.get()).getGainMap());
     }
 
     /**
