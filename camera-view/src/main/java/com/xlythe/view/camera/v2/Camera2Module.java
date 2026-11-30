@@ -2051,9 +2051,9 @@ public class Camera2Module extends ICameraModule {
         super.setQuality(quality);
 
         // The dimensions belong to the session, so it is rebuilt with them - except while
-        // recording or streaming, which a rebuild would end. The session after it is built with
-        // the new quality.
-        if (mActiveSession != null && !isRecordingOrStreaming()) {
+        // recording, which a rebuild would end. The session after it is built with the new
+        // quality.
+        if (mActiveSession != null && !isRecordingSession()) {
             setSession(newPictureSession());
         }
     }
@@ -2232,8 +2232,8 @@ public class Camera2Module extends ICameraModule {
      *
      * <p>Refused only while a camera that can steady neither is open. The mode is a session
      * parameter on many cameras, so a change rebuilds the session rather than reissuing a request,
-     * except while recording or streaming: those keep the mode they started with, and the session
-     * after them is built with the new one.</p>
+     * except while recording: a recording keeps the mode it started with, and the session after it
+     * is built with the new one.</p>
      */
     @AnyThread
     @Override
@@ -2644,14 +2644,14 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Rebuilds the session, for a setting the session itself carries, unless
-     * {@link #isRecordingOrStreaming}.
+     * {@link #isRecordingSession}.
      */
     private void restartActiveSession() {
         mHandler.post(() -> {
             if (mCameraDevice == null || mActiveSession == null || mIsPaused
-                    || isRecordingOrStreaming()) {
-                // No session is coming, or none until the recording or stream ends, so a capture
-                // waiting for one goes to the session there is.
+                    || isRecordingSession()) {
+                // No session is coming, or none until the recording ends, so a capture waiting for
+                // one goes to the session there is.
                 mAwaitingStillSession = false;
                 capturePendingPicture();
                 startPendingBurst();
@@ -2662,17 +2662,17 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Whether a recording or a stream owns the session, or is about to.
+     * Whether a recording owns the session, or is about to.
      *
-     * <p>Neither can be rebuilt without ending it, so a setting the session carries waits for the
-     * session built after it. That is the library's rule: a recording is never cut short by a
-     * settings change.</p>
+     * <p>It cannot be rebuilt without ending the recording, so a setting the session carries waits
+     * for the session built after it. That is the library's rule: a recording is never cut short
+     * by a settings change. A stream is rebuilt like any other session, as CameraX rebinds one:
+     * the session after asks the stream for its surface again, at whatever size it now needs.</p>
      */
-    private boolean isRecordingOrStreaming() {
+    private boolean isRecordingSession() {
         return mIsRecording
-                || mActiveSession instanceof VideoSession || mActiveSession instanceof StreamSession
-                || mRegisteringSession instanceof VideoSession
-                || mRegisteringSession instanceof StreamSession;
+                || mActiveSession instanceof VideoSession
+                || mRegisteringSession instanceof VideoSession;
     }
 
     /**
