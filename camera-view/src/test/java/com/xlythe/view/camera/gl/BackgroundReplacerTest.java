@@ -533,7 +533,7 @@ public class BackgroundReplacerTest {
         assertTrue("a library renderer", replacer instanceof HdrFrameRenderer);
     }
 
-    /** A replacer that is only ever handed SDR builds only the program it always has. */
+    /** A replacer that is only ever handed SDR builds only the programs it always has. */
     @Test
     public void aReplacerNeverHandedHlgBuildsNoHlgProgram() {
         replacer.onRendererStarted();
@@ -542,10 +542,10 @@ public class BackgroundReplacerTest {
 
         replacer.onRendererStopped();
 
-        assertEquals(1, ShadowRecordingGles20.deletedProgramCount());
+        assertEquals("the replacing and look programs, and no HLG one", 2,
+                ShadowRecordingGles20.deletedProgramCount());
     }
 
-    /** A mask of these confidences, row major, in the native-order floats a model hands over. */
     /**
      * A background look draws the camera's own background through it, mixed with the subject by
      * the same mask, from a program of its own, so the replacing one is untouched.
@@ -616,6 +616,7 @@ public class BackgroundReplacerTest {
         assertTrue(ShadowRecordingGles20.isTextureDeleted(table));
     }
 
+    /** A mask of these confidences, row major, in the native-order floats a model hands over. */
     private static SegmentationMask mask(int width, int height, float... confidences) {
         return new SegmentationMask(floats(confidences), width, height, false);
     }
