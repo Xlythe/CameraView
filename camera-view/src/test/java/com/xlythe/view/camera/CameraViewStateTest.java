@@ -193,13 +193,13 @@ public class CameraViewStateTest {
         cameraView.setImageConfirmationEnabled(true);
         MediaView confirmation = confirmationView();
         assertEquals(View.GONE, confirmation.getVisibility());
-        assertFalse("it opens cropped to the view, as the preview is",
-                confirmation.isFitsInside());
+        assertEquals("it opens cropped to the view, as the preview is",
+                android.widget.ImageView.ScaleType.CENTER_CROP, confirmation.getScaleType());
         assertFalse(confirmation.isProgressVisible());
 
         cameraView.showImageConfirmation(writeTempFile("shown.jpg"));
         assertEquals(View.VISIBLE, confirmation.getVisibility());
-        assertFalse("a picture is never shown mirrored", confirmation.isVideoMirrored());
+        assertEquals("a picture is never shown mirrored", 1f, confirmation.getScaleX(), 0f);
         cameraView.confirmPicture();
         assertEquals(View.GONE, confirmation.getVisibility());
         assertEquals(MediaView.UNKNOWN, confirmation.getMediaType());
@@ -220,7 +220,7 @@ public class CameraViewStateTest {
         assertEquals(View.VISIBLE, confirmation.getVisibility());
         assertTrue(confirmation.isLooping());
         assertEquals(0.3f, confirmation.getVolume(), 1e-6f);
-        assertFalse("a back recording is shown as it is", confirmation.isVideoMirrored());
+        assertEquals("a back recording is shown as it is", 1f, confirmation.getScaleX(), 0f);
 
         cameraView.rejectVideo();
         assertEquals(View.GONE, confirmation.getVisibility());

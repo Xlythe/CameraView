@@ -6,6 +6,7 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -179,10 +180,17 @@ class ViewersComposableTest {
                 showProgress = on.value,
                 hdr = on.value,
                 showError = on.value,
+                scaleType = if (on.value) ImageView.ScaleType.CENTER_CROP
+                    else ImageView.ScaleType.FIT_CENTER,
+                looping = on.value,
+                volume = if (on.value) 0.5f else 1f,
             )
         }
         compose.waitForIdle()
         val view = find(MediaView::class.java)
+        assertEquals(ImageView.ScaleType.FIT_CENTER, view.scaleType)
+        assertFalse(view.isLooping)
+        assertEquals(1f, view.volume, 0f)
         assertFalse(view.isTapToPlayEnabled)
         assertFalse(view.isHoldToPlayEnabled)
         assertFalse(view.isProgressVisible)
@@ -195,6 +203,9 @@ class ViewersComposableTest {
         assertTrue(view.isHoldToPlayEnabled)
         assertTrue(view.isProgressVisible)
         assertTrue(view.isHdrEnabled)
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.scaleType)
+        assertTrue(view.isLooping)
+        assertEquals(0.5f, view.volume, 0f)
         // The library's own icon comes back.
         assertNotNull(view.errorPlaceholder)
     }

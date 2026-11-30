@@ -236,7 +236,8 @@ public final class FrontRecordingMirrorDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 MediaView confirmation = ConfirmationDeviceTest.confirmationOf(view);
-                recording.confirmationMirrored = confirmation.isVideoMirrored();
+                // The confirmation turns its view round to show an unmirrored file mirrored.
+                recording.confirmationMirrored = confirmation.getScaleX() < 0;
                 recording.glRuns = view.isFrameEffectSupported();
                 view.setVideoConfirmationEnabled(false);
                 view.close();

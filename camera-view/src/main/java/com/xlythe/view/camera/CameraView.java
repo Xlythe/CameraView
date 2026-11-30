@@ -33,6 +33,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
@@ -739,7 +740,7 @@ public class CameraView extends FrameLayout {
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
         // It opens cropped to the view as the preview was, so nothing moves when it replaces it.
-        mConfirmationView.setFitsInside(false);
+        mConfirmationView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         // The confirmation has always looked like the preview, with nothing drawn over it.
         mConfirmationView.setProgressVisible(false);
         mConfirmationView.setMediaListener(mConfirmationListener);
@@ -1106,12 +1107,17 @@ public class CameraView extends FrameLayout {
     @UiThread
     private void showPendingConfirmation() {
         if (mVideoPendingConfirmation != null) {
-            mConfirmationView.setVideoMirrored(mVideoPendingMirrored);
+            // A recording written unmirrored from the user-facing lens is turned round for
+            // display, so it shows as its preview did. Mirroring it in the file instead would
+            // take a track matrix Android's players read as no rotation at all.
+            mConfirmationView.setScaleX(mVideoPendingMirrored ? -1f : 1f);
             mConfirmationView.setLooping(true);
             mConfirmationView.setVolume(CONFIRMATION_VOLUME);
             mConfirmationView.setFile(mVideoPendingConfirmation);
             mConfirmationView.setVisibility(View.VISIBLE);
         } else if (mImagePendingConfirmation != null) {
+            // A picture is written mirrored as its preview showed it.
+            mConfirmationView.setScaleX(1f);
             mConfirmationView.setFile(mImagePendingConfirmation);
             mConfirmationView.setVisibility(View.VISIBLE);
         } else {

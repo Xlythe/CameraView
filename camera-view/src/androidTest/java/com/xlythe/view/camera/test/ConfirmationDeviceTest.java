@@ -389,7 +389,7 @@ public final class ConfirmationDeviceTest {
                 MediaView confirmation = confirmationOf(activity.getCameraView());
                 assertEquals(MediaView.VIDEO, confirmation.getMediaType());
                 playing.set(confirmation.isPlaying());
-                mirrored.set(confirmation.isVideoMirrored());
+                mirrored.set(confirmation.getScaleX() < 0);
             });
             assertTrue("the recording is not playing", playing.get());
             Bitmap confirmation = ShownFrames.onScreen(camera);

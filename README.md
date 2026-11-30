@@ -684,12 +684,17 @@ mMediaView.setMediaListener(new MediaListener() {
   @Override public void onMediaFailed() { ... }
 });
 mMediaView.setMediaType(MediaView.PANORAMA);  // to show it as something else
+mMediaView.setScaleType(ImageView.ScaleType.CENTER_CROP);  // fill the view, as a thumbnail does
+mMediaView.setLooping(true);
+mMediaView.setVolume(0.5f);
 ```
 ```kotlin
 Media(uri = uri, onLoaded = { type -> ... })
 ```
-The line and the tap and hold can each be turned off, and the line restyled, with the MediaView
-attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
+It fits what it shows inside the view unless `android:scaleType="centerCrop"` or `setScaleType`
+asks it to fill the view; a picture can then still be pinched out to all of it. `mediaLooping` and
+`mediaVolume` set looping and volume from a layout. The line and the tap and hold can each be
+turned off, and the line restyled, with the MediaView attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
 small struck-out picture in its place: `errorPlaceholder` or `setErrorPlaceholder` swaps it for a
 drawable of your own, `@null` removes it, and in Compose `Media` takes `showError = false`.
 

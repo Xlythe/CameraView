@@ -551,55 +551,64 @@ public class MediaViewTest {
     }
 
     /**
-     * Asked to fill the view, as CameraView's confirmation asks so that a capture opens looking
-     * as its preview did, every kind of content opens cropped to the view, and changing it
-     * reaches what shows.
+     * Cropped to the view, as a thumbnail or CameraView's confirmation shows media, every kind of
+     * content opens filling the view, and changing it reaches what shows.
      */
     @Test
-    public void fillingReachesWhatShows() throws IOException {
-        assertTrue(mView.isFitsInside());
-        mView.setFitsInside(false);
-        assertFalse(mView.isFitsInside());
+    public void centerCropReachesWhatShows() throws IOException {
+        assertEquals(ImageView.ScaleType.FIT_CENTER, mView.getScaleType());
+        mView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        assertEquals(ImageView.ScaleType.CENTER_CROP, mView.getScaleType());
 
         show(file(jpeg(64, 32, null), ".jpg"));
         assertEquals(MediaView.PICTURE, mView.getMediaType());
         LargeImageView picture = (LargeImageView) mView.getContentView();
         assertFalse(picture.isFitsInside());
-        mView.setFitsInside(true);
+        mView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         assertTrue(picture.isFitsInside());
 
-        mView.setFitsInside(false);
+        mView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         show(file(MediaTestFiles.mp3WithCover(jpeg(20, 10, null)), ".mp3"));
         ImageView cover = (ImageView) mView.getContentView();
         assertEquals(ImageView.ScaleType.CENTER_CROP, cover.getScaleType());
-        mView.setFitsInside(true);
+        mView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         assertEquals(ImageView.ScaleType.FIT_CENTER, cover.getScaleType());
 
         // A video takes it too; whether it then fills is VideoView's own placing.
         show(file(MediaTestFiles.movie(), ".mp4"));
-        mView.setFitsInside(false);
+        mView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         assertTrue(mView.getContentView() instanceof VideoView);
-        assertFalse(mView.isFitsInside());
+        assertEquals(ImageView.ScaleType.CENTER_CROP, mView.getScaleType());
     }
 
-    /**
-     * A video can be shown mirrored and looping, set before it shows or while it does, as
-     * CameraView's confirmation plays a recording.
-     */
+    /** Only the two scale types MediaView can honour are taken. */
     @Test
-    public void aVideoCanBeMirroredAndLooped() throws IOException {
-        mView.setVideoMirrored(true);
+    public void otherScaleTypesAreRefused() {
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            if (type == ImageView.ScaleType.FIT_CENTER
+                    || type == ImageView.ScaleType.CENTER_CROP) {
+                continue;
+            }
+            try {
+                mView.setScaleType(type);
+                throw new AssertionError(type + " was taken");
+            } catch (IllegalArgumentException expected) {
+                assertEquals(ImageView.ScaleType.FIT_CENTER, mView.getScaleType());
+            }
+        }
+    }
+
+    /** A video loops, set before it shows or while it does. */
+    @Test
+    public void aVideoCanLoop() throws IOException {
+        assertFalse(mView.isLooping());
         mView.setLooping(true);
         show(file(MediaTestFiles.movie(), ".mp4"));
         VideoView video = (VideoView) mView.getContentView();
-        assertTrue(video.isMirrored());
         assertTrue(video.isLooping());
 
-        mView.setVideoMirrored(false);
         mView.setLooping(false);
-        assertFalse(mView.isVideoMirrored());
         assertFalse(mView.isLooping());
-        assertFalse(video.isMirrored());
         assertFalse(video.isLooping());
     }
 
@@ -651,6 +660,9 @@ public class MediaViewTest {
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressHeight, "4dp")
                 .addAttribute(com.xlythe.view.camera.R.attr.audioPlaceholder, "@null")
                 .addAttribute(com.xlythe.view.camera.R.attr.errorPlaceholder, "@null")
+                .addAttribute(android.R.attr.scaleType, "centerCrop")
+                .addAttribute(com.xlythe.view.camera.R.attr.mediaLooping, "true")
+                .addAttribute(com.xlythe.view.camera.R.attr.mediaVolume, "0.25")
                 .build();
         MediaView view = new MediaView(context, attributes);
         // @null takes the library's icons away; unset, they stay.
@@ -662,6 +674,9 @@ public class MediaViewTest {
         assertFalse(view.isProgressVisible());
         assertFalse(view.isHdrEnabled());
         assertTrue(view.isGyroscopeEnabled());
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.getScaleType());
+        assertTrue(view.isLooping());
+        assertEquals(0.25f, view.getVolume(), 1e-6f);
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.xlythe.compose.camera
 
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.widget.ImageView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -128,6 +129,11 @@ fun Photosphere(
  * @param hdr Whether HDR content puts the window in HDR colour mode.
  * @param showError Whether the library's icon shows in place of a file that cannot be shown;
  *     turn it off to show your own from [onFailed].
+ * @param scaleType How a picture or video is placed: [ImageView.ScaleType.FIT_CENTER] shows all of
+ *     it, and [ImageView.ScaleType.CENTER_CROP] fills the view, cropping evenly what overflows, as a
+ *     thumbnail does. No other scale type is taken.
+ * @param looping Whether a video starts again from the beginning when it ends.
+ * @param volume How loud a video or sound plays, from 0 to 1.
  * @param onLoaded Called once the file is showing, with what it shows as.
  * @param onFailed Called if it cannot be shown, including after it showed if it cannot play.
  */
@@ -143,6 +149,9 @@ fun Media(
     showProgress: Boolean = true,
     hdr: Boolean = true,
     showError: Boolean = true,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    looping: Boolean = false,
+    volume: Float = 1f,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
@@ -172,8 +181,46 @@ fun Media(
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
             view.isHdrEnabled = hdr
+            view.scaleType = scaleType
+            view.isLooping = looping
+            view.volume = volume
             if (file != null) view.setFile(file) else view.setUri(uri)
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with scaleType, looping and volume replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    hdr: Boolean = true,
+    showError: Boolean = true,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    Media(
+        modifier = modifier,
+        file = file,
+        uri = uri,
+        type = type,
+        gyroscope = gyroscope,
+        tapToPlay = tapToPlay,
+        holdToPlay = holdToPlay,
+        showProgress = showProgress,
+        hdr = hdr,
+        showError = showError,
+        onLoaded = onLoaded,
+        onFailed = onFailed,
     )
 }
 

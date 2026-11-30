@@ -79,5 +79,11 @@
         <attr name="errorPlaceholder" format="reference" />
         <attr name="hdrEnabled" format="boolean" />
         <attr name="gyroscopeEnabled" format="boolean" />
+        <!-- fitCenter, the default, or centerCrop. -->
+        <attr name="android:scaleType" />
+        <!-- Whether videos start again from the beginning when they end. -->
+        <attr name="mediaLooping" format="boolean" />
+        <!-- How loud videos and sound play, from 0 to 1. -->
+        <attr name="mediaVolume" format="float" />
     </declare-styleable>
 </resources>

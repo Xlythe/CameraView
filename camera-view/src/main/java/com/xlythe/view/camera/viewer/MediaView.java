@@ -44,7 +44,6 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.Px;
-import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
@@ -195,13 +194,11 @@ public class MediaView extends FrameLayout {
     private boolean mGyroscopeEnabled;
 
     /**
-     * Whether pictures and videos open fitted inside the view rather than filling it, their
-     * overflow cropped evenly.
+     * How pictures and videos are placed: {@link ImageView.ScaleType#FIT_CENTER}, all of each
+     * showing, or {@link ImageView.ScaleType#CENTER_CROP}, filling the view.
      */
-    private boolean mFitsInside = true;
-
-    /** Whether a video is shown mirrored left to right. */
-    private boolean mVideoMirrored;
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.FIT_CENTER;
 
     /** Whether a video starts again from the beginning when it ends. */
     private boolean mLooping;
@@ -318,6 +315,14 @@ public class MediaView extends FrameLayout {
                         true);
                 mHdrEnabled = a.getBoolean(R.styleable.MediaView_hdrEnabled, true);
                 mGyroscopeEnabled = a.getBoolean(R.styleable.MediaView_gyroscopeEnabled, false);
+                mLooping = a.getBoolean(R.styleable.MediaView_mediaLooping, false);
+                mVolume = Math.max(0f, Math.min(1f,
+                        a.getFloat(R.styleable.MediaView_mediaVolume, 1f)));
+                int scaleType = a.getInt(R.styleable.MediaView_android_scaleType, -1);
+                if (scaleType >= 0) {
+                    // The attribute's values are ImageView.ScaleType's, in its order.
+                    setScaleType(ImageView.ScaleType.values()[scaleType]);
+                }
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
                 mProgressPaint.setColor(a.getColor(R.styleable.MediaView_mediaProgressColor,
@@ -501,7 +506,7 @@ public class MediaView extends FrameLayout {
                 break;
             case ANIMATION: {
                 AnimationView animation = new AnimationView(getContext(), mAnimationExecutor);
-                animation.setFitsInside(mFitsInside);
+                animation.setFitsInside(fitsInside());
                 animation.setImageLoadListener(imageListener());
                 setContent(animation);
                 animation.setLocation(location);
@@ -516,7 +521,7 @@ public class MediaView extends FrameLayout {
 
     @MainThread
     private void showPicture(@NonNull LargeImageView view, @NonNull ImageLocation location) {
-        view.setFitsInside(mFitsInside);
+        view.setFitsInside(fitsInside());
         view.setImageLoadListener(imageListener());
         setContent(view);
         if (location.isFile()) {
@@ -559,8 +564,7 @@ public class MediaView extends FrameLayout {
     @MainThread
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
-        video.setFitsInside(mFitsInside);
-        video.setShouldMirror(mVideoMirrored);
+        video.setFitsInside(fitsInside());
         video.setShouldLoop(mLooping);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
@@ -637,8 +641,7 @@ public class MediaView extends FrameLayout {
                     detection.coverArt.length);
         }
         if (cover != null) {
-            image.setScaleType(mFitsInside ? ImageView.ScaleType.FIT_CENTER
-                    : ImageView.ScaleType.CENTER_CROP);
+            image.setScaleType(mScaleType);
             image.setImageBitmap(cover);
         } else {
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -989,7 +992,7 @@ public class MediaView extends FrameLayout {
                     return;
                 }
                 RectF whole = new RectF(0, 0, size[0], size[1]);
-                Matrix placed = mFitsInside
+                Matrix placed = fitsInside()
                         ? TransformMath.centerInside(whole, size[2], false, clip.getWidth(),
                                 clip.getHeight())
                         : TransformMath.centerCrop(whole, size[2], false, clip.getWidth(),
@@ -1351,58 +1354,52 @@ public class MediaView extends FrameLayout {
     }
 
     /**
-     * Whether pictures and videos open fitted inside the view, all of each showing, or filling
-     * it with their overflow cropped evenly, as a camera preview crops. A picture opened filling
-     * the view can still be pinched out until all of it shows. Fitted by default. What shows
-     * already is placed again.
+     * Places pictures and videos as {@link ImageView}'s scale types do:
+     * {@link ImageView.ScaleType#FIT_CENTER}, the default, shows all of each, and
+     * {@link ImageView.ScaleType#CENTER_CROP} fills the view, cropping evenly what overflows, as
+     * a camera preview or a thumbnail does. A picture that opens cropped can still be pinched out
+     * until all of it shows. What shows already is placed again. The {@code android:scaleType}
+     * attribute sets it too.
+     *
+     * @throws IllegalArgumentException for any other scale type
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public void setFitsInside(boolean fitsInside) {
-        mFitsInside = fitsInside;
+    public void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        if (scaleType != ImageView.ScaleType.FIT_CENTER
+                && scaleType != ImageView.ScaleType.CENTER_CROP) {
+            throw new IllegalArgumentException(
+                    "MediaView places media as FIT_CENTER or CENTER_CROP, not " + scaleType);
+        }
+        mScaleType = scaleType;
+        boolean fits = fitsInside();
         if (mContent instanceof LargeImageView) {
-            ((LargeImageView) mContent).setFitsInside(fitsInside);
+            ((LargeImageView) mContent).setFitsInside(fits);
         } else if (mContent instanceof VideoView) {
-            ((VideoView) mContent).setFitsInside(fitsInside);
+            ((VideoView) mContent).setFitsInside(fits);
         } else if (mContent instanceof AnimationView) {
-            ((AnimationView) mContent).setFitsInside(fitsInside);
+            ((AnimationView) mContent).setFitsInside(fits);
         } else if (mContent instanceof ImageView && mDetection != null
                 && mDetection.coverArt != null) {
-            ((ImageView) mContent).setScaleType(fitsInside ? ImageView.ScaleType.FIT_CENTER
-                    : ImageView.ScaleType.CENTER_CROP);
+            ((ImageView) mContent).setScaleType(scaleType);
         }
     }
 
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    /** How pictures and videos are placed. See {@link #setScaleType}. */
     @MainThread
-    public boolean isFitsInside() {
-        return mFitsInside;
+    @NonNull
+    public ImageView.ScaleType getScaleType() {
+        return mScaleType;
+    }
+
+    /** Whether media is fitted inside the view, rather than filling it. */
+    private boolean fitsInside() {
+        return mScaleType != ImageView.ScaleType.CENTER_CROP;
     }
 
     /**
-     * Shows videos mirrored left to right, for a recording that was not written mirrored the way
-     * its preview showed it. Off by default.
+     * Plays videos round from the beginning each time they end. Off by default; the
+     * {@code mediaLooping} attribute sets it too.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    public void setVideoMirrored(boolean mirrored) {
-        mVideoMirrored = mirrored;
-        if (mContent instanceof VideoView) {
-            VideoView video = (VideoView) mContent;
-            video.setShouldMirror(mirrored);
-            // Placing it again is what applies the mirror to a video that is already showing.
-            video.setFitsInside(mFitsInside);
-        }
-    }
-
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    public boolean isVideoMirrored() {
-        return mVideoMirrored;
-    }
-
-    /** Plays videos round from the beginning each time they end. Off by default. */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void setLooping(boolean looping) {
         mLooping = looping;
@@ -1411,7 +1408,6 @@ public class MediaView extends FrameLayout {
         }
     }
 
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public boolean isLooping() {
         return mLooping;
@@ -1419,9 +1415,8 @@ public class MediaView extends FrameLayout {
 
     /**
      * How loud videos and sound play, from 0 for silent to 1, the default, for as loud as the
-     * media volume allows.
+     * media volume allows. The {@code mediaVolume} attribute sets it too.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void setVolume(float volume) {
         mVolume = Math.max(0f, Math.min(1f, volume));
@@ -1433,7 +1428,6 @@ public class MediaView extends FrameLayout {
         }
     }
 
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public float getVolume() {
         return mVolume;

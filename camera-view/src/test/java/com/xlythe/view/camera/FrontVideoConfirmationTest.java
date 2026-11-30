@@ -1,6 +1,6 @@
 package com.xlythe.view.camera;
 
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -71,7 +71,7 @@ public class FrontVideoConfirmationTest {
 
         cameraView.showVideoConfirmation(recording("front.mp4"));
 
-        assertTrue(videoPreview().isVideoMirrored());
+        assertEquals(-1f, videoPreview().getScaleX(), 0f);
     }
 
     /**
@@ -94,7 +94,7 @@ public class FrontVideoConfirmationTest {
         ShadowLooper.idleMainLooper();
 
         assertTrue("the confirmation never opened", videoPreview().getVisibility() == View.VISIBLE);
-        assertFalse(videoPreview().isVideoMirrored());
+        assertEquals(1f, videoPreview().getScaleX(), 0f);
 
         // A restored view's backend has made no recording to ask about, so it is told.
         SparseArray<Parcelable> state = new SparseArray<>();
@@ -106,14 +106,14 @@ public class FrontVideoConfirmationTest {
         restored.restoreHierarchyState(state);
         assertTrue(restored.isVideoConfirmationPending());
         assertTrue(restored.isUsingFrontFacingCamera());
-        assertFalse(confirmationOf(restored).isVideoMirrored());
+        assertEquals(1f, confirmationOf(restored).getScaleX(), 0f);
     }
 
     @Test
     public void aBackRecordingIsShownAsItIs() throws IOException {
         cameraView.showVideoConfirmation(recording("back.mp4"));
 
-        assertFalse(videoPreview().isVideoMirrored());
+        assertEquals(1f, videoPreview().getScaleX(), 0f);
     }
 
     /** A file for the confirmation to open. */
