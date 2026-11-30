@@ -311,6 +311,12 @@ public class ArCameraModule extends Camera2Module {
                 getHandler());
     }
 
+    /** A picture is the next frame drawn, which ARCore has to keep tracking to deliver. */
+    @Override
+    protected boolean drawsPictureFromNextFrame() {
+        return true;
+    }
+
     @Override
     public void takePicture(File file) {
         if (file == null) {

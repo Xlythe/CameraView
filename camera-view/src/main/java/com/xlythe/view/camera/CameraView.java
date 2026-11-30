@@ -1429,9 +1429,10 @@ public class CameraView extends FrameLayout {
         boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
         // Freezing the preview to show the picture is right for a still, and wrong in the middle
         // of a recording: the recording would freeze with it. A motion photo keeps the camera
-        // running for the second and a half after the shutter that its clip needs, and
-        // freezes when it is shown.
-        if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
+        // running for the second and a half after the shutter that its clip needs, and a picture
+        // drawn from the next frame, as in AR, until that frame comes; both freeze when shown.
+        if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto
+                && !mCameraModule.drawsPictureFromNextFrame()) {
             mCameraModule.pause();
         }
 

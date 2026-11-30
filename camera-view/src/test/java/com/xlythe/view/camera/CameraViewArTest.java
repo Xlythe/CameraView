@@ -32,6 +32,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -139,6 +140,28 @@ public class CameraViewArTest {
         assertTrue(tracker.deviceWrapped);
         assertTrue("tracking resumes once the session is active", tracker.isResumed());
         assertEquals("[opened, closed, opened]", states.toString());
+    }
+
+    /**
+     * A picture in AR is the next frame drawn, so with confirmation on AR keeps tracking until it
+     * is: the preview frozen first, as a still's is, paused ARCore and the picture never came.
+     */
+    @Test
+    public void aPictureInArIsTakenWithConfirmationOn() {
+        cameraView.setImageConfirmationEnabled(true);
+        assertTrue(cameraView.enterAr(listener));
+        cameraView.open();
+        idle();
+        idle();
+        assertTrue(tracker.isResumed());
+
+        cameraView.takePicture(new File(RuntimeEnvironment.getApplication().getCacheDir(),
+                "ar-confirmed.jpg"));
+        idle();
+
+        assertTrue("AR keeps tracking until the picture's frame is drawn", tracker.isResumed());
+        assertNotNull("the picture waits on the next frame",
+                ShadowInjectableImageReader.latestReader());
     }
 
     /** Tracking is reported to the listener, and read back from the view. */

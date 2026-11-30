@@ -225,6 +225,17 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether a picture is drawn from the next frame the camera delivers once it is asked for, so
+     * the camera has to keep running until that frame comes: frozen first, as a still's preview
+     * is, it never would.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected boolean drawsPictureFromNextFrame() {
+        return false;
+    }
+
+    /**
      * Starts the clip of a picture about to be taken into a file, if frames are being fed.
      *
      * @return whether the picture will be a motion photo, which holds it back about a second
