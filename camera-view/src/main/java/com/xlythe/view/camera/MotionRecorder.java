@@ -35,8 +35,14 @@ import java.util.List;
  * camera's recording keeps the sensor's own axes, since mirrored axes would not be
  * right-handed.</p>
  *
- * <p>Each reading's time is its sensor event's, on the elapsed-realtime clock camera frames are
- * stamped with, counted from when the recording started on that clock.</p>
+ * <p>Each reading's time is its sensor event's, on the elapsed-realtime clock, counted from the
+ * capture of the video's first frame, and put where that frame is on the movie's clock, so the
+ * readings line up with the frames that show the motion. A recorder takes its first frame some
+ * time after it is asked to record, a fifth of a second or more as the encoder starts, so each
+ * backend says when its recorder started and when the camera captured each frame: the first
+ * frame captured once the recorder started is the video's first, as the platform's encoders
+ * take frames only from when they start. A reading from before that frame is left out, since
+ * a track has no time before the movie's start.</p>
  */
 final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
@@ -83,8 +89,21 @@ final class MotionRecorder implements SensorEventListener {
     @NonNull
     private int[][] mAxes = axes(0, false);
 
-    /** When the recording started, on the elapsed-realtime clock, in nanoseconds. */
+    /** When the sensors started, on the elapsed-realtime clock, in nanoseconds. */
     private long mStartNs;
+
+    /**
+     * When the recorder started taking frames, on the elapsed-realtime clock, in nanoseconds, or
+     * -1 until it has. Guarded by this recorder.
+     */
+    private long mRecorderStartNs = -1;
+
+    /**
+     * When the camera captured the video's first frame, the first it captured once the recorder
+     * started, on the elapsed-realtime clock, in nanoseconds, or -1 until it has. Guarded by
+     * this recorder.
+     */
+    private long mFirstFrameNs = -1;
 
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
@@ -107,6 +126,8 @@ final class MotionRecorder implements SensorEventListener {
         }
         mAxes = axes(sensorOrientation, front);
         mStartNs = now();
+        mRecorderStartNs = -1;
+        mFirstFrameNs = -1;
         if (mSensorManager == null) {
             return;
         }
@@ -171,10 +192,68 @@ final class MotionRecorder implements SensorEventListener {
         }
     }
 
-    /** When the recording started, on the elapsed-realtime clock, in nanoseconds. */
+    /**
+     * Notes that the recorder starts taking frames now: the first frame the camera captures
+     * from now on is the video's first.
+     */
     @AnyThread
-    long getStartNs() {
-        return mStartNs;
+    synchronized void onRecorderStarted() {
+        onRecorderStarted(now());
+    }
+
+    /** Notes when the recorder started taking frames, on the elapsed-realtime clock. */
+    @VisibleForTesting
+    synchronized void onRecorderStarted(long elapsedNs) {
+        mRecorderStartNs = elapsedNs;
+        mFirstFrameNs = -1;
+    }
+
+    /**
+     * Notes a frame the camera captured, by its timestamp, which is on the elapsed-realtime
+     * clock or the monotonic one as the camera chooses: the first captured once the recorder
+     * started is the video's first.
+     */
+    @AnyThread
+    void onFrame(long timestampNs) {
+        onFrame(timestampNs, monotonicNow(), now());
+    }
+
+    /** Notes a frame, with both clocks read as it arrived. */
+    @VisibleForTesting
+    synchronized void onFrame(long timestampNs, long monotonicNowNs, long elapsedNowNs) {
+        if (mRecorderStartNs < 0 || mFirstFrameNs >= 0) {
+            return;
+        }
+        long elapsedNs = toElapsedRealtime(timestampNs, monotonicNowNs, elapsedNowNs);
+        if (elapsedNs >= mRecorderStartNs) {
+            mFirstFrameNs = elapsedNs;
+        }
+    }
+
+    /**
+     * When the readings are counted from, on the elapsed-realtime clock, in nanoseconds: the
+     * video's first frame, or, when no backend said when it was captured, the recorder's start,
+     * or the sensors' when it did not say that either.
+     */
+    @AnyThread
+    synchronized long getStartNs() {
+        if (mFirstFrameNs >= 0) {
+            return mFirstFrameNs;
+        }
+        return mRecorderStartNs >= 0 ? mRecorderStartNs : mStartNs;
+    }
+
+    /**
+     * A camera timestamp on the elapsed-realtime clock. A camera stamps frames on that clock or
+     * on the monotonic one, which stops while the device sleeps: a frame is a moment old, so the
+     * clock whose now it is nearer is the one it was stamped on.
+     */
+    @VisibleForTesting
+    static long toElapsedRealtime(long timestampNs, long monotonicNowNs, long elapsedNowNs) {
+        long sinceElapsed = Math.abs(elapsedNowNs - timestampNs);
+        long sinceMonotonic = Math.abs(monotonicNowNs - timestampNs);
+        return sinceMonotonic < sinceElapsed
+                ? timestampNs + (elapsedNowNs - monotonicNowNs) : timestampNs;
     }
 
     /**
@@ -225,7 +304,12 @@ final class MotionRecorder implements SensorEventListener {
                 : SystemClock.elapsedRealtime() * 1_000_000L;
     }
 
-    /** Sets when the recording started, for tests that make up readings. */
+    /** Now, on the monotonic clock, in nanoseconds. */
+    private static long monotonicNow() {
+        return System.nanoTime();
+    }
+
+    /** Sets when the sensors started, for tests that make up readings. */
     @VisibleForTesting
     void setStartNs(long startNs) {
         mStartNs = startNs;
@@ -274,13 +358,15 @@ final class MotionRecorder implements SensorEventListener {
     }
 
     /**
-     * Writes readings into a video as its CAMM track, each at its time from the start, in
-     * order; those before the start are left out, and two at the same microsecond are a
-     * microsecond apart.
+     * Writes readings into a video as its CAMM track, each at its time on the movie's clock, in
+     * order: its time from the first frame's capture, plus where the movie shows that frame.
+     *
+     * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
+     *     clock
      */
     @WorkerThread
     @VisibleForTesting
-    static boolean write(@NonNull File video, @NonNull List<Reading> readings, long startNs)
+    static boolean write(@NonNull File video, @NonNull List<Reading> readings, long firstFrameNs)
             throws IOException {
         List<Reading> sorted = new ArrayList<>(readings);
         Collections.sort(sorted, new Comparator<Reading>() {
@@ -289,26 +375,54 @@ final class MotionRecorder implements SensorEventListener {
                 return Long.compare(a.timeNs, b.timeNs);
             }
         });
+        long[] timesUs = timesUs(sorted, firstFrameNs, Mp4Container.firstVideoFrameUs(video));
         List<byte[]> samples = new ArrayList<>();
         List<Long> times = new ArrayList<>();
-        long previous = -1;
-        for (Reading reading : sorted) {
-            long timeUs = (reading.timeNs - startNs) / 1000;
-            if (timeUs < 0) {
-                continue;
+        for (int i = 0; i < sorted.size(); i++) {
+            if (timesUs[i] >= 0) {
+                samples.add(CameraMotionTrack.encode(sorted.get(i).type, sorted.get(i).values));
+                times.add(timesUs[i]);
             }
-            timeUs = Math.max(timeUs, previous + 1);
-            previous = timeUs;
-            samples.add(CameraMotionTrack.encode(reading.type, reading.values));
-            times.add(timeUs);
         }
         if (samples.isEmpty()) {
             return false;
         }
-        long[] timesUs = new long[times.size()];
-        for (int i = 0; i < timesUs.length; i++) {
-            timesUs[i] = times.get(i);
+        long[] kept = new long[times.size()];
+        for (int i = 0; i < kept.length; i++) {
+            kept[i] = times.get(i);
         }
-        return Mp4Container.addCameraMotion(video, samples, timesUs);
+        return Mp4Container.addCameraMotion(video, samples, kept);
+    }
+
+    /**
+     * Each reading's time on the movie's clock, in microseconds: its time from the first
+     * frame's capture, plus where the movie shows that frame. A reading from before the movie
+     * starts gets -1, to be left out, and two in the same microsecond are a microsecond apart.
+     *
+     * @param sorted the readings, in the order they were read
+     * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
+     *     clock
+     * @param firstFrameUs where the movie shows its first frame, as an edit list holds a track
+     *     back when another track starts first
+     */
+    @VisibleForTesting
+    @NonNull
+    static long[] timesUs(@NonNull List<Reading> sorted, long firstFrameNs, long firstFrameUs) {
+        long[] times = new long[sorted.size()];
+        long previous = -1;
+        for (int i = 0; i < times.length; i++) {
+            long sinceNs = sorted.get(i).timeNs - firstFrameNs;
+            // Rounded down, so a reading just before the first frame stays before it.
+            long timeUs = (sinceNs >= 0 ? sinceNs / 1000 : -((999 - sinceNs) / 1000))
+                    + firstFrameUs;
+            if (timeUs < 0) {
+                times[i] = -1;
+                continue;
+            }
+            timeUs = Math.max(timeUs, previous + 1);
+            previous = timeUs;
+            times[i] = timeUs;
+        }
+        return times;
     }
 }

@@ -2140,6 +2140,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 videoBuilder.setVideoStabilizationEnabled(true);
             }
         }
+        applyFrameTimes(videoBuilder);
         mVideoCapture = videoBuilder.build();
         if (!reconcileUseCases(false)) {
             mVideoCapture = null;
@@ -2182,6 +2183,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = Math.max(mRecordedVideoDurationMillis,
                 event.getRecordingStats().getRecordedDurationNanos() / 1_000_000L);
         if (event instanceof VideoRecordEvent.Start) {
+            // The encoder takes the frames captured from when it started, which it says here.
+            onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
             mState = State.RECORDING;
@@ -3127,6 +3130,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             applyRawCaptureCallback(builder);
         }
         return builder.build();
+    }
+
+    /**
+     * Tells the module when the camera captures each frame while recording, so the camera's
+     * motion is timed from the first frame the recorder takes.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyFrameTimes(@NonNull VideoCapture.Builder<Recorder> builder) {
+        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(
+                new CameraCaptureSession.CaptureCallback() {
+                    @WorkerThread
+                    @Override public void onCaptureStarted(
+                            @NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                        onCameraFrame(timestamp);
+                    }
+                });
     }
 
     @OptIn(markerClass = ExperimentalCamera2Interop.class)

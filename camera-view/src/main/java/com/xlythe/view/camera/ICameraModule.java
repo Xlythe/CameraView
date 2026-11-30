@@ -666,9 +666,12 @@ public abstract class ICameraModule {
         });
     }
 
-    /** Records the camera's motion with each video, or null before the first one. */
+    /**
+     * Records the camera's motion with each video, or null before the first one. Volatile, as
+     * the camera's threads tell it of frames.
+     */
     @Nullable
-    private MotionRecorder mMotion;
+    private volatile MotionRecorder mMotion;
 
     /** Where every module writes a finished recording's motion track, one at a time. */
     private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
@@ -682,6 +685,33 @@ public abstract class ICameraModule {
             mMotion = new MotionRecorder(getContext());
         }
         mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera());
+    }
+
+    /**
+     * Notes that the recorder starts taking frames now, so the camera's motion is timed from the
+     * first frame it takes. Each backend calls it just before its recorder starts, or, where the
+     * recorder starts on its own, as soon as it says it has.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStarted() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStarted();
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame, by its timestamp, as a backend sees each one while
+     * recording: the first captured once the recorder started is the video's first.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrame(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onFrame(timestampNs);
+        }
     }
 
     /** Stops reading the sensors, keeping what they read for the video being finished. */

@@ -345,7 +345,7 @@ final class CameraMotionTrack {
         if (chunks == null || offsets == null || times == null) {
             return null;
         }
-        long shift = emptyEdit(moov, trak) * TIMESCALE / Math.max(1, movieTimescale);
+        long shift = emptyEditUs(moov, trak, movieTimescale);
         long[] timesUs = new long[(int) count];
         for (int i = 0; i < count; i++) {
             timesUs[i] = shift + times[i] * TIMESCALE / timescale;
@@ -426,6 +426,17 @@ final class CameraMotionTrack {
             }
         }
         return sample == count ? times : null;
+    }
+
+    /**
+     * How long an empty edit at the start of a track's edit list holds it back, in
+     * microseconds, or 0.
+     *
+     * @param movieTimescale the movie header's timescale, which edit lists count in
+     */
+    static long emptyEditUs(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak,
+            long movieTimescale) {
+        return emptyEdit(moov, trak) * TIMESCALE / Math.max(1, movieTimescale);
     }
 
     /** How long an empty edit at the start of a track's edit list holds it back, or 0. */

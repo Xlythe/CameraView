@@ -1666,8 +1666,9 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
-        mCameraModule.startRecording(file);
+        // The sensors start first, so a backend whose recorder starts at once can say when.
         mCameraModule.startRecordingMotion();
+        mCameraModule.startRecording(file);
     }
 
     /**

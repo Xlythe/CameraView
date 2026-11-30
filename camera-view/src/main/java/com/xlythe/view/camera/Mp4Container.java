@@ -303,6 +303,23 @@ final class Mp4Container extends MediaContainer {
         return null;
     }
 
+    /**
+     * Where a movie shows its first video frame, in microseconds: later than 0 when an edit
+     * list holds the video back because another track, such as the sound, starts first. 0 for
+     * a movie with no such edit, or none this can read.
+     */
+    @WorkerThread
+    static long firstVideoFrameUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        long timescale = container.movieTimescale();
+        return video == null || timescale == 0 ? 0
+                : CameraMotionTrack.emptyEditUs(container.mMoov, video, timescale);
+    }
+
     @Nullable
     @Override
     CameraMotionTrack.Table cameraMotion() {

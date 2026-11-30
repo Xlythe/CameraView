@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.location.Location;
@@ -833,6 +834,11 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     @Override
     public void onPreviewFrameShown() {
+        SurfaceTexture texture = getSurfaceTexture();
+        if (texture != null) {
+            // The camera draws straight into the preview, and its frames are the recording's.
+            onCameraFrame(texture.getTimestamp());
+        }
         Runnable action = mOnPreviewFrame;
         if (action == null) {
             return;
@@ -963,6 +969,8 @@ public class LegacyCameraModule extends ICameraModule {
 
         try {
             mVideoRecorder.prepare();
+            // MediaRecorder takes the frames captured from when start() is called.
+            onRecorderStarted();
             mVideoRecorder.start();
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();

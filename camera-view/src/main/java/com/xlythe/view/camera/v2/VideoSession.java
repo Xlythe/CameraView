@@ -170,20 +170,37 @@ class VideoSession extends PictureSession {
         }
 
         mVideoSurface.mAwaitingRecording = true;
-        session.setRepeatingRequest(createCaptureRequest(device), new CameraCaptureSession.CaptureCallback() {
+        session.setRepeatingRequest(createCaptureRequest(device), recordingCallback(true),
+                getHandler());
+    }
+
+    /**
+     * What hears of each frame while recording: the module, of when each was captured, so the
+     * camera's motion is timed from the first frame the recorder takes; whoever is watching for
+     * faces; and, when asked, the recorder, which starts once the first frame is done.
+     */
+    @NonNull
+    private CameraCaptureSession.CaptureCallback recordingCallback(boolean startsRecorder) {
+        CameraCaptureSession.CaptureCallback faces = repeatingCallback();
+        return new CameraCaptureSession.CaptureCallback() {
+            @Override
+            public void onCaptureStarted(@NonNull CameraCaptureSession session,
+                    @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                getModule().onCameraFrame(timestamp);
+            }
+
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
-                if (mVideoSurface.mAwaitingRecording) {
+                if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
                     mVideoSurface.startRecording();
                 }
                 // Recording does not stop whoever is watching for faces.
-                CameraCaptureSession.CaptureCallback faces = repeatingCallback();
                 if (faces != null) {
                     faces.onCaptureCompleted(session, request, result);
                 }
             }
-        }, getHandler());
+        };
     }
 
     @Override
@@ -198,7 +215,8 @@ class VideoSession extends PictureSession {
             return;
         }
 
-        session.setRepeatingRequest(createCaptureRequest(device), repeatingCallback(), getHandler());
+        session.setRepeatingRequest(createCaptureRequest(device), recordingCallback(false),
+                getHandler());
     }
 
     /** A pre-flash would light the recording, so a snapshot is taken as the moment stands. */
@@ -671,6 +689,8 @@ class VideoSession extends PictureSession {
 
             try {
                 mCameraView.onRecordingStarting();
+                // MediaRecorder takes the frames captured from when start() is called.
+                mCameraView.onRecorderStarted();
                 mMediaRecorder.start();
                 mIsRecordingVideo = true;
             } catch (IllegalStateException e) {

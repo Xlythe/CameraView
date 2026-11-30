@@ -273,6 +273,123 @@ public class CameraMotionTest {
         assertTrue(MediaTags.open(webm).getMotionSamples().isEmpty());
     }
 
+    // ---------- Timing ----------
+
+    /** A second, as the elapsed-realtime clock counts it. */
+    private static final long SECOND_NS = 1_000_000_000L;
+
+    /**
+     * Readings are timed from the first frame the recorder takes, the first the camera captured
+     * once the recorder started, not from when the sensors started: an encoder starts a fifth of
+     * a second or more after it is asked to record, and the readings from before its first
+     * frame show motion no frame does.
+     */
+    @Test
+    public void readingsAreTimedFromTheFirstFrameTheRecorderTakes() throws IOException {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false);
+        recorder.setStartNs(10 * SECOND_NS);
+        // The recorder starts 200 ms after the sensors, as an encoder does.
+        long started = 10 * SECOND_NS + 200_000_000L;
+        recorder.onRecorderStarted(started);
+        long now = started + 50_000_000L;
+        // A frame captured before the recorder started is not one it takes.
+        recorder.onFrame(started - 10_000_000L, now, now);
+        long first = started + 23_000_000L;
+        recorder.onFrame(first, now, now);
+        recorder.onFrame(first + 33_000_000L, now, now);
+        assertEquals(first, recorder.getStartNs());
+
+        List<MotionRecorder.Reading> readings = new ArrayList<>();
+        // Read once the sensors started, but before the first frame: no frame shows it.
+        readings.add(gyroscope(10 * SECOND_NS + 100_000_000L));
+        readings.add(gyroscope(first));
+        readings.add(gyroscope(first + 67_000_000L));
+        File video = copy("androidx_h265_bframes.mp4");
+        assertEquals(0, Mp4Container.firstVideoFrameUs(video));
+        assertTrue(MotionRecorder.write(video, readings, recorder.getStartNs()));
+        List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
+        assertEquals(2, samples.size());
+        assertEquals(0, samples.get(0).getTimeUs());
+        assertEquals(67_000, samples.get(1).getTimeUs());
+    }
+
+    /**
+     * A camera stamps its frames on the elapsed-realtime clock or on the monotonic one, which
+     * stops while the device sleeps; either way the frame is put on the sensors' clock.
+     */
+    @Test
+    public void aFrameOnTheMonotonicClockIsPutOnTheSensorsClock() {
+        // The device slept for five seconds since it booted, which only one clock counts.
+        long slept = 5 * SECOND_NS;
+        long elapsedNow = 100 * SECOND_NS;
+        long monotonicNow = elapsedNow - slept;
+        long captured = elapsedNow - 30_000_000L;
+        assertEquals(captured, MotionRecorder.toElapsedRealtime(captured - slept, monotonicNow,
+                elapsedNow));
+        assertEquals(captured, MotionRecorder.toElapsedRealtime(captured, monotonicNow,
+                elapsedNow));
+
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false);
+        recorder.onRecorderStarted(captured - 10_000_000L);
+        recorder.onFrame(captured - slept, monotonicNow, elapsedNow);
+        assertEquals(captured, recorder.getStartNs());
+    }
+
+    @Test
+    public void withoutFramesTheRecorderStartIsTheOrigin() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false);
+        recorder.setStartNs(10 * SECOND_NS);
+        // No backend said when its recorder started: the sensors' start is all there is.
+        recorder.onFrame(11 * SECOND_NS, 11 * SECOND_NS, 11 * SECOND_NS);
+        assertEquals(10 * SECOND_NS, recorder.getStartNs());
+        recorder.onRecorderStarted(12 * SECOND_NS);
+        assertEquals(12 * SECOND_NS, recorder.getStartNs());
+        // A new recording forgets the last one's.
+        recorder.start(0, false);
+        recorder.setStartNs(20 * SECOND_NS);
+        assertEquals(20 * SECOND_NS, recorder.getStartNs());
+    }
+
+    /**
+     * Where the movie shows its first frame counts too: an edit list holds the video back when
+     * the sound starts first, and a reading from then, before the first frame was captured,
+     * still has a place on the movie's clock.
+     */
+    @Test
+    public void readingsFollowWhereTheMovieShowsItsFirstFrame() throws IOException {
+        long first = 50 * SECOND_NS;
+        List<MotionRecorder.Reading> readings = Arrays.asList(
+                gyroscope(first - 20_000_000L), gyroscope(first - 10_000_000L - 1),
+                gyroscope(first), gyroscope(first + 500), gyroscope(first + 900));
+        assertArrayEquals(new long[] {-1, 4_999, 15_000, 15_001, 15_002},
+                MotionRecorder.timesUs(readings, first, 15_000));
+        assertArrayEquals(new long[] {-1, -1, 0, 1, 2},
+                MotionRecorder.timesUs(readings, first, 0));
+
+        // A real movie whose sound an edit holds back: the video's edit is what counts.
+        File movie = copy("androidx_sample_av1.mp4");
+        assertEquals(0, Mp4Container.firstVideoFrameUs(movie));
+        byte[] bytes = Files.readAllBytes(movie.toPath());
+        IsoBoxes.Box moov = IsoBoxes.find(IsoBoxes.children(bytes, 0, bytes.length), "moov");
+        long sound = -1;
+        for (IsoBoxes.Box trak : IsoBoxes.children(bytes, moov, 0)) {
+            IsoBoxes.Box hdlr = "trak".equals(trak.type)
+                    ? IsoBoxes.path(bytes, trak, "mdia", "hdlr") : null;
+            if (hdlr != null && "soun".equals(Bytes.fourCc(bytes, (int) hdlr.data() + 8))) {
+                sound = CameraMotionTrack.emptyEditUs(bytes, trak, 1000);
+            }
+        }
+        assertEquals(43_000, sound);
+    }
+
+    private static MotionRecorder.Reading gyroscope(long timeNs) {
+        return new MotionRecorder.Reading(MediaTags.MotionSample.TYPE_GYROSCOPE, timeNs,
+                new double[] {0.1, 0.2, 0.3});
+    }
+
     // ---------- Recording ----------
 
     @Test
