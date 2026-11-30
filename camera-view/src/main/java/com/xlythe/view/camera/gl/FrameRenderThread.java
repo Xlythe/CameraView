@@ -804,8 +804,28 @@ public final class FrameRenderThread {
     public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored) {
+        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored,
+                HdrEglSurface.NONE);
+    }
+
+    /**
+     * {@link #addEncoderOutput}, in a colour space: {@link HdrEglSurface#HLG} for an encoder
+     * writing HLG, which is drawn the HLG frames as they are where {@link #canDrawHlgOutput}
+     * says it can be, and the frames tone-mapped otherwise, as an SDR encoder is. Like an HLG
+     * window it is drawn only HLG frames.
+     *
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
+     */
+    public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
+            @NonNull Size size, @NonNull TextureTransform transform,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored,
+            @HdrEglSurface.ColorSpace int colorSpace) {
+        if (colorSpace == HdrEglSurface.PQ) {
+            throw new IllegalArgumentException("An output is SDR or HLG");
+        }
         putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
-                true, new Shown(rotationDegrees, mirrored), false));
+                true, new Shown(rotationDegrees, mirrored),
+                colorSpace == HdrEglSurface.HLG && mHlgOutputReady));
     }
 
     private void putOutput(@NonNull Object key, @NonNull Output output) {
@@ -1030,7 +1050,8 @@ public final class FrameRenderThread {
                 egl.makeCurrent();
                 output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
                 drawHlg(output, renderer, frame, timestampNanos);
-                egl.setPresentationTime(output.mEglSurface, timestampNanos);
+                egl.setPresentationTime(output.mEglSurface,
+                        presentationTime(output, timestampNanos));
                 egl.swapBuffers(output.mEglSurface);
                 return;
             }
