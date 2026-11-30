@@ -445,7 +445,7 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            mCameraModule.onPreviewFrameShown();
+            mCameraModule.dispatchPreviewFrameShown();
         }
     };
 

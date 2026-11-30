@@ -109,8 +109,16 @@ public abstract class ICameraModule {
     @Nullable
     private MotionPhotos mMotionPhotos;
 
+    /**
+     * Carries the preview between the transforms of the sessions before and after a recording
+     * starts or stops. Touched on the main thread only.
+     */
+    private final PreviewTransition mPreviewTransition;
+
     public ICameraModule(CameraView view) {
         mView = view;
+        mPreviewTransition = new PreviewTransition(view::setTransform,
+                view.getResources().getInteger(android.R.integer.config_shortAnimTime));
     }
 
     public Context getContext() {
@@ -428,7 +436,49 @@ public abstract class ICameraModule {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
         } else {
-            mView.setTransform(matrix);
+            mPreviewTransition.set(matrix);
+        }
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * <p>Like {@link #setTransform}, except that the transform of a session rebuilt to start or
+     * stop recording, announced with {@link #expectPreviewTransition}, is reached without the
+     * preview jumping. See {@link PreviewTransition}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, int bufferWidth, int bufferHeight) {
+        setPreviewTransform(matrix, null, bufferWidth, bufferHeight);
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * @param equivalent the transform that shows, on this buffer, what the preview shows now,
+     *     when this buffer is another size than the one before it; null when that is not known
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, @Nullable Matrix equivalent,
+            int bufferWidth, int bufferHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(() -> setPreviewTransform(matrix, equivalent, bufferWidth, bufferHeight));
+        } else {
+            mPreviewTransition.show(matrix, equivalent, bufferWidth, bufferHeight,
+                    mView.getWidth(), mView.getHeight());
+        }
+    }
+
+    /**
+     * Says that the next preview transform comes from a session rebuilt to start or stop
+     * recording, so that it is held or glided to rather than snapped to.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void expectPreviewTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(this::expectPreviewTransition);
+        } else {
+            mPreviewTransition.expect();
         }
     }
 
@@ -1190,6 +1240,17 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onPreviewFrameShown() {}
+
+    /**
+     * Called by the view as it takes each new preview frame, before it draws it, so that a
+     * transform waiting for a new buffer's first frame is drawn with it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void dispatchPreviewFrameShown() {
+        mPreviewTransition.onFrameShown();
+        onPreviewFrameShown();
+    }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;
