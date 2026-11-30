@@ -1,16 +1,26 @@
 package com.xlythe.view.camera;
 
+import android.content.Context;
+import android.content.res.TypedArray;
+import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.view.WindowManager;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
+import androidx.core.view.ViewCompat;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -21,11 +31,18 @@ import java.util.Set;
  * <p>From Android 14, HWUI draws a TextureView's buffer in the buffer's own dataspace, so a
  * 10-bit HLG or PQ stream shows as HDR in a window in HDR colour mode. This says whether one
  * would here, and holds the window in that mode, through {@link HdrColorMode}, while one plays.
- * The stream never leaves the TextureView, so the view keeps every transform, fade and clip, and
- * still draws into a copy of its window, as it always has.</p>
+ * The stream never leaves the TextureView, so the view keeps every transform and clip, and still
+ * draws into a copy of its window, as it always has.</p>
  *
  * <p>Before Android 14 a TextureView tone-maps such a stream into the window's range, so it shows
  * as SDR there, and nothing here changes the window.</p>
+ *
+ * <p>A window in HDR colour mode blends what is faded differently: over a saturated colour the
+ * result is not what it was, and in a translucent window a faded view comes out opaque. So while
+ * the view or a parent is faded, or its window is translucent, the window is left in the mode it
+ * had, and the stream shows tone-mapped, exactly as it did before HDR. That is looked at before
+ * each frame. A fade from Compose's graphicsLayer never reaches the View tree, so it cannot be
+ * seen here.</p>
  *
  * <p>A stream takes a {@link Hold} when it starts and releases it once it has ended. Streams can
  * overlap - a camera rebind delivers its new stream before it has finished with the old one - so
@@ -64,13 +81,42 @@ public final class HdrStreams {
     private final Set<Hold> mHolds = new LinkedHashSet<>();
     /** Puts the window back once no stream holds it any more. */
     private final Runnable mSettle = this::settle;
+    /** Looks before each frame for a fade or a translucent window, which HDR would change. */
+    private final ViewTreeObserver.OnPreDrawListener mPreDraw = () -> {
+        update();
+        return true;
+    };
     /** The window held in HDR colour mode, or null while none is. */
     @Nullable
     private Window mHdrWindow;
+    /**
+     * Whether the view's window is translucent or floating by its theme, read when the view
+     * attaches, since reading a theme each frame would cost too much.
+     */
+    private boolean mTranslucentTheme;
 
     /** @param view the view whose TextureView the streams are drawn on */
     public HdrStreams(@NonNull View view) {
         mView = view;
+        if (Build.VERSION.SDK_INT < MIN_SDK) {
+            return;
+        }
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+                mTranslucentTheme = isTranslucentTheme(v.getRootView().getContext());
+                v.getViewTreeObserver().addOnPreDrawListener(mPreDraw);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                v.getViewTreeObserver().removeOnPreDrawListener(mPreDraw);
+            }
+        });
+        if (ViewCompat.isAttachedToWindow(view)) {
+            mTranslucentTheme = isTranslucentTheme(view.getRootView().getContext());
+            view.getViewTreeObserver().addOnPreDrawListener(mPreDraw);
+        }
     }
 
     /**
@@ -79,7 +125,8 @@ public final class HdrStreams {
      *
      * <p>Asked before a stream is made HDR only for the display's sake, as a camera preview is:
      * on an SDR display a 10-bit stream gains nothing, and limits what else the camera can stream
-     * beside it.</p>
+     * beside it. A fade or a translucent window, which come and go, are left out: while one
+     * applies the stream shows tone-mapped.</p>
      */
     @MainThread
     public boolean isAvailable() {
@@ -92,7 +139,8 @@ public final class HdrStreams {
 
     /**
      * An HDR stream starts on the TextureView: the window goes into HDR colour mode, where that
-     * shows the stream as HDR, and stays there until the hold is released.
+     * shows the stream as HDR and changes nothing else, and stays there until the hold is
+     * released.
      */
     @MainThread
     @NonNull
@@ -100,13 +148,7 @@ public final class HdrStreams {
         Hold hold = new Hold();
         mHandler.removeCallbacks(mSettle);
         mHolds.add(hold);
-        if (mHdrWindow == null && isAvailable()) {
-            Window window = HdrColorMode.windowOf(mView);
-            if (window != null) {
-                HdrColorMode.acquire(window);
-                mHdrWindow = window;
-            }
-        }
+        update();
         return hold;
     }
 
@@ -127,6 +169,29 @@ public final class HdrStreams {
         return mHdrWindow != null;
     }
 
+    /**
+     * Holds the window in HDR while a stream plays and HDR changes nothing else, and lets go of it
+     * while the view is faded or the window translucent.
+     */
+    @MainThread
+    private void update() {
+        if (Build.VERSION.SDK_INT < MIN_SDK || mHolds.isEmpty()) {
+            // Gone once the last stream has settled.
+            return;
+        }
+        boolean wanted = isAvailable() && effectiveAlpha(mView) >= 1f
+                && !isTranslucentWindow(mView, mTranslucentTheme);
+        if (wanted && mHdrWindow == null) {
+            Window window = HdrColorMode.windowOf(mView);
+            if (window != null) {
+                HdrColorMode.acquire(window);
+                mHdrWindow = window;
+            }
+        } else if (!wanted) {
+            releaseWindow();
+        }
+    }
+
     @MainThread
     private void settle() {
         if (mHolds.isEmpty()) {
@@ -142,5 +207,52 @@ public final class HdrStreams {
         }
         mHdrWindow = null;
         HdrColorMode.release(window);
+    }
+
+    /**
+     * The alpha a view is shown with: its own times every parent's, a transition's fade
+     * included.
+     */
+    @VisibleForTesting
+    @RequiresApi(19)
+    static float effectiveAlpha(@NonNull View view) {
+        float alpha = 1f;
+        View at = view;
+        while (at != null) {
+            alpha *= at.getAlpha() * at.getTransitionAlpha();
+            ViewParent parent = at.getParent();
+            at = parent instanceof View ? (View) parent : null;
+        }
+        return alpha;
+    }
+
+    /** Whether a theme makes its window translucent, or floating, as a dialog's is. */
+    private static boolean isTranslucentTheme(@NonNull Context context) {
+        TypedArray attributes = context.obtainStyledAttributes(new int[] {
+                android.R.attr.windowIsTranslucent, android.R.attr.windowIsFloating});
+        try {
+            return attributes.getBoolean(0, false) || attributes.getBoolean(1, false);
+        } finally {
+            attributes.recycle();
+        }
+    }
+
+    /**
+     * Whether the view's window lets what is behind it show through: translucent by its theme or
+     * by its pixel format.
+     *
+     * @param translucentTheme whether the window's theme makes it translucent or floating
+     */
+    @VisibleForTesting
+    static boolean isTranslucentWindow(@NonNull View view, boolean translucentTheme) {
+        if (translucentTheme) {
+            return true;
+        }
+        ViewGroup.LayoutParams params = view.getRootView().getLayoutParams();
+        if (!(params instanceof WindowManager.LayoutParams)) {
+            return false;
+        }
+        int format = ((WindowManager.LayoutParams) params).format;
+        return format == PixelFormat.TRANSLUCENT || format == PixelFormat.TRANSPARENT;
     }
 }

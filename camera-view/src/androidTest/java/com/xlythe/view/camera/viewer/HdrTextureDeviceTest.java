@@ -49,13 +49,19 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * An HLG video on the TextureView in an HDR window, under everything an app does to a view: a
- * rounded clip, by its outline and by Compose; a fade, a turn and a mirror, by View properties and
- * by Compose's graphicsLayer; a translucent window; View.draw and getBitmap. Each behaves as it did
- * before HDR, and the video stays HDR throughout.
+ * rounded clip, by its outline and by Compose; a turn and a mirror, by View properties and by
+ * Compose's graphicsLayer; a fade; a translucent window; View.draw and getBitmap.
+ *
+ * <p>Clipped, turned or mirrored, the video stays HDR. A View fade, or a translucent window,
+ * leaves the window in its default colour mode while it lasts, since an HDR window blends a fade
+ * differently, so the video shows exactly as before HDR. A Compose fade cannot be seen from the
+ * View tree: the video stays HDR and fades, and how far it fades is logged beside the same fade
+ * in the default mode.</p>
  *
  * <p>HDR is measured in a copy of the window read back in linear extended range, against a white
  * view in the same copy: in an HDR window SDR white reads below 1, and HDR content above it. The
- * window behind is magenta, so a corner that reads magenta is clipped. The video is pushed to
+ * window behind is magenta, so a corner that reads magenta is clipped. A fade is measured on a
+ * paused frame, by its green, which the magenta has none of. The video is pushed to
  * /data/local/tmp/hdr-media/hlg.mp4; without it, before Android 14, or on a display without HDR,
  * this skips.</p>
  */
@@ -63,12 +69,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public class HdrTextureDeviceTest {
     private static final String TAG = "HdrTextureDevice";
     private static final String PUSHED = "/data/local/tmp/hdr-media/hlg.mp4";
-    private static final int WIDTH = 900;
-    private static final int HEIGHT = 1400;
+    private static final int WIDTH = 700;
+    private static final int HEIGHT = 1000;
     private static final int LEFT = 90;
-    private static final int TOP = 300;
+    /** Below the status bar and the action bar, which the content runs under. */
+    private static final int TOP = 400;
     private static final int RADIUS = 160;
-    /** The white view's side, and its distance from the top of the window's content. */
+    /** The white view's side. It sits to the right of the video, clear of both. */
     private static final int WHITE = 120;
     /** How far above SDR white the video's brightest part has to read to count as HDR. */
     private static final float HDR_OVER_WHITE = 1.2f;
@@ -89,6 +96,13 @@ public class HdrTextureDeviceTest {
         mFile = new File(InstrumentationRegistry.getInstrumentation().getTargetContext()
                 .getCacheDir(), "hdr-texture.mp4");
         assumeTrue("the video was not pushed", HdrDeviceEvidence.copyFromShell(PUSHED, mFile));
+        // The layout is portrait; a phone left on its side would turn the activity.
+        mScenario.onActivity(activity ->
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        assertTrue("the activity did not turn upright", waitFor(() -> {
+            View root = activity().getRoot();
+            return root.getHeight() > root.getWidth() && root.getHeight() > TOP + HEIGHT;
+        }));
         AtomicBoolean hdr = new AtomicBoolean();
         mScenario.onActivity(activity -> {
             Display display = activity.getWindow().getDecorView().getDisplay();
@@ -97,8 +111,8 @@ public class HdrTextureDeviceTest {
             mWhite = new View(activity);
             mWhite.setBackgroundColor(Color.WHITE);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WHITE, WHITE);
-            params.leftMargin = LEFT;
-            params.topMargin = WHITE;
+            params.leftMargin = LEFT + WIDTH + 40;
+            params.topMargin = TOP + 200;
             activity.getRoot().addView(mWhite, params);
         });
         assumeTrue("this display cannot show HDR", hdr.get());
@@ -151,16 +165,18 @@ public class HdrTextureDeviceTest {
         Log.i(TAG, String.format(Locale.US, "frames: %.1f a second", rate));
         assertTrue("the video played at " + rate + " frames a second", rate > 20f);
 
+        // Everything else on one frame, so that readings can be compared.
+        onMain(video::pause);
+        SystemClock.sleep(1_000);
         Reading clipped = read("view-clip", box);
         clipped.assertHdr();
         clipped.assertCornersShowBehind();
 
-        onMain(() -> box.setAlpha(0.5f));
-        SystemClock.sleep(1_000);
-        Reading faded = read("view-alpha", box);
-        faded.assertFadedFrom(clipped);
-        faded.assertCornersShowBehind();
-        onMain(() -> box.setAlpha(1f));
+        assertFadesAsBefore("view-alpha", box, () -> box.setAlpha(0.5f), () -> box.setAlpha(1f));
+        assertFadesAsBefore("view-transition-alpha", box, () -> box.setTransitionAlpha(0.5f),
+                () -> box.setTransitionAlpha(1f));
+        assertFadesAsBefore("video-alpha", box, () -> video.setAlpha(0.5f),
+                () -> video.setAlpha(1f));
 
         onMain(() -> box.setRotation(15f));
         SystemClock.sleep(1_000);
@@ -168,13 +184,13 @@ public class HdrTextureDeviceTest {
         turned.assertHdr();
         turned.assertCornersShowBehind();
         onMain(() -> box.setRotation(0f));
-
-        onMain(video::pause);
         SystemClock.sleep(1_000);
-        Reading upright = read("view-paused", box);
+
+        Reading upright = read("view-upright", box);
         onMain(() -> box.setScaleX(-1f));
         SystemClock.sleep(1_000);
         Reading mirrored = read("view-mirror", box);
+        mirrored.assertHdr();
         mirrored.assertMirrorOf(upright);
         onMain(() -> box.setScaleX(1f));
 
@@ -211,6 +227,7 @@ public class HdrTextureDeviceTest {
         AtomicReference<VideoView> videoRef = new AtomicReference<>();
         mScenario.onActivity(activity -> {
             RoundedCompose.alpha.setFloatValue(1f);
+            RoundedCompose.parentAlpha.setFloatValue(1f);
             RoundedCompose.rotation.setFloatValue(0f);
             RoundedCompose.scaleX.setFloatValue(1f);
             ComposeView compose = new ComposeView(activity);
@@ -227,17 +244,19 @@ public class HdrTextureDeviceTest {
         assertTrue("the video never went HDR", waitFor(() -> VideoViewAccess.isShowingHdr(video)));
         onMain(video::play);
         SystemClock.sleep(2_000);
+        onMain(video::pause);
+        SystemClock.sleep(1_000);
 
         Reading clipped = read("compose-clip", compose);
         clipped.assertHdr();
         clipped.assertCornersShowBehind();
 
-        onMain(() -> RoundedCompose.alpha.setFloatValue(0.5f));
-        SystemClock.sleep(1_000);
-        Reading faded = read("compose-alpha", compose);
-        faded.assertFadedFrom(clipped);
-        faded.assertCornersShowBehind();
-        onMain(() -> RoundedCompose.alpha.setFloatValue(1f));
+        measureComposeFade("compose-alpha", compose,
+                () -> RoundedCompose.alpha.setFloatValue(0.5f),
+                () -> RoundedCompose.alpha.setFloatValue(1f));
+        measureComposeFade("compose-parent-alpha", compose,
+                () -> RoundedCompose.parentAlpha.setFloatValue(0.5f),
+                () -> RoundedCompose.parentAlpha.setFloatValue(1f));
 
         onMain(() -> RoundedCompose.rotation.setFloatValue(15f));
         SystemClock.sleep(1_000);
@@ -245,13 +264,13 @@ public class HdrTextureDeviceTest {
         turned.assertHdr();
         turned.assertCornersShowBehind();
         onMain(() -> RoundedCompose.rotation.setFloatValue(0f));
-
-        onMain(video::pause);
         SystemClock.sleep(1_000);
-        Reading upright = read("compose-paused", compose);
+
+        Reading upright = read("compose-upright", compose);
         onMain(() -> RoundedCompose.scaleX.setFloatValue(-1f));
         SystemClock.sleep(1_000);
         Reading mirrored = read("compose-mirror", compose);
+        mirrored.assertHdr();
         mirrored.assertMirrorOf(upright);
         onMain(() -> {
             RoundedCompose.scaleX.setFloatValue(1f);
@@ -260,12 +279,11 @@ public class HdrTextureDeviceTest {
     }
 
     /**
-     * In a translucent window with no background, what is behind the window shows around the
-     * video and through it where it is faded: the window's own pixels are see-through there, as
-     * they always were.
+     * A translucent window stays in its default colour mode, since an HDR one would lose a fade:
+     * what is behind it shows around the video, and through it where it is faded, as before HDR.
      */
     @Test
-    public void aTranslucentWindowShowsWhatIsBehindIt() throws Exception {
+    public void aTranslucentWindowShowsWhatIsBehindItAsBefore() throws Exception {
         AtomicReference<FrameLayout> boxRef = new AtomicReference<>();
         AtomicReference<VideoView> videoRef = new AtomicReference<>();
         mScenario.onActivity(activity -> {
@@ -285,25 +303,91 @@ public class HdrTextureDeviceTest {
         });
         FrameLayout box = boxRef.get();
         VideoView video = videoRef.get();
-        assertTrue("the video never went HDR", waitFor(() -> VideoViewAccess.isShowingHdr(video)));
         onMain(video::play);
+        assertTrue("the video never started", waitFor(() -> video.isPlaying()));
         SystemClock.sleep(2_000);
+        onMain(video::pause);
+        SystemClock.sleep(1_000);
 
-        Reading opaque = read("translucent", box);
-        opaque.assertHdr();
-        float outside = opaque.alphaAt(opaque.mBox.left - 40, opaque.mBox.centerY());
-        float inside = opaque.alphaAt(opaque.mBox.centerX(), opaque.mBox.centerY());
-        Log.i(TAG, String.format(Locale.US, "translucent: alpha %.3f beside, %.3f on the video",
-                outside, inside));
-        assertTrue("the window is not see-through beside the video: " + outside, outside < 0.05f);
-        assertTrue("the video is not opaque: " + inside, inside > 0.95f);
-
+        Reading as = read("translucent", box);
+        assertEquals("a translucent window went HDR", ActivityInfo.COLOR_MODE_DEFAULT,
+                colorMode());
+        float outside = as.alphaAt(as.mBox.left - 40, as.mBox.centerY());
+        float inside = as.alphaAt(as.mBox.centerX(), as.mBox.centerY());
         onMain(() -> box.setAlpha(0.5f));
         SystemClock.sleep(1_000);
         Reading faded = read("translucent-alpha", box);
         float through = faded.alphaAt(faded.mBox.centerX(), faded.mBox.centerY());
-        Log.i(TAG, String.format(Locale.US, "translucent-alpha: alpha %.3f on the video", through));
-        assertEquals("what is behind does not show through the faded video", 0.5f, through, 0.1f);
+        Log.i(TAG, String.format(Locale.US, "translucent: alpha %.3f beside the video, %.3f on"
+                + " it, %.3f faded", outside, inside, through));
+        assertTrue("the window is not see-through beside the video: " + outside, outside < 0.05f);
+        assertTrue("the video is not opaque: " + inside, inside > 0.95f);
+        assertEquals("what is behind does not show through the faded video", 0.5f, through,
+                0.1f);
+    }
+
+    /**
+     * Fades the paused video by a View property: the window leaves HDR while it lasts, so the
+     * video fades exactly as before HDR, and goes HDR again once it is opaque.
+     */
+    private void assertFadesAsBefore(String label, View box, Runnable fade, Runnable undo)
+            throws Exception {
+        float as = read(label + "-as-is", box).green();
+        onMain(fade);
+        SystemClock.sleep(1_000);
+        Reading faded = read(label, box);
+        assertEquals(label + ": the window stayed in HDR while faded",
+                ActivityInfo.COLOR_MODE_DEFAULT, colorMode());
+        float share = faded.green() / as;
+        Log.i(TAG, String.format(Locale.US, "%s: faded to %.3f of itself", label, share));
+        assertTrue(label + ": not faded, at " + share, share < 0.6f);
+        faded.assertCornersShowBehind();
+        onMain(undo);
+        SystemClock.sleep(1_000);
+        Reading back = read(label + "-undone", box);
+        assertEquals(label + ": the window did not go HDR again",
+                ActivityInfo.COLOR_MODE_HDR, colorMode());
+        back.assertHdr();
+    }
+
+    /**
+     * Fades the paused video by Compose, which the View tree cannot see: the video stays HDR and
+     * fades. How far it fades is logged beside the same fade with the window in its default
+     * colour mode, as before HDR; over a saturated colour the two differ.
+     */
+    private void measureComposeFade(String label, View box, Runnable fade, Runnable undo)
+            throws Exception {
+        float hdr = fadedShare(label, box, fade, undo);
+        setColorMode(ActivityInfo.COLOR_MODE_DEFAULT);
+        float before = fadedShare(label + "-default", box, fade, undo);
+        setColorMode(ActivityInfo.COLOR_MODE_HDR);
+        Log.i(TAG, String.format(Locale.US, "%s: faded to %.3f of itself, and to %.3f before HDR",
+                label, hdr, before));
+        assertTrue(label + ": not faded, at " + hdr, hdr < 0.6f);
+    }
+
+    /** How much of the video's green is left once faded. */
+    private float fadedShare(String label, View box, Runnable fade, Runnable undo)
+            throws Exception {
+        float as = read(label + "-as-is", box).green();
+        onMain(fade);
+        SystemClock.sleep(1_000);
+        Reading faded = read(label, box);
+        onMain(undo);
+        SystemClock.sleep(800);
+        faded.assertCornersShowBehind();
+        return faded.green() / as;
+    }
+
+    private void setColorMode(int mode) {
+        mScenario.onActivity(activity -> activity.getWindow().setColorMode(mode));
+        SystemClock.sleep(1_000);
+    }
+
+    private int colorMode() {
+        AtomicInteger mode = new AtomicInteger();
+        mScenario.onActivity(activity -> mode.set(activity.getWindow().getColorMode()));
+        return mode.get();
     }
 
     /** What one copy of the window shows: the video's part of it, and the white view's. */
@@ -324,9 +408,19 @@ public class HdrTextureDeviceTest {
             Rect whiteInside = new Rect(white);
             whiteInside.inset(WHITE / 4, WHITE / 4);
             mWhite = HdrDeviceEvidence.peak(copy, whiteInside);
-            Rect inside = new Rect(box);
+            mPeak = HdrDeviceEvidence.peak(copy, inside());
+        }
+
+        /** The box inside its rounded corners. */
+        private Rect inside() {
+            Rect inside = new Rect(mBox);
             inside.inset(RADIUS, RADIUS);
-            mPeak = HdrDeviceEvidence.peak(copy, inside);
+            return inside;
+        }
+
+        /** The brightest green inside the box's rounded corners. */
+        float green() {
+            return HdrDeviceEvidence.peakGreen(mCopy, inside());
         }
 
         /** The video reads brighter than SDR white. */
@@ -334,14 +428,6 @@ public class HdrTextureDeviceTest {
             assertTrue(String.format(Locale.US, "%s: the video peaks at %.3f against SDR white"
                             + " at %.3f, which is not HDR", mLabel, mPeak, mWhite),
                     mPeak > HDR_OVER_WHITE * mWhite);
-        }
-
-        /** Faded to about half of what another copy read, as a TextureView fades. */
-        void assertFadedFrom(Reading opaque) {
-            float share = mPeak / opaque.mPeak;
-            Log.i(TAG, String.format(Locale.US, "%s: %.2f of %s", mLabel, share, opaque.mLabel));
-            assertTrue(String.format(Locale.US, "%s: the video reads %.2f of what it did opaque,"
-                    + " so it was not faded", mLabel, share), share > 0.2f && share < 0.8f);
         }
 
         /** Each corner of the box reads magenta: the window behind, clipped round the video. */
@@ -488,6 +574,12 @@ public class HdrTextureDeviceTest {
         params.leftMargin = LEFT;
         params.topMargin = TOP;
         return params;
+    }
+
+    private ViewerTestActivity activity() {
+        AtomicReference<ViewerTestActivity> activity = new AtomicReference<>();
+        mScenario.onActivity(activity::set);
+        return activity.get();
     }
 
     private void onMain(Runnable runnable) {

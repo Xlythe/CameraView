@@ -81,6 +81,10 @@ public class HdrMediaDeviceTest {
         assumeTrue("no decoder here plays 10-bit HEVC, as the test clips are",
                 HdrDeviceEvidence.decodesHevcMain10());
         boolean hdr = isHdrDisplay() && Build.VERSION.SDK_INT >= 34;
+        // Upright, so that the white view is clear of the bars whichever way the phone lies.
+        onMain(() -> activity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        assertTrue("the activity did not turn upright", waitFor(
+                () -> activity().getRoot().getHeight() > activity().getRoot().getWidth()));
         for (String name : new String[] {"hlg.mp4", "hdr10.mp4"}) {
             File file = pushed(name);
             MediaView view = show(file);
@@ -126,13 +130,18 @@ public class HdrMediaDeviceTest {
         }
     }
 
-    /** A small white view over the top left corner, for SDR white to be read against. */
+    /** A small white view near the top left, for SDR white to be read against. */
     private View addWhite() {
         AtomicReference<View> white = new AtomicReference<>();
         onMain(() -> {
             View view = new View(activity());
             view.setBackgroundColor(android.graphics.Color.WHITE);
-            activity().getRoot().addView(view, new FrameLayout.LayoutParams(WHITE, WHITE));
+            // Over the MediaView, and below the status bar and action bar the content runs under.
+            view.setTranslationZ(100f);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WHITE, WHITE);
+            params.leftMargin = WHITE;
+            params.topMargin = 400;
+            activity().getRoot().addView(view, params);
             white.set(view);
         });
         return white.get();

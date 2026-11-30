@@ -99,11 +99,11 @@ public class VideoViewHdrTest {
     }
 
     /**
-     * Turned, mirrored, faded, or asked to mirror itself, the view is drawn by the TextureView as
-     * it always was, so the video stays HDR, with the same player.
+     * Turned, mirrored, or asked to mirror itself, the view is drawn by the TextureView as it
+     * always was, so the video stays HDR, with the same player.
      */
     @Test
-    public void howTheViewIsShownChangesNothing() throws InterruptedException {
+    public void aTurnOrAMirrorKeepsHdr() throws InterruptedException {
         makeTheDisplayHdr();
         videoView.setShouldMirror(true);
         videoView.setUri(HLG);
@@ -113,9 +113,29 @@ public class VideoViewHdrTest {
         View parent = (View) videoView.getParent();
         parent.setRotation(30f);
         parent.setScaleX(-1f);
-        videoView.setAlpha(0.5f);
         videoView.getViewTreeObserver().dispatchOnPreDraw();
         settle();
+        assertTrue(videoView.isShowingHdr());
+        assertSame("not prepared again", player, videoView.getMediaPlayer());
+    }
+
+    /**
+     * Faded, the video shows tone-mapped, as before HDR, since an HDR window blends a fade
+     * differently; the player carries on, and HDR comes back once it is opaque.
+     */
+    @Test
+    public void aFadeShowsItAsBeforeWhileItLasts() throws InterruptedException {
+        makeTheDisplayHdr();
+        videoView.setUri(HLG);
+        MediaPlayer player = awaitPlayerFor(hlgSource);
+
+        videoView.setAlpha(0.5f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(videoView.isShowingHdr());
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
+
+        videoView.setAlpha(1f);
+        videoView.getViewTreeObserver().dispatchOnPreDraw();
         assertTrue(videoView.isShowingHdr());
         assertSame("not prepared again", player, videoView.getMediaPlayer());
     }

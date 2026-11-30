@@ -226,14 +226,40 @@ public class HdrCamera2Test {
         assertTrue(module.hdrStreams().isShowing());
         int sessions = ShadowConfigurableCameraDevice.getSessions().size();
 
-        // The TextureView is turned, mirrored and faded as it always is, HDR or not.
+        // The TextureView is turned and mirrored as it always is, HDR or not.
         cameraView.setRotation(30f);
         cameraView.setScaleX(-1f);
-        cameraView.setAlpha(0.5f);
         cameraView.getViewTreeObserver().dispatchOnPreDraw();
         settle();
         assertTrue(module.hdrStreams().isShowing());
         assertTrue(hasTenBitOutput(lastSession()));
+        assertEquals("the session was not built again", sessions,
+                ShadowConfigurableCameraDevice.getSessions().size());
+    }
+
+    /**
+     * Faded, the preview shows tone-mapped, as before HDR, without building the session again,
+     * and HDR comes back once it is opaque.
+     */
+    @Test
+    public void aFadedViewShowsThePreviewAsBeforeWhileItLasts() {
+        givenTenBitCameras();
+        givenMain10Encoder();
+        makeTheDisplayHdr();
+        ShadowConfigurableCameraDevice.setSessionConfigurationSupported(true);
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.open();
+        settle();
+        int sessions = ShadowConfigurableCameraDevice.getSessions().size();
+
+        cameraView.setAlpha(0.5f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(module.hdrStreams().isShowing());
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
+
+        cameraView.setAlpha(1f);
+        cameraView.getViewTreeObserver().dispatchOnPreDraw();
+        assertTrue(module.hdrStreams().isShowing());
         assertEquals("the session was not built again", sessions,
                 ShadowConfigurableCameraDevice.getSessions().size());
     }

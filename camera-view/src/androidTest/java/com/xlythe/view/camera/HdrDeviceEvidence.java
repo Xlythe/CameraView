@@ -195,6 +195,23 @@ public final class HdrDeviceEvidence {
         return peak;
     }
 
+    /**
+     * The brightest green anywhere in a part of the window. Green alone, so that what is behind
+     * a faded view, when it has none, does not count.
+     */
+    @RequiresApi(26)
+    public static float peakGreen(@NonNull Bitmap copy, @NonNull Rect inWindow) {
+        float peak = 0f;
+        for (int y = Math.max(0, inWindow.top / SCALE);
+                y < Math.min(copy.getHeight(), inWindow.bottom / SCALE); y++) {
+            for (int x = Math.max(0, inWindow.left / SCALE);
+                    x < Math.min(copy.getWidth(), inWindow.right / SCALE); x++) {
+                peak = Math.max(peak, pixel(copy, x * SCALE, y * SCALE)[1]);
+            }
+        }
+        return peak;
+    }
+
     /** One pixel, in window coordinates, as linear red, green, blue and alpha. */
     @RequiresApi(26)
     @NonNull

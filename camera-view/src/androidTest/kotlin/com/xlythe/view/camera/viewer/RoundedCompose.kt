@@ -33,6 +33,10 @@ object RoundedCompose {
     @JvmField
     val alpha = mutableFloatStateOf(1f)
 
+    /** The alpha of a layer around it, as a faded parent composable would draw it. */
+    @JvmField
+    val parentAlpha = mutableFloatStateOf(1f)
+
     /** How far the view is turned, in degrees. */
     @JvmField
     val rotation = mutableFloatStateOf(0f)
@@ -62,6 +66,8 @@ object RoundedCompose {
         decor.setViewTreeSavedStateRegistryOwner(owner)
         composeView.setContent {
             AndroidView(factory = { child }, modifier = Modifier.graphicsLayer {
+                this.alpha = RoundedCompose.parentAlpha.floatValue
+            }.graphicsLayer {
                 this.alpha = RoundedCompose.alpha.floatValue
                 this.rotationZ = RoundedCompose.rotation.floatValue
                 this.scaleX = RoundedCompose.scaleX.floatValue

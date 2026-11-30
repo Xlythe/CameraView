@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.pm.ActivityInfo;
 import android.graphics.PixelFormat;
 import android.view.Display;
@@ -83,10 +84,11 @@ public class HdrStreamsTest {
 
     /**
      * The stream stays on the TextureView, which draws however the view is shown: turned,
-     * mirrored, faded, in a translucent window. None of it changes what is offered.
+     * mirrored, faded, in a translucent window. None of it changes what is offered; a fade or a
+     * translucent window only keeps the window out of HDR while it lasts.
      */
     @Test
-    public void howTheViewIsShownChangesNothing() {
+    public void howTheViewIsShownChangesNothingOffered() {
         makeTheDisplayHdr();
         view.setRotation(30f);
         view.setScaleX(-1f);
@@ -193,6 +195,98 @@ public class HdrStreamsTest {
         assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
         HdrColorMode.release(window());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, window().getColorMode());
+    }
+
+    /**
+     * An HDR window blends a faded view differently, so while the view or a parent is faded the
+     * window is left alone, and goes HDR again once nothing is.
+     */
+    @Test
+    public void aFadeKeepsTheWindowOutOfHdrWhileItLasts() {
+        makeTheDisplayHdr();
+        streams.hold();
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+
+        view.setAlpha(0.5f);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, window().getColorMode());
+        assertFalse(streams.isShowing());
+        view.setAlpha(1f);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+
+        View parent = (View) view.getParent();
+        parent.setAlpha(0.99f);
+        preDraw();
+        assertEquals("a parent's fade", ActivityInfo.COLOR_MODE_DEFAULT, window().getColorMode());
+        parent.setAlpha(1f);
+        parent.setTransitionAlpha(0.5f);
+        preDraw();
+        assertEquals("a transition's fade", ActivityInfo.COLOR_MODE_DEFAULT,
+                window().getColorMode());
+        parent.setTransitionAlpha(1f);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+    }
+
+    /** Turned and mirrored, the TextureView draws HDR as it draws anything, so HDR stays. */
+    @Test
+    public void aTurnOrAMirrorKeepsHdr() {
+        makeTheDisplayHdr();
+        streams.hold();
+        view.setRotation(30f);
+        view.setScaleX(-1f);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+    }
+
+    /** In a translucent window HDR would lose a fade, so the window is left alone. */
+    @Test
+    public void aTranslucentWindowStaysOutOfHdr() {
+        makeTheDisplayHdr();
+        streams.hold();
+        window().setFormat(PixelFormat.TRANSLUCENT);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, window().getColorMode());
+        window().setFormat(PixelFormat.OPAQUE);
+        preDraw();
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+    }
+
+    /** A dialog's theme makes its window floating, so a view in one never puts HDR on. */
+    @Test
+    public void aDialogStaysOutOfHdr() {
+        makeTheDisplayHdr();
+        Dialog dialog = new Dialog(activity);
+        FrameLayout inDialog = new FrameLayout(activity);
+        dialog.setContentView(inDialog);
+        dialog.show();
+        idle();
+        HdrStreams dialogStreams = new HdrStreams(inDialog);
+        dialogStreams.hold();
+        inDialog.getViewTreeObserver().dispatchOnPreDraw();
+        assertFalse(dialogStreams.isShowing());
+        assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, window().getColorMode());
+        dialog.dismiss();
+    }
+
+    /** A stream that starts before its view is on screen puts HDR on once the view is. */
+    @Test
+    public void aViewThatArrivesLaterGoesHdrThen() {
+        makeTheDisplayHdr();
+        FrameLayout later = new FrameLayout(activity);
+        HdrStreams laterStreams = new HdrStreams(later);
+        laterStreams.hold();
+        assertFalse(laterStreams.isShowing());
+        ((FrameLayout) view).addView(later);
+        idle();
+        later.getViewTreeObserver().dispatchOnPreDraw();
+        assertTrue(laterStreams.isShowing());
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, window().getColorMode());
+    }
+
+    private void preDraw() {
+        view.getViewTreeObserver().dispatchOnPreDraw();
     }
 
     private Window window() {

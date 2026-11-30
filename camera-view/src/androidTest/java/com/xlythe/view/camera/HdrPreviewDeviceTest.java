@@ -162,12 +162,24 @@ public final class HdrPreviewDeviceTest {
             assertTrue("the preview did not go back to HDR after recording",
                     waitFor(scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
 
-            // Turned, mirrored and faded, as an app may animate the view: the TextureView draws
-            // it as it always has, and it stays HDR.
+            // Faded, as an app may fade the view: an HDR window would blend the fade differently,
+            // so the window goes back to its own mode while it lasts, and the camera carries on.
+            scenario.onActivity(activity -> activity.getCameraView().setAlpha(0.6f));
+            assertTrue("a faded view kept the window in HDR", waitFor(scenario,
+                    activity -> !activity.getCameraView().getHdrStreams().isShowing()));
+            scenario.onActivity(activity -> {
+                assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, activity.getWindow().getColorMode());
+                logDisplay(activity, name + "-faded");
+                activity.getCameraView().setAlpha(1f);
+            });
+            assertTrue("the window did not go HDR again once the view was opaque", waitFor(
+                    scenario, activity -> activity.getCameraView().getHdrStreams().isShowing()));
+
+            // Turned and mirrored, as an app may animate the view: the TextureView draws it as it
+            // always has, and it stays HDR.
             scenario.onActivity(activity -> {
                 activity.getCameraView().setRotation(20f);
                 activity.getCameraView().setScaleX(-1f);
-                activity.getCameraView().setAlpha(0.6f);
             });
             Thread.sleep(1_500);
             scenario.onActivity(activity -> {
@@ -180,7 +192,6 @@ public final class HdrPreviewDeviceTest {
             scenario.onActivity(activity -> {
                 activity.getCameraView().setRotation(0f);
                 activity.getCameraView().setScaleX(1f);
-                activity.getCameraView().setAlpha(1f);
             });
 
             // A preview smaller than the window: the overflow of the centre crop must not show.
