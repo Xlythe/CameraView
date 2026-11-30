@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.edit;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -9,9 +10,11 @@ import android.net.Uri;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.CanvasOverlay;
 
@@ -50,6 +53,10 @@ final class VideoEditOverlay extends CanvasOverlay {
     @NonNull private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     /** True once the items' pictures have been decoded, or found not to decode. */
     private boolean mDecoded;
+    /** Each frame's items again, with straight alpha, which is what media3 is handed. */
+    @Nullable private Bitmap mStraight;
+    /** The pixels on their way from the drawn frame to {@link #mStraight}. */
+    @Nullable private int[] mPixels;
 
     VideoEditOverlay(@NonNull Context context, @NonNull List<Overlay> overlays, float canvasWidth,
             float canvasHeight) {
@@ -59,6 +66,41 @@ final class VideoEditOverlay extends CanvasOverlay {
         mOverlays = new ArrayList<>(overlays);
         mCanvasWidth = canvasWidth;
         mCanvasHeight = canvasHeight;
+    }
+
+    /**
+     * The frame's items with straight alpha. A Canvas draws premultiplied colours, but media3's
+     * overlay shader blends as straight alpha, multiplying by alpha a second time: an item at
+     * half opacity came out a quarter strong and dark, and every soft edge darkened. The
+     * uploaded texture is the bitmap's memory as it is, so the colours are divided back out.
+     */
+    @WorkerThread
+    @NonNull
+    @Override
+    public Bitmap getBitmap(long presentationTimeUs) {
+        return straightened(super.getBitmap(presentationTimeUs));
+    }
+
+    /** A premultiplied bitmap's pixels in a bitmap that keeps them unpremultiplied. */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    Bitmap straightened(@NonNull Bitmap drawn) {
+        int width = drawn.getWidth();
+        int height = drawn.getHeight();
+        Bitmap straight = mStraight;
+        if (straight == null || straight.getWidth() != width || straight.getHeight() != height) {
+            straight = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            straight.setPremultiplied(false);
+            mStraight = straight;
+            mPixels = new int[width * height];
+        }
+        int[] pixels = mPixels;
+        // getPixels always answers in unpremultiplied colour, and setPixels stores colour as
+        // the bitmap keeps it, which for this one is unpremultiplied.
+        drawn.getPixels(pixels, 0, width, 0, 0, width, height);
+        straight.setPixels(pixels, 0, width, 0, 0, width, height);
+        return straight;
     }
 
     @WorkerThread
@@ -113,5 +155,15 @@ final class VideoEditOverlay extends CanvasOverlay {
             mContents.put(overlay.getId(), content);
         }
         mDecoded = true;
+    }
+
+    @Override
+    public void release() throws VideoFrameProcessingException {
+        super.release();
+        if (mStraight != null) {
+            mStraight.recycle();
+            mStraight = null;
+            mPixels = null;
+        }
     }
 }

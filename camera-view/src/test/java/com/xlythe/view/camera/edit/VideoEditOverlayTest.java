@@ -4,7 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.net.Uri;
 
 import androidx.annotation.OptIn;
@@ -24,6 +26,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -86,6 +89,71 @@ public class VideoEditOverlayTest {
         assertEquals(0, Color.alpha(frame.getPixel(140, 60)));
     }
 
+    /**
+     * What media3 is handed is straight alpha, which its overlay shader blends as
+     * overlay × a + video × (1 − a). Read from the bitmap's own memory, which is what is
+     * uploaded, and blended that way over blue, half-opaque red comes out halfway between.
+     */
+    @Test
+    public void halfOpaqueItemsBlendHalfwayOverTheVideo() throws IOException {
+        VideoEditOverlay overlay = overlayOf(sticker(Color.RED).setCenter(400, 200)
+                .setOpacity(0.5f).build());
+
+        Bitmap frame = overlay.getBitmap(0);
+
+        int[] uploaded = uploaded(frame, 40, 20);
+        assertEquals("straight red, not premultiplied", 255, uploaded[0], 1);
+        assertEquals(128, uploaded[3], 1);
+        int[] blended = blendOver(uploaded, Color.BLUE);
+        assertEquals("half red", 128, blended[0], 2);
+        assertEquals("half the blue beneath", 127, blended[2], 2);
+    }
+
+    /** A soft edge, where alpha is between 0 and 1, keeps the sticker's colour undarkened. */
+    @Test
+    public void softEdgesKeepTheirColour() throws IOException {
+        // A sticker of 20 pixels drawn 10 across, so every edge is filtered.
+        Bitmap disc = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+        Paint paint = new Paint(
+                Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.RED);
+        new Canvas(disc).drawCircle(10, 10, 9.3f, paint);
+        VideoEditOverlay overlay = overlayOf(sticker(disc).setCenter(400, 200).build());
+
+        Bitmap frame = overlay.getBitmap(0);
+
+        int edges = 0;
+        for (int y = 0; y < frame.getHeight(); y++) {
+            for (int x = 0; x < frame.getWidth(); x++) {
+                int[] uploaded = uploaded(frame, x, y);
+                if (uploaded[3] > 50 && uploaded[3] < 235) {
+                    edges++;
+                    assertTrue("edge at " + x + "," + y + " is " + Arrays.toString(uploaded),
+                            uploaded[0] >= 245 && uploaded[1] <= 10 && uploaded[2] <= 10);
+                }
+            }
+        }
+        assertTrue("the disc has soft edges: " + edges, edges > 4);
+    }
+
+    /** A pixel as the bitmap's memory holds it, which is what the GPU is given: R, G, B, A. */
+    private static int[] uploaded(Bitmap bitmap, int x, int y) {
+        ByteBuffer buffer = ByteBuffer.allocate(bitmap.getByteCount());
+        bitmap.copyPixelsToBuffer(buffer);
+        int at = (y * bitmap.getWidth() + x) * 4;
+        return new int[] {buffer.get(at) & 0xFF, buffer.get(at + 1) & 0xFF,
+                buffer.get(at + 2) & 0xFF, buffer.get(at + 3) & 0xFF};
+    }
+
+    /** media3's overlay blend: the overlay's colour by its alpha over the video's. */
+    private static int[] blendOver(int[] overlay, int video) {
+        float alpha = overlay[3] / 255f;
+        return new int[] {
+                Math.round(overlay[0] * alpha + Color.red(video) * (1 - alpha)),
+                Math.round(overlay[1] * alpha + Color.green(video) * (1 - alpha)),
+                Math.round(overlay[2] * alpha + Color.blue(video) * (1 - alpha))};
+    }
+
     @Test
     public void textIsDrawnAndAStickerThatWillNotDecodeIsLeftOut() throws IOException {
         File junk = folder.newFile("junk.png");
@@ -126,6 +194,10 @@ public class VideoEditOverlayTest {
     private Overlay.Builder sticker(int color) throws IOException {
         Bitmap bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
         bitmap.eraseColor(color);
+        return sticker(bitmap);
+    }
+
+    private Overlay.Builder sticker(Bitmap bitmap) throws IOException {
         File file = folder.newFile();
         try (OutputStream out = new FileOutputStream(file)) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
