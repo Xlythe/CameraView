@@ -84,6 +84,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.CameraController
 import com.xlythe.compose.camera.CameraState
@@ -227,10 +229,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** What to tell the user about a picture that failed, and what they can do about it. */
+private fun describe(error: CameraError): String = when (error) {
+    is CameraError.UnsupportedFeature -> "This camera can't do that"
+    is CameraError.StorageFull -> "Storage is full"
+    is CameraError.CameraDisconnected -> "The camera disconnected"
+    is CameraError.PermissionDenied -> "Needs ${error.permission.substringAfterLast('.')}"
+    is CameraError.CameraBusy -> "Another app is using the camera"
+    is CameraError.Cancelled -> ""
+    is CameraError.Unknown -> "Capture failed"
+}
+
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cameraController = remember { mutableStateOf<CameraController?>(null) }
     val cameraState = remember { mutableStateOf<CameraState?>(null) }
     // A DNG beside each JPEG, where the camera can write one.
@@ -307,13 +321,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     pictureFormat = if (raw && rawSupported) PictureFormat.RAW_JPEG else PictureFormat.JPEG,
                     motionPhotoEnabled = motionPhoto,
                     state = cameraState,
-                    onImageConfirmation = { uiStatusText = "Confirm Image?" },
-                    onImageSaved = { uri ->
-                        uiStatusText = "Saved: $uri"
-                        lastSaved = uri
-                        Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
-                    },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" }
+                    onImageConfirmation = { uiStatusText = "Confirm Image?" }
                 )
             }
 
@@ -347,8 +355,20 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 
                 Button(
                     onClick = {
-                        uiStatusText = "Capturing..."
-                        cameraController.value?.takePicture()
+                        val controller = cameraController.value
+                        if (controller != null) {
+                            uiStatusText = "Capturing..."
+                            scope.launch {
+                                when (val result = controller.capturePicture()) {
+                                    is CaptureResult.Success -> {
+                                        uiStatusText = "Saved: ${result.uri}"
+                                        lastSaved = result.uris.last()
+                                        Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                    is CaptureResult.Failure -> uiStatusText = describe(result.error)
+                                }
+                            }
+                        }
                     },
                     enabled = cameraController.value != null,
                     shape = RoundedCornerShape(20.dp),

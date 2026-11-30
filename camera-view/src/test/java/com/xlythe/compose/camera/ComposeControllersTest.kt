@@ -6,13 +6,17 @@ import android.graphics.Rect
 import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,5 +170,12 @@ class ComposeControllersTest {
 
         controllerState.value = controller
         assertNotNull(controllerState.value)
+
+        // A controller written before the suspending captures existed still compiles, and says
+        // it cannot capture rather than leaving its caller waiting.
+        val picture = runBlocking { controller.capturePicture() }
+        val recording = runBlocking { controller.recordVideo(File("unused.mp4")) }
+        assertTrue((picture as CaptureResult.Failure).error is CameraError.UnsupportedFeature)
+        assertTrue((recording as CaptureResult.Failure).error is CameraError.UnsupportedFeature)
     }
 }

@@ -28,7 +28,7 @@ your app's floor whatever this library declares. In that build, barcode scanning
 `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
 and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
 `startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`onFailure`.
+`UnsupportedFeature`.
 
 Permissions
 -----------------
@@ -133,19 +133,28 @@ is reached, then files the video in the gallery, under Movies
 ```kotlin
 cameraController.startRecording()
 ```
-Only these calls without a file put anything in the gallery, and they report where it went.
-Given a file, takePicture(file) and startRecording(file) write there instead and report the file.
-A raw picture is filed as a DNG. A rawJpeg picture files both, under the same name, and
-onImageSaved hears each: the JPEG, then the DNG.
+To hear what a picture or a recording came to, suspend on it. capturePicture() returns once the
+picture is filed, and recordVideo() once the recording has ended and is filed. Each returns a
+Success with where it went and its metadata, or a Failure saying why: UnsupportedFeature,
+StorageFull, CameraDisconnected, PermissionDenied (with the permission), CameraBusy (another app
+has the camera), Cancelled, or Unknown.
 ```kotlin
-Camera(
-    controller = cameraController,
-    onImageSaved = { uri -> ... },
-    onVideoSaved = { uri -> ... },
-    onImageCaptured = { file -> ... },
-    onVideoCaptured = { file -> ... }
-)
+scope.launch {
+    when (val result = cameraController.capturePicture()) {
+        is CaptureResult.Success -> show(result.uri, result.metadata)
+        is CaptureResult.Failure -> when (val error = result.error) {
+            is CameraError.PermissionDenied -> ask(error.permission)
+            is CameraError.StorageFull -> askToFreeSpace()
+            is CameraError.Cancelled -> {}
+            else -> showError()
+        }
+    }
+}
 ```
+Only these calls without a file put anything in the gallery. Given a file, capturePicture(file) and
+recordVideo(file) write there instead, and the Success has the file. A raw picture is filed as a
+DNG. A rawJpeg picture files both, under the same name, and the Success lists both uris: the JPEG,
+then the DNG.
 Stops recording
 ```kotlin
 cameraController.stopRecording()
@@ -326,17 +335,29 @@ is reached, then files the video in the gallery, under Movies
 ```java
 mCameraView.startRecording();
 ```
-Only these overloads without a file put anything in the gallery, and the listeners hear where it
-went in onImageSaved(Uri) and onVideoSaved(Uri). Given a file, takePicture(file) and
-startRecording(file) write there instead, and report the file in onImageCaptured(File) and
-onVideoCaptured(File). Every method but the confirmation and failure ones has a default, so
-override the ones you use. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under
-the same name, and onImageSaved(Uri) hears each: the JPEG, then the DNG.
+Hand either a listener to hear what it came to, once: a CaptureResult.Success with where it went
+and its metadata, or a CaptureResult.Failure with the CameraError that says why. A recording's
+result arrives once it has ended.
+```java
+mCameraView.takePicture(result -> {
+  if (result instanceof CaptureResult.Success) {
+    show(((CaptureResult.Success) result).getUri());
+  } else if (((CaptureResult.Failure) result).getError() instanceof CameraError.StorageFull) {
+    askToFreeSpace();
+  }
+});
+```
+Only these overloads without a file put anything in the gallery. Given a file,
+takePicture(file, listener) and startRecording(file, listener) write there instead, and the
+Success has the file. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under the
+same name, and the Success lists both uris: the JPEG, then the DNG. From Kotlin,
+capturePicture() and recordVideo() suspend for the same result.
+
+OnImageCapturedListener hears when a picture is waiting for confirmation, and the shutter.
 ```java
 mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-  @Override public void onImageConfirmation() {}
-  @Override public void onImageSaved(Uri uri) { ... }
-  @Override public void onFailure() {}
+  @Override public void onShutter() { ... }
+  @Override public void onImageConfirmation() { ... }
 });
 ```
 Makes each picture a motion photo: the JPEG carries a short silent clip from about a second and a
