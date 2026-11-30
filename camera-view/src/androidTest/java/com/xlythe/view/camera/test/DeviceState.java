@@ -1,15 +1,20 @@
 package com.xlythe.view.camera.test;
 
+import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Log;
 
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import org.junit.Assume;
@@ -22,6 +27,12 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -33,11 +44,30 @@ import java.nio.charset.StandardCharsets;
  * tests timing out thirty seconds at a time and blaming the backend.</p>
  */
 public final class DeviceState {
+    /** The log tag for what these checks report. */
+    private static final String TAG = "DeviceState";
     /** The fake camera HAL in emulator images older than API 29. */
     private static final String CAMERA_HAL_TAG = "EmulatedCamera_FakeCamera3";
-    /** What that HAL logs when it has stopped completing capture requests. */
-    private static final String CAMERA_HAL_STALL =
-            "waitForReadout: Timed out waiting for in-flight queue to shrink";
+    /** Where cameraserver logs what it saw of the HAL. */
+    private static final String CAMERA_DEVICE_TAG = "Camera3-Device";
+    /**
+     * What is logged when that HAL has stopped completing capture requests:
+     * <ul>
+     *   <li>by the HAL, its readout falling behind;</li>
+     *   <li>by the HAL, a picture asked for while the last one's JPEG has not come back from its
+     *   compressor in five seconds, which also fails the camera device;</li>
+     *   <li>by cameraserver, the HAL not handing back the requests in flight before a new
+     *   session, which fails the camera device. The HAL's own line for that stall can come only
+     *   after the test has failed.</li>
+     * </ul>
+     */
+    private static final String[] CAMERA_HAL_STALLS = {
+            "waitForReadout: Timed out waiting for in-flight queue to shrink",
+            "processCaptureRequest: Timeout waiting for JPEG compression to complete!",
+            "waitUntilDrainedLocked: Error waiting for HAL to drain",
+    };
+    /** The tag this library logs under. */
+    private static final String LIBRARY_TAG = "CameraView";
     /** Room in the log for two tests' worth of camera logging, which is what is searched. */
     private static final String LOG_BUFFER_SIZE = "16M";
 
@@ -143,11 +173,11 @@ public final class DeviceState {
      * Skips a test that failed because the emulator's camera HAL stalled.
      *
      * <p>The fake camera HAL in emulator images older than API 29 stops completing capture requests
-     * at random on a slow host: it logs {@value #CAMERA_HAL_STALL}, fails the camera device, and
-     * cameraserver then takes seconds to close it. Whichever test had the camera fails, and so can
-     * the next one, whose open collides with that close. A failing test is skipped only when the
-     * HAL logged that stall while it or the test before it ran; every other failure still fails,
-     * and on a phone or a newer emulator the rule does nothing.</p>
+     * at random on a slow host: it or cameraserver logs one of {@link #CAMERA_HAL_STALLS}, the
+     * camera device fails, and cameraserver then takes seconds to close it. Whichever test had the
+     * camera fails, and so can the next one, whose open collides with that close. A failing test is
+     * skipped only when that stall was logged while it or the test before it ran; every other
+     * failure still fails, and on a phone or a newer emulator the rule does nothing.</p>
      */
     @NonNull
     public static TestRule skipWhenTheEmulatorCameraHalStalls() {
@@ -167,9 +197,10 @@ public final class DeviceState {
                 } catch (AssumptionViolatedException skipped) {
                     throw skipped;
                 } catch (Throwable failure) {
-                    if (theCameraHalStalledSince(since)) {
+                    String stall = theCameraHalStallSince(since);
+                    if (stall != null) {
                         throw new AssumptionViolatedException("this emulator's camera HAL stopped"
-                                + " completing capture requests: " + CAMERA_HAL_STALL, failure);
+                                + " completing capture requests: " + stall, failure);
                     }
                     throw failure;
                 }
@@ -189,23 +220,145 @@ public final class DeviceState {
         }
     }
 
-    /** Whether the camera HAL logged its stall at or after the given epoch time. */
-    private static boolean theCameraHalStalledSince(long sinceMillis) throws IOException {
-        for (String line : shell("logcat -d -v epoch -s " + CAMERA_HAL_TAG + ":E").split("\n")) {
-            if (!line.contains(CAMERA_HAL_STALL)) {
+    /** What was logged of a camera HAL stall at or after the given epoch time, or null. */
+    @Nullable
+    private static String theCameraHalStallSince(long sinceMillis) throws IOException {
+        // Epoch stamps arrived with Android 7.0. Before it, logcat turns that format down and
+        // prints nothing, so the time format is read instead.
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E "
+                + CAMERA_DEVICE_TAG + ":E").split("\n")) {
+            String stall = stallIn(line);
+            if (stall == null) {
                 continue;
             }
-            try {
-                // An epoch-format line starts with the seconds since 1970, to the millisecond.
-                double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
-                if ((long) (seconds * 1000) >= sinceMillis) {
-                    return true;
-                }
-            } catch (NumberFormatException notAStamp) {
-                // A line logcat wrapped, which carries no time of its own.
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                return stall;
             }
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * When the library last logged a line containing the text, at or after the given epoch
+     * time, in epoch milliseconds, or 0 if it has not.
+     */
+    static long lastLibraryLogSince(@NonNull String text, long sinceMillis) throws IOException {
+        enlargeTheLogBuffer();
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        long last = 0;
+        for (String line : shell("logcat -d -v " + format + " -s " + LIBRARY_TAG + ":D")
+                .split("\n")) {
+            if (!line.contains(text)) {
+                continue;
+            }
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                last = Math.max(last, loggedAt);
+            }
+        }
+        return last;
+    }
+
+    /** When an epoch-format line was logged, or null for a line logcat wrapped. */
+    @Nullable
+    private static Long epochMillisOf(@NonNull String line) {
+        try {
+            // It starts with the seconds since 1970, to the millisecond.
+            double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
+            return (long) (seconds * 1000);
+        } catch (NumberFormatException notAStamp) {
+            return null;
+        }
+    }
+
+    /**
+     * When a time-format line was logged, or null for a line logcat wrapped. It starts with the
+     * month, day and local time to the millisecond, but no year: this year, unless that puts it
+     * in the future, as it would a line from late December read in January.
+     */
+    @Nullable
+    private static Long timeMillisOf(@NonNull String line) {
+        String[] parts = line.trim().split("\\s+", 3);
+        if (parts.length < 2) {
+            return null;
+        }
+        Calendar now = Calendar.getInstance();
+        SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+        try {
+            Date logged = stamp.parse(now.get(Calendar.YEAR) + "-" + parts[0] + " " + parts[1]);
+            if (logged == null) {
+                return null;
+            }
+            Calendar at = Calendar.getInstance();
+            at.setTime(logged);
+            if (at.after(now)) {
+                at.add(Calendar.YEAR, -1);
+            }
+            return at.getTimeInMillis();
+        } catch (ParseException notAStamp) {
+            return null;
+        }
+    }
+
+    /** Which of {@link #CAMERA_HAL_STALLS} a log line reports, or null. */
+    @Nullable
+    private static String stallIn(@NonNull String line) {
+        for (String stall : CAMERA_HAL_STALLS) {
+            if (line.contains(stall)) {
+                return stall;
+            }
+        }
+        return null;
+    }
+
+    /** How long a test waits for its window to take input before it gives up. */
+    private static final long INPUT_FOCUS_TIMEOUT_MILLIS = 60_000;
+
+    /** How often the screen is cleared and looked at again while waiting for focus. */
+    private static final long INPUT_FOCUS_POLL_MILLIS = 2_000;
+
+    /**
+     * Waits until the activity's window has input focus, clearing what stands in front of it:
+     * the keyguard, and system dialogs such as an ANR prompt from a freshly booted emulator.
+     *
+     * <p>A touch injected while another window is on top goes to that window, or is refused as
+     * aimed at a window the test does not own. Either way the test fails for a reason that is
+     * not its own.</p>
+     */
+    public static void awaitInputFocus(@NonNull ActivityScenario<? extends Activity> scenario)
+            throws IOException {
+        long deadline = SystemClock.uptimeMillis() + INPUT_FOCUS_TIMEOUT_MILLIS;
+        while (true) {
+            AtomicBoolean focused = new AtomicBoolean();
+            scenario.onActivity(activity -> focused.set(activity.hasWindowFocus()));
+            if (focused.get()) {
+                return;
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw new AssertionError("the test's window never took input focus; in front of"
+                        + " it: " + focusedWindow());
+            }
+            Log.w(TAG, "Waiting for input focus, held by " + focusedWindow());
+            shell("input keyevent KEYCODE_WAKEUP");
+            shell("wm dismiss-keyguard");
+            shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS");
+            SystemClock.sleep(INPUT_FOCUS_POLL_MILLIS);
+        }
+    }
+
+    /** The window that has input focus, as the window manager reports it. */
+    @NonNull
+    private static String focusedWindow() throws IOException {
+        for (String line : shell("dumpsys window").split("\n")) {
+            if (line.contains("mCurrentFocus")) {
+                return line.trim();
+            }
+        }
+        return "unknown";
     }
 
     /** Runs a command as the shell user, which may read and size the log, and returns its output. */

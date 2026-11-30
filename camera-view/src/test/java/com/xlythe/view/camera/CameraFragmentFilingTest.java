@@ -144,6 +144,24 @@ public class CameraFragmentFilingTest {
         assertEquals(0, fragment.captured.size());
     }
 
+    /**
+     * A quick tap is a tap however long the main thread took to get to it. A busy thread had
+     * turned one into the end of a hold, which takes nothing.
+     */
+    @Test
+    public void aTapReachedLateIsStillATap() throws Exception {
+        View capture = fragment.requireView().findViewById(R.id.capture);
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(touch(MotionEvent.ACTION_DOWN, now, now));
+        // As long as a hold, on the wall clock, between handling the two halves of the tap.
+        Thread.sleep(ViewConfiguration.getLongPressTimeout() + 100);
+        capture.dispatchTouchEvent(touch(MotionEvent.ACTION_UP, now, now + 20));
+        ShadowLooper.idleMainLooper();
+
+        assertEquals("a 20 ms tap took a picture", 1, camera.pictures.size());
+        assertEquals("and recorded nothing", 0, camera.videos.size());
+    }
+
     @Test
     public void aHoldRecordsAVideoThatIsFiled() throws Exception {
         View capture = fragment.requireView().findViewById(R.id.capture);
