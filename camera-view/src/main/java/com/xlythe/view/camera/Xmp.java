@@ -58,6 +58,8 @@ final class Xmp {
     static final String NS_APPLE_PIXEL_DATA = "http://ns.apple.com/pixeldatainfo/1.0/";
     static final String NS_XMP_NOTE = "http://ns.adobe.com/xmp/note/";
     static final String NS_SPHERICAL = "http://ns.google.com/videos/1.0/spherical/";
+    /** This library's own fields, for what no standard has one for, such as the light. */
+    static final String NS_CAMERA_VIEW = "http://ns.xlythe.com/cameraview/1.0/";
 
     /** The prefix each well-known namespace is written with, so a packet reads as people expect. */
     private static final Map<String, String> PREFIXES = new HashMap<>();
@@ -81,6 +83,7 @@ final class Xmp {
         PREFIXES.put(NS_APPLE_PIXEL_DATA, "apdi");
         PREFIXES.put(NS_XMP_NOTE, "xmpNote");
         PREFIXES.put(NS_SPHERICAL, "GSpherical");
+        PREFIXES.put(NS_CAMERA_VIEW, "CameraView");
     }
 
     /** What every packet this writes begins with: the wrapper XMP readers scan files for. */

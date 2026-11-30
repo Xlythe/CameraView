@@ -142,6 +142,19 @@ public abstract class ICameraModule {
         return mView.getLocationTracker().getLocation();
     }
 
+    /**
+     * The conditions to record with a capture, from whichever ambient sensors the device has,
+     * or null when it has none or none has reported.
+     *
+     * <p>Never waits for a reading, so a capture can ask from whichever thread it finishes on.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    public final AmbientConditions getAmbientConditions() {
+        return mView.getAmbientSensors().getConditions();
+    }
+
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
 
     }
@@ -466,6 +479,8 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
+        attachAmbientConditions(files);
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null
                 && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -667,6 +682,29 @@ public abstract class ICameraModule {
             }
         }
         VideoMetadata.write(file, metadata);
+        attachAmbientConditions(Collections.singletonList(file));
+    }
+
+    /**
+     * Records the conditions a capture was taken in, from the ambient sensors, in each of its
+     * files that can keep them: a picture's Exif, or XMP. A device with none of the sensors
+     * leaves the files as they are.
+     */
+    private void attachAmbientConditions(@NonNull List<File> files) {
+        AmbientConditions conditions = getAmbientConditions();
+        if (conditions == null) {
+            return;
+        }
+        for (File file : files) {
+            try {
+                MediaTags tags = MediaTags.open(file);
+                if (tags.setAmbientConditions(conditions)) {
+                    tags.save();
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Unable to record the conditions in " + file, e);
+            }
+        }
     }
 
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
