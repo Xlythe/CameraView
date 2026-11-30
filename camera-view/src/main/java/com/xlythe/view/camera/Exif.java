@@ -142,8 +142,13 @@ public class Exif {
     /** Y, Cb, Cr and nothing in the fourth slot: bytes 1, 2, 3, 0. */
     private static final String COMPONENTS_Y_CB_CR = "\u0001\u0002\u0003\u0000";
 
-    /** The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0. */
-    private static final String GPS_VERSION_2_3 = "2/1,3/1,0/1,0/1";
+    /**
+     * The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0.
+     *
+     * <p>Written as characters with those values because ExifInterface stores the characters
+     * of a BYTE tag's value as its bytes. Written as text, the tag would hold the text.</p>
+     */
+    private static final String GPS_VERSION_2_3 = "\u0002\u0003\u0000\u0000";
     /** The datum Android's fixes are expressed in, named because a coordinate needs one. */
     private static final String WGS_84 = "WGS-84";
     private static final String ALTITUDE_ABOVE_SEA_LEVEL = "0";
