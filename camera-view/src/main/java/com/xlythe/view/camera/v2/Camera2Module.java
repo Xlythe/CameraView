@@ -1860,6 +1860,20 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /**
+     * Whether the camera can hold its exposure: what the session asks of it, which is everything
+     * a camera does not publish that it cannot lock.
+     */
+    @MainThread
+    @Override
+    public boolean canLockExposure() {
+        if (mCameraDevice == null) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(getCameraCharacteristics()
+                .get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+    }
+
     /** Rebuilds the repeating request with auto-exposure and white balance held or freed. */
     @MainThread
     @Override
