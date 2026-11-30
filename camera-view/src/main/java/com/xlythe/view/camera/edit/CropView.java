@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -26,6 +27,7 @@ import androidx.annotation.VisibleForTesting;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -147,8 +149,14 @@ public class CropView extends View {
     /** The quarter turn's animation, or null. */
     @Nullable private ValueAnimator mTurnAnimator;
 
-    /** Draws the picture. */
+    /** Draws the picture, through the edits' filter. */
     private final Paint mPicturePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    /** Draws the edits' overlay, through their filter if they say so. */
+    private final Paint mOverlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    /** The colour matrix the picture is drawn through, kept to notice a new one. */
+    @Nullable private float[] mShownColors;
+    /** Maps the edits' overlay over the upright picture, and on to the view. */
+    private final Matrix mOverlayToView = new Matrix();
     /** Dims what lies outside the frame. */
     private final Paint mScrim = new Paint();
     /** Draws the frame. */
@@ -190,7 +198,8 @@ public class CropView extends View {
     /**
      * The picture to crop, upright, at about the screen's size: such as one decoded small with
      * {@link PictureEditor} and no edits, or a thumbnail. Its proportions must be the picture's.
-     * A page, card or screenshot bars in it are found now, to snap to.
+     * A page, card or screenshot bars in it are found now, to snap to, in this picture alone:
+     * the edits' filter and overlay, drawn over it, are not searched.
      */
     @MainThread
     public void setPicture(@Nullable Bitmap picture) {
@@ -204,14 +213,27 @@ public class CropView extends View {
     }
 
     /**
-     * Starts from these edits, with nothing to undo, keeping their filter and overlay, which
-     * this does not change.
+     * Shows these edits: their geometry to change, and their filter and overlay drawn over the
+     * picture, which this does not change.
+     *
+     * <p>Edits with the same geometry as the view's own, differing only in their filter,
+     * overlay or page cleanup, keep the steps to undo, which go on taking back the geometry
+     * alone. Edits with any other geometry start again, with nothing to undo.</p>
      */
     @MainThread
     public void setEdits(@NonNull PictureEdits edits) {
+        if (sameGeometry(edits, mEdits)) {
+            // Only what is drawn over the picture changed, so each step takes it on.
+            mHistory.replaceAll(step -> withGeometryOf(edits, step));
+            mEdits = withGeometryOf(edits, mEdits);
+            showLooks();
+            invalidate();
+            return;
+        }
         mEdits = edits;
         mHistory.reset(edits);
         mLastStep = STEP_OTHER;
+        showLooks();
         resetCorners();
         refresh();
     }
@@ -431,9 +453,60 @@ public class CropView extends View {
     private void restore() {
         mEdits = mHistory.current();
         mLastStep = STEP_OTHER;
+        showLooks();
         resetCorners();
         refresh();
         tell();
+    }
+
+    /** Whether two edits turn, flip, straighten, square up and crop the picture alike. */
+    private static boolean sameGeometry(@NonNull PictureEdits a, @NonNull PictureEdits b) {
+        RectF crop = a.getCrop();
+        return a.getRotationDegrees() == b.getRotationDegrees()
+                && a.isFlippedHorizontally() == b.isFlippedHorizontally()
+                && a.isFlippedVertically() == b.isFlippedVertically()
+                && Float.compare(a.getStraightenDegrees(), b.getStraightenDegrees()) == 0
+                && (crop == null ? b.getCrop() == null : crop.equals(b.getCrop()))
+                && Arrays.equals(a.getPerspective(), b.getPerspective());
+    }
+
+    /** One edits' filter, overlay and cleanup, with another's geometry. */
+    @NonNull
+    private static PictureEdits withGeometryOf(@NonNull PictureEdits looks,
+            @NonNull PictureEdits geometry) {
+        return new PictureEdits.Builder(looks)
+                .setRotationDegrees(geometry.getRotationDegrees())
+                .setFlippedHorizontally(geometry.isFlippedHorizontally())
+                .setFlippedVertically(geometry.isFlippedVertically())
+                .setStraightenDegrees(geometry.getStraightenDegrees())
+                .setPerspective(geometry.getPerspective())
+                .setCrop(geometry.getCrop())
+                .build();
+    }
+
+    /** Draws the picture through the edits' filter, and their overlay through it if they say. */
+    private void showLooks() {
+        float[] colors = mEdits.getColorMatrix();
+        if (!Arrays.equals(colors, mShownColors)) {
+            mShownColors = colors == null ? null : colors.clone();
+            mPicturePaint.setColorFilter(colors == null ? null
+                    : new ColorMatrixColorFilter(Filters.toAndroid(colors)));
+        }
+        mOverlayPaint.setColorFilter(mEdits.isOverlayFiltered()
+                ? mPicturePaint.getColorFilter() : null);
+    }
+
+    /** Draws the picture, and the edits' overlay over it, mapped from the upright picture. */
+    private void drawPicture(@NonNull Canvas canvas, @NonNull Bitmap picture,
+            @NonNull Matrix pictureToView) {
+        canvas.drawBitmap(picture, pictureToView, mPicturePaint);
+        Bitmap overlay = mEdits.getOverlay();
+        if (overlay != null) {
+            mOverlayToView.setScale(picture.getWidth() / (float) overlay.getWidth(),
+                    picture.getHeight() / (float) overlay.getHeight());
+            mOverlayToView.postConcat(pictureToView);
+            canvas.drawBitmap(overlay, mOverlayToView, mOverlayPaint);
+        }
     }
 
     // ---------- Geometry ----------
@@ -766,7 +839,7 @@ public class CropView extends View {
         }
         Matrix pictureToView = geometry.uprightToOutput();
         pictureToView.postConcat(mFrameToView);
-        canvas.drawBitmap(picture, pictureToView, mPicturePaint);
+        drawPicture(canvas, picture, pictureToView);
         RectF crop = new RectF(mCrop);
         mFrameToView.mapRect(crop);
         Path scrim = new Path();
@@ -794,7 +867,7 @@ public class CropView extends View {
 
     /** Draws the whole picture, the shape its four corners make, and their handles. */
     private void drawPerspective(@NonNull Canvas canvas, @NonNull Bitmap picture) {
-        canvas.drawBitmap(picture, mPictureToView, mPicturePaint);
+        drawPicture(canvas, picture, mPictureToView);
         float[] corners = cornersInView();
         Path shape = new Path();
         shape.moveTo(corners[0], corners[1]);
