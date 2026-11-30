@@ -54,6 +54,12 @@ class StreamSession extends PictureSession {
         return mStreamSurface.mSurfaceProvider;
     }
 
+    /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
+    @Override
+    protected boolean framesHdr() {
+        return false;
+    }
+
     @Override
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map) {
         mStreamSurface.initialize(map);

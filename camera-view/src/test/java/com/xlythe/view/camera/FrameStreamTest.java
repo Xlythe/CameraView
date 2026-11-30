@@ -3,6 +3,8 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.ImageFormat;
@@ -18,6 +20,7 @@ import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -45,6 +48,11 @@ public class FrameStreamTest {
 
     private final List<FrameStream> mStreams = Collections.synchronizedList(new ArrayList<>());
 
+    @Before
+    public void setUp() {
+        ShadowInjectableImageReader.reset();
+    }
+
     @After
     public void tearDown() {
         for (FrameStream stream : new ArrayList<>(mStreams)) {
@@ -68,6 +76,8 @@ public class FrameStreamTest {
         final CountDownLatch attached = new CountDownLatch(1);
         final CountDownLatch detached = new CountDownLatch(1);
         final AtomicReference<Size> requestedMaxSize = new AtomicReference<>();
+        /** The stream's provider, once attached. */
+        final AtomicReference<VideoRecorder.SurfaceProvider> provider = new AtomicReference<>();
 
         FakeCanvas(int width, int height, int orientation, boolean flipped) {
             mWidth = width;
@@ -78,6 +88,7 @@ public class FrameStreamTest {
 
         @Override
         public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            provider.set(surfaceProvider);
             requestedMaxSize.set(surfaceProvider.getMaxSize());
             Thread camera = new Thread(() -> {
                 Surface surface = surfaceProvider.getSurface(
@@ -92,6 +103,46 @@ public class FrameStreamTest {
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
             detached.countDown();
+        }
+
+        /**
+         * Asks for the surface again, from a thread of its own, as a backend does when it
+         * rebuilds its session for another lens.
+         */
+        Surface askAgain(int width, int height, int orientation, boolean flipped)
+                throws InterruptedException {
+            AtomicReference<Surface> surface = new AtomicReference<>();
+            Thread camera = new Thread(() -> surface.set(
+                    provider.get().getSurface(width, height, orientation, flipped)),
+                    "FakeCanvas");
+            camera.setDaemon(true);
+            camera.start();
+            camera.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+            assertNotNull("the stream has to supply a surface", surface.get());
+            return surface.get();
+        }
+    }
+
+    /** An analyzer that keeps every frame's description, to wait on from the test. */
+    private static final class FrameCollector implements FrameStream.Analyzer {
+        /** Every frame analyzed, in order. */
+        private final List<FrameStream.Frame> mFrames = new ArrayList<>();
+
+        @Override
+        public synchronized void onFrame(FrameStream.Frame frame) {
+            mFrames.add(frame);
+            notifyAll();
+        }
+
+        /** Waits until this many frames have been analyzed, and returns the last of them. */
+        synchronized FrameStream.Frame await(int count) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+            while (mFrames.size() < count && System.currentTimeMillis() < deadline) {
+                wait(Math.max(1, deadline - System.currentTimeMillis()));
+            }
+            assertTrue("only " + mFrames.size() + " of " + count + " frames were analyzed",
+                    mFrames.size() >= count);
+            return mFrames.get(count - 1);
         }
     }
 
@@ -249,6 +300,80 @@ public class FrameStreamTest {
         assertTrue(transform.get().isIdentity());
     }
 
+    /**
+     * A lens switch rebuilds the backend's session, which asks for the surface again with the
+     * new lens's size, rotation and facing. The frames after it are read from a reader of the new
+     * size and carry the new rotation and mirroring; the old reader stays open until the camera
+     * has moved over, and is closed then.
+     */
+    @Test
+    public void aLensSwitchBringsTheNewLenssSizeRotationAndMirroring() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 90, false);
+        FrameCollector frames = new FrameCollector();
+        start(canvas, frames, new FrameStream.Params());
+        ImageReader back = awaitReader(canvas);
+        ShadowInjectableImageReader.offerImage(back, FakeImage.yuv(640, 480));
+        FrameStream.Frame first = frames.await(1);
+        assertEquals(90, first.getRotationDegrees());
+        assertFalse(first.isMirrored());
+
+        Surface surface = canvas.askAgain(480, 360, 270, true);
+
+        ImageReader front = ShadowInjectableImageReader.latestReader();
+        assertNotNull(front);
+        assertNotSame("a new size needs a reader of that size", back, front);
+        assertSame(front.getSurface(), surface);
+        assertEquals(480, front.getWidth());
+        assertEquals(360, front.getHeight());
+        assertEquals("the old reader stays open until the camera writes to the new one",
+                2, ShadowInjectableImageReader.openReaderCount());
+
+        ShadowInjectableImageReader.offerImage(front, FakeImage.yuv(480, 360));
+        FrameStream.Frame after = frames.await(2);
+        assertEquals(480, after.getWidth());
+        assertEquals(360, after.getHeight());
+        assertEquals("the new lens's rotation", 270, after.getRotationDegrees());
+        assertTrue("a front camera's frames are mirrored", after.isMirrored());
+        assertTrue("the old reader is closed once the camera has moved over",
+                awaitOpenReaders(1));
+    }
+
+    /**
+     * A lens that writes the same size keeps the reader the camera already has, and the frames
+     * after the switch carry the new lens's rotation and mirroring.
+     */
+    @Test
+    public void aLensSwitchAtTheSameSizeKeepsTheReader() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 90, false);
+        FrameCollector frames = new FrameCollector();
+        start(canvas, frames, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+
+        Surface surface = canvas.askAgain(640, 480, 270, true);
+
+        assertSame("the same reader", reader.getSurface(), surface);
+        assertEquals(1, ShadowInjectableImageReader.openReaderCount());
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        FrameStream.Frame frame = frames.await(1);
+        assertEquals(270, frame.getRotationDegrees());
+        assertTrue(frame.isMirrored());
+    }
+
+    /** Ending the stream closes every reader it made, including one the camera never reached. */
+    @Test
+    public void closingClosesEveryReader() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 90, false);
+        FrameStream stream = start(canvas, frame -> {}, new FrameStream.Params());
+        awaitReader(canvas);
+        canvas.askAgain(480, 360, 270, true);
+        assertEquals(2, ShadowInjectableImageReader.openReaderCount());
+
+        stream.close();
+
+        assertTrue(canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("every reader is closed", awaitOpenReaders(0));
+    }
+
     @Test
     public void paramsReportWhatWasAskedFor() {
         FrameStream.Params params = new FrameStream.Params();
@@ -288,6 +413,18 @@ public class FrameStreamTest {
             Thread.sleep(5);
         }
         return null;
+    }
+
+    /** Waits for the stream to close readers until this many are open. */
+    private static boolean awaitOpenReaders(int count) throws InterruptedException {
+        for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+                System.nanoTime() < deadline; ) {
+            if (ShadowInjectableImageReader.openReaderCount() == count) {
+                return true;
+            }
+            Thread.sleep(5);
+        }
+        return false;
     }
 
     private static boolean awaitClosed(FakeImage image) throws InterruptedException {
