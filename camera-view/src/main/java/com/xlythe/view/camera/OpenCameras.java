@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 
@@ -11,9 +12,11 @@ import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * The cameras every CameraView in this process holds open, so that a second view opens beside
@@ -26,6 +29,11 @@ import java.util.Set;
  * and the one wanted all fall in one such set, the new one opens and every holder streams within
  * the smaller sizes the platform guarantees to concurrent cameras. Otherwise the answer is busy,
  * at once.</p>
+ *
+ * <p>An entry lasts only while its holder really has the camera. Holders are held weakly, so a
+ * view the app drops is forgotten with it, and each is asked whether it still has its camera
+ * before anyone is told no: one whose camera closed, was disconnected or failed never keeps
+ * another view from opening, whether or not anyone called close().</p>
  *
  * <p>Main thread only, like the views it serves.</p>
  */
@@ -60,10 +68,21 @@ public final class OpenCameras {
          */
         @MainThread
         boolean canShare();
+
+        /**
+         * Whether this holder still has its camera, or is still opening it. False once the
+         * camera has closed, gone to another client for good, or failed, however that happened;
+         * the holder is then forgotten.
+         */
+        @MainThread
+        boolean holdsCamera();
     }
 
-    /** Which camera each holder has, in the order they opened. */
-    private static final Map<Holder, String> sHeld = new LinkedHashMap<>();
+    /**
+     * Which camera each holder has. Weak, so that a view dropped without close() cannot keep its
+     * camera here, nor its activity in memory.
+     */
+    private static final Map<Holder, String> sHeld = new WeakHashMap<>();
 
     private OpenCameras() {}
 
@@ -80,6 +99,7 @@ public final class OpenCameras {
     @Verdict
     public static int claim(@NonNull Holder holder, @NonNull String cameraId,
             @NonNull Collection<? extends Collection<String>> concurrentSets) {
+        forgetStaleHolders(holder);
         boolean hadCompany = sHeld.size() > 1;
         sHeld.remove(holder);
         int verdict = verdict(concurrentSets, sHeld.values(), cameraId);
@@ -103,6 +123,7 @@ public final class OpenCameras {
      * told it no longer has company.
      */
     public static void release(@NonNull Holder holder) {
+        forgetStaleHolders(null);
         boolean hadCompany = sHeld.size() > 1;
         if (sHeld.remove(holder) == null) {
             return;
@@ -110,13 +131,52 @@ public final class OpenCameras {
         tellOthers(holder, hadCompany);
     }
 
-    /** Tells every holder but one whether they now have company, if that changed. */
-    private static void tellOthers(@NonNull Holder changed, boolean hadCompany) {
+    /**
+     * Forgets every holder that no longer has its camera, telling the one left alone, if any,
+     * that it no longer has company.
+     *
+     * @param asking the holder claiming a camera, which is kept: it is opening one
+     */
+    private static void forgetStaleHolders(@Nullable Holder asking) {
+        boolean hadCompany = sHeld.size() > 1;
+        boolean forgot = false;
+        for (Iterator<Holder> holders = sHeld.keySet().iterator(); holders.hasNext(); ) {
+            Holder holder = holders.next();
+            if (holder != asking && !holder.holdsCamera()) {
+                holders.remove();
+                forgot = true;
+            }
+        }
+        if (forgot) {
+            // Not the asking holder, which learns where it stands from the verdict.
+            tellOthers(asking, hadCompany);
+        }
+    }
+
+    /** The holders that still have their cameras, and which. */
+    @NonNull
+    private static Map<Holder, String> live() {
+        Map<Holder, String> live = new WeakHashMap<>();
+        for (Map.Entry<Holder, String> entry : sHeld.entrySet()) {
+            if (entry.getKey().holdsCamera()) {
+                live.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return live;
+    }
+
+    /**
+     * Tells every holder but one whether they now have company, if that changed.
+     *
+     * @param changed the holder that changed, which knows already, or null to tell every holder
+     */
+    private static void tellOthers(@Nullable Holder changed, boolean hadCompany) {
         boolean hasCompany = sHeld.size() > 1;
         if (hasCompany == hadCompany) {
             return;
         }
-        for (Holder other : new ArrayList<>(sHeld.keySet())) {
+        List<Holder> holders = new ArrayList<>(sHeld.keySet());
+        for (Holder other : holders) {
             if (other != changed) {
                 other.onCompanyChanged(hasCompany);
             }
@@ -125,14 +185,15 @@ public final class OpenCameras {
 
     /** Whether a holder shares the device's cameras with another right now. */
     public static boolean hasCompany(@NonNull Holder holder) {
-        return sHeld.containsKey(holder) && sHeld.size() > 1;
+        Map<Holder, String> live = live();
+        return live.containsKey(holder) && live.size() > 1;
     }
 
     /** The cameras held by holders other than this one. */
     @NonNull
     public static Set<String> heldByOthers(@NonNull Holder holder) {
         Set<String> held = new HashSet<>();
-        for (Map.Entry<Holder, String> entry : sHeld.entrySet()) {
+        for (Map.Entry<Holder, String> entry : live().entrySet()) {
             if (entry.getKey() != holder) {
                 held.add(entry.getValue());
             }
@@ -163,7 +224,10 @@ public final class OpenCameras {
         return BUSY;
     }
 
-    /** Forgets every holder, for tests that leave views open. */
+    /**
+     * Forgets every holder, for Robolectric, which starts each test with a fresh camera service
+     * but cannot tell a view a test left open that its camera has gone.
+     */
     @VisibleForTesting
     public static void resetForTesting() {
         sHeld.clear();

@@ -18,6 +18,7 @@ import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
+import com.xlythe.view.camera.shadow.ShadowRefusingCameraDevice;
 
 import org.junit.After;
 import org.junit.Before;
@@ -42,7 +43,8 @@ import java.io.File;
         ShadowAvailableTextureView.class,
         ShadowCallbackCameraCaptureSession.class,
         ShadowConcurrentCameraManager.class,
-        ShadowGeotaggingMediaRecorder.class},
+        ShadowGeotaggingMediaRecorder.class,
+        ShadowRefusingCameraDevice.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
 public class ConcurrentCamera2Test {
     private Context context;
@@ -161,6 +163,22 @@ public class ConcurrentCamera2Test {
 
         assertNull(activeSession(front));
         assertNotNull(activeSession(back));
+    }
+
+    @Test
+    public void aCameraThatFailedDoesNotKeepTheNextViewOut() {
+        front.setLensFacing(CameraView.LensFacing.BACK);
+        // Every session refused: the back view's camera fails, and nobody closes the view.
+        ShadowRefusingCameraDevice.setMaxOutputs(0);
+        back.open();
+        FakeCamera2.idleMainLooper();
+        assertEquals("ERROR", statusOf(backView));
+        ShadowRefusingCameraDevice.setMaxOutputs(Integer.MAX_VALUE);
+
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        assertNotNull("the failed view no longer has the camera", activeSession(front));
     }
 
     @Test

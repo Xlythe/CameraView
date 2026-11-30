@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -10,6 +11,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -38,6 +40,8 @@ public class OpenCamerasTest {
         final List<Boolean> told = new ArrayList<>();
         /** Whether it can take a camera beside it. */
         boolean canShare = true;
+        /** Whether it still has its camera. */
+        boolean holds = true;
 
         @Override
         public void onCompanyChanged(boolean hasCompany) {
@@ -47,6 +51,11 @@ public class OpenCamerasTest {
         @Override
         public boolean canShare() {
             return canShare;
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            return holds;
         }
     }
 
@@ -182,5 +191,63 @@ public class OpenCamerasTest {
         assertTrue(back.told.isEmpty());
         assertTrue(front.told.isEmpty());
         assertEquals(Collections.singleton("1"), OpenCameras.heldByOthers(back));
+    }
+
+    // Holders that let their cameras go without saying so.
+
+    @Test
+    public void aCameraClosedWithoutReleaseDoesNotKeepTheNextViewOut() {
+        OpenCameras.claim(back, "0", NONE);
+        // Disconnected, failed or closed, and nobody called release().
+        back.holds = false;
+
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "0", NONE));
+        assertTrue(OpenCameras.heldByOthers(front).isEmpty());
+        assertTrue("it lost its camera itself, so it is not told", back.told.isEmpty());
+    }
+
+    @Test
+    public void aCompanionThatLetItsCameraGoLeavesTheOtherAlone() {
+        OpenCameras.claim(back, "0", PHONE);
+        OpenCameras.claim(front, "1", PHONE);
+        front.holds = false;
+        assertFalse("asked, nothing stale counts", OpenCameras.hasCompany(back));
+
+        // The next view to ask finds the front camera free, and the back one is told twice: alone
+        // once the front is forgotten, then beside the newcomer.
+        assertEquals(OpenCameras.BESIDE, OpenCameras.claim(third, "1", PHONE));
+        assertEquals(Arrays.asList(true, false, true), back.told);
+        assertTrue(front.told.isEmpty());
+    }
+
+    @Test
+    public void aReleaseAlsoForgetsTheStale() {
+        OpenCameras.claim(back, "0", PHONE);
+        OpenCameras.claim(front, "1", PHONE);
+        back.told.clear();
+        front.holds = false;
+
+        OpenCameras.release(third);
+        assertEquals(Collections.singletonList(false), back.told);
+    }
+
+    @Test
+    public void aViewDroppedWithoutCloseIsForgotten() throws InterruptedException {
+        WeakReference<OpenCameras.Holder> dropped = claimAndDrop("0");
+        for (int i = 0; i < 50 && dropped.get() != null; i++) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertNull("the record keeps nothing alive", dropped.get());
+
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "0", NONE));
+    }
+
+    /** Claims a camera for a holder nothing else refers to, as an app that drops its view. */
+    @NonNull
+    private static WeakReference<OpenCameras.Holder> claimAndDrop(@NonNull String cameraId) {
+        FakeHolder holder = new FakeHolder();
+        OpenCameras.claim(holder, cameraId, NONE);
+        return new WeakReference<>(holder);
     }
 }

@@ -284,8 +284,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         public void onCompanyChanged(boolean hasCompany) {
             mBesideOthers = hasCompany;
             if (!hasCompany) {
-                // The view that left unbound everything, CameraX allowing nothing less.
-                ConcurrentBinding.forget(mMember);
+                // CameraX unbinds nothing less than everything while two cameras are bound
+                // together. The view that left has done so, unless it went without a word.
+                ConcurrentBinding.dissolve(mCameraProvider);
             }
             // Bound again with use cases sized for company, or for none: alone, as the only
             // camera; with company, still alone until the newcomer binds the two together.
@@ -296,6 +297,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         public boolean canShare() {
             // A recording keeps the sizes it started with until it ends.
             return mBesideOthers || mVideoCapture == null;
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            return CameraXModule.this.holdsCamera();
         }
     };
 
@@ -310,6 +316,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         @Override
         public void onRebound(@NonNull Camera camera) {
             adoptReboundCamera(camera);
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            return CameraXModule.this.holdsCamera();
         }
     };
     /** The GL effect every frame passes through, while a caller has asked for one. */
@@ -876,6 +887,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
         mState = State.ERROR;
+        // A view streaming beside this one goes back to streaming alone. Bound together, both
+        // were unbound, so this one binds afresh if it is opened again.
+        if (ConcurrentBinding.isMember(mMember)) unbindCurrentUseCases();
+        letCameraGo();
         onCameraError(new IllegalStateException(
                 "CameraX critical camera error " + error.getCode(), error.getCause()));
     }
@@ -2708,6 +2723,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         publishSnapshot();
         mConfirmedZoomRatio = 1f;
         applyZoomOnMainThread();
+    }
+
+    /**
+     * Whether this view still has its camera, or is binding it: asked to be open, on screen in a
+     * started host, and not failed. A view taken off screen, stopped or failed has let its
+     * camera go, whether or not anyone closed it.
+     */
+    @MainThread
+    private boolean holdsCamera() {
+        return mOpenRequested && !mDestroyed && isHostActive() && mState != State.ERROR;
     }
 
     /** Takes this view's camera off the process-wide record. */

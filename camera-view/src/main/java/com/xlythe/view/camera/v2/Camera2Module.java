@@ -759,6 +759,13 @@ public class Camera2Module extends ICameraModule {
         public boolean canShare() {
             return mBesideOthers || !isRecordingOrStreaming();
         }
+
+        @Override
+        public boolean holdsCamera() {
+            // Still wanted, whether open, opening, or waiting out a camera changing hands. Every
+            // close, refusal and failure that gives the camera up clears it.
+            return mIsOpen;
+        }
     };
 
     /**
@@ -1447,6 +1454,7 @@ public class Camera2Module extends ICameraModule {
             mIsOpen = false;
             mGeneration++;
             closeCameraResources();
+            letCameraGo();
             onCameraError(new IllegalStateException(message, cause));
         }
     }

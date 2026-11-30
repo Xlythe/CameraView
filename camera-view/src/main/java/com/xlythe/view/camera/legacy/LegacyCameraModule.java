@@ -167,6 +167,11 @@ public class LegacyCameraModule extends ICameraModule {
         public boolean canShare() {
             return false;
         }
+
+        @Override
+        public boolean holdsCamera() {
+            return mCamera != null || mBusyRetry.isPending();
+        }
     };
 
     public LegacyCameraModule(CameraView view) {

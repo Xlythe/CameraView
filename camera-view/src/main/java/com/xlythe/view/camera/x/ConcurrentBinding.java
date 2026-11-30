@@ -2,6 +2,7 @@ package com.xlythe.view.camera.x;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
@@ -11,6 +12,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.lifecycle.LifecycleOwner;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +35,12 @@ final class ConcurrentBinding {
 
         /** Takes the camera a bind on another member's behalf made for this one. */
         void onRebound(@NonNull Camera camera);
+
+        /**
+         * Whether the member still has its camera. One that closed, failed or left the screen
+         * without saying so is left out of the next bind.
+         */
+        boolean holdsCamera();
     }
 
     /** What a member last asked to have bound. */
@@ -51,6 +59,9 @@ final class ConcurrentBinding {
     /** Every member and its request, in the order they joined. */
     private static final Map<Member, Request> sMembers = new LinkedHashMap<>();
 
+    /** Whether CameraX has cameras bound together, which only unbinding everything ends. */
+    private static boolean sBoundTogether;
+
     private ConcurrentBinding() {}
 
     /** Whether a member's camera is bound through here. */
@@ -68,9 +79,20 @@ final class ConcurrentBinding {
     @NonNull
     static Camera bind(@NonNull ProcessCameraProvider provider, @NonNull Member member,
             @NonNull CameraSelector selector, @NonNull UseCaseGroup group) {
+        for (Iterator<Member> each = sMembers.keySet().iterator(); each.hasNext(); ) {
+            Member other = each.next();
+            if (other != member && !other.holdsCamera()) {
+                each.remove();
+            }
+        }
         sMembers.put(member, new Request(selector, group));
         List<Member> members = new ArrayList<>(sMembers.keySet());
         if (members.size() < 2) {
+            if (sBoundTogether) {
+                // A member that went without a word left its camera bound beside this one.
+                provider.unbindAll();
+                sBoundTogether = false;
+            }
             // The first of two, binding its use cases for company before the second arrives:
             // alone, as CameraX binds one camera, until the second binds both.
             return provider.bindToLifecycle(member.lifecycleOwner(), selector, group);
@@ -82,7 +104,9 @@ final class ConcurrentBinding {
                     request.mSelector, request.mGroup, each.lifecycleOwner()));
         }
         provider.unbindAll();
+        sBoundTogether = false;
         List<Camera> cameras = provider.bindToLifecycle(configs).getCameras();
+        sBoundTogether = true;
         Camera mine = null;
         for (int i = 0; i < members.size() && i < cameras.size(); i++) {
             if (members.get(i) == member) {
@@ -106,6 +130,20 @@ final class ConcurrentBinding {
             return;
         }
         provider.unbindAll();
+        sBoundTogether = false;
+    }
+
+    /**
+     * Ends binding together, once a member has no company left: unbinds everything if cameras
+     * are still bound together, which a member that went without leaving leaves behind, and
+     * forgets every member.
+     */
+    static void dissolve(@Nullable ProcessCameraProvider provider) {
+        sMembers.clear();
+        if (sBoundTogether && provider != null) {
+            provider.unbindAll();
+        }
+        sBoundTogether = false;
     }
 
     /** Forgets a member without unbinding anything, once it is the only one left. */
@@ -117,5 +155,6 @@ final class ConcurrentBinding {
     @VisibleForTesting
     static void resetForTesting() {
         sMembers.clear();
+        sBoundTogether = false;
     }
 }
