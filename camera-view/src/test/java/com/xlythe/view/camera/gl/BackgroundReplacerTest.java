@@ -345,6 +345,47 @@ public class BackgroundReplacerTest {
         assertArrayEquals(new float[] {1f, 0.75f}, read(reads, 1f, 0f), TOLERANCE);
     }
 
+    /**
+     * The library's own mask is cropped about its centre to the frame's shape, since it was made
+     * from a smaller analysis frame that may be another shape, cropped by the camera about the
+     * same centre. A 4:3 mask over a square frame shows its middle three quarters across.
+     */
+    @Test
+    public void aLibraryMaskOfAnotherShapeIsCroppedToTheFrame() {
+        replacer.onRendererStarted();
+        replacer.setMask(timedMask(4, 3, 1_000L));
+        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+
+        replacer.onDrawFrame(frame);
+
+        float[] reads = ShadowRecordingGles20.uniform("uMaskMatrix");
+        assertArrayEquals(new float[] {0.125f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {0.875f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
+    /** Mirrored, it is cropped about the same centre. */
+    @Test
+    public void aMirroredLibraryMaskIsCroppedAboutTheSameCentre() {
+        float[] reads = BackgroundReplacer.croppedToFrame(GlMath.topRowFirst(true), 1000, 1000,
+                4, 3);
+        assertArrayEquals(new float[] {0.875f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {0.125f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
+    /** A mask an app hands over is still stretched over the frame, as it always was. */
+    @Test
+    public void anAppsMaskOfAnotherShapeIsStillStretched() {
+        replacer.onRendererStarted();
+        replacer.setMask(mask(4, 3, new float[12]));
+        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+
+        replacer.onDrawFrame(frame);
+
+        float[] reads = ShadowRecordingGles20.uniform("uMaskMatrix");
+        assertArrayEquals(new float[] {0f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {1f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
     @Test
     public void anImageOfTheFramesShapeIsShownWhole() {
         float[] reads = BackgroundReplacer.backgroundMatrix(960, 1280, 480, 640);
