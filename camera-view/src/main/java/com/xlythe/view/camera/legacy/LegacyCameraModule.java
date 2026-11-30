@@ -192,15 +192,9 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     private void openCamera() {
         int cameraId = getActiveCamera();
-        if (OpenCameras.claim(mHolder, String.valueOf(cameraId), Collections.emptySet())
-                == OpenCameras.BUSY) {
-            // Another view has a camera open, and the old API streams one at a time: no amount of
-            // waiting frees it while that view is open.
-            mBusyRetry.cancel();
-            onCameraError(new IllegalStateException("Camera " + cameraId
-                    + " cannot open beside the camera another view has open"));
-            return;
-        }
+        // The old API streams one camera at a time, so this is never beside another: the camera
+        // service decides, and a busy camera is tried again, as ever.
+        OpenCameras.claim(mHolder, String.valueOf(cameraId), Collections.emptySet());
         try {
             mCamera = Camera.open(cameraId);
         } catch (RuntimeException e) {

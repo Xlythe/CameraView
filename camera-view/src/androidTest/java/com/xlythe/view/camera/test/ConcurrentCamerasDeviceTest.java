@@ -49,8 +49,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Where the device lists its back and front cameras as able to stream together, both views
  * stream, and each takes a picture. Where it does not, or the backend is the old camera API, the
- * second view is turned away at once rather than after a busy camera's retries, and the first
- * keeps streaming.</p>
+ * second view opens as it always has: the camera service gives it the camera or refuses it, and
+ * a refused one is tried again for a while before the view gives up. Either way the first keeps
+ * streaming at its own sizes.</p>
  */
 @RunWith(Parameterized.class)
 public final class ConcurrentCamerasDeviceTest {
@@ -65,7 +66,7 @@ public final class ConcurrentCamerasDeviceTest {
      * How soon a view that cannot open beside the other must say so: well inside the two seconds
      * a busy camera is tried for.
      */
-    private static final long REFUSED_WITHIN_MILLIS = 1_000;
+    private static final long RETRIED_FOR_AT_LEAST_MILLIS = 1_000;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -174,13 +175,17 @@ public final class ConcurrentCamerasDeviceTest {
                 assertStreams(back, "back, after both pictures");
                 assertStreams(front, "front, after both pictures");
             } else {
-                long refusedAt = waitForStatus(front, "ERROR");
-                long after = refusedAt - askedAt[0];
-                Log.i(TAG, backend + ": the front camera was turned away after " + after + " ms");
-                assertTrue("the front camera was not turned away at once, but after " + after
-                        + " ms", after <= REFUSED_WITHIN_MILLIS);
-                assertEquals(1, frontOpened.getCount());
-                assertStreams(back, "back, beside a refused front");
+                String status = waitForStatus(front, "OPEN", "ERROR");
+                long after = SystemClock.uptimeMillis() - askedAt[0];
+                Log.i(TAG, backend + ": the camera service " + ("OPEN".equals(status)
+                        ? "gave the front camera too" : "refused the front camera")
+                        + ", " + after + " ms after it was asked for");
+                if ("ERROR".equals(status)) {
+                    assertTrue("a refused camera is tried again before the view gives up, but"
+                            + " it gave up after " + after + " ms",
+                            after >= RETRIED_FOR_AT_LEAST_MILLIS);
+                }
+                assertStreams(back, "back, beside a front camera opened as ever");
             }
 
             scenario.onActivity(activity -> {
@@ -266,8 +271,9 @@ public final class ConcurrentCamerasDeviceTest {
         }
     }
 
-    /** Waits for a view to reach a status, and says when it did. */
-    private static long waitForStatus(@NonNull CameraView view, @NonNull String status)
+    /** Waits for a view to reach one of some statuses, and says which. */
+    @NonNull
+    private static String waitForStatus(@NonNull CameraView view, @NonNull String... statuses)
             throws Exception {
         Method getStatus = CameraView.class.getDeclaredMethod("getStatus");
         getStatus.setAccessible(true);
@@ -275,11 +281,13 @@ public final class ConcurrentCamerasDeviceTest {
         while (SystemClock.uptimeMillis() < deadline) {
             Object current = getStatus.invoke(view);
             assertNotNull(current);
-            if (status.equals(current.toString())) {
-                return SystemClock.uptimeMillis();
+            for (String status : statuses) {
+                if (status.equals(current.toString())) {
+                    return status;
+                }
             }
             Thread.sleep(10);
         }
-        throw new AssertionError("the view never reached " + status);
+        throw new AssertionError("the view never reached " + java.util.Arrays.toString(statuses));
     }
 }

@@ -89,18 +89,20 @@ public class OpenCamerasTest {
     }
 
     @Test
-    public void aCameraOutsideEverySetWithTheOpenOneIsBusy() {
-        assertEquals("no set has 0 with 2", OpenCameras.BUSY,
+    public void aCameraOutsideEverySetWithTheOpenOneOpensAsItAlwaysHas() {
+        assertEquals("no set has 0 with 2", OpenCameras.ALONE,
                 OpenCameras.verdict(PHONE, held("0"), "2"));
-        assertEquals("a device without sets streams one camera", OpenCameras.BUSY,
+        assertEquals("a device without sets streams one camera", OpenCameras.ALONE,
                 OpenCameras.verdict(NONE, held("0"), "1"));
-        assertEquals("three is more than any set holds", OpenCameras.BUSY,
+        assertEquals("three is more than any set holds", OpenCameras.ALONE,
                 OpenCameras.verdict(PHONE, held("0", "1"), "2"));
     }
 
     @Test
-    public void aCameraAlreadyOpenIsBusy() {
-        assertEquals(OpenCameras.BUSY, OpenCameras.verdict(PHONE, held("0"), "0"));
+    public void aCameraAlreadyOpenGoesToTheNewestOpen() {
+        assertEquals(OpenCameras.ALONE, OpenCameras.verdict(PHONE, held("0"), "0"));
+        assertEquals("beside the rest, as the camera it replaces was", OpenCameras.BESIDE,
+                OpenCameras.verdict(PHONE, held("0", "1"), "0"));
     }
 
     // The record.
@@ -132,28 +134,61 @@ public class OpenCamerasTest {
     }
 
     @Test
-    public void aBusyCameraIsNotRecorded() {
+    public void aCameraNotStreamedBesideIsRecordedWithoutCompany() {
         OpenCameras.claim(back, "0", NONE);
-        assertEquals(OpenCameras.BUSY, OpenCameras.claim(front, "1", NONE));
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "1", NONE));
 
-        assertTrue(back.told.isEmpty());
+        assertTrue("nobody shrinks for a camera opened as ever", back.told.isEmpty());
         assertFalse(OpenCameras.hasCompany(back));
-        assertTrue(OpenCameras.heldByOthers(back).isEmpty());
-        // Releasing what was never recorded changes nothing.
-        OpenCameras.release(front);
-        assertTrue(back.told.isEmpty());
+        assertFalse(OpenCameras.hasCompany(front));
+        assertEquals(Collections.singleton("1"), OpenCameras.heldByOthers(back));
+
+        // The old activity's onStop(): the newcomer is all that is left.
+        OpenCameras.release(back);
+        assertEquals(1, OpenCameras.countHolders());
+        assertTrue(front.told.isEmpty());
     }
 
     @Test
-    public void aHolderThatCannotShareMakesTheNewcomerBusy() {
+    public void theSameCameraGoesToTheNewestOpen() {
+        OpenCameras.claim(back, "0", NONE);
+
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "0", NONE));
+        assertEquals("the older view's entry goes with its camera", 1, OpenCameras.countHolders());
+        assertTrue(OpenCameras.heldByOthers(back).contains("0"));
+        assertTrue("it hears through its disconnect path, as ever", back.told.isEmpty());
+
+        // Its onStop() closes it: nothing changes for the newest.
+        OpenCameras.release(back);
+        assertEquals(1, OpenCameras.countHolders());
+        assertTrue(front.told.isEmpty());
+    }
+
+    @Test
+    public void takingACameraFromAPairLeavesTheOtherBesideTheNewcomer() {
+        OpenCameras.claim(back, "0", PHONE);
+        OpenCameras.claim(front, "1", PHONE);
+
+        assertEquals(OpenCameras.BESIDE, OpenCameras.claim(third, "0", PHONE));
+        assertEquals(2, OpenCameras.countHolders());
+        assertTrue("the front camera keeps its company, so it is told nothing",
+                front.told.isEmpty());
+        assertTrue(OpenCameras.hasCompany(front));
+        assertTrue(OpenCameras.hasCompany(third));
+    }
+
+    @Test
+    public void aHolderThatCannotShareLeavesTheNewcomerToOpenAsItAlwaysHas() {
         OpenCameras.claim(back, "0", PHONE);
         back.canShare = false;
 
-        assertEquals(OpenCameras.BUSY, OpenCameras.claim(front, "1", PHONE));
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "1", PHONE));
         assertTrue(back.told.isEmpty());
+        assertFalse(OpenCameras.hasCompany(back));
 
         back.canShare = true;
         assertEquals(OpenCameras.BESIDE, OpenCameras.claim(front, "1", PHONE));
+        assertEquals(Collections.singletonList(true), back.told);
     }
 
     @Test
@@ -163,11 +198,10 @@ public class OpenCamerasTest {
         back.told.clear();
         front.told.clear();
 
-        // The front view turns to the second back camera, which also streams beside... nothing
-        // the first view holds: 0 and 2 share no set.
-        assertEquals(OpenCameras.BUSY, OpenCameras.claim(front, "2", PHONE));
-        assertEquals("its camera is let go, which leaves the first alone",
-                Collections.singletonList(false), back.told);
+        // The front view turns to the second back camera, which streams beside nothing the first
+        // view holds: 0 and 2 share no set, so it opens as it always has.
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(front, "2", PHONE));
+        assertEquals("the first is left alone", Collections.singletonList(false), back.told);
 
         // And back to the front camera, beside the first again.
         assertEquals(OpenCameras.BESIDE, OpenCameras.claim(front, "1", PHONE));
@@ -175,22 +209,23 @@ public class OpenCamerasTest {
     }
 
     @Test
-    public void aHolderReclaimingItsOwnCameraIsNotBusyWithItself() {
+    public void aHolderReclaimingItsOwnCameraKeepsIt() {
         OpenCameras.claim(back, "0", PHONE);
         assertEquals(OpenCameras.ALONE, OpenCameras.claim(back, "0", PHONE));
         assertTrue(back.told.isEmpty());
     }
 
     @Test
-    public void aThirdCameraIsBusyAndLeavesThePairAlone() {
+    public void aThirdCameraOpensAsItAlwaysHasAndLeavesThePairBesideEachOther() {
         OpenCameras.claim(back, "0", PHONE);
         OpenCameras.claim(front, "1", PHONE);
         back.told.clear();
 
-        assertEquals(OpenCameras.BUSY, OpenCameras.claim(third, "2", PHONE));
+        assertEquals(OpenCameras.ALONE, OpenCameras.claim(third, "2", PHONE));
         assertTrue(back.told.isEmpty());
         assertTrue(front.told.isEmpty());
-        assertEquals(Collections.singleton("1"), OpenCameras.heldByOthers(back));
+        assertTrue(OpenCameras.hasCompany(back));
+        assertFalse(OpenCameras.hasCompany(third));
     }
 
     // Holders that let their cameras go without saying so.
@@ -213,10 +248,11 @@ public class OpenCamerasTest {
         front.holds = false;
         assertFalse("asked, nothing stale counts", OpenCameras.hasCompany(back));
 
-        // The next view to ask finds the front camera free, and the back one is told twice: alone
-        // once the front is forgotten, then beside the newcomer.
+        // The next view to ask takes the front camera's place beside the back one, which keeps
+        // streaming as it was.
         assertEquals(OpenCameras.BESIDE, OpenCameras.claim(third, "1", PHONE));
-        assertEquals(Arrays.asList(true, false, true), back.told);
+        assertEquals(Collections.singletonList(true), back.told);
+        assertEquals(2, OpenCameras.countHolders());
         assertTrue(front.told.isEmpty());
     }
 

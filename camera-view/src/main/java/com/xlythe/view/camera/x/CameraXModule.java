@@ -320,7 +320,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
         @Override
         public boolean holdsCamera() {
-            return CameraXModule.this.holdsCamera();
+            // Bound together only while it streams beside another; a camera the newest open
+            // took, or one that went, is out.
+            return CameraXModule.this.holdsCamera() && OpenCameras.hasCompany(mHolder);
         }
     };
     /** The GL effect every frame passes through, while a caller has asked for one. */
@@ -2668,11 +2670,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Records this view's camera in the process-wide record, which says whether it opens alone,
-     * beside another view's, or not at all.
-     *
-     * @throws IllegalStateException when another view holds this camera or one it cannot stream
-     *     beside, which no amount of waiting changes while that view is open
+     * Records this view's camera in the process-wide record, which says whether it binds beside
+     * another view's, within the concurrent sizes, or as it always has.
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private void claimCamera(@NonNull ProcessCameraProvider provider,
@@ -2684,12 +2683,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Log.w(TAG, "Camera cannot say which it is, so it opens as it always has", error);
             return;
         }
-        int verdict = OpenCameras.claim(mHolder, cameraId, concurrentCameraIds(provider));
-        if (verdict == OpenCameras.BUSY) {
-            throw new IllegalStateException("Camera " + cameraId
-                    + " cannot stream beside the cameras other views have open");
-        }
-        mBesideOthers = verdict == OpenCameras.BESIDE;
+        mBesideOthers = OpenCameras.claim(mHolder, cameraId, concurrentCameraIds(provider))
+                == OpenCameras.BESIDE;
         if (!mBesideOthers) {
             ConcurrentBinding.forget(mMember);
         }

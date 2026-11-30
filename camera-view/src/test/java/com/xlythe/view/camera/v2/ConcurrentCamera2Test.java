@@ -3,7 +3,6 @@ package com.xlythe.view.camera.v2;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -36,7 +35,8 @@ import java.io.File;
  *
  * <p>Where the device lists the two as streaming together, both open, and both sessions are held
  * to the sizes the platform promises cameras streaming together until one closes. Where it does
- * not, the second is turned away as it asks, rather than tried again as a busy camera.</p>
+ * not, the second opens as it always has, the camera service deciding: one activity's view
+ * opening before the last activity's onStop() closes its own has to keep working.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {30, 37}, shadows = {
@@ -136,33 +136,45 @@ public class ConcurrentCamera2Test {
     }
 
     @Test
-    public void aCameraTheDeviceCannotStreamBesideIsTurnedAwayAtOnce() {
+    public void handingOverToTheOtherLensWithoutConcurrentSetsOpensAsEver() {
+        // Activity A's view has the back camera, and activity B's opens the front one in its
+        // onStart(), before A's onStop(). The device lists no cameras as streaming together.
         back.open();
         FakeCamera2.idleMainLooper();
 
         front.open();
-        // Not idled for the retry window: the answer comes as the view asks.
         FakeCamera2.idleMainLooper();
+        assertNotNull("B is not turned away", activeSession(front));
+        assertFalse(front.isBesideOtherCameras());
+        assertFalse("nobody shrinks for a camera opened as ever", back.isBesideOtherCameras());
 
-        assertNull(activeSession(front));
-        assertEquals("ERROR", statusOf(frontView));
-        assertNotNull("the back camera keeps streaming", activeSession(back));
-        assertFalse(back.isBesideOtherCameras());
+        // A's onStop().
+        back.close();
+        FakeCamera2.idleMainLooper();
+        assertNotNull(activeSession(front));
+        assertEquals("A's entry is gone", 1, OpenCameras.countHolders());
     }
 
     @Test
-    public void theSameCameraTwiceIsTurnedAway() {
+    public void handingOverTheSameCameraGivesItToTheNewestView() {
         ShadowConcurrentCameraManager.setConcurrentCameraIds(
                 FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
         front.setLensFacing(CameraView.LensFacing.BACK);
         back.open();
         FakeCamera2.idleMainLooper();
 
+        // B's onStart(), before A's onStop().
         front.open();
         FakeCamera2.idleMainLooper();
+        assertNotNull("the newest open has the camera", activeSession(front));
+        assertEquals("A's entry went with the camera", 1, OpenCameras.countHolders());
 
-        assertNull(activeSession(front));
-        assertNotNull(activeSession(back));
+        // A's onStop().
+        back.close();
+        FakeCamera2.idleMainLooper();
+        assertNotNull(activeSession(front));
+        assertFalse(front.isBesideOtherCameras());
+        assertEquals(1, OpenCameras.countHolders());
     }
 
     @Test
@@ -179,10 +191,11 @@ public class ConcurrentCamera2Test {
         FakeCamera2.idleMainLooper();
 
         assertNotNull("the failed view no longer has the camera", activeSession(front));
+        assertEquals("nor an entry", 1, OpenCameras.countHolders());
     }
 
     @Test
-    public void aRecordingAtFullSizeKeepsTheOtherCameraOut() {
+    public void aRecordingAtFullSizeIsNotShrunkForANewcomer() {
         ShadowConcurrentCameraManager.setConcurrentCameraIds(
                 FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
         File output = new File(context.getCacheDir(), "concurrent-test.mp4");
@@ -195,8 +208,10 @@ public class ConcurrentCamera2Test {
         front.open();
         FakeCamera2.idleMainLooper();
 
-        assertNull("a recording cannot shrink to make room", activeSession(front));
+        assertNotNull("the newcomer opens as it always has", activeSession(front));
         assertTrue(back.isRecording());
+        assertFalse("a recording cannot shrink to make room", back.isBesideOtherCameras());
+        assertFalse(front.isBesideOtherCameras());
         back.stopRecording();
         FakeCamera2.idleMainLooper();
         if (!output.delete()) {

@@ -856,15 +856,10 @@ public class Camera2Module extends ICameraModule {
     private void openCamera(int generation) {
         try {
             mActiveCamera = getActiveCamera();
-            int verdict = OpenCameras.claim(mHolder, mActiveCamera, concurrentCameraIds());
-            if (verdict == OpenCameras.BUSY) {
-                // Held by another view, or by one this camera cannot stream beside: no amount of
-                // waiting frees it while that view is open.
-                failToOpen(new IllegalStateException("Camera " + mActiveCamera
-                        + " cannot stream beside the cameras other views have open"));
-                return;
-            }
-            mBesideOthers = verdict == OpenCameras.BESIDE;
+            // Beside the cameras other views have open where the device streams them together;
+            // otherwise opened as ever, the camera service deciding, and tried again while busy.
+            mBesideOthers = OpenCameras.claim(mHolder, mActiveCamera, concurrentCameraIds())
+                    == OpenCameras.BESIDE;
             if (DEBUG) Log.d(TAG, "Opening camera " + mActiveCamera);
             mCameraManager.openCamera(mActiveCamera, createStateCallback(generation), mHandler);
         } catch (CameraAccessException e) {

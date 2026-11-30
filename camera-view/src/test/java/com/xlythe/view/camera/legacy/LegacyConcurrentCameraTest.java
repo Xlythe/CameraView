@@ -1,7 +1,7 @@
 package com.xlythe.view.camera.legacy;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -10,6 +10,7 @@ import android.app.Application;
 import android.hardware.Camera;
 import android.os.Looper;
 
+import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
@@ -24,6 +25,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.util.ReflectionHelpers;
+
+import java.time.Duration;
 
 /**
  * The old camera API streams one camera at a time, so a second view asking for a camera while
@@ -66,36 +69,53 @@ public class LegacyConcurrentCameraTest {
     }
 
     @Test
-    public void aSecondCameraIsTurnedAwayAsItAsks() {
+    public void aSecondCameraIsAskedForAsItAlwaysWas() {
         backView.open();
         idle();
         assertTrue(backView.isOpen());
-        assertEquals(1, ShadowBusyCamera.getOpenCount());
 
         frontView.open();
         idle();
 
-        assertFalse(frontView.isOpen());
-        assertEquals("ERROR", statusOf(frontView));
-        assertEquals("the camera service is not asked for a camera it cannot give",
-                1, ShadowBusyCamera.getOpenCount());
-        assertTrue("the first view keeps its camera", backView.isOpen());
+        assertEquals("the camera service decides, as ever", 2, ShadowBusyCamera.getOpenCount());
+        assertTrue(frontView.isOpen());
+        assertTrue(backView.isOpen());
     }
 
     @Test
-    public void theSecondCameraOpensOnceTheFirstLetsGo() {
+    public void aHandOverWaitsForTheOldActivityToStop() {
+        // Activity A's view has the back camera, and activity B's asks for the front one in its
+        // onStart(), before A's onStop(). The camera service refuses it while A's is open.
         backView.open();
         idle();
+        ShadowBusyCamera.refuseNextOpens(1);
         frontView.open();
         idle();
-        assertFalse(frontView.isOpen());
+        assertNotEquals("B is tried again, not turned away", "ERROR", statusOf(frontView));
+
+        // A's onStop(), inside the window a busy camera is tried again for.
+        backView.close();
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BusyCameraRetry.WINDOW_MILLIS));
+
+        assertTrue("B has its camera", frontView.isOpen());
+        assertEquals("A's entry is gone", 1, OpenCameras.countHolders());
+    }
+
+    @Test
+    public void handingOverTheSameCameraGivesItToTheNewestView() {
+        frontView.setLensFacing(CameraView.LensFacing.BACK);
+        backView.open();
+        idle();
+
+        frontView.open();
+        idle();
+        assertTrue(frontView.isOpen());
+        assertEquals("A's entry went with the camera", 1, OpenCameras.countHolders());
 
         backView.close();
         idle();
-        frontView.open();
-        idle();
-
         assertTrue(frontView.isOpen());
+        assertEquals(1, OpenCameras.countHolders());
     }
 
     /** The view's lifecycle status, which has no public accessor. */
