@@ -47,6 +47,47 @@ public class ExifLocationTest {
         TimeZone.setDefault(mDefaultTimeZone);
     }
 
+    /**
+     * A fix with a part Exif cannot hold leaves the location the file had: an infinite, NaN or
+     * vast altitude, speed or accuracy, or a coordinate off the globe.
+     */
+    @Test
+    public void aFixExifCannotHoldKeepsTheLocationThatWasThere() {
+        mExif.attachLocation(fix(LocationManager.GPS_PROVIDER));
+        String latitude = mExif.getAttribute(ExifInterface.TAG_GPS_LATITUDE);
+        String altitude = mExif.getAttribute(ExifInterface.TAG_GPS_ALTITUDE);
+        String speed = mExif.getAttribute(ExifInterface.TAG_GPS_SPEED);
+        String accuracy = mExif.getAttribute(ExifInterface.TAG_GPS_H_POSITIONING_ERROR);
+
+        double[] altitudes = {Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN,
+                1e15, -1e15};
+        for (double badAltitude : altitudes) {
+            Location location = fix(LocationManager.GPS_PROVIDER);
+            location.setLatitude(1.5);
+            location.setAltitude(badAltitude);
+            mExif.attachLocation(location);
+        }
+        float[] readings = {Float.POSITIVE_INFINITY, Float.NaN, 1e12f};
+        for (float bad : readings) {
+            Location fast = fix(LocationManager.GPS_PROVIDER);
+            fast.setLatitude(1.5);
+            fast.setSpeed(bad);
+            mExif.attachLocation(fast);
+            Location vague = fix(LocationManager.GPS_PROVIDER);
+            vague.setLatitude(1.5);
+            vague.setAccuracy(bad);
+            mExif.attachLocation(vague);
+        }
+        Location offTheGlobe = fix(LocationManager.GPS_PROVIDER);
+        offTheGlobe.setLatitude(Double.POSITIVE_INFINITY);
+        mExif.attachLocation(offTheGlobe);
+
+        assertEquals(latitude, mExif.getAttribute(ExifInterface.TAG_GPS_LATITUDE));
+        assertEquals(altitude, mExif.getAttribute(ExifInterface.TAG_GPS_ALTITUDE));
+        assertEquals(speed, mExif.getAttribute(ExifInterface.TAG_GPS_SPEED));
+        assertEquals(accuracy, mExif.getAttribute(ExifInterface.TAG_GPS_H_POSITIONING_ERROR));
+    }
+
     /** GPS time is UTC, whatever timezone the phone is in. */
     @Test
     public void theTimeOfAFixIsWrittenInUtc() {
