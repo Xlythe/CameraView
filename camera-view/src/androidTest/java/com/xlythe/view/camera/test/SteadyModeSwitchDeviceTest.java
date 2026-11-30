@@ -132,6 +132,7 @@ public final class SteadyModeSwitchDeviceTest {
         File file = File.createTempFile("steady", ".mp4",
                 ApplicationProvider.getApplicationContext().getCacheDir());
         TransformSampler sampler = new TransformSampler();
+        Bitmap still;
         Bitmap before;
         Bitmap during;
         Bitmap after;
@@ -187,6 +188,9 @@ public final class SteadyModeSwitchDeviceTest {
             CameraView camera = held.get();
             assertNotNull(camera);
             Thread.sleep(SETTLE_MILLIS);
+            // A screenshot to measure how far the scene moves on its own before anything changes.
+            still = ShownFrames.onScreen(camera);
+            Thread.sleep(SETTLE_MILLIS);
 
             scenario.onActivity(activity -> sampler.start(activity.getCameraView()));
             float[] framed = sampler.latest();
@@ -234,11 +238,16 @@ public final class SteadyModeSwitchDeviceTest {
 
         // A camera facing a table or a wall sees too little to line two screenshots up by, and
         // is judged by its transform alone, which was waited on to come back above.
-        if (Zoom.hasDetail(before)) {
+        // A scene that moves on its own, as the emulator's pre-29 fake camera shakes like a hand,
+        // can't be lined up to within the limit even when nothing changes, and is judged the same way.
+        Zoom drift = Zoom.between(still, before);
+        if (!Zoom.hasDetail(before)) {
+            Log.i(TAG, "The scene is too plain to compare screenshots of");
+        } else if (drift.cornerPixels() > RETURN_LIMIT * halfDiagonal) {
+            Log.i(TAG, "The scene moves on its own (" + drift + "), so screenshots aren't compared");
+        } else {
             assertTrue("the preview did not come back to where it was framed: " + back,
                     back.cornerPixels() <= RETURN_LIMIT * halfDiagonal);
-        } else {
-            Log.i(TAG, "The scene is too plain to compare screenshots of");
         }
         if (animated) {
             // A change of crop past the hold limit is glided, which leaves at least one transform
