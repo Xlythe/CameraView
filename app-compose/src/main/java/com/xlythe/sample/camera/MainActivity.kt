@@ -231,12 +231,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
-    // Hoisted and saved, so the lens, zoom, RAW and motion photo survive a rotation.
+    // Hoisted and saved, so the lens, zoom, picture format and motion photo survive a rotation.
     val settings = rememberCameraSettings()
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
     val rawSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
+    // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
+    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
+    val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
@@ -374,6 +377,17 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                     if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
                             })
                         Text("RAW", color = Color.White)
+                    }
+                }
+                if (hdrSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                            onCheckedChange = {
+                                settings.pictureFormat =
+                                    if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                            })
+                        Text("HDR", color = Color.White)
                     }
                 }
                 if (motionPhotoSupported) {

@@ -31,6 +31,7 @@ import androidx.annotation.WorkerThread;
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.Look;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -332,6 +333,7 @@ public class PictureEditor {
     @WorkerThread
     private void run() {
         File temporary = null;
+        boolean edited = false;
         try {
             ensureWritableTempDir(mContext);
             File directory = mOutput.getAbsoluteFile().getParentFile();
@@ -345,17 +347,19 @@ public class PictureEditor {
                 throw new IOException("Unable to move the edit to " + mOutput);
             }
             temporary = null;
-            report(true);
+            edited = true;
         } catch (CancelledException cancelled) {
             Log.d(TAG, "Editing " + mSource + " was cancelled");
+            return;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             Log.w(TAG, "Unable to edit " + mSource, e);
-            report(false);
         } finally {
+            // Gone before the result is reported, so a listener never finds it beside the output.
             if (temporary != null && temporary.exists() && !temporary.delete()) {
                 Log.w(TAG, "Unable to delete " + temporary);
             }
         }
+        report(edited);
     }
 
     /** Writes the edited picture into a file. */
@@ -493,6 +497,11 @@ public class PictureEditor {
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         paint.setColorFilter(filter);
         canvas.drawBitmap(decoded.bitmap, decodedToOutput, paint);
+        Look look = mEdits.getLook();
+        if (look != null && !mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
+        }
 
         Bitmap overlay = mEdits.getOverlay();
         Matrix overlayToOutput = null;
@@ -506,6 +515,10 @@ public class PictureEditor {
             Paint overlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
             overlayPaint.setColorFilter(mEdits.isOverlayFiltered() ? filter : null);
             canvas.drawBitmap(overlay, overlayToOutput, overlayPaint);
+        }
+        if (look != null && mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
         }
         if (mEdits.isDocumentCleanup()) {
             DocumentCleanup.apply(output);
