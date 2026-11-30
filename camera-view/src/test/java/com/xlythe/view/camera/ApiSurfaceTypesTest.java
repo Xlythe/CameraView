@@ -16,15 +16,19 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
+import java.net.JarURLConnection;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 
 /**
  * Every public signature in the library names only types an app already has: the platform,
@@ -51,20 +55,20 @@ public class ApiSurfaceTypesTest {
 
     @Test
     public void everyPublicSignatureNamesOnlyAllowedTypes() throws Exception {
-        List<File> roots = mainClassRoots();
+        Set<String> names = mainClassNames();
         Set<String> leaks = new TreeSet<>();
         int classes = 0;
-        for (File root : roots) {
-            for (String name : classNames(root)) {
-                Class<?> type = Class.forName(name, false, getClass().getClassLoader());
-                if (isApi(type)) {
-                    classes++;
-                    leaks.addAll(leaksIn(type));
-                }
+        for (String name : names) {
+            Class<?> type = Class.forName(name, false, getClass().getClassLoader());
+            if (isApi(type)) {
+                classes++;
+                leaks.addAll(leaksIn(type));
             }
         }
-        assertTrue("found only " + classes + " public classes under " + roots
-                + ", so this read the wrong place", classes > 50);
+        assertTrue("found only " + classes + " public classes, so this read the wrong place",
+                classes > 50);
+        assertTrue("didn't read the Compose API",
+                names.contains("com.xlythe.compose.camera.CameraKt") || !hasCompose());
         assertEquals("public signatures name types an app would have to add a dependency for",
                 Collections.emptySet(), leaks);
     }
@@ -280,38 +284,48 @@ public class ApiSurfaceTypesTest {
         return false;
     }
 
+    /** Whether this build has the Compose API, which the core build leaves out. */
+    private static boolean hasCompose() {
+        return ApiSurfaceTypesTest.class.getClassLoader()
+                .getResource("com/xlythe/compose/camera/CameraKt.class") != null;
+    }
+
     /**
-     * The folders the library's own compiled classes are in: one for Java, and one for Kotlin
-     * where the build has Kotlin. Found from a class known to be in each, rather than from a
-     * build path, which the Android Gradle plugin keeps moving.
+     * The name of every class the library compiled, Java and Kotlin. Found from where a class
+     * known to be in each was loaded from, which is a folder of classes or a jar depending on the
+     * Android Gradle plugin's version, rather than from a build path it keeps moving.
      */
-    private static List<File> mainClassRoots() throws URISyntaxException {
-        List<File> roots = new ArrayList<>();
+    private static Set<String> mainClassNames() throws IOException, URISyntaxException {
+        Set<String> names = new TreeSet<>();
         for (String known : new String[] {
                 "com/xlythe/view/camera/CameraView.class",
                 "com/xlythe/compose/camera/CameraKt.class"}) {
             URL url = ApiSurfaceTypesTest.class.getClassLoader().getResource(known);
-            if (url == null || !"file".equals(url.getProtocol())) {
+            if (url == null) {
                 continue;
             }
-            File file = new File(url.toURI());
-            for (int depth = known.split("/").length; depth > 0; depth--) {
-                file = file.getParentFile();
+            if ("jar".equals(url.getProtocol())) {
+                JarURLConnection connection = (JarURLConnection) url.openConnection();
+                connection.setUseCaches(false);
+                try (JarFile jar = connection.getJarFile()) {
+                    Enumeration<JarEntry> entries = jar.entries();
+                    while (entries.hasMoreElements()) {
+                        addClass(entries.nextElement().getName(), names);
+                    }
+                }
+            } else if ("file".equals(url.getProtocol())) {
+                File root = new File(url.toURI());
+                for (int depth = known.split("/").length; depth > 0; depth--) {
+                    root = root.getParentFile();
+                }
+                collectNames(root, root, names);
             }
-            roots.add(file);
         }
-        assertTrue("can't find the library's classes", !roots.isEmpty());
-        return roots;
-    }
-
-    /** The name of every class under a folder of compiled classes. */
-    private static List<String> classNames(File root) throws IOException {
-        List<String> names = new ArrayList<>();
-        collectNames(root, root, names);
+        assertTrue("can't find the library's classes", !names.isEmpty());
         return names;
     }
 
-    private static void collectNames(File root, File at, List<String> names) throws IOException {
+    private static void collectNames(File root, File at, Set<String> names) {
         File[] children = at.listFiles();
         if (children == null) {
             return;
@@ -319,16 +333,22 @@ public class ApiSurfaceTypesTest {
         for (File child : children) {
             if (child.isDirectory()) {
                 collectNames(root, child, names);
-            } else if (child.getName().endsWith(".class")) {
-                String relative = root.toURI().relativize(child.toURI()).getPath();
-                String name = relative.substring(0, relative.length() - ".class".length())
-                        .replace('/', '.');
-                // Generated classes, such as R and BuildConfig, are the build's, not the API's.
-                if (name.startsWith("com.xlythe.") && !name.endsWith(".R")
-                        && !name.contains(".R$") && !name.endsWith(".BuildConfig")) {
-                    names.add(name);
-                }
+            } else {
+                addClass(root.toURI().relativize(child.toURI()).getPath(), names);
             }
+        }
+    }
+
+    /** Adds a class by its path in a folder or jar, unless it is the build's rather than ours. */
+    private static void addClass(String path, Set<String> names) {
+        if (!path.endsWith(".class")) {
+            return;
+        }
+        String name = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+        // Generated classes, such as R and BuildConfig, are the build's, not the API's.
+        if (name.startsWith("com.xlythe.") && !name.endsWith(".R") && !name.contains(".R$")
+                && !name.endsWith(".BuildConfig")) {
+            names.add(name);
         }
     }
 }
