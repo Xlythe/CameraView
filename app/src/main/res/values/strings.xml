@@ -134,5 +134,9 @@
     <string name="exposure_compensation_none">0 EV</string>
     <!-- What the exposure compensation slider is, for accessibility services -->
     <string name="exposure_compensation_description">Exposure compensation</string>
+    <!-- How many times faster than real time the next recording plays back, such as 10x -->
+    <string name="speed">%1$dx</string>
+    <!-- What the speed button is, for accessibility services -->
+    <string name="speed_description">Recording speed</string>
 
 </resources>

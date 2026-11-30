@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timelapse
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -65,6 +67,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -114,6 +117,12 @@ enum class DemoScreen(val title: String) {
     VIEWER("Media Demo"),
     EDITOR("Editor Demo")
 }
+
+/**
+ * The time-lapse speeds the speed button steps through, starting from a normal recording: a crowd
+ * at ten times, clouds at thirty, a sunset at a hundred and twenty.
+ */
+private val TIME_LAPSE_SPEEDS = listOf(1, 10, 30, 120)
 
 /**
  * MainActivity showcases a multi-screen Jetpack Compose application mirroring the Java sample.
@@ -239,6 +248,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // Pictures with the moments around the shutter, where the camera can take them.
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
+    // How many times faster than real time the next recording plays back; 1 records normally.
+    var timeLapseSpeed by remember { mutableStateOf(TIME_LAPSE_SPEEDS[0]) }
+    val recording = cameraState.value?.isRecording == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -306,6 +318,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     controller = cameraController,
                     pictureFormat = if (raw && rawSupported) PictureFormat.RAW_JPEG else PictureFormat.JPEG,
                     motionPhotoEnabled = motionPhoto,
+                    timeLapseSpeed = timeLapseSpeed,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
@@ -313,7 +326,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         lastSaved = uri
                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                     },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" }
+                    onImageCaptureFailed = { uiStatusText = "Capture Failed" },
+                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
+                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
                 )
             }
 
@@ -345,6 +360,19 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Icon(Icons.Default.BurstMode, contentDescription = "Burst")
                 }
 
+                FilledTonalIconButton(
+                    onClick = {
+                        val controller = cameraController.value ?: return@FilledTonalIconButton
+                        if (recording) controller.stopRecording() else controller.startRecording()
+                    },
+                    enabled = cameraController.value != null
+                ) {
+                    Icon(
+                        if (recording) Icons.Default.Stop else Icons.Default.Videocam,
+                        contentDescription = if (recording) "Stop recording" else "Record"
+                    )
+                }
+
                 Button(
                     onClick = {
                         uiStatusText = "Capturing..."
@@ -372,6 +400,18 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Checkbox(checked = raw, onCheckedChange = { raw = it })
                         Text("RAW", color = Color.White)
                     }
+                }
+                // Read when a recording starts, so it is fixed while one is under way.
+                TextButton(
+                    onClick = {
+                        val next = TIME_LAPSE_SPEEDS.indexOf(timeLapseSpeed) + 1
+                        timeLapseSpeed = TIME_LAPSE_SPEEDS[next % TIME_LAPSE_SPEEDS.size]
+                    },
+                    enabled = !recording
+                ) {
+                    Icon(Icons.Default.Timelapse, contentDescription = "Time-lapse speed", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("${timeLapseSpeed}x", fontWeight = FontWeight.SemiBold)
                 }
                 if (motionPhotoSupported) {
                     IconToggleButton(checked = motionPhoto, onCheckedChange = { motionPhoto = it }) {

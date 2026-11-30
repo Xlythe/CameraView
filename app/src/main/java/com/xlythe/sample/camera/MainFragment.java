@@ -43,6 +43,12 @@ public class MainFragment extends CameraFragment {
     /** How long the preview takes to come back after blinking for a picture. */
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
+    /**
+     * The time-lapse speeds the speed button steps through, starting from a normal recording: a
+     * crowd at ten times, clouds at thirty, a sunset at a hundred and twenty.
+     */
+    private static final int[] TIME_LAPSE_SPEEDS = {1, 10, 30, 120};
+
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
     private CameraView mCameraView;
@@ -71,6 +77,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mMotionPhoto;
 
+    /** Shows the speed the next recording plays at, and steps it on a tap. */
+    @Nullable
+    private Button mSpeed;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -86,6 +96,13 @@ public class MainFragment extends CameraFragment {
         return inflater.inflate(R.layout.fragment_main, container, false);
     }
 
+    /** Labels the speed button once the camera has restored the speed it was left at. */
+    @Override
+    public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
+        super.onViewStateRestored(savedInstanceState);
+        showSpeed();
+    }
+
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
@@ -96,6 +113,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
+        mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
         mRaw.setOnCheckedChangeListener((button, checked) -> {
             CameraView cameraView = mCameraView;
@@ -110,6 +128,15 @@ public class MainFragment extends CameraFragment {
                 cameraView.setMotionPhotoEnabled(checked);
             }
         });
+        // Holding capture records, so a time-lapse is made by holding it at a speed above 1x.
+        mSpeed.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setTimeLapseSpeed(nextTimeLapseSpeed(cameraView.getTimeLapseSpeed()));
+                showSpeed();
+            }
+        });
+        showSpeed();
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -200,6 +227,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = null;
         mRaw = null;
         mMotionPhoto = null;
+        mSpeed = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -222,6 +250,26 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showMotionPhoto();
+    }
+
+    /** Shows the speed the next recording plays at on the speed button. */
+    @MainThread
+    private void showSpeed() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mSpeed == null) {
+            return;
+        }
+        mSpeed.setText(getString(R.string.speed, cameraView.getTimeLapseSpeed()));
+    }
+
+    /** The speed after this one, back to a normal recording after the fastest. */
+    private static int nextTimeLapseSpeed(int speed) {
+        for (int i = 0; i < TIME_LAPSE_SPEEDS.length - 1; i++) {
+            if (TIME_LAPSE_SPEEDS[i] == speed) {
+                return TIME_LAPSE_SPEEDS[i + 1];
+            }
+        }
+        return TIME_LAPSE_SPEEDS[0];
     }
 
     /** Offers motion photos where this lens can take them, and keeps the switch's state. */
