@@ -125,7 +125,6 @@ fun Photosphere(
  * @param tapToPlay Whether a tap plays and pauses.
  * @param holdToPlay Whether holding a motion photo plays its clip.
  * @param showProgress Whether a thin line shows how far playback has got.
- * @param hdr Whether HDR content puts the window in HDR colour mode.
  * @param showError Whether the library's icon shows in place of a file that cannot be shown;
  *     turn it off to show your own from [onFailed].
  * @param onLoaded Called once the file is showing, with what it shows as.
@@ -141,7 +140,6 @@ fun Media(
     tapToPlay: Boolean = true,
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
-    hdr: Boolean = true,
     showError: Boolean = true,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
@@ -171,10 +169,35 @@ fun Media(
             view.isTapToPlayEnabled = tapToPlay
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
-            view.isHdrEnabled = hdr
             if (file != null) view.setFile(file) else view.setUri(uri)
         },
     )
+}
+
+/**
+ * Shows a file as [Media] does. HDR content shows in HDR wherever the media and the display are
+ * HDR, so [hdr] is ignored.
+ */
+@Deprecated("HDR is decided by the media and the display. Drop hdr.",
+    ReplaceWith("Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, " +
+        "showProgress, showError, onLoaded, onFailed)"))
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    hdr: Boolean,
+    showError: Boolean = true,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
+        onLoaded, onFailed)
 }
 
 /**
