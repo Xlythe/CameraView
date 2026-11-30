@@ -330,6 +330,34 @@ public class LargeImageView extends View {
         return mBase != null && mBase.hasGainmap();
     }
 
+    /** The low-resolution copy, for tests that check what it was decoded into. */
+    @VisibleForTesting
+    @Nullable
+    Bitmap getBase() {
+        return mBase;
+    }
+
+    /** A decoded tile, or null while there is none, for tests that check what it was decoded into. */
+    @VisibleForTesting
+    @Nullable
+    Bitmap getAnyTile() {
+        for (Tile tile : mTiles.values()) {
+            return tile.bitmap;
+        }
+        return null;
+    }
+
+    /** Every decoded tile, for tests that check what each was decoded into. */
+    @VisibleForTesting
+    @NonNull
+    List<Bitmap> getTileBitmaps() {
+        List<Bitmap> bitmaps = new ArrayList<>(mTiles.size());
+        for (Tile tile : mTiles.values()) {
+            bitmaps.add(tile.bitmap);
+        }
+        return bitmaps;
+    }
+
     /** How many decoded tiles carry a gain map, for tests. */
     @VisibleForTesting
     @RequiresApi(34)

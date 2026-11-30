@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -37,6 +38,11 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.view.ViewCompat;
+
+import com.xlythe.view.camera.HdrStreams;
+import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrYuv;
 
 import java.io.File;
 import java.io.IOException;
@@ -68,6 +74,13 @@ import java.util.concurrent.TimeUnit;
  * none.</p>
  *
  * <p>It draws with OpenGL ES 2.0, which every Android device has.</p>
+ *
+ * <h2>HDR</h2>
+ * <p>A 360° video in HLG or PQ is drawn in HDR where the device can: Android 14 or later, an HDR
+ * display, EGL's BT.2020 HLG or PQ window colour space, a 10-bit EGL config, and OpenGL ES 3.0
+ * with GL_EXT_YUV_target. It is drawn into the same TextureView, so the view keeps every
+ * transform and clip, and the window is held in HDR colour mode. While the view or a parent is
+ * faded, or the window is translucent, it is drawn tone-mapped, as it is anywhere else.</p>
  */
 public class PhotosphereView extends FrameLayout {
     /** The field of view across the view's shorter side, when the picture does not say. */
@@ -212,6 +225,26 @@ public class PhotosphereView extends FrameLayout {
     @Nullable
     private VideoSurfaceListener mVideoListener;
 
+    /** Holds the window in HDR colour mode while an HLG or PQ video is drawn in HDR. */
+    private final HdrStreams mHdrStreams;
+
+    /** What the video asks to be drawn in: by its tags at first, then by its frames. */
+    @HdrEglSurface.ColorSpace
+    private int mVideoMode = HdrEglSurface.NONE;
+
+    /** The video's hold on the window's HDR colour mode, or null while it is drawn in SDR. */
+    @Nullable
+    private HdrStreams.Hold mHdrHold;
+
+    /** Whether {@link #updateHdr()} is running, which the hold it takes can call back into. */
+    private boolean mUpdatingHdr;
+
+    /**
+     * Whether drawing in HDR failed in this process: a GPU that cannot sample raw Y'CbCr, or an
+     * EGL that would not make the surface. Neither changes, so it is not tried again.
+     */
+    private static boolean sHdrFailed;
+
     /** Hears the surface a 360° video decodes into. */
     interface VideoSurfaceListener {
         /** A surface to decode into, in place of any given before. */
@@ -242,8 +275,13 @@ public class PhotosphereView extends FrameLayout {
             }
         });
         mSurface = new GlTextureView(context, mRenderer);
+        mSurface.setHdrListener(this::onHdrUnavailable);
         addView(mSurface, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        mHdrStreams = new HdrStreams(this);
+        // A fade or a translucent window keeps the window out of HDR; the sphere is then drawn
+        // in SDR, as it was before HDR, rather than in HDR tone-mapped by the window.
+        mHdrStreams.setOnShowingChangedListener(this::updateHdr);
         mScroller = new OverScroller(context);
         mGestures = new GestureDetector(context, new GestureListener());
         mPinch = new ScaleGestureDetector(context, new PinchListener());
@@ -369,30 +407,53 @@ public class PhotosphereView extends FrameLayout {
     /**
      * Shows a 360° video in place of a picture, on the part of the sphere the metadata covers.
      * The surface its frames go into arrives through the listener, and again whenever the view
-     * makes a new one, such as after it was detached.
+     * makes a new one, such as after it was detached or moved between SDR and HDR.
+     *
+     * <p>An HLG or PQ video is drawn in HDR where the device can, as the class says, and
+     * otherwise tone-mapped. Its frames have the last word: once drawing in HDR, frames whose
+     * dataspace names another transfer move the surface to it, and frames that are not BT.2020
+     * HLG or PQ, or do not say, send the video back to SDR.</p>
      *
      * @param s0 where in each frame the sphere starts across, which a stereo video halves
      * @param t0 where it starts down
      * @param s1 where it ends across
      * @param t1 where it ends down
+     * @param transfer the transfer the video's tags name
      */
     @MainThread
     void showVideo(@NonNull GPano gpano, float s0, float t0, float s1, float t1,
-            @NonNull VideoSurfaceListener listener) {
+            @MediaTags.Transfer int transfer, @NonNull VideoSurfaceListener listener) {
         load(null);
         mVideoListener = listener;
         mPlaced = false;
         final int generation = mGeneration;
         onSphereOpened(generation, gpano);
         mRenderer.showVideo(SphereMesh.patch(gpano, 0, 0, 1, 1, s0, t0, s1, t1),
-                texture -> {
-                    texture.setOnFrameAvailableListener(updated -> mSurface.requestRender());
-                    mHandler.post(() -> {
-                        if (generation == mGeneration && mVideoListener == listener) {
-                            listener.onVideoSurface(new Surface(texture));
-                        }
-                    });
+                new SphereRenderer.VideoListener() {
+                    @Override
+                    public void onVideoTexture(@NonNull SurfaceTexture texture) {
+                        texture.setOnFrameAvailableListener(updated -> {
+                            mRenderer.onVideoFrameAvailable();
+                            mSurface.requestRender();
+                        });
+                        mHandler.post(() -> {
+                            if (generation == mGeneration && mVideoListener == listener) {
+                                listener.onVideoSurface(new Surface(texture));
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onVideoDataspace(int dataspace) {
+                        mHandler.post(() -> {
+                            if (generation == mGeneration && mVideoListener == listener) {
+                                onFramesDataspace(dataspace);
+                            }
+                        });
+                    }
                 });
+        mVideoMode = HdrEglSurface.forTransfer(transfer);
+        updateHdr();
         mSurface.requestRender();
     }
 
@@ -400,8 +461,120 @@ public class PhotosphereView extends FrameLayout {
     @MainThread
     void clearVideo() {
         mVideoListener = null;
+        mVideoMode = HdrEglSurface.NONE;
+        updateHdr();
         mRenderer.clearVideo();
         mSurface.requestRender();
+    }
+
+    /** What holds the window in HDR, for tests. */
+    @VisibleForTesting
+    @NonNull
+    HdrStreams getHdrStreams() {
+        return mHdrStreams;
+    }
+
+    /** The view the sphere is drawn on, for tests. */
+    @VisibleForTesting
+    @NonNull
+    GlTextureView getGlView() {
+        return mSurface;
+    }
+
+    /** Lets drawing in HDR be tried again, for tests. */
+    @VisibleForTesting
+    static void resetHdrFailure() {
+        sHdrFailed = false;
+    }
+
+    /** Whether drawing in HDR failed in this process, for tests. */
+    @VisibleForTesting
+    static boolean hasHdrFailed() {
+        return sHdrFailed;
+    }
+
+    /** What the video is drawn in now, for tests. */
+    @VisibleForTesting
+    @HdrEglSurface.ColorSpace
+    int getHdrMode() {
+        return mSurface.getHdrMode();
+    }
+
+    /** Whether the video could be drawn in HDR, and in which, given all that is known now. */
+    @MainThread
+    @HdrEglSurface.ColorSpace
+    private int wantedHdrMode() {
+        if (mVideoListener == null || mVideoMode == HdrEglSurface.NONE || sHdrFailed
+                || !mAttached) {
+            return HdrEglSurface.NONE;
+        }
+        // Frames have to say what dataspace they are in, from Android 13, for the shader to
+        // convert them; the TextureView shows HDR from Android 14, on a display that does; and
+        // EGL has to offer the colour space.
+        boolean available = Build.VERSION.SDK_INT >= HdrYuv.MIN_SDK && mHdrStreams.isAvailable()
+                && HdrEglSurface.isSupported(mVideoMode);
+        return available ? mVideoMode : HdrEglSurface.NONE;
+    }
+
+    /**
+     * Holds the window in HDR while the video could be drawn in HDR, and draws it in HDR while
+     * the window is: not while a fade or a translucent window keeps it out.
+     */
+    @MainThread
+    private void updateHdr() {
+        if (mUpdatingHdr) {
+            // Taking the hold puts the window in HDR, which calls back here; the outer call
+            // finishes the job.
+            return;
+        }
+        mUpdatingHdr = true;
+        try {
+            int mode = wantedHdrMode();
+            if (mode == HdrEglSurface.NONE) {
+                dropHdr();
+                return;
+            }
+            if (mHdrHold == null) {
+                mHdrHold = mHdrStreams.hold();
+            }
+            mSurface.setHdrMode(mHdrStreams.isShowing() ? mode : HdrEglSurface.NONE);
+        } finally {
+            mUpdatingHdr = false;
+        }
+    }
+
+    /** Draws in SDR again, and lets the window go. */
+    @MainThread
+    private void dropHdr() {
+        mSurface.setHdrMode(HdrEglSurface.NONE);
+        HdrStreams.Hold hold = mHdrHold;
+        if (hold != null) {
+            mHdrHold = null;
+            hold.release();
+        }
+    }
+
+    /** Hears from the GL thread that it cannot draw in HDR here, and has gone back to SDR. */
+    @MainThread
+    private void onHdrUnavailable() {
+        if (mHdrHold == null) {
+            return;
+        }
+        Log.w(TAG, "Drawing the 360° video tone-mapped: this device cannot draw it in HDR");
+        sHdrFailed = true;
+        dropHdr();
+    }
+
+    /** Follows the dataspace the video's frames say they are in, while drawing in HDR. */
+    @MainThread
+    private void onFramesDataspace(int dataspace) {
+        int mode = HdrYuv.colorSpaceOf(dataspace);
+        if (mode == HdrEglSurface.NONE) {
+            Log.w(TAG, "Drawing the 360° video tone-mapped: its frames are in dataspace 0x"
+                    + Integer.toHexString(dataspace) + ", not BT.2020 HLG or PQ");
+        }
+        mVideoMode = mode;
+        updateHdr();
     }
 
     @MainThread
@@ -459,12 +632,16 @@ public class PhotosphereView extends FrameLayout {
         // The view makes a new GL context once it has a surface, and the picture is uploaded to
         // it.
         updateSensor();
+        updateHdr();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         mAttached = false;
+        // A window this view has left is not kept in HDR for it.
+        dropHdr();
+        mHdrStreams.reset();
         // The surface goes on detach, and the GL context with it.
         cancelJob();
         mContextReady = false;

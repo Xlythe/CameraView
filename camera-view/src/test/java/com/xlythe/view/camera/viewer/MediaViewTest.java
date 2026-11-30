@@ -530,11 +530,10 @@ public class MediaViewTest {
         assertTrue(mView.isHoldingHdr());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
-        mView.setHdrEnabled(false);
-        assertFalse(mView.isHdrEnabled());
-        assertEquals(before, mActivity.getWindow().getColorMode());
-        mView.setHdrEnabled(true);
+        // The released toggle is kept, and does nothing: HDR is the picture's to decide.
+        turnHdrOff(mView);
         assertTrue(mView.isHoldingHdr());
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
         // Off the screen, the window goes back.
         ((ViewGroup) mView.getParent()).removeView(mView);
@@ -633,6 +632,12 @@ public class MediaViewTest {
         assertEquals(0f, created[0].getRightVolume(), 1e-6f);
     }
 
+    @SuppressWarnings("deprecation")
+    private static void turnHdrOff(MediaView view) {
+        view.setHdrEnabled(false);
+        assertTrue(view.isHdrEnabled());
+    }
+
     @Test
     public void settingsAreKept() {
         mView.setGyroscopeEnabled(true);
@@ -654,7 +659,6 @@ public class MediaViewTest {
                 .addAttribute(com.xlythe.view.camera.R.attr.tapToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.holdToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressVisible, "false")
-                .addAttribute(com.xlythe.view.camera.R.attr.hdrEnabled, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.gyroscopeEnabled, "true")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressColor, "#ff00ff00")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressHeight, "4dp")
@@ -672,7 +676,6 @@ public class MediaViewTest {
         assertFalse(view.isTapToPlayEnabled());
         assertFalse(view.isHoldToPlayEnabled());
         assertFalse(view.isProgressVisible());
-        assertFalse(view.isHdrEnabled());
         assertTrue(view.isGyroscopeEnabled());
         assertEquals(ImageView.ScaleType.CENTER_CROP, view.getScaleType());
         assertTrue(view.isLooping());

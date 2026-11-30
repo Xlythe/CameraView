@@ -126,7 +126,6 @@ fun Photosphere(
  * @param tapToPlay Whether a tap plays and pauses.
  * @param holdToPlay Whether holding a motion photo plays its clip.
  * @param showProgress Whether a thin line shows how far playback has got.
- * @param hdr Whether HDR content puts the window in HDR colour mode.
  * @param showError Whether the library's icon shows in place of a file that cannot be shown;
  *     turn it off to show your own from [onFailed].
  * @param scaleType How a picture or video is placed: [ImageView.ScaleType.FIT_CENTER] shows all of
@@ -147,7 +146,6 @@ fun Media(
     tapToPlay: Boolean = true,
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
-    hdr: Boolean = true,
     showError: Boolean = true,
     scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
     looping: Boolean = false,
@@ -180,7 +178,6 @@ fun Media(
             view.isTapToPlayEnabled = tapToPlay
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
-            view.isHdrEnabled = hdr
             view.scaleType = scaleType
             view.isLooping = looping
             view.volume = volume
@@ -189,10 +186,15 @@ fun Media(
     )
 }
 
-@Deprecated(
-    "Kept for binary compatibility. The overload with scaleType, looping and volume replaces it.",
-    level = DeprecationLevel.HIDDEN,
-)
+/**
+ * Shows a file as [Media] does. HDR content shows in HDR wherever the media and the display are
+ * HDR, so [hdr] is ignored.
+ */
+@Deprecated("HDR is decided by the media and the display. Drop hdr.",
+    ReplaceWith("Media(modifier = modifier, file = file, uri = uri, type = type, " +
+        "gyroscope = gyroscope, tapToPlay = tapToPlay, holdToPlay = holdToPlay, " +
+        "showProgress = showProgress, showError = showError, onLoaded = onLoaded, " +
+        "onFailed = onFailed)"))
 @Composable
 fun Media(
     modifier: Modifier = Modifier,
@@ -203,25 +205,14 @@ fun Media(
     tapToPlay: Boolean = true,
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
-    hdr: Boolean = true,
+    hdr: Boolean,
     showError: Boolean = true,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
-    Media(
-        modifier = modifier,
-        file = file,
-        uri = uri,
-        type = type,
-        gyroscope = gyroscope,
-        tapToPlay = tapToPlay,
-        holdToPlay = holdToPlay,
-        showProgress = showProgress,
-        hdr = hdr,
-        showError = showError,
-        onLoaded = onLoaded,
-        onFailed = onFailed,
-    )
+    Media(modifier = modifier, file = file, uri = uri, type = type, gyroscope = gyroscope,
+        tapToPlay = tapToPlay, holdToPlay = holdToPlay, showProgress = showProgress,
+        showError = showError, onLoaded = onLoaded, onFailed = onFailed)
 }
 
 /**
