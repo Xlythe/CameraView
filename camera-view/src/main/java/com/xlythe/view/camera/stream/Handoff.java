@@ -12,10 +12,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * A value that one thread sets once and another waits for.
  *
- * <p>The surface handshakes in {@link VideoRecorder} and FrameStream pass the frame size from the
- * camera's thread to the one consuming frames, and the surface back. A backend may ask for the
- * surface again after reconfiguring, so the first value is kept and every later wait returns it.
- * </p>
+ * <p>The surface handshake in {@link VideoRecorder} passes the frame size from the camera's
+ * thread to the one encoding frames, and the surface back. A backend may ask for the surface again
+ * after reconfiguring, so the first value is kept and every later wait returns it.</p>
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public final class Handoff<V> {

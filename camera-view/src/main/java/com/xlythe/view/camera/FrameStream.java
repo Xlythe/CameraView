@@ -11,16 +11,19 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.WorkerThread;
 
-import com.xlythe.view.camera.stream.Handoff;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.Closeable;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -272,20 +275,14 @@ public final class FrameStream implements Closeable {
             setThreadPriority(THREAD_PRIORITY_DISPLAY);
         }
 
-        // The backend decides the frame size, and only tells us when it hands over the surface it
-        // wants filled - which it cannot do until we have one to give. The two handoffs pass the
-        // size out and the surface back in across that handshake.
-        Handoff<Configuration> configuration = new Handoff<>();
-        Handoff<Surface> surface = new Handoff<>();
+        // The backend decides the frame size and tells us only as it asks for the surface to
+        // fill, so the reader is made then, on its thread. It asks again whenever it rebuilds its
+        // session, a lens switch among them, and a new size gets a new reader.
+        Readers readers = new Readers(mParams.getImageFormat());
         VideoRecorder.SurfaceProvider provider = new VideoRecorder.SurfaceProvider() {
             @Override
             public Surface getSurface(int width, int height, int orientation, boolean flipped) {
-                configuration.set(new Configuration(width, height, orientation, flipped));
-                try {
-                    return surface.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                } catch (InterruptedException | TimeoutException error) {
-                    throw new RuntimeException(error);
-                }
+                return readers.surfaceFor(new Configuration(width, height, orientation, flipped));
             }
 
             @Nullable
@@ -296,15 +293,11 @@ public final class FrameStream implements Closeable {
         };
         mCanvas.attachSurface(provider);
 
-        ImageReader reader = null;
         try {
-            Configuration frames = configuration.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            reader = ImageReader.newInstance(frames.width, frames.height,
-                    mParams.getImageFormat(), BUFFER_COUNT);
-            surface.set(reader.getSurface());
-
+            readers.awaitFirst(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             while (mIsAlive.get()) {
-                Image image = reader.acquireLatestImage();
+                Configured frames = readers.current();
+                Image image = frames.reader.acquireLatestImage();
                 if (image == null) {
                     try {
                         Thread.sleep(IDLE_POLL_MILLIS);
@@ -314,8 +307,12 @@ public final class FrameStream implements Closeable {
                     }
                     continue;
                 }
+                // A frame in the newest reader means the camera writes there now, and no longer
+                // into the readers before it.
+                readers.closeRetired();
                 try {
-                    mAnalyzer.onFrame(new Frame(image, frames.orientation, frames.flipped));
+                    mAnalyzer.onFrame(new Frame(image, frames.configuration.orientation,
+                            frames.configuration.flipped));
                 } catch (RuntimeException error) {
                     Log.w(TAG, "Frame analysis failed", error);
                 } finally {
@@ -327,17 +324,135 @@ public final class FrameStream implements Closeable {
         } finally {
             mIsAlive.set(false);
             mCanvas.detachSurface(provider);
-            if (reader != null) {
+            readers.closeAll();
+        }
+    }
+
+    /**
+     * The readers the backend has been handed: the one it was given last, which frames are read
+     * from, and any before it that the camera may still be writing into.
+     *
+     * <p>Asked for on the backend's thread and read on the pump's, so every method holds the
+     * lock. A reader the backend has moved away from stays open until a frame reaches the newer
+     * one, since closing it while the session being replaced still writes there would fail that
+     * session's last requests.</p>
+     */
+    @RequiresApi(19)
+    private static final class Readers {
+        /** The pixel format every reader is made in. */
+        private final int mImageFormat;
+
+        /** The reader frames are read from, with what they are, or null until the first. */
+        @Nullable
+        private Configured mCurrent;
+
+        /** Readers handed out before {@link #mCurrent}, waiting to be closed. */
+        private final List<ImageReader> mRetired = new ArrayList<>();
+
+        /** Whether the stream has ended, after which no surface is handed out. */
+        private boolean mClosed;
+
+        Readers(int imageFormat) {
+            mImageFormat = imageFormat;
+        }
+
+        /**
+         * The surface for frames of this shape: the current reader's when the size is unchanged,
+         * whose frames then report the new rotation and lens, and a new reader's otherwise.
+         */
+        @AnyThread
+        @NonNull
+        synchronized Surface surfaceFor(@NonNull Configuration configuration) {
+            if (mClosed) {
+                throw new IllegalStateException("The frame stream has ended");
+            }
+            Configured current = mCurrent;
+            if (current != null && current.configuration.width == configuration.width
+                    && current.configuration.height == configuration.height) {
+                mCurrent = new Configured(current.reader, configuration);
+                return current.reader.getSurface();
+            }
+            ImageReader reader = ImageReader.newInstance(configuration.width,
+                    configuration.height, mImageFormat, BUFFER_COUNT);
+            if (current != null) {
+                mRetired.add(current.reader);
+            }
+            mCurrent = new Configured(reader, configuration);
+            notifyAll();
+            return reader.getSurface();
+        }
+
+        /** Waits for the backend to ask for its first surface. */
+        @WorkerThread
+        synchronized void awaitFirst(long timeout, @NonNull TimeUnit unit)
+                throws InterruptedException, TimeoutException {
+            long deadline = System.nanoTime() + unit.toNanos(timeout);
+            while (mCurrent == null) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remaining <= 0) {
+                    throw new TimeoutException(
+                            "No surface was asked for within " + timeout + " " + unit);
+                }
+                wait(remaining);
+            }
+        }
+
+        /** The reader frames are read from now. */
+        @AnyThread
+        @NonNull
+        synchronized Configured current() {
+            Configured current = mCurrent;
+            if (current == null) {
+                throw new IllegalStateException("The frame stream has ended");
+            }
+            return current;
+        }
+
+        /** Closes the readers the backend has moved on from. */
+        @AnyThread
+        synchronized void closeRetired() {
+            for (ImageReader reader : mRetired) {
                 reader.close();
             }
+            mRetired.clear();
+        }
+
+        /** Closes every reader, once the backend has been told the surface is going. */
+        @AnyThread
+        synchronized void closeAll() {
+            mClosed = true;
+            closeRetired();
+            if (mCurrent != null) {
+                mCurrent.reader.close();
+                mCurrent = null;
+            }
+        }
+    }
+
+    /** A reader and what the backend said about the frames it writes into it. */
+    @RequiresApi(19)
+    private static final class Configured {
+        /** Where the frames land. */
+        final ImageReader reader;
+
+        /** Their size, and the rotation and lens to report with them. */
+        final Configuration configuration;
+
+        Configured(@NonNull ImageReader reader, @NonNull Configuration configuration) {
+            this.reader = reader;
+            this.configuration = configuration;
         }
     }
 
     /** What the backend reported about the frames it is going to produce. */
     private static final class Configuration {
+        /** The frame's width, as the camera writes it. */
         final int width;
+        /** The frame's height, as the camera writes it. */
         final int height;
+        /** The clockwise turn, in degrees, that makes a frame upright. */
         final int orientation;
+        /** Whether the frames come from a user-facing lens. */
         final boolean flipped;
 
         Configuration(int width, int height, int orientation, boolean flipped) {
