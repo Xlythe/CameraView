@@ -2462,22 +2462,34 @@ public class CameraView extends FrameLayout {
     /**
      * Toggles the active camera to the next available camera. Typically, this toggles between
      * the front and back facing cameras.
+     *
+     * <p>Safe from any thread. Called off the main thread, the switch happens on it shortly
+     * after, as {@link #open()} and {@link #close()} do.</p>
      */
+    @AnyThread
     public void toggleCamera() {
-        cancelZoomAnimation();
-        mCameraModule.toggleCamera();
+        runOnMainThread(() -> {
+            cancelZoomAnimation();
+            mCameraModule.toggleCamera();
+        });
     }
 
     /**
      * Sets which camera (front or back) to use.
+     *
+     * <p>Safe from any thread. Called off the main thread, the switch happens on it shortly
+     * after, as {@link #open()} and {@link #close()} do.</p>
      */
+    @AnyThread
     public void setLensFacing(LensFacing lensFacing) {
-        if (getLensFacing().equals(lensFacing)) {
-            return;
-        }
+        runOnMainThread(() -> {
+            if (getLensFacing().equals(lensFacing)) {
+                return;
+            }
 
-        cancelZoomAnimation();
-        mCameraModule.setLensFacing(lensFacing);
+            cancelZoomAnimation();
+            mCameraModule.setLensFacing(lensFacing);
+        });
     }
 
     /**

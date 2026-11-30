@@ -9,6 +9,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.graphics.BitmapFactory;
 import android.os.Build;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
@@ -506,6 +507,47 @@ public final class BackendMatrixDeviceTest {
             awaitFrames(analyzed, analyzed.get() + 2);
             camera.stopFrameAnalysis();
         });
+    }
+
+    /**
+     * Frame analysis carries on through a switch to the other lens and back asked for off the
+     * main thread, as it does through one asked for on it. On Camera2 it stopped once the switch
+     * came back to the back lens.
+     */
+    @Test
+    public void frameAnalysisSurvivesALensSwitchFromAnotherThread() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        AtomicInteger analyzed = new AtomicInteger();
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this device has no front camera", camera.hasFrontFacingCamera());
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    camera.startFrameAnalysis(frame -> {
+                        frame.getImage().getPlanes()[0].getBuffer().get(0);
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
+            awaitFrames(analyzed, 2);
+            // This is the test's own thread, not the main one.
+            assertFalse(Looper.myLooper() == Looper.getMainLooper());
+            camera.toggleCamera();
+            awaitLens(camera, true);
+            awaitFrames(analyzed, analyzed.get() + 2);
+            camera.toggleCamera();
+            awaitLens(camera, false);
+            awaitFrames(analyzed, analyzed.get() + 10);
+            camera.stopFrameAnalysis();
+        });
+    }
+
+    /** Waits for the camera to be open on the lens facing this way. */
+    private void awaitLens(CameraView camera, boolean front) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while ((camera.isUsingFrontFacingCamera() != front || !camera.isOpen())
+                && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertEquals("the lens never switched on " + backend,
+                front, camera.isUsingFrontFacingCamera());
     }
 
     /** Waits for the analyzer to have counted this many frames. */

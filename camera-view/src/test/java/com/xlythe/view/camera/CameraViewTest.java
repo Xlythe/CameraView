@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 
+import com.xlythe.view.camera.v2.FakeCamera2;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -127,6 +129,40 @@ public class CameraViewTest {
         assertEquals("CLOSED", lifecycleState(cameraView));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals("WAITING_FOR_SURFACE", lifecycleState(cameraView));
+    }
+
+    /**
+     * A lens switch asked for off the main thread happens on it, as open and close do. Camera2
+     * switched on the caller's thread, and frame analysis stopped once it switched back.
+     */
+    @Test
+    public void aLensSwitchOffTheMainThreadHappensOnIt() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA2);
+        try {
+            CameraView camera2 = new CameraView(context);
+            assertFalse(camera2.isUsingFrontFacingCamera());
+
+            Thread toggle = new Thread(camera2::toggleCamera);
+            toggle.start();
+            toggle.join();
+            assertFalse("not switched on the caller's thread", camera2.isUsingFrontFacingCamera());
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue(camera2.isUsingFrontFacingCamera());
+
+            Thread back = new Thread(() -> camera2.setLensFacing(CameraView.LensFacing.BACK));
+            back.start();
+            back.join();
+            assertTrue("not switched on the caller's thread", camera2.isUsingFrontFacingCamera());
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(camera2.isUsingFrontFacingCamera());
+
+            // On the main thread it still switches at once.
+            camera2.toggleCamera();
+            assertTrue(camera2.isUsingFrontFacingCamera());
+        } finally {
+            CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+        }
     }
 
     private static String lifecycleState(CameraView view) throws Exception {
