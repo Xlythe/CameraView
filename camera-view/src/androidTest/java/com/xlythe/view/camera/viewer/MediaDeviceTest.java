@@ -835,6 +835,9 @@ public class MediaDeviceTest {
             String type = new String(bytes, at + 4, 4, StandardCharsets.US_ASCII);
             if (size == 0) {
                 size = bytes.length - at;
+            } else if (size == 1) {
+                // A 64-bit size follows the type, as some recorders write for mdat.
+                size = (u32(bytes, at + 8) << 32) | u32(bytes, at + 12);
             }
             assertTrue("a box too large for this test", size > 1 && size <= bytes.length - at);
             if ("moov".equals(type)) {

@@ -321,6 +321,17 @@ public class LargeImageView extends View {
         return null;
     }
 
+    /** Every decoded tile, for tests that check what each was decoded into. */
+    @VisibleForTesting
+    @NonNull
+    List<Bitmap> getTileBitmaps() {
+        List<Bitmap> bitmaps = new ArrayList<>(mTiles.size());
+        for (Tile tile : mTiles.values()) {
+            bitmaps.add(tile.bitmap);
+        }
+        return bitmaps;
+    }
+
     /** How many decoded tiles carry a gain map, for tests. */
     @VisibleForTesting
     @RequiresApi(34)
