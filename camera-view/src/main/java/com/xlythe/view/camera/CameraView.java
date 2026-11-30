@@ -500,8 +500,11 @@ public class CameraView extends FrameLayout {
     /** The capture waiting out its countdown, or null while none is. */
     @Nullable
     private Runnable mDelayedCapture;
-    /** Whether the capture waiting is a recording, which decides which listener hears it. */
+    /** Whether the capture waiting is a recording, which stopRecording cancels. */
     private boolean mDelayedCaptureIsVideo;
+    /** Hears the count, or null. */
+    @Nullable
+    private OnCountdownListener mOnCountdownListener;
     /** When the capture waiting is taken, in {@link SystemClock#uptimeMillis()}. */
     private long mCaptureAtMillis;
     /** Whether the count has shown its first number yet, which it shows whatever it is. */
@@ -2631,13 +2634,11 @@ public class CameraView extends FrameLayout {
      * preview; a longer delay shows the seconds left every five seconds until then. The numbers
      * take their typeface and colour from the theme's {@code textAppearanceLarge}, or the
      * {@code countdownTextAppearance} attribute. With the shutter sound on, each second ticks.
-     * {@link OnImageCapturedListener#onCountdown} and {@link OnVideoCapturedListener#onCountdown}
-     * hear each second.</p>
+     * An {@link OnCountdownListener} hears each second.</p>
      *
      * <p>A tap on the preview, {@link #cancelCapture()}, the camera closing or the view leaving
-     * the screen cancels the count, and the listener hears
-     * {@link OnImageCapturedListener#onCountdownCancelled()}. A picture taken while recording is
-     * a snapshot of the recording, and is taken at once.</p>
+     * the screen cancels the count, and the {@link OnCountdownListener} hears it. A picture taken
+     * while recording is a snapshot of the recording, and is taken at once.</p>
      */
     public void setCaptureDelay(long delayMillis) {
         mCaptureDelayMillis = Math.max(0, delayMillis);
@@ -2649,27 +2650,28 @@ public class CameraView extends FrameLayout {
 
     /**
      * Cancels a picture or recording that is counting down to its {@link #setCaptureDelay
-     * delay}, and tells its listener. Does nothing when nothing is counting down.
+     * delay}, and tells the {@link OnCountdownListener}. Does nothing when nothing is counting
+     * down.
      */
     @UiThread
     public void cancelCapture() {
         if (mDelayedCapture == null) {
             return;
         }
-        boolean isVideo = mDelayedCaptureIsVideo;
         mDelayedCapture = null;
         mHandler.removeCallbacks(mCountdownTick);
         if (mCountdown != null) {
             mCountdown.clear();
         }
         Log.v(TAG, "Cancelled a delayed capture");
-        if (isVideo) {
-            if (getOnVideoCapturedListener() != null) {
-                getOnVideoCapturedListener().onCountdownCancelled();
-            }
-        } else if (getOnImageCapturedListener() != null) {
-            getOnImageCapturedListener().onCountdownCancelled();
+        if (mOnCountdownListener != null) {
+            mOnCountdownListener.onCountdownCancelled();
         }
+    }
+
+    /** Hears each second of a delayed capture's count, and its cancelling. */
+    public void setOnCountdownListener(@Nullable OnCountdownListener listener) {
+        mOnCountdownListener = listener;
     }
 
     /** Whether a capture is counting down to its delay. */
@@ -2715,12 +2717,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         int seconds = (int) ((remaining + 999) / 1000);
-        if (mDelayedCaptureIsVideo) {
-            if (getOnVideoCapturedListener() != null) {
-                getOnVideoCapturedListener().onCountdown(remaining);
-            }
-        } else if (getOnImageCapturedListener() != null) {
-            getOnImageCapturedListener().onCountdown(remaining);
+        if (mOnCountdownListener != null) {
+            mOnCountdownListener.onCountdown(remaining);
         }
         if (mDelayedCapture != capture) {
             // The listener cancelled it.
@@ -3397,20 +3395,6 @@ public class CameraView extends FrameLayout {
         /** A picture is showing in the preview, waiting for confirmPicture or rejectPicture. */
         void onImageConfirmation();
 
-        /**
-         * A picture with a {@link CameraView#setCaptureDelay capture delay} is counting down:
-         * called as it starts and then once a second, with how long is left.
-         */
-        @UiThread
-        default void onCountdown(long remainingMillis) {}
-
-        /**
-         * A picture counting down was cancelled before it was taken, by a tap on the preview,
-         * {@link CameraView#cancelCapture()}, or the camera closing.
-         */
-        @UiThread
-        default void onCountdownCancelled() {}
-
         /** A picture from {@link CameraView#takePicture(File)} has been written to that file. */
         default void onImageCaptured(File file) {}
 
@@ -3459,21 +3443,6 @@ public class CameraView extends FrameLayout {
         /** A video is playing in the preview, waiting for confirmVideo or rejectVideo. */
         void onVideoConfirmation();
 
-        /**
-         * A recording with a {@link CameraView#setCaptureDelay capture delay} is counting down
-         * to its start: called as it starts and then once a second, with how long is left.
-         */
-        @UiThread
-        default void onCountdown(long remainingMillis) {}
-
-        /**
-         * A recording counting down was cancelled before it started, by a tap on the preview,
-         * {@link CameraView#cancelCapture()}, {@link CameraView#stopRecording()}, or the camera
-         * closing.
-         */
-        @UiThread
-        default void onCountdownCancelled() {}
-
         /** A video from {@link CameraView#startRecording(File)} has been written to that file. */
         default void onVideoCaptured(File file) {}
 
@@ -3485,6 +3454,28 @@ public class CameraView extends FrameLayout {
 
         /** The video could not be recorded, or could not be filed. */
         void onFailure();
+    }
+
+    /**
+     * Hears a picture or recording count down to its {@link CameraView#setCaptureDelay delay},
+     * on the main thread. Its own listener rather than methods on the capture listeners, which an
+     * app often implements both of in one class.
+     */
+    public interface OnCountdownListener {
+        /**
+         * A delayed picture or recording is counting down: called as it starts and then once a
+         * second, with how long is left.
+         */
+        @UiThread
+        void onCountdown(long remainingMillis);
+
+        /**
+         * A picture or recording counting down was cancelled before it was taken: by a tap on
+         * the preview, {@link CameraView#cancelCapture()}, asking for another capture,
+         * {@link CameraView#stopRecording()}, the camera closing, or the view leaving the screen.
+         */
+        @UiThread
+        default void onCountdownCancelled() {}
     }
 
     public interface OnCameraStateChangedListener {

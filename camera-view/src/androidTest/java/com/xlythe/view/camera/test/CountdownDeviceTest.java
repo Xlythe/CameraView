@@ -108,11 +108,8 @@ public final class CountdownDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 view.setCaptureDelay(3_000);
+                view.setOnCountdownListener(counted::add);
                 view.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override public void onCountdown(long remainingMillis) {
-                        counted.add(remainingMillis);
-                    }
-
                     @Override public void onShutter() {
                         shutterAt.set(SystemClock.uptimeMillis());
                     }
@@ -166,11 +163,8 @@ public final class CountdownDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 view.setCaptureDelay(15_000);
+                view.setOnCountdownListener(counted::add);
                 view.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override public void onCountdown(long remainingMillis) {
-                        counted.add(remainingMillis);
-                    }
-
                     @Override public void onImageConfirmation() {}
 
                     @Override public void onImageCaptured(File saved) {
@@ -213,7 +207,14 @@ public final class CountdownDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 view.setCaptureDelay(3_000);
-                view.setOnImageCapturedListener(listener(cancelled, taken));
+                view.setOnImageCapturedListener(listener(taken));
+                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
+                    @Override public void onCountdown(long remainingMillis) {}
+
+                    @Override public void onCountdownCancelled() {
+                        cancelled.incrementAndGet();
+                    }
+                });
                 view.takePicture(file);
             });
             Thread.sleep(1_200);
@@ -239,7 +240,14 @@ public final class CountdownDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 view.setCaptureDelay(3_000);
-                view.setOnImageCapturedListener(listener(cancelled, taken));
+                view.setOnImageCapturedListener(listener(taken));
+                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
+                    @Override public void onCountdown(long remainingMillis) {}
+
+                    @Override public void onCountdownCancelled() {
+                        cancelled.incrementAndGet();
+                    }
+                });
                 view.takePicture(file);
             });
             Thread.sleep(1_000);
@@ -270,7 +278,7 @@ public final class CountdownDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 view.setCaptureDelay(2_000);
-                view.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
                     @Override public void onCountdown(long remainingMillis) {
                         counted.add(remainingMillis);
                     }
@@ -278,7 +286,8 @@ public final class CountdownDeviceTest {
                     @Override public void onCountdownCancelled() {
                         cancelled.incrementAndGet();
                     }
-
+                });
+                view.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
                     @Override public void onVideoConfirmation() {}
 
                     @Override public void onVideoCaptured(File saved) {
@@ -324,13 +333,8 @@ public final class CountdownDeviceTest {
     }
 
     @NonNull
-    private static CameraView.OnImageCapturedListener listener(@NonNull AtomicInteger cancelled,
-            @NonNull AtomicBoolean taken) {
+    private static CameraView.OnImageCapturedListener listener(@NonNull AtomicBoolean taken) {
         return new CameraView.OnImageCapturedListener() {
-            @Override public void onCountdownCancelled() {
-                cancelled.incrementAndGet();
-            }
-
             @Override public void onImageConfirmation() {}
 
             @Override public void onShutter() {

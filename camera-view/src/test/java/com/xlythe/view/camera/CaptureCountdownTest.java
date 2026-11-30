@@ -53,8 +53,8 @@ public class CaptureCountdownTest {
     private final File file = new File("countdown.jpg");
 
     /** Everything a listener heard, in order. */
-    private static final class Heard
-            implements CameraView.OnImageCapturedListener, CameraView.OnVideoCapturedListener {
+    private static final class Heard implements CameraView.OnImageCapturedListener,
+            CameraView.OnVideoCapturedListener, CameraView.OnCountdownListener {
         final List<Long> countdown = new ArrayList<>();
         int cancelled;
         int taken;
@@ -86,6 +86,7 @@ public class CaptureCountdownTest {
         cameraView.layout(0, 0, 1080, 1920);
         cameraView.setOnImageCapturedListener(heard);
         cameraView.setOnVideoCapturedListener(heard);
+        cameraView.setOnCountdownListener(heard);
     }
 
     @After
@@ -246,6 +247,7 @@ public class CaptureCountdownTest {
                 .setup().get();
         CameraView attached = new CameraView(activity);
         attached.setOnImageCapturedListener(heard);
+        attached.setOnCountdownListener(heard);
         activity.setContentView(attached);
         idle();
         attached.setCaptureDelay(3_000);

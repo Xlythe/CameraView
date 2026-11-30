@@ -1314,14 +1314,6 @@ private fun CameraImpl(
                     currentOnImageConfirmation()
                 }
 
-                override fun onCountdown(remainingMillis: Long) {
-                    currentOnCountdown(remainingMillis)
-                }
-
-                override fun onCountdownCancelled() {
-                    currentOnCountdownCancelled()
-                }
-
                 override fun onImageCaptured(file: File) {
                     currentOnImageCaptured(file)
                 }
@@ -1335,17 +1327,19 @@ private fun CameraImpl(
                 }
             })
 
-            this.setOnVideoCapturedListener(object : CameraView.OnVideoCapturedListener {
-                override fun onVideoConfirmation() {
-                    currentOnVideoConfirmation()
-                }
-
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
                 override fun onCountdown(remainingMillis: Long) {
                     currentOnCountdown(remainingMillis)
                 }
 
                 override fun onCountdownCancelled() {
                     currentOnCountdownCancelled()
+                }
+            })
+
+            this.setOnVideoCapturedListener(object : CameraView.OnVideoCapturedListener {
+                override fun onVideoConfirmation() {
+                    currentOnVideoConfirmation()
                 }
 
                 override fun onVideoCaptured(file: File) {
