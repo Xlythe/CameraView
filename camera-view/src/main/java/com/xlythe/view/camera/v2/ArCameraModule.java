@@ -61,6 +61,21 @@ public class ArCameraModule extends Camera2Module {
     @Nullable
     private HandlerThread mFrameRequestThread;
 
+    /**
+     * Whether a camera ARCore wrapped the callbacks of is open or closing, so ARCore will still
+     * hear from it. Main thread only.
+     */
+    private boolean mCameraHeldByArCore;
+
+    /** Whether the module was released while ARCore still held a camera. Main thread only. */
+    private boolean mReleaseWhenClosed;
+
+    /**
+     * How long a release waits for the camera to say it has closed, for a camera that never does,
+     * such as one whose open failed before it reported anything.
+     */
+    private static final long RELEASE_TIMEOUT_MILLIS = 3_000;
+
     /** Asks the renderer for a frame whenever the camera captures one. */
     private final CameraCaptureSession.CaptureCallback mFrameRequests =
             new CameraCaptureSession.CaptureCallback() {
@@ -119,9 +134,40 @@ public class ArCameraModule extends Camera2Module {
         return mArSession.hitTest(buffer[0], buffer[1]);
     }
 
+    /**
+     * Closes the ARCore session, once ARCore has heard the last of the camera it shares.
+     *
+     * <p>Leaving AR closes the camera and opens it again for the camera outside AR straight away,
+     * and the camera tells the callbacks ARCore wrapped that its session and then the device have
+     * closed some time after. ARCore throws from those if its session is closed by then, on the
+     * main thread, with none of this library's code to catch it.</p>
+     */
+    @MainThread
     @Override
     protected void release() {
+        if (mCameraHeldByArCore) {
+            mReleaseWhenClosed = true;
+            getHandler().postDelayed(() -> {
+                if (mReleaseWhenClosed) {
+                    Log.w(TAG, "The camera ARCore shares never said it closed; ending AR anyway");
+                    mReleaseWhenClosed = false;
+                    mArSession.close();
+                }
+            }, RELEASE_TIMEOUT_MILLIS);
+            return;
+        }
         mArSession.close();
+    }
+
+    /** The camera ARCore shares has closed: the ARCore session can go too, if it was let go. */
+    @MainThread
+    private void onArCameraClosed() {
+        mCameraHeldByArCore = false;
+        if (mReleaseWhenClosed) {
+            mReleaseWhenClosed = false;
+            // Posted, so ARCore has finished with the callback it wrapped around this one.
+            getHandler().post(mArSession::close);
+        }
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -194,7 +240,30 @@ public class ArCameraModule extends Camera2Module {
     @NonNull
     @Override
     CameraDevice.StateCallback wrapDeviceCallback(@NonNull CameraDevice.StateCallback callback) {
-        return mArSession.wrap(callback, getHandler());
+        mCameraHeldByArCore = true;
+        CameraDevice.StateCallback closing = new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(@NonNull CameraDevice camera) {
+                callback.onOpened(camera);
+            }
+
+            @Override
+            public void onDisconnected(@NonNull CameraDevice camera) {
+                callback.onDisconnected(camera);
+            }
+
+            @Override
+            public void onError(@NonNull CameraDevice camera, int error) {
+                callback.onError(camera, error);
+            }
+
+            @Override
+            public void onClosed(@NonNull CameraDevice camera) {
+                callback.onClosed(camera);
+                onArCameraClosed();
+            }
+        };
+        return mArSession.wrap(closing, getHandler());
     }
 
     /**

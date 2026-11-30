@@ -36,9 +36,11 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
 import java.io.File;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -189,6 +191,7 @@ public class ArCameraModuleTest {
     @Test
     public void closingPausesAndReleasingEnds() {
         open();
+        tracker.holdClosed = true;
         module.close();
         FakeCamera2.idleMainLooper();
         assertFalse(tracker.resumed);
@@ -196,6 +199,22 @@ public class ArCameraModuleTest {
         assertEquals("the texture is given back with the renderer", 1, tracker.released.get());
 
         module.release();
+        // Leaving AR opens the camera again at once, and the camera tells the callbacks ARCore
+        // wrapped that it has closed only after; ARCore throws from those if it has ended.
+        assertEquals("not while the camera has yet to say it closed", 0, tracker.closes.get());
+        tracker.deviceCallback.onClosed(null);
+        FakeCamera2.idleMainLooper();
+        assertEquals(1, tracker.closes.get());
+    }
+
+    /** A camera that never says it closed does not keep the session for ever. */
+    @Test
+    public void releasingGivesUpOnACameraThatNeverCloses() {
+        open();
+        tracker.holdClosed = true;
+        module.close();
+        module.release();
+        ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS);
         assertEquals(1, tracker.closes.get());
     }
 

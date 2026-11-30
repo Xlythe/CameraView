@@ -49,6 +49,15 @@ public final class FakeArTracker implements ArTracker {
     /** Whether the device callback went through it. */
     public volatile boolean deviceWrapped;
 
+    /** The device callback it was last given to wrap, for a test to report the camera closed. */
+    @Nullable public volatile CameraDevice.StateCallback deviceCallback;
+
+    /**
+     * Whether the camera saying it closed is held back, as on a device, where it says so some
+     * time after it is asked to close; a test then reports it through {@link #deviceCallback}.
+     */
+    public volatile boolean holdClosed;
+
     /** Whether a session callback went through it. */
     volatile boolean sessionWrapped;
 
@@ -132,7 +141,30 @@ public final class FakeArTracker implements ArTracker {
     public CameraDevice.StateCallback wrap(@NonNull CameraDevice.StateCallback callback,
             @NonNull Handler handler) {
         deviceWrapped = true;
-        return callback;
+        deviceCallback = callback;
+        return new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(@NonNull CameraDevice camera) {
+                callback.onOpened(camera);
+            }
+
+            @Override
+            public void onDisconnected(@NonNull CameraDevice camera) {
+                callback.onDisconnected(camera);
+            }
+
+            @Override
+            public void onError(@NonNull CameraDevice camera, int error) {
+                callback.onError(camera, error);
+            }
+
+            @Override
+            public void onClosed(@NonNull CameraDevice camera) {
+                if (!holdClosed) {
+                    callback.onClosed(camera);
+                }
+            }
+        };
     }
 
     @NonNull
