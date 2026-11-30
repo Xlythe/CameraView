@@ -3243,8 +3243,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (executor == null || analyzer == null) {
             throw new IllegalStateException("Barcode analysis requested without an analyzer executor");
         }
+        Size maxSize = analyzer.getMaxSize();
         ImageAnalysis analysis = new ImageAnalysis.Builder()
-                .setResolutionSelector(createResolutionSelector())
+                .setResolutionSelector(maxSize == null
+                        ? createResolutionSelector()
+                        : createStreamResolutionSelector(maxSize))
                 .setTargetRotation(getTargetRotation())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
