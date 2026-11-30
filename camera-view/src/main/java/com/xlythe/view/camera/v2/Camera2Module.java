@@ -749,15 +749,16 @@ public class Camera2Module extends ICameraModule {
         @Override
         public void onCompanyChanged(boolean hasCompany) {
             mBesideOthers = hasCompany;
-            // A recording or a stream keeps its session; the one after it is built to fit.
-            if (mCameraDevice != null && mActiveSession != null && !isRecordingOrStreaming()) {
+            // A recording keeps its session; the one after it is built to fit. A stream is rebuilt
+            // like any other session, as master now does for settings.
+            if (mCameraDevice != null && mActiveSession != null && !isRecordingSession()) {
                 setSession(newPictureSession());
             }
         }
 
         @Override
         public boolean canShare() {
-            return mBesideOthers || !isRecordingOrStreaming();
+            return mBesideOthers || !isRecordingSession();
         }
 
         @Override
