@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 
 import androidx.camera.lifecycle.ProcessCameraProvider;
 
+import com.google.common.util.concurrent.ListenableFuture;
+
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
@@ -18,6 +20,8 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
+
+import java.util.concurrent.ExecutionException;
 
 /**
  * Stands CameraX up against Robolectric's camera2 shadows.
@@ -134,6 +138,54 @@ public final class FakeCameraXHost {
         sConfigured = true;
         ProcessCameraProvider.configureInstance(
                 androidx.camera.camera2.Camera2Config.defaultConfig());
+    }
+
+    /**
+     * Shuts CameraX's process-wide provider down, so the next host configures it afresh and it
+     * learns the cameras the shadow lists then.
+     *
+     * <p>Robolectric resets the shadowed camera service between test methods, and between test
+     * classes, but keeps the process, and with it a provider that still describes the cameras of
+     * an earlier test: it cannot bind them. A test that made a host calls this once it is
+     * released, and a test that binds calls it first as well, whatever ran before it.</p>
+     */
+    public static void shutDownCameraX() {
+        if (!sConfigured) {
+            return;
+        }
+        Context application = org.robolectric.RuntimeEnvironment.getApplication();
+        ProcessCameraProvider provider =
+                awaitDone(ProcessCameraProvider.getInstance(application));
+        awaitDone(provider.shutdownAsync());
+        sConfigured = false;
+    }
+
+    /**
+     * Idles until the future is done, and returns its value. CameraX finishes some of its work
+     * on the main looper, which only runs here when it is idled.
+     */
+    private static <T> T awaitDone(ListenableFuture<T> future) {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!future.isDone()) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw new AssertionError("CameraX did not finish in time");
+            }
+            idle();
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        }
+        try {
+            return future.get();
+        } catch (ExecutionException error) {
+            throw new AssertionError(error.getCause());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
     }
 
     public HostedCameraView getCameraView() {

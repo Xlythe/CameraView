@@ -86,6 +86,8 @@ public class CameraXHarnessTest {
         // the shipped shadow's behaviour that the rest of this harness was written against.
         ShadowCallbackCameraCaptureSession.reset();
         ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
+        // A provider left by an earlier test class describes that test's cameras.
+        FakeCameraXHost.shutDownCameraX();
         FakeCameraXHost host = new FakeCameraXHost();
         // Only the back camera can compensate, so the steps below that run on the front camera
         // still see one that declines.
@@ -161,6 +163,7 @@ public class CameraXHarnessTest {
             host.release();
         }
         exerciseLateRecordingEnd(module, host);
+        FakeCameraXHost.shutDownCameraX();
     }
 
     /**

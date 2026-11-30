@@ -59,6 +59,8 @@ public class CameraXCaptureResultTest {
     @After
     public void tearDown() {
         host.release();
+        // So no later test, in this class or another, binds against cameras from this one.
+        FakeCameraXHost.shutDownCameraX();
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
