@@ -1675,6 +1675,15 @@ public class CameraView extends FrameLayout {
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
+        recordTo(file);
+    }
+
+    /**
+     * Records a video into the file. The microphone is the caller's to check: the public methods
+     * require it of their callers, and a held key checks it itself, since nothing above a key
+     * press can be asked to hold it.
+     */
+    private void recordTo(File file) {
         Log.v(TAG, "Recording a video");
         if (mBurst != null) {
             Log.w(TAG, "Cannot record while a burst is running");
@@ -3140,7 +3149,7 @@ public class CameraView extends FrameLayout {
                         return false;
                     }
                     mKeyHoldInProgress = KeyHoldAction.RECORD;
-                    startRecording();
+                    recordTo(newCaptureFile(getContext(), ".mp4"));
                     return true;
                 case BURST:
                     mKeyHoldInProgress = KeyHoldAction.BURST;
