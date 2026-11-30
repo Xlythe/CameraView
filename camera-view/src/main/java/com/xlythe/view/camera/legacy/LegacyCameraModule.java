@@ -22,6 +22,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -30,6 +31,7 @@ import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
+import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.ByteArrayOutputStream;
@@ -41,6 +43,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -51,6 +54,13 @@ import androidx.collection.ArrayMap;
 
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class LegacyCameraModule extends ICameraModule {
+    /**
+     * How long a burst waits for the restarted preview to show a frame before it asks for the
+     * next picture anyway, for a view that is not drawing.
+     */
+    @VisibleForTesting
+    static final long PREVIEW_FRAME_TIMEOUT_MILLIS = 300;
+
     /** No camera chosen yet, which is not the same as camera zero. */
     private static final int INVALID_CAMERA_ID = -1;
 
@@ -59,6 +69,17 @@ public class LegacyCameraModule extends ICameraModule {
      * in shape costs about a third at most, 4:3 against 16:9.
      */
     private static final double MIN_MATCHED_PIXEL_FRACTION = 0.5;
+
+    /**
+     * The slowest the preview may run, in frames per second times 1000 as the old API counts
+     * them: frames no longer than 1/15 s, which a dim scene may still use to gather light.
+     */
+    @VisibleForTesting
+    static final int MIN_PREVIEW_FPS = 15_000;
+
+    /** The fastest preview chosen: 30 fps, as phones preview, not a high-speed range. */
+    @VisibleForTesting
+    static final int MAX_PREVIEW_FPS = 30_000;
 
     /** Orders sizes by how many pixels they hold. */
     private static final Comparator<Point> BY_AREA = (a, b) -> Long.signum(area(a) - area(b));
@@ -73,6 +94,13 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable private Camera.Size mPreviewSize;
 
     /**
+     * Whether the open camera is taking a picture, from the call until its JPEG arrives. The
+     * camera keeps one picture callback, which every call replaces, even one it then refuses: a
+     * second picture asked for meanwhile takes the first one's JPEG, or leaves neither answered.
+     */
+    private boolean mTakingPicture;
+
+    /**
      * The zoom, as a ratio. While a camera is open it is the entry of its zoom table the camera is
      * set to; while none is, it is what was asked for, which the next open applies.
      */
@@ -84,14 +112,47 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
 
+    /**
+     * Whether the platform clicks for every picture of the running burst, its click not silenced,
+     * which then stands in for the burst's loop.
+     */
+    private boolean mBurstClicks;
+
     /** Where the recording in progress is being written. */
     private File mVideoFile;
+
+    /** What a stream does with each preview frame, or null while nothing is streamed. */
+    @Nullable private Camera.PreviewCallback mStreamCallback;
+
+    /** Where preview frames go for a sweep, or null while none is running. */
+    @Nullable private PreviewFrameListener mPreviewFrameListener;
 
     /** The surfaces handed out for streaming, each with the holder that feeds it. */
     private final Map<VideoRecorder.SurfaceProvider, LegacySurfaceHolder> mSurfaceProviders = new ArrayMap<>();
 
+    /**
+     * Runs work on the main thread: the wait for a burst's next preview frame, and each retry of a
+     * busy camera.
+     */
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** The burst being taken, or null when none is. */
+    @Nullable private Burst mBurst;
+
+    /**
+     * Where the burst picture the camera is taking goes, or null between pictures. A camera that
+     * closes with one outstanding never delivers it.
+     */
+    @Nullable private File mBurstFile;
+
+    /** What runs once the preview shows its next frame, or null when nothing waits for one. */
+    @Nullable private Runnable mOnPreviewFrame;
+
+    /** Runs {@link #mOnPreviewFrame} when no frame is shown in time. */
+    private final Runnable mPreviewFrameTimeout = this::onPreviewFrameShown;
+
     /** Tries the open again while the camera is busy, on the main thread the open runs on. */
-    private final BusyCameraRetry mBusyRetry = new BusyCameraRetry(new Handler(Looper.getMainLooper()));
+    private final BusyCameraRetry mBusyRetry = new BusyCameraRetry(mHandler);
 
     public LegacyCameraModule(CameraView view) {
         super(view);
@@ -139,15 +200,19 @@ public class LegacyCameraModule extends ICameraModule {
             applyFlash(parameters);
             float zoomRatio = applyZoom(parameters, mZoomRatio);
             Integer exposureCompensation = applyExposureCompensation(parameters);
+            applyExposureLock(parameters);
             mCamera.setParameters(parameters);
             if (exposureCompensation != null) {
                 super.setExposureCompensation(exposureCompensation);
             }
+            applyPreviewFpsRange(mCamera);
             applyShutterSound();
             transformPreview(getWidth(), getHeight(), getPreviewWidth(), getPreviewHeight(), cameraOrientation);
 
             mCamera.startPreview();
             onZoomRatioApplied(zoomRatio);
+            // A camera reopened for a lens switch is a new camera, with no callback on it.
+            installPreviewCallback();
             // The view only waits on the first try, so a camera that opens on a later one, or in
             // place of one swapped out while it was being tried again, is announced from here.
             onCameraReady();
@@ -327,6 +392,76 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * Keeps the preview as quick as on the other backends. Left alone, the camera service gives
+     * the old API the widest range a camera lists, which can let a dim scene run at 5 fps; the
+     * metering before a flash picture counts frames, so it then takes three times as long.
+     *
+     * <p>Set apart from the other parameters, so a camera that will not take the range it lists
+     * keeps its own and still opens.</p>
+     */
+    @MainThread
+    private static void applyPreviewFpsRange(@NonNull Camera camera) {
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            int[] range = previewFpsRange(parameters.getSupportedPreviewFpsRange());
+            if (range == null) {
+                return;
+            }
+            parameters.setPreviewFpsRange(range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                    range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
+            camera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not take a preview frame rate range", e);
+        }
+    }
+
+    /**
+     * The preview frame rate range to use: the fastest top rate up to {@link #MAX_PREVIEW_FPS},
+     * and with it the lowest floor of at least {@link #MIN_PREVIEW_FPS}, so a dim scene gets the
+     * longest exposures that still keep the preview smooth. A camera whose every range is faster
+     * gets its slowest, and one whose every floor is lower gets its highest floor.
+     *
+     * @return the range, or null for a camera that lists none
+     */
+    @AnyThread
+    @VisibleForTesting
+    @Nullable
+    static int[] previewFpsRange(@Nullable List<int[]> supported) {
+        if (supported == null) {
+            return null;
+        }
+        int[] best = null;
+        for (int[] range : supported) {
+            if (range != null && range.length > Camera.Parameters.PREVIEW_FPS_MAX_INDEX
+                    && (best == null || isBetterPreviewFpsRange(range, best))) {
+                best = range;
+            }
+        }
+        return best;
+    }
+
+    /** Whether one preview frame rate range suits {@link #previewFpsRange} better than another. */
+    @AnyThread
+    private static boolean isBetterPreviewFpsRange(@NonNull int[] range, @NonNull int[] than) {
+        int max = range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
+        int thanMax = than[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
+        if (max != thanMax) {
+            boolean capped = max <= MAX_PREVIEW_FPS;
+            if (capped != (thanMax <= MAX_PREVIEW_FPS)) {
+                return capped;
+            }
+            return capped ? max > thanMax : max < thanMax;
+        }
+        int min = range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX];
+        int thanMin = than[Camera.Parameters.PREVIEW_FPS_MIN_INDEX];
+        boolean floored = min >= MIN_PREVIEW_FPS;
+        if (floored != (thanMin >= MIN_PREVIEW_FPS)) {
+            return floored;
+        }
+        return floored ? min < thanMin : min > thanMin;
+    }
+
+    /**
      * The flash mode for a strategy and the torch: the torch when it is on and the camera has
      * one, the strategy where the camera offers it, and off otherwise.
      *
@@ -411,6 +546,18 @@ public class LegacyCameraModule extends ICameraModule {
     public void close() {
         Log.d(TAG, "onClose() activeCamera="+getActiveCamera());
         mBusyRetry.cancel();
+        mOnPreviewFrame = null;
+        mHandler.removeCallbacks(mPreviewFrameTimeout);
+        if (mBurst != null) {
+            Burst burst = mBurst;
+            File outstanding = mBurstFile;
+            mBurstFile = null;
+            if (outstanding != null) {
+                burst.onPictureFailed(outstanding);
+            } else {
+                burst.end();
+            }
+        }
         if (isRecording()) {
             // The recorder holds the camera, so releasing the camera under a running recording
             // leaves an encoder writing to a file nothing will ever finish, and isRecording()
@@ -418,10 +565,16 @@ public class LegacyCameraModule extends ICameraModule {
             stopRecording();
         }
         if (mCamera != null) {
+            // Frames already queued for the preview callback are still handled after release(),
+            // and for a callback set without buffers the camera re-arms it on each one, which
+            // throws on a released camera. With the callback taken off first, they're dropped.
+            mCamera.setPreviewCallback(null);
             mCamera.stopPreview();
             mCamera.release();
             mCamera = null;
             mPreviewSize = null;
+            // A released camera delivers no picture still being taken.
+            mTakingPicture = false;
         }
     }
 
@@ -505,21 +658,32 @@ public class LegacyCameraModule extends ICameraModule {
     private void applyShutterSound() {
         if (mCamera == null) {
             mPlaysOwnClick = false;
+            mBurstClicks = false;
             return;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
             // The click cannot be silenced before API 17, so it plays in place of the app's own.
             mPlaysOwnClick = false;
+            mBurstClicks = mBurst != null;
             return;
         }
         boolean custom = getShutterSound() != 0;
         try {
-            boolean applied = mCamera.enableShutterSound(isShutterSoundEnabled() && !custom);
+            // A burst plays its own sound in place of the click, where the click can be silenced.
+            boolean applied = mCamera.enableShutterSound(
+                    mBurst == null && isShutterSoundEnabled() && !custom);
             mPlaysOwnClick = custom && applied;
+            mBurstClicks = mBurst != null && !applied;
         } catch (RuntimeException e) {
             Log.w(TAG, "Failed to set the shutter sound", e);
             mPlaysOwnClick = false;
+            mBurstClicks = mBurst != null;
         }
+    }
+
+    @Override
+    protected boolean platformClicksBurstPictures() {
+        return mBurstClicks;
     }
 
     @Override
@@ -532,13 +696,29 @@ public class LegacyCameraModule extends ICameraModule {
             onImageFailed();
             return;
         }
+        if (mBurst != null) {
+            Log.w(TAG, "Cannot take a picture while a burst is running");
+            onImageFailed();
+            return;
+        }
+        if (mTakingPicture) {
+            Log.w(TAG, "Ignoring a picture asked for while another is being taken");
+            onImageFailed();
+            return;
+        }
+        LegacyPictureListener listener = new LegacyPictureListener(
+                file, getRelativeCameraOrientation(false /* isPreview */),
+                isUsingFrontFacingCamera(), exifCaptureParameters(), this);
+        mTakingPicture = true;
         try {
-            mCamera.takePicture(this::onShutter, null, new LegacyPictureListener(
-                    file, getRelativeCameraOrientation(false /* isPreview */),
-                    isUsingFrontFacingCamera(), exifCaptureParameters(), this));
+            mCamera.takePicture(this::onShutter, null, (data, camera) -> {
+                mTakingPicture = false;
+                listener.onPictureTaken(data, camera);
+            });
         } catch (RuntimeException e) {
-            // Thrown rather than reported, for a picture asked for while another is being taken
-            // or while the preview is stopped.
+            // Thrown rather than reported, as for a picture asked for while the preview is
+            // stopped.
+            mTakingPicture = false;
             Log.w(TAG, "The camera refused to take a picture", e);
             onImageFailed();
         }
@@ -555,6 +735,146 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to read the camera's parameters for a picture's Exif", error);
             return new ExifCaptureParameters();
+        }
+    }
+
+    /**
+     * Takes a burst one picture at a time, since the camera stops its preview for each and has to
+     * be restarted before the next. The next is asked for as soon as the preview restarts, while
+     * the last is still being saved.
+     */
+    @Override
+    protected void startBurst(@NonNull Burst burst) {
+        Camera camera = mCamera;
+        if (camera == null || isRecording() || mBurst != null || mTakingPicture) {
+            Log.w(TAG, "Cannot take a burst in the camera's current state");
+            burst.end();
+            return;
+        }
+        mBurst = burst;
+        applyShutterSound();
+        String flashMode = turnFlashOff(camera);
+        burst.whenFinished(() -> {
+            if (mBurst != burst) {
+                return;
+            }
+            mBurst = null;
+            mBurstFile = null;
+            applyShutterSound();
+            if (flashMode != null) {
+                setFlashMode(camera, flashMode);
+            }
+        });
+        takeBurstPicture(burst);
+    }
+
+    private void takeBurstPicture(@NonNull Burst burst) {
+        Camera camera = mCamera;
+        if (mBurst != burst) {
+            return;
+        }
+        if (camera == null) {
+            burst.end();
+            return;
+        }
+        File file = burst.nextFile();
+        if (file == null) {
+            return;
+        }
+        mBurstFile = file;
+        try {
+            // The shutter callback plays nothing: the burst's sound starts with the first
+            // picture, and the platform clicks for each only where it cannot be silenced.
+            camera.takePicture(this::onBurstShutter, null, new LegacyPictureListener(
+                    file, getRelativeCameraOrientation(false /* isPreview */),
+                    isUsingFrontFacingCamera(), exifCaptureParameters(), this,
+                    burst.getExecutor(),
+                    new LegacyPictureListener.Callback() {
+                        @Override
+                        public void onPreviewRestarted(boolean restarted) {
+                            mBurstFile = null;
+                            if (!restarted) {
+                                burst.end();
+                                return;
+                            }
+                            awaitPreviewFrame(() -> takeBurstPicture(burst));
+                        }
+
+                        @Override
+                        public void onPictureSaved(@NonNull File saved) {
+                            burst.onPictureTaken(saved);
+                        }
+
+                        @Override
+                        public void onPictureFailed(@NonNull File failed) {
+                            burst.onPictureFailed(failed);
+                        }
+                    }));
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to take a burst picture", e);
+            mBurstFile = null;
+            burst.onPictureFailed(file);
+        }
+    }
+
+    /**
+     * Runs an action once the restarted preview shows a frame, or after
+     * {@link #PREVIEW_FRAME_TIMEOUT_MILLIS} if none is shown. A camera asked for a picture before
+     * its preview is running again can fail the request and stay broken until it is reopened, as
+     * the API 15 emulator's does; a frame on screen says the preview is running.
+     */
+    @MainThread
+    private void awaitPreviewFrame(@NonNull Runnable action) {
+        mOnPreviewFrame = action;
+        mHandler.removeCallbacks(mPreviewFrameTimeout);
+        mHandler.postDelayed(mPreviewFrameTimeout, PREVIEW_FRAME_TIMEOUT_MILLIS);
+    }
+
+    @MainThread
+    @Override
+    public void onPreviewFrameShown() {
+        Runnable action = mOnPreviewFrame;
+        if (action == null) {
+            return;
+        }
+        mOnPreviewFrame = null;
+        mHandler.removeCallbacks(mPreviewFrameTimeout);
+        action.run();
+    }
+
+    /**
+     * Turns off a flash that would fire for a picture, leaving a torch alone.
+     *
+     * @return the mode to put back afterwards, or null if nothing changed
+     */
+    @Nullable
+    private static String turnFlashOff(@NonNull Camera camera) {
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            String mode = parameters.getFlashMode();
+            List<String> modes = parameters.getSupportedFlashModes();
+            boolean fires = Camera.Parameters.FLASH_MODE_ON.equals(mode)
+                    || Camera.Parameters.FLASH_MODE_AUTO.equals(mode)
+                    || Camera.Parameters.FLASH_MODE_RED_EYE.equals(mode);
+            if (!fires || modes == null || !modes.contains(Camera.Parameters.FLASH_MODE_OFF)) {
+                return null;
+            }
+            parameters.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
+            camera.setParameters(parameters);
+            return mode;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to turn the flash off", e);
+            return null;
+        }
+    }
+
+    private static void setFlashMode(@NonNull Camera camera, @NonNull String mode) {
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            parameters.setFlashMode(mode);
+            camera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to put the flash back", e);
         }
     }
 
@@ -931,6 +1251,48 @@ public class LegacyCameraModule extends ICameraModule {
         super.setLowLightBoostEnabled(enabled);
     }
 
+    /** Holds auto-exposure and auto white balance, or frees them, on the open camera. */
+    @MainThread
+    @Override
+    public void setExposureLocked(boolean locked) {
+        super.setExposureLocked(locked);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (applyExposureLock(parameters)) {
+                mCamera.setParameters(parameters);
+                // Read back, since a driver may take the parameters and not the lock.
+                Camera.Parameters applied = mCamera.getParameters();
+                Log.i(TAG, "The camera's exposure lock is " + applied.getAutoExposureLock()
+                        + ", its white balance lock " + applied.getAutoWhiteBalanceLock());
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not hold its exposure", e);
+        }
+    }
+
+    /**
+     * Writes the exposure lock into a camera's parameters, for whichever of auto-exposure and
+     * auto white balance it can hold.
+     *
+     * @return whether the camera can hold either
+     */
+    private boolean applyExposureLock(@NonNull Camera.Parameters parameters) {
+        boolean locked = isExposureLocked();
+        boolean any = false;
+        if (parameters.isAutoExposureLockSupported()) {
+            parameters.setAutoExposureLock(locked);
+            any = true;
+        }
+        if (parameters.isAutoWhiteBalanceLockSupported()) {
+            parameters.setAutoWhiteBalanceLock(locked);
+            any = true;
+        }
+        return any;
+    }
+
     /**
      * Writes the exposure index into a camera's parameters, held to its range.
      *
@@ -1171,11 +1533,12 @@ public class LegacyCameraModule extends ICameraModule {
         if (mCamera != null && mPreviewSize != null) {
             LegacySurfaceHolder surfaceHolder = new LegacySurfaceHolder(getContext(), surfaceProvider, mPreviewSize.width, mPreviewSize.height, getSensorOrientation(), isUsingFrontFacingCamera());
             mSurfaceProviders.put(surfaceProvider, surfaceHolder);
-            mCamera.setPreviewCallback((data, camera) -> {
+            mStreamCallback = (data, camera) -> {
                 Canvas canvas = surfaceHolder.lockCanvas();
                 canvas.drawBitmap(toBitmap(data, camera), new Matrix(), new Paint());
                 surfaceHolder.unlockCanvasAndPost(canvas);
-            });
+            };
+            installPreviewCallback();
         }
     }
 
@@ -1185,8 +1548,77 @@ public class LegacyCameraModule extends ICameraModule {
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
         if (surfaceHolder != null) {
             surfaceHolder.close();
-            mCamera.setPreviewCallback(null);
+            mStreamCallback = null;
+            installPreviewCallback();
         }
+    }
+
+    /**
+     * Delivers preview frames to a sweep. The camera's own callback is the only way to read its
+     * frames, and a stream may want them at the same time, so both are fed from one callback.
+     */
+    @Override
+    protected boolean setPreviewFrameListener(@Nullable PreviewFrameListener listener) {
+        mPreviewFrameListener = listener;
+        installPreviewCallback();
+        return true;
+    }
+
+    /**
+     * Puts the one preview callback the camera allows on it, feeding whichever of the stream, the
+     * sweep and the motion photo encoder want frames, or takes it off when none does.
+     */
+    private void installPreviewCallback() {
+        Camera camera = mCamera;
+        Camera.Size size = mPreviewSize;
+        if (camera == null) {
+            return;
+        }
+        Camera.PreviewCallback stream = mStreamCallback;
+        PreviewFrameListener frames = mPreviewFrameListener;
+        // A stream takes the clip's place, as it does on every other backend.
+        Object motion = Build.VERSION.SDK_INT >= 21 && size != null && stream == null
+                ? getMotionPhotoRecorder() : null;
+        if (stream == null && (frames == null || size == null) && motion == null) {
+            camera.setPreviewCallback(null);
+            return;
+        }
+        int rotation = getSensorOrientation();
+        // A clip is turned and mirrored as the picture is, which is from the sensor's orientation
+        // to the display's, and not as the preview is drawn.
+        int pictureRotation = getRelativeCameraOrientation(false /* isPreview */);
+        boolean frontFacing = isUsingFrontFacingCamera();
+        camera.setPreviewCallback((data, source) -> {
+            if (frames != null && size != null && data != null) {
+                // NV21 is what every camera produces unless told otherwise, and nothing here
+                // tells it otherwise.
+                frames.onPreviewFrame(data, size.width, size.height, rotation, frontFacing);
+            }
+            if (motion != null && data != null && Build.VERSION.SDK_INT >= 21) {
+                // The camera hands every callback a buffer of its own, so this one can be kept
+                // until the encoder has copied it.
+                ((MotionPhotoRecorder) motion).queueFrame(data, size.width, size.height,
+                        pictureRotation, frontFacing);
+            }
+            if (stream != null) {
+                stream.onPreviewFrame(data, source);
+            }
+        });
+    }
+
+    /**
+     * Whether this camera can take motion photos: from API 21, on a device with an encoder that
+     * takes the preview's frames as they are copied in, since the old API has no surface to give
+     * one.
+     */
+    @Override
+    public boolean isMotionPhotoSupported() {
+        return Build.VERSION.SDK_INT >= 21 && MotionPhotoRecorder.isByteInputSupported();
+    }
+
+    @Override
+    protected void onMotionPhotoChanged() {
+        installPreviewCallback();
     }
 
     private Bitmap toBitmap(byte[] data, Camera camera) {
