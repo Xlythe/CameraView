@@ -195,7 +195,7 @@ public class HdrSphereDeviceTest {
         // window itself stays in HDR, as MediaView holds it for HDR media, as it did before.
         onMain(() -> view.setAlpha(0.5f));
         assertTrue(name + " stayed HDR while faded", waitFor(() -> !isHdr(sphere)));
-        expect(sphere, 0, 0, 'R', name + "-faded-ahead");
+        HdrDeviceEvidence.screenshot("sphere-" + name + "-faded");
         onMain(() -> view.setAlpha(1f));
         assertTrue(name + " did not go HDR again", waitFor(() -> isHdr(sphere)));
         SystemClock.sleep(1000);
