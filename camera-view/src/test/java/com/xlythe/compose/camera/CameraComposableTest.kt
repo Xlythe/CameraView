@@ -271,6 +271,40 @@ class CameraComposableTest {
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
     }
 
+    /** A camera plugged into the device is a lens like the others. */
+    @Test
+    fun anExternalLensReachesTheCamera() {
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(lensFacing = LensFacing.EXTERNAL, controller = controller) }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.LensFacing.EXTERNAL, requireCameraView().lensFacing)
+        assertTrue(requireNotNull(controller.value).hasCamera(LensFacing.EXTERNAL))
+    }
+
+    /**
+     * Whoever asks the controller about a lens is composed again as a camera is plugged in, so a
+     * lens picker offers it without polling.
+     */
+    @Test
+    fun pluggingACameraInRecomposesWhoeverAsked() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val offered = mutableListOf<Boolean>()
+        compose.setContent {
+            Camera(controller = controller)
+            controller.value?.let { offered.add(it.hasCamera(LensFacing.EXTERNAL)) }
+        }
+        compose.waitForIdle()
+        assertTrue("the camera is open, so plugging in is watched", requireCameraView().isOpen)
+        assertEquals(false, offered.last())
+
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        compose.waitForIdle()
+
+        assertEquals(true, offered.last())
+    }
+
     /** A capture asked for before the camera can deliver is reported as a failure, not thrown. */
     @Test
     fun aCaptureThatCannotSucceedIsReported() {

@@ -219,6 +219,25 @@ public final class FakeCamera2 {
         addCamera(context, id, lensFacing, 0, deviceType);
     }
 
+    /** The id {@link #plugInUsbCamera} gives the camera it plugs in. */
+    public static final String USB_ID = "usb";
+
+    /**
+     * Plugs in a USB webcam, as the external camera HAL lists one: LENS_FACING_EXTERNAL, and no
+     * faces reported. Anything watching the camera service hears it become available.
+     */
+    public static void plugInUsbCamera(Context context) {
+        addCamera(context, USB_ID, CameraMetadata.LENS_FACING_EXTERNAL, 0,
+                CameraMetadata.INFO_DEVICE_TYPE_EXTERNAL, false /* faceDetection */);
+    }
+
+    /** Unplugs the camera {@link #plugInUsbCamera} plugged in. */
+    public static void unplugUsbCamera(Context context) {
+        ShadowCameraManager shadowManager =
+                Shadow.extract(context.getSystemService(CameraManager.class));
+        shadowManager.removeCamera(USB_ID);
+    }
+
     static void addCamera(Context context, String id, int lensFacing, int sensorOrientation) {
         addCamera(context, id, lensFacing, sensorOrientation,
                 CameraMetadata.INFO_DEVICE_TYPE_BUILT_IN);
