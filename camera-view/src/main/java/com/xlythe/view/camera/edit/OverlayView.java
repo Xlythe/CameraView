@@ -174,6 +174,11 @@ public class OverlayView extends View {
     private boolean mGestureCommitted;
     /** Whether the dragged item is over the delete zone. */
     private boolean mOverDeleteZone;
+    /**
+     * The name of the item a long press is dragging out, or null. Dropped back on this view, it
+     * moves rather than being added again.
+     */
+    @Nullable private String mDraggingOut;
     /** Spots taps and long presses. */
     private final GestureDetector mGestures;
 
@@ -487,6 +492,9 @@ public class OverlayView extends View {
                 }
                 case DragEvent.ACTION_DROP:
                     return onDrop(event);
+                case DragEvent.ACTION_DRAG_ENDED:
+                    mDraggingOut = null;
+                    return true;
                 default:
                     return true;
             }
@@ -494,6 +502,20 @@ public class OverlayView extends View {
     }
 
     private boolean onDrop(@NonNull DragEvent event) {
+        String dragged = mDraggingOut;
+        mDraggingOut = null;
+        if (dragged != null && find(dragged) != null) {
+            // An item dragged out by a long press and dropped back here moves, as one step.
+            float[] point = {event.getX(), event.getY()};
+            mViewToCanvas.mapPoints(point);
+            List<Overlay> items = new ArrayList<>(mHistory.current());
+            int index = indexOf(items, dragged);
+            items.set(index, new Overlay.Builder(items.get(index))
+                    .setCenter(point[0], point[1]).build());
+            commit(items);
+            select(dragged);
+            return true;
+        }
         Uri uri = event.getLocalState() instanceof Uri ? (Uri) event.getLocalState() : null;
         String mime = null;
         ClipData clip = event.getClipData();
@@ -774,6 +796,8 @@ public class OverlayView extends View {
         float y = event.getY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
+                // A drag out that never reported its end is over by the next touch.
+                mDraggingOut = null;
                 Overlay selected = mSelected == null ? null : find(mSelected);
                 int handle = selected == null || !mHandlesShown ? -1 : handleAt(selected, x, y);
                 if (handle >= 0) {
@@ -949,7 +973,9 @@ public class OverlayView extends View {
             return;
         }
         String mime = hit.getMimeType() == null ? "image/*" : hit.getMimeType();
-        startDrag(this, hit.getUri(), mime);
+        if (startDrag(this, hit.getUri(), mime)) {
+            mDraggingOut = hit.getId();
+        }
     }
 
     /** Which handle of an item a touch reaches, or -1. */
