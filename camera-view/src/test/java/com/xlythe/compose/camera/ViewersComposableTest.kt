@@ -177,7 +177,6 @@ class ViewersComposableTest {
                 tapToPlay = on.value,
                 holdToPlay = on.value,
                 showProgress = on.value,
-                hdr = on.value,
                 showError = on.value,
             )
         }
@@ -186,7 +185,6 @@ class ViewersComposableTest {
         assertFalse(view.isTapToPlayEnabled)
         assertFalse(view.isHoldToPlayEnabled)
         assertFalse(view.isProgressVisible)
-        assertFalse(view.isHdrEnabled)
         assertNull(view.errorPlaceholder)
 
         on.value = true
@@ -194,9 +192,20 @@ class ViewersComposableTest {
         assertTrue(view.isTapToPlayEnabled)
         assertTrue(view.isHoldToPlayEnabled)
         assertTrue(view.isProgressVisible)
-        assertTrue(view.isHdrEnabled)
         // The library's own icon comes back.
         assertNotNull(view.errorPlaceholder)
+    }
+
+    /** The released hdr parameter still compiles, and changes nothing. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun mediaStillTakesHdr() {
+        var loaded = 0
+        compose.setContent {
+            Media(modifier = SQUARE, file = picture, hdr = false, onLoaded = { loaded++ })
+        }
+        awaitTrue { loaded > 0 }
+        assertTrue(find(MediaView::class.java).isHdrEnabled)
     }
 
     @Test

@@ -215,6 +215,17 @@ class PictureSession extends PreviewSession {
                 new Size(mPictureSurface.getWidth(), mPictureSurface.getHeight()));
     }
 
+    /** An Ultra HDR picture is HDR too, so it is framed in HDR where the camera can. */
+    @Override
+    protected boolean framesHdr() {
+        if (super.framesHdr()) {
+            return true;
+        }
+        return hasStillCapture() && allowsUltraHdr()
+                && getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                && isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR);
+    }
+
     /**
      * The motion photo output, if pictures are to carry a clip and this session can feed one.
      *
