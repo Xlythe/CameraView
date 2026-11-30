@@ -1,6 +1,9 @@
 package com.xlythe.view.camera;
 
+import android.util.Size;
+
 import androidx.annotation.MainThread;
+import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.camera.core.ImageAnalysis;
 
@@ -23,6 +26,16 @@ public interface CameraXFrameAnalyzer extends ImageAnalysis.Analyzer, AutoClosea
      */
     @MainThread
     default void setMirrored(boolean mirrored) {}
+
+    /**
+     * The largest frame this analyzer wants, or null for frames the size of the preview. Asked
+     * at every bind.
+     */
+    @MainThread
+    @Nullable
+    default Size getMaxSize() {
+        return null;
+    }
 
     /** Releases the model. Narrowed from AutoCloseable, which throws and this does not. */
     @Override
