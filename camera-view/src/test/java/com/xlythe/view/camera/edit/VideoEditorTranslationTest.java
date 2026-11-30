@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.VideoCompositorSettings;
 import androidx.media3.common.util.Size;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
 import androidx.media3.effect.OverlayEffect;
@@ -41,7 +42,7 @@ import static org.junit.Assert.assertTrue;
 /** Covers the translation from {@link VideoEdits} into the composition media3 exports. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
-@OptIn(markerClass = UnstableApi.class)
+@OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
 public class VideoEditorTranslationTest {
 
     private static final File INPUT = new File("/recordings/clip.mp4");

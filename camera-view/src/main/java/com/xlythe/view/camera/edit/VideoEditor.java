@@ -20,6 +20,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
 import androidx.media3.effect.OverlayEffect;
@@ -347,6 +348,9 @@ public class VideoEditor {
                 .build();
     }
 
+    // ExperimentalApi for SpeedParameters: media3's stable setSpeed(SpeedProvider) lets the pitch
+    // follow the speed, and only SpeedParameters can say to keep it.
+    @OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
     private static EditedMediaItem toVideoItem(File input, long startMs, long endMs,
             VideoEdits edits, List<AudioProcessor> audioProcessors) {
         MediaItem.Builder mediaItem = new MediaItem.Builder().setUri(Uri.fromFile(input));
