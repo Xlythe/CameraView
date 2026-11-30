@@ -17,7 +17,7 @@ final class Panoramas {
 
     /**
      * The metadata for the edited picture, or null when the edit leaves a picture that is no
-     * longer part of a sphere: one that is turned, flipped or straightened.
+     * longer part of a sphere: one that is turned, flipped, straightened or squared up.
      *
      * <p>The metadata's pixels need not be the picture's own; a writer may describe a smaller
      * picture than it stores. The crop is measured in the metadata's pixels, and the result is
@@ -34,7 +34,8 @@ final class Panoramas {
             int uprightHeight, @NonNull PictureEdits edits, int width, int height) {
         int[] net = PictureGeometry.combine(0, false, edits.getRotationDegrees(),
                 edits.isFlippedHorizontally(), edits.isFlippedVertically());
-        if (net[0] != 0 || net[1] != 0 || edits.getStraightenDegrees() != 0f) {
+        if (net[0] != 0 || net[1] != 0 || edits.getStraightenDegrees() != 0f
+                || edits.getPerspective() != null) {
             return null;
         }
         RectF crop = edits.getCrop();

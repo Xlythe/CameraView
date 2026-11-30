@@ -218,16 +218,6 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         return mFile;
     }
 
-    /**
-     * Whether the file or uri is prepared, so that the player can be asked where it is and how
-     * long it is. It is not while the video moves between the HDR surface and the TextureView.
-     */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @MainThread
-    public boolean isPrepared() {
-        return mInputType == InputType.FILE && mPreparedFile && mMediaPlayer != null;
-    }
-
     public void setFile(@Nullable File file) {
         if (Objects.equals(file, mFile) && mUri == null && mInputType == InputType.FILE) {
             return;
@@ -603,7 +593,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 // The player draws into nothing until the window shows again, and then has to
                 // be given the new surface; it is quicker to prepare it again from where it was.
                 MediaPlayer player = mMediaPlayer;
-                if (player != null) {
+                if (player != null && mPreparedFile) {
                     try {
                         mResumePositionMs = player.getCurrentPosition();
                     } catch (IllegalStateException notPrepared) {
@@ -793,10 +783,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
         closePreparingInputStream();
+        // Whatever plays next is prepared first.
+        mPreparedFile = false;
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
-        mPreparedFile = false;
         if (mediaPlayer != null) {
             mediaPlayer.release();
         }
@@ -885,6 +876,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     public void seekToFirstFrame() {
+        if (DEBUG) Log.d(TAG, "seekToFirstFrame()");
+        if (!mPreparedFile) {
+            // Preparing shows the first frame itself, and the player cannot seek until then.
+            return;
+        }
         seekToFrame(1);
     }
 
@@ -923,6 +919,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean playFile() {
+        if (!mPreparedFile) {
+            // Started now, the player would report an error of its own ("start called in state
+            // 4" on Android 9) that fails the file. Preparing starts a file that is playing.
+            setPlayingState(true);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -967,6 +969,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean pauseFile() {
+        if (!mPreparedFile) {
+            // Nothing has started, and the player cannot pause until it is prepared.
+            setPlayingState(false);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -996,6 +1003,16 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public boolean isPlaying() {
         return mIsPlaying;
+    }
+
+    /**
+     * Whether the file is prepared, so its player can be asked its position and length. Asked
+     * before then, the player has no answer, and reports an error event that is ignored.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @UiThread
+    public boolean isPrepared() {
+        return mInputType == InputType.FILE && mPreparedFile;
     }
 
     private void setPlayingState(boolean state) {
@@ -1042,7 +1059,8 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
         int position = -1;
         MediaPlayer player = mMediaPlayer;
-        if (player != null) {
+        // One still preparing has no position, and is prepared from the start again.
+        if (player != null && mPreparedFile) {
             try {
                 position = player.getCurrentPosition();
             } catch (IllegalStateException notPrepared) {

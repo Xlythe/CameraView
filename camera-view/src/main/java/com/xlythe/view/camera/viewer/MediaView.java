@@ -1116,10 +1116,13 @@ public class MediaView extends FrameLayout {
         try {
             if (mContent instanceof VideoView) {
                 VideoView video = (VideoView) mContent;
-                // A player still preparing answers with an error event, which fails the video,
-                // rather than an exception, so it is only asked once prepared.
-                if (video.isPrepared() && (video.isPlaying() || duration > 0)) {
-                    MediaPlayer player = video.getMediaPlayer();
+                // A video played while it prepares again, as one put back on screen does, has a
+                // player that cannot be asked yet.
+                if (!video.isPrepared()) {
+                    return;
+                }
+                MediaPlayer player = video.getMediaPlayer();
+                if (video.isPlaying() || duration > 0) {
                     position = player.getCurrentPosition();
                     duration = player.getDuration();
                 }
