@@ -563,7 +563,8 @@ public class MediaTagsWriteTest {
     @Test
     public void dngAndTiffAreWrittenInPlace() throws IOException {
         for (String name : new String[] {"skia_sample_1mp_rotated.dng",
-                "skia_dng_with_preview.dng", "libtiff_rgb-3c-8b.tiff"}) {
+                "skia_dng_with_preview.dng", "cameraview_s25_dngcreator_crop.dng",
+                "libtiff_rgb-3c-8b.tiff"}) {
             File file = copy(name, name.substring(name.lastIndexOf('.')));
             byte[] original = read(file);
             MediaTags before = MediaTags.open(file);
@@ -623,6 +624,55 @@ public class MediaTagsWriteTest {
             assertArrayEquals(name, Arrays.copyOfRange(original, 8, original.length),
                     Arrays.copyOfRange(again, 8, original.length));
         }
+    }
+
+    /**
+     * Android's DngCreator, here on a Galaxy S25 Ultra, keeps its Exif fields in IFD0 and writes
+     * no Exif directory, so an edit makes one, at the end of a file larger than the start the
+     * Exif reader looks in for its own tags. The title and the conditions, which only those tags
+     * hold, are still read back.
+     */
+    @Test
+    public void aLargeDngWithoutAnExifDirectoryKeepsEveryField() throws IOException {
+        File file = copy("cameraview_s25_dngcreator_crop.dng", ".dng");
+        byte[] original = read(file);
+        assertNull(TiffEdit.read(ByteSource.of(original), 0).exif());
+        assertTrue(original.length > 256 * 1024);
+        MediaTags tags = MediaTags.open(file);
+        assertEquals(MediaTags.FORMAT_DNG, tags.getFormat());
+        assertEquals("samsung", tags.getMake());
+        assertTrue(tags.setTitle("Titre édité"));
+        assertTrue(tags.setAuthor("Ana Ñúñez"));
+        assertTrue(tags.setAmbientConditions(new AmbientConditions.Builder()
+                .setTemperature(21.5).setHumidity(40).setPressure(1013.2).build()));
+        assertTrue(tags.setCaptureTime(TIME));
+        tags.save();
+
+        byte[] written = read(file);
+        assertArrayEquals(Arrays.copyOfRange(original, 8, original.length),
+                Arrays.copyOfRange(written, 8, original.length));
+        TiffEdit.Tiff tiff = TiffEdit.read(ByteSource.of(written), Integer.MAX_VALUE);
+        assertNotNull(tiff.exif());
+        // ImageTitle, Photographer, Temperature, Humidity and Pressure.
+        for (int tag : new int[] {0xA436, 0xA437, 0x9400, 0x9401, 0x9402}) {
+            assertTrue(Integer.toHexString(tag), tiff.exif().entries.containsKey(tag));
+        }
+        MediaTags after = MediaTags.open(file);
+        assertEquals("Titre édité", after.getTitle());
+        assertEquals("Ana Ñúñez", after.getAuthor());
+        assertEquals(21.5, after.getAmbientConditions().getTemperature(), 0.01);
+        assertEquals(40, after.getAmbientConditions().getHumidity(), 0.01);
+        assertEquals(1013.2, after.getAmbientConditions().getPressure(), 0.01);
+        assertEquals(TIME, after.getCaptureTime());
+        assertEquals("samsung", after.getMake());
+
+        assertTrue(after.setTitle(null));
+        assertTrue(after.setAmbientConditions(null));
+        after.save();
+        MediaTags cleared = MediaTags.open(file);
+        assertNull(cleared.getTitle());
+        assertNull(cleared.getAmbientConditions());
+        assertEquals("Ana Ñúñez", cleared.getAuthor());
     }
 
     @Test

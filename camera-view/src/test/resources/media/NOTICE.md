@@ -1,6 +1,6 @@
 # Test media
 
-Real-world files the metadata tests read, each unchanged from its source. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
+Real-world files the metadata tests read, each unchanged from its source but for `cameraview_s25_dngcreator_crop.dng`, a crop of a larger capture. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
 
 | File | Source | Licence | Authors |
 |---|---|---|---|
@@ -95,3 +95,4 @@ Real-world files the metadata tests read, each unchanged from its source. Every 
 | `androidx_bear_vorbis_with_large_metadata.ogg` | https://raw.githubusercontent.com/androidx/media/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/test_data/src/test/assets/media/ogg/bear_vorbis_with_large_metadata.ogg | Apache-2.0 | The Android Open Source Project (androidx/media test data) |
 | `wavinfo_adm_test_bwf.wav` | https://raw.githubusercontent.com/iluvcapra/wavinfo/d7612f2fdfb8c01dea8e13385651528f1853a875/tests/test_files/adm/test_bwf.wav | MIT (wavinfo repo licence; recorder test files) | Jamie Hardt (iluvcapra/wavinfo) |
 | `chromium_colour_header_only.webm` | https://chromium.googlesource.com/chromium/src/+/7fada60b3bf162c09d03470e4093524204ad7b53/media/test/data/colour.webm | BSD-3-Clause (Chromium; media/test/data) | The Chromium Authors |
+| `cameraview_s25_dngcreator_crop.dng` | A RAW capture by this project's device tests on a Galaxy S25 Ultra (SM-S938U1), Camera2 through Android's DngCreator, cut to a 448x336 centre crop, still larger than the 256 KB the Exif reader reads ahead: every tag kept, with the size tags, strips, ActiveArea, DefaultCropSize and GainMap areas made to fit the crop | Apache-2.0 (this repository's) | CameraView contributors |
