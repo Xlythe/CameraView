@@ -31,6 +31,7 @@ import androidx.annotation.WorkerThread;
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.Look;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -561,6 +562,11 @@ public class PictureEditor {
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         paint.setColorFilter(filter);
         canvas.drawBitmap(decoded.bitmap, decodedToOutput, paint);
+        Look look = mEdits.getLook();
+        if (look != null && !mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
+        }
 
         Bitmap overlay = mEdits.getOverlay();
         Matrix overlayToOutput = null;
@@ -574,6 +580,10 @@ public class PictureEditor {
             Paint overlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
             overlayPaint.setColorFilter(mEdits.isOverlayFiltered() ? filter : null);
             canvas.drawBitmap(overlay, overlayToOutput, overlayPaint);
+        }
+        if (look != null && mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
         }
         if (mEdits.isDocumentCleanup()) {
             DocumentCleanup.apply(output);

@@ -14,6 +14,7 @@ import androidx.annotation.OptIn;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
@@ -35,11 +36,14 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoDescription;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * Applies a {@link VideoEdits} to a video that has already been recorded, writing the result to a
@@ -49,6 +53,12 @@ import java.util.List;
  * #start()} it, and the result arrives on the main thread through an {@link
  * OnVideoEditedListener}. {@link #cancel()} abandons an export in progress, and reports nothing.
  * Start and cancel on the main thread, which is the one the export itself is driven from.</p>
+ *
+ * <p>An HDR recording stays HDR, with its transfer and 10-bit colour, where the device can
+ * encode it, and is tone mapped to standard range where it cannot. A 360° recording stays one
+ * when the edits keep its whole frame the same way up. What the encoder leaves out of the edited
+ * file's description of its picture, its spherical projection and HDR colour boxes, is copied
+ * back from the recording before the result is reported.</p>
  *
  * <pre>{@code
  * VideoEditor editor = new VideoEditor(context, recording, clip, new VideoEdits.Builder()
@@ -69,6 +79,9 @@ public class VideoEditor {
 
     /** Reads the items drawn over the video, or null where there are none to read. */
     @Nullable private final Context mContext;
+    /** Where the recording's description is copied into the edited file, off the main thread. */
+    private final Executor mBackground;
+
     private final File mInput;
     private final File mOutput;
     private final VideoEdits mEdits;
@@ -92,12 +105,19 @@ public class VideoEditor {
             if (!mRunning) {
                 return;
             }
-            mRunning = false;
-            mMainHandler.post(() -> {
-                OnVideoEditedListener listener = mOnVideoEditedListener;
-                if (listener != null) {
-                    listener.onVideoEdited(mOutput);
-                }
+            mBackground.execute(() -> {
+                describePicture(mInput, mOutput, mEdits);
+                mMainHandler.post(() -> {
+                    // A cancel while the description was being copied reports nothing.
+                    if (!mRunning) {
+                        return;
+                    }
+                    mRunning = false;
+                    OnVideoEditedListener listener = mOnVideoEditedListener;
+                    if (listener != null) {
+                        listener.onVideoEdited(mOutput);
+                    }
+                });
             });
         }
 
@@ -118,25 +138,41 @@ public class VideoEditor {
      */
     public VideoEditor(Context context, File input, File output, VideoEdits edits) {
         this(context.getApplicationContext(), input, output, edits,
-                new TransformerExporter(context), VideoEditor::readDurationUs);
+                new TransformerExporter(context), VideoEditor::readDurationUs, BACKGROUND);
     }
 
     @VisibleForTesting
     VideoEditor(File input, File output, VideoEdits edits, Exporter exporter) {
-        this(null, input, output, edits, exporter, VideoEditor::readDurationUs);
+        this(null, input, output, edits, exporter, VideoEditor::readDurationUs, Runnable::run);
+    }
+
+    @VisibleForTesting
+    VideoEditor(File input, File output, VideoEdits edits, Exporter exporter,
+            Executor background) {
+        this(null, input, output, edits, exporter, VideoEditor::readDurationUs, background);
     }
 
     @VisibleForTesting
     VideoEditor(@Nullable Context context, File input, File output, VideoEdits edits,
             Exporter exporter, Durations durations) {
+        this(context, input, output, edits, exporter, durations, Runnable::run);
+    }
+
+    @VisibleForTesting
+    VideoEditor(@Nullable Context context, File input, File output, VideoEdits edits,
+            Exporter exporter, Durations durations, Executor background) {
         this.mContext = context;
         this.mInput = input;
         this.mOutput = output;
         this.mEdits = edits;
         this.mExporter = exporter;
         this.mDurations = durations;
+        this.mBackground = background;
         exporter.setCallback(mCallback);
     }
+
+    /** One thread for every editor's file work, which is brief and rare. */
+    private static final Executor BACKGROUND = Executors.newSingleThreadExecutor();
 
     public void setOnVideoEditedListener(@Nullable OnVideoEditedListener listener) {
         mOnVideoEditedListener = listener;
@@ -218,6 +254,35 @@ public class VideoEditor {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * Copies what the recording says about its picture into the edited file, where the export
+     * left it out. A failure leaves the edited file as the export wrote it, which is still the
+     * edit asked for.
+     */
+    @WorkerThread
+    @VisibleForTesting
+    static void describePicture(File input, File output, VideoEdits edits) {
+        if (!edits.getClips().isEmpty()) {
+            // Joined clips needn't share the recording's projection or HDR grade, so the edited
+            // file is left as the export wrote it rather than claim either for all of it.
+            return;
+        }
+        try {
+            VideoDescription.carry(input, output, keepsGeometry(edits));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to describe the picture of " + output, e);
+        }
+    }
+
+    /**
+     * Whether the edited frames show the whole recorded frame the same way up, as a 360° video's
+     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame.
+     */
+    @VisibleForTesting
+    static boolean keepsGeometry(VideoEdits edits) {
+        return edits.getCrop() == null && edits.getRotationDegrees() == 0;
     }
 
     /**
