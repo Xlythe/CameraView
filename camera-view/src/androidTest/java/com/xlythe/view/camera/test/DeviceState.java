@@ -1,12 +1,16 @@
 package com.xlythe.view.camera.test;
 
+import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Log;
 
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.annotation.NonNull;
@@ -28,6 +32,7 @@ import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -39,6 +44,8 @@ import java.util.Locale;
  * tests timing out thirty seconds at a time and blaming the backend.</p>
  */
 public final class DeviceState {
+    /** The log tag for what these checks report. */
+    private static final String TAG = "DeviceState";
     /** The fake camera HAL in emulator images older than API 29. */
     private static final String CAMERA_HAL_TAG = "EmulatedCamera_FakeCamera3";
     /**
@@ -273,6 +280,52 @@ public final class DeviceState {
             }
         }
         return null;
+    }
+
+    /** How long a test waits for its window to take input before it gives up. */
+    private static final long INPUT_FOCUS_TIMEOUT_MILLIS = 60_000;
+
+    /** How often the screen is cleared and looked at again while waiting for focus. */
+    private static final long INPUT_FOCUS_POLL_MILLIS = 2_000;
+
+    /**
+     * Waits until the activity's window has input focus, clearing what stands in front of it:
+     * the keyguard, and system dialogs such as an ANR prompt from a freshly booted emulator.
+     *
+     * <p>A touch injected while another window is on top goes to that window, or is refused as
+     * aimed at a window the test does not own. Either way the test fails for a reason that is
+     * not its own.</p>
+     */
+    public static void awaitInputFocus(@NonNull ActivityScenario<? extends Activity> scenario)
+            throws IOException {
+        long deadline = SystemClock.uptimeMillis() + INPUT_FOCUS_TIMEOUT_MILLIS;
+        while (true) {
+            AtomicBoolean focused = new AtomicBoolean();
+            scenario.onActivity(activity -> focused.set(activity.hasWindowFocus()));
+            if (focused.get()) {
+                return;
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw new AssertionError("the test's window never took input focus; in front of"
+                        + " it: " + focusedWindow());
+            }
+            Log.w(TAG, "Waiting for input focus, held by " + focusedWindow());
+            shell("input keyevent KEYCODE_WAKEUP");
+            shell("wm dismiss-keyguard");
+            shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS");
+            SystemClock.sleep(INPUT_FOCUS_POLL_MILLIS);
+        }
+    }
+
+    /** The window that has input focus, as the window manager reports it. */
+    @NonNull
+    private static String focusedWindow() throws IOException {
+        for (String line : shell("dumpsys window").split("\n")) {
+            if (line.contains("mCurrentFocus")) {
+                return line.trim();
+            }
+        }
+        return "unknown";
     }
 
     /** Runs a command as the shell user, which may read and size the log, and returns its output. */
