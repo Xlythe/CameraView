@@ -50,7 +50,6 @@ final class MatroskaWriter {
     private MatroskaWriter() {}
 
     /** A top-level element of the segment. */
-    @VisibleForTesting
     static final class Element {
         /** Its ID, with its marker bits. */
         final int id;
@@ -69,7 +68,6 @@ final class MatroskaWriter {
     }
 
     /** Where the segment is, and the elements in it. */
-    @VisibleForTesting
     static final class Layout {
         /** Where the segment's size is. */
         long sizeAt;
@@ -111,7 +109,6 @@ final class MatroskaWriter {
     /** Reads where the segment and its top-level elements are. */
     @WorkerThread
     @NonNull
-    @VisibleForTesting
     static Layout layout(@NonNull ByteSource source) throws IOException {
         long length = source.length();
         long at = 0;

@@ -2,7 +2,6 @@ package com.xlythe.view.camera;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.io.ByteArrayOutputStream;
@@ -98,7 +97,6 @@ final class TiffEdit {
     private TiffEdit() {}
 
     /** One entry of a directory. */
-    @VisibleForTesting
     static final class Entry {
         /** Its tag. */
         final int tag;
@@ -150,7 +148,6 @@ final class TiffEdit {
     }
 
     /** One directory: its entries by tag, and where the next directory is. */
-    @VisibleForTesting
     static final class Directory {
         /** The entries, by tag. */
         @NonNull
@@ -162,7 +159,6 @@ final class TiffEdit {
     }
 
     /** A TIFF's byte order and the directories this changes. */
-    @VisibleForTesting
     static final class Tiff {
         /** Whether it is little-endian. */
         final boolean little;
@@ -198,7 +194,6 @@ final class TiffEdit {
      */
     @WorkerThread
     @NonNull
-    @VisibleForTesting
     static Tiff read(@NonNull ByteSource source, long maxValue) throws IOException {
         byte[] header = source.bytesUpTo(0, 8);
         if (header.length < 8 || !ExifImageContainer.isTiffHeader(header, 0)) {
@@ -270,7 +265,6 @@ final class TiffEdit {
      * value too large to carry.
      */
     @NonNull
-    @VisibleForTesting
     static byte[] descriptive(@NonNull Tiff tiff) {
         Directory[] small = new Directory[3];
         small[IFD0] = new Directory();
