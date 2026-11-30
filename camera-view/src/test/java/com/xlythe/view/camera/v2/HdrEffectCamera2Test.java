@@ -12,6 +12,7 @@ import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.params.DynamicRangeProfiles;
+import android.media.MediaRecorder;
 import android.opengl.EGL14;
 import android.opengl.EGLExt;
 import android.view.Display;
@@ -31,6 +32,7 @@ import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowConfiguredEgl14;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
+import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
@@ -44,6 +46,7 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.io.File;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashSet;
@@ -60,6 +63,7 @@ import java.util.List;
         ShadowConfigurableCameraDevice.class,
         ShadowCallbackCameraCaptureSession.class,
         ShadowConfiguredEgl14.class,
+        ShadowGeotaggingMediaRecorder.class,
         ShadowFrameSurfaceTexture.class,
         ShadowRecordingGles20.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
@@ -309,6 +313,52 @@ public class HdrEffectCamera2Test {
             module.detachSurface(stream);
             settle();
             stream.release();
+        }
+    }
+
+    /**
+     * A recording beside the filtered HDR preview is SDR, written by MediaRecorder as a recording
+     * through the filter always has been: the effect tone-maps the camera's HLG into it.
+     */
+    @Test
+    public void aRecordingBesideTheHdrPreviewIsSdr() {
+        givenEverythingHdr();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        File output = new File(activity.getCacheDir(), "hdr-preview-recording.mp4");
+        try {
+            module.startRecording(output);
+            settle();
+
+            assertFalse(module.recordsHdr());
+            assertTrue("the preview stays HDR", module.hdrStreams().isShowing());
+            assertTrue(lastSession().profiles.contains(DynamicRangeProfiles.HLG10));
+            MediaRecorder recorder = ShadowGeotaggingMediaRecorder.getLastRecorder();
+            assertNotNull(recorder);
+            assertTrue("not HEVC Main 10", Shadows.shadowOf(recorder).getVideoEncoder()
+                    != MediaRecorder.VideoEncoder.HEVC);
+            ShadowFrameSurfaceTexture.setFrameDataSpace(HLG_DATASPACE);
+            ShadowFrameSurfaceTexture.deliverFrame(module.getEffect().getInputSurfaceTexture());
+            int eightBit = 0;
+            for (ShadowConfiguredEgl14.WindowSurface surface
+                    : ShadowConfiguredEgl14.getWindowSurfaces()) {
+                if (Integer.valueOf(8).equals(surface.config.get(EGL14.EGL_RED_SIZE))
+                        && !surface.attributes.containsKey(
+                                ShadowConfiguredEgl14.EGL_GL_COLORSPACE_KHR)) {
+                    eightBit++;
+                }
+            }
+            assertTrue("the recorder is drawn in 8 bits", eightBit > 0);
+            assertTrue("beside the HLG window", madeAnHlgWindow());
+
+            module.stopRecording();
+            settle();
+        } finally {
+            if (output.exists() && !output.delete()) {
+                output.deleteOnExit();
+            }
         }
     }
 
