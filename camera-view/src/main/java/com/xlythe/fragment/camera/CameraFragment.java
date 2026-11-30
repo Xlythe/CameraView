@@ -579,7 +579,11 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
 
         private final Context mContext;
 
-        private long mDownEventTimestamp;
+        /**
+         * When the finger went down, by the touch's own clock: how long a press lasted is the
+         * time between its events, not how long the main thread took to get to them.
+         */
+        private long mDownEventTime;
         private Rect mViewBoundsRect;
         @SuppressLint("HandlerLeak")
         private final Handler mHandler = new Handler() {
@@ -656,7 +660,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         public boolean onTouch(View v, MotionEvent event) {
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
-                    mDownEventTimestamp = System.currentTimeMillis();
+                    mDownEventTime = event.getDownTime();
                     mViewBoundsRect = new Rect(v.getLeft(), v.getTop(), v.getRight(), v.getBottom());
                     mHandler.sendEmptyMessageDelayed(HOLD, LONG_PRESS);
                     v.setPressed(true);
@@ -669,16 +673,16 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
                     // Fall-through
                 case MotionEvent.ACTION_CANCEL:
                     clearHandler();
-                    if (delta() > LONG_PRESS && (mCamera.getMaxVideoDuration() <= 0 || delta() < mCamera.getMaxVideoDuration())) {
+                    if (delta(event) > LONG_PRESS && (mCamera.getMaxVideoDuration() <= 0 || delta(event) < mCamera.getMaxVideoDuration())) {
                         mHandler.sendEmptyMessage(RELEASE);
                     }
                     v.setPressed(false);
                     break;
                 case MotionEvent.ACTION_UP:
                     clearHandler();
-                    if (delta() < LONG_PRESS) {
+                    if (delta(event) < LONG_PRESS) {
                         mHandler.sendEmptyMessage(TAP);
-                    } else if ((mCamera.getMaxVideoDuration() <= 0 || delta() < mCamera.getMaxVideoDuration())) {
+                    } else if ((mCamera.getMaxVideoDuration() <= 0 || delta(event) < mCamera.getMaxVideoDuration())) {
                         mHandler.sendEmptyMessage(RELEASE);
                     }
                     v.setPressed(false);
@@ -687,8 +691,9 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             return true;
         }
 
-        private long delta() {
-            return System.currentTimeMillis() - mDownEventTimestamp;
+        /** How long the finger had been down when this event happened. */
+        private long delta(@NonNull MotionEvent event) {
+            return event.getEventTime() - mDownEventTime;
         }
 
         @SuppressWarnings({"MissingPermission"})
