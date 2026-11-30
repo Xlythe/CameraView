@@ -523,6 +523,61 @@ public final class BackendMatrixDeviceTest {
         }
     }
 
+    /**
+     * Frame analysis follows a lens switch: the frames after it say they come from the new lens,
+     * and from the old one again after switching back.
+     */
+    @Test
+    public void frameAnalysisFollowsALensSwitch() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger mirroredFrames = new AtomicInteger();
+        AtomicInteger rotation = new AtomicInteger(-1);
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this device has only one camera", camera.hasFrontFacingCamera());
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    camera.startFrameAnalysis(frame -> {
+                        rotation.set(frame.getRotationDegrees());
+                        if (frame.isMirrored()) {
+                            mirroredFrames.incrementAndGet();
+                        }
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
+            awaitFrames(analyzed, 2);
+            assertEquals("the back lens's frames are not mirrored on " + backend,
+                    0, mirroredFrames.get());
+            int backRotation = rotation.get();
+
+            camera.toggleCamera();
+            awaitCount(mirroredFrames, 2, "mirrored frames after switching to the front lens");
+            int frontRotation = rotation.get();
+            Log.i(TAG, backend + " frame rotation: back " + backRotation + ", front "
+                    + frontRotation);
+
+            camera.toggleCamera();
+            // Past the switch, so every frame counted after is the back lens's.
+            sleep(1_500);
+            int mirroredBefore = mirroredFrames.get();
+            int analyzedBefore = analyzed.get();
+            awaitFrames(analyzed, analyzedBefore + 2);
+            assertEquals("the frames say they come from the back lens again on " + backend,
+                    mirroredBefore, mirroredFrames.get());
+            assertEquals("and turn as the back lens's did", backRotation, rotation.get());
+            camera.stopFrameAnalysis();
+        });
+    }
+
+    /** Waits for a counter to reach this many. */
+    private void awaitCount(AtomicInteger counter, int count, String what) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (counter.get() < count && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue("only " + counter.get() + " of " + count + " " + what + " on " + backend,
+                counter.get() >= count);
+    }
+
     /** Waits for the camera to say it is recording. */
     private void awaitRecording(CameraView camera) {
         long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
