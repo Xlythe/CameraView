@@ -46,7 +46,7 @@ import java.util.concurrent.ExecutionException;
  *
  * <p>Built with a {@link Context}, it selects any object, not only people, where the app adds
  * MediaPipe's interactive segmenter: {@code com.google.mediapipe:tasks-vision}, and Google's
- * {@code magic_touch.tflite} model, in the app's assets under {@link #DEFAULT_MODEL_ASSET} or in
+ * {@code interactive_segmentation.task} model, in the app's assets under {@link #DEFAULT_MODEL_ASSET} or in
  * a file. The model segments whatever is under the tap, or at the middle of the loop, so each
  * selection runs it again. Without MediaPipe or the model it selects people, as above.</p>
  */
@@ -60,7 +60,7 @@ public final class ObjectSelector implements Closeable {
             "com.google.mlkit.vision.segmentation.Segmentation";
 
     /** Where the interactive segmenter's model is looked for in the app's assets. */
-    public static final String DEFAULT_MODEL_ASSET = "magic_touch.tflite";
+    public static final String DEFAULT_MODEL_ASSET = "interactive_segmentation.task";
 
     /** The longest side of the picture the interactive segmenter is given. */
     private static final int MAX_INTERACTIVE_SIDE = 1024;

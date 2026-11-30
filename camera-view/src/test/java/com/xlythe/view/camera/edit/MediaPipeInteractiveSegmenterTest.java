@@ -13,7 +13,6 @@ import androidx.annotation.NonNull;
 import com.google.mediapipe.framework.image.BitmapExtractor;
 import com.google.mediapipe.framework.image.ByteBufferImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
-import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenterResult;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -24,15 +23,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 
 /**
- * MediaPipe's answer becomes the selector's grid: the object's confidence, row major, at the
- * mask's own size. The segmenter loads a native library as its class loads, so its results are
- * built by hand and handed back from a stand-in for the call into it.
+ * MediaPipe's mask becomes the selector's grid, from floats or from bytes, and the segmenter is
+ * given each picture once however many points it is asked about. The segmenter loads a native
+ * library as its class loads, so a stand-in for the calls into it answers with masks built by
+ * hand.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37)
@@ -40,11 +37,10 @@ public class MediaPipeInteractiveSegmenterTest {
     private static final float TOLERANCE = 1e-6f;
 
     @Test
-    public void theObjectsConfidenceIsTheGrid() throws IOException {
+    public void aFloatMaskIsTheGridAsItIs() throws IOException {
         float[] confidence = {0f, 0.25f, 0.5f, 1f, 0.75f, 0f};
 
-        ObjectSelector.Grid grid = MediaPipeInteractiveSegmenter.toGrid(
-                result(mask(confidence, 3, 2)));
+        ObjectSelector.Grid grid = MediaPipeInteractiveSegmenter.toGrid(floats(confidence, 3, 2));
 
         assertEquals(3, grid.width);
         assertEquals(2, grid.height);
@@ -52,58 +48,48 @@ public class MediaPipeInteractiveSegmenterTest {
     }
 
     @Test
-    public void withTheBackgroundReportedTooTheObjectIsTheLastMask() throws IOException {
-        float[] background = {1f, 1f};
-        float[] object = {0f, 1f};
+    public void aByteMaskIsReadAsFractionsOf255() throws IOException {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(4);
+        buffer.put(new byte[] {0, (byte) 255, (byte) 51, 0}).position(0);
+        MPImage mask = new ByteBufferImageBuilder(buffer, 2, 2, MPImage.IMAGE_FORMAT_ALPHA)
+                .build();
 
-        ObjectSelector.Grid grid = MediaPipeInteractiveSegmenter.toGrid(
-                result(mask(background, 2, 1), mask(object, 2, 1)));
+        ObjectSelector.Grid grid = MediaPipeInteractiveSegmenter.toGrid(mask);
 
-        assertArrayEquals(object, grid.confidence, TOLERANCE);
+        assertArrayEquals(new float[] {0f, 1f, 0.2f, 0f}, grid.confidence, TOLERANCE);
     }
 
     @Test
-    public void noMaskIsAFailure() {
-        assertThrows(IOException.class, () -> MediaPipeInteractiveSegmenter.toGrid(
-                ImageSegmenterResult.create(Optional.empty(), Optional.empty(),
-                        Collections.emptyList(), 0L)));
-        assertThrows(IOException.class, () -> MediaPipeInteractiveSegmenter.toGrid(result()));
+    public void aMaskOfAnyOtherSizeIsAFailure() {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(8);
+        MPImage mask = new ByteBufferImageBuilder(buffer, 1, 1, MPImage.IMAGE_FORMAT_RGBA)
+                .build();
+
+        assertThrows(IOException.class, () -> MediaPipeInteractiveSegmenter.toGrid(mask));
     }
 
     @Test
-    public void thePictureAndThePointReachTheModel() throws IOException {
-        Bitmap picture = Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888);
-        List<MPImage> images = new ArrayList<>();
-        List<float[]> points = new ArrayList<>();
-        int[] closes = new int[1];
-        MediaPipeInteractiveSegmenter segmenter = new MediaPipeInteractiveSegmenter(
-                new MediaPipeInteractiveSegmenter.Call() {
-                    @NonNull
-                    @Override
-                    public ImageSegmenterResult segment(@NonNull MPImage image, float x,
-                            float y) {
-                        images.add(image);
-                        points.add(new float[] {x, y});
-                        return result(mask(new float[] {1f}, 1, 1));
-                    }
+    public void eachPictureIsReadOnceAndEachPointAskedAbout() throws IOException {
+        Bitmap first = Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888);
+        Bitmap second = Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888);
+        RecordingCall call = new RecordingCall();
+        MediaPipeInteractiveSegmenter segmenter = new MediaPipeInteractiveSegmenter(call);
 
-                    @Override
-                    public void close() {
-                        closes[0]++;
-                    }
-                });
-
-        ObjectSelector.Grid grid = segmenter.segmentAt(picture, 0.25f, 0.75f);
+        segmenter.segmentAt(first, 0.25f, 0.75f);
+        segmenter.segmentAt(first, 0.5f, 0.5f);
+        segmenter.segmentAt(second, 0.1f, 0.2f);
         segmenter.close();
 
-        assertSame(picture, BitmapExtractor.extract(images.get(0)));
-        assertArrayEquals(new float[] {0.25f, 0.75f}, points.get(0), TOLERANCE);
-        assertEquals(1, grid.width);
-        assertFalse("left for the selector to recycle", picture.isRecycled());
-        assertEquals(1, closes[0]);
+        assertEquals("a picture once, until another", 2, call.images.size());
+        assertSame(first, BitmapExtractor.extract(call.images.get(0)));
+        assertSame(second, BitmapExtractor.extract(call.images.get(1)));
+        assertEquals(3, call.points.size());
+        assertArrayEquals(new float[] {0.25f, 0.75f}, call.points.get(0), TOLERANCE);
+        assertFalse("left for the selector to recycle", first.isRecycled());
+        assertEquals(1, call.closes);
     }
 
-    private static MPImage mask(float[] confidence, int width, int height) {
+    private static MPImage floats(float[] confidence, int width, int height) {
         ByteBuffer buffer = ByteBuffer.allocateDirect(confidence.length * 4)
                 .order(ByteOrder.nativeOrder());
         buffer.asFloatBuffer().put(confidence);
@@ -111,8 +97,27 @@ public class MediaPipeInteractiveSegmenterTest {
                 .build();
     }
 
-    private static ImageSegmenterResult result(MPImage... masks) {
-        return ImageSegmenterResult.create(Optional.of(Arrays.asList(masks)), Optional.empty(),
-                Collections.emptyList(), 0L);
+    /** Records what the segmenter is given, and answers with a one-cell mask. */
+    private static final class RecordingCall implements MediaPipeInteractiveSegmenter.Call {
+        final List<MPImage> images = new ArrayList<>();
+        final List<float[]> points = new ArrayList<>();
+        int closes;
+
+        @Override
+        public void setImage(@NonNull MPImage image) {
+            images.add(image);
+        }
+
+        @NonNull
+        @Override
+        public MPImage segment(float x, float y) {
+            points.add(new float[] {x, y});
+            return floats(new float[] {1f}, 1, 1);
+        }
+
+        @Override
+        public void close() {
+            closes++;
+        }
     }
 }

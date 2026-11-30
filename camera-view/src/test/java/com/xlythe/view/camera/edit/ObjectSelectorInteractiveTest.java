@@ -166,7 +166,7 @@ public class ObjectSelectorInteractiveTest {
 
             ObjectSelector selector = new ObjectSelector(context, picture(WIDTH, HEIGHT));
 
-            assertNull("no magic_touch.tflite in the test assets",
+            assertNull("no interactive_segmentation.task in the test assets",
                     ReflectionHelpers.getField(selector, "mPointSource"));
             assertNotNull("ML Kit's selfie segmenter instead",
                     ReflectionHelpers.getField(selector, "mSource"));

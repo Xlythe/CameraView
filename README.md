@@ -808,8 +808,8 @@ ObjectSelection(canvasWidth = width, canvasHeight = height, selection = selectio
     onTap = { x, y -> scope.launch(Dispatchers.Default) { selection = selector.selectAt(x, y) } })
 ```
 To select any object rather than people, add MediaPipe's interactive segmenter:
-`com.google.mediapipe:tasks-vision` in your dependencies and Google's `magic_touch.tflite` model in
-your assets, or pass its file. Then build the selector with a Context. It needs API 24, and without
+`com.google.mediapipe:tasks-vision` in your dependencies and Google's `interactive_segmentation.task`
+model in your assets, or pass its file. Then build the selector with a Context. It needs API 24, and without
 MediaPipe or the model it selects people as above.
 ```java
 ObjectSelector selector = new ObjectSelector(context, picture);

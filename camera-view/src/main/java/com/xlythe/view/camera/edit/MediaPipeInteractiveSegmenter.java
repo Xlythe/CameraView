@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
@@ -13,15 +14,14 @@ import com.google.mediapipe.framework.image.ByteBufferExtractor;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.NormalizedKeypoint;
 import com.google.mediapipe.tasks.core.BaseOptions;
-import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenterResult;
-import com.google.mediapipe.tasks.vision.interactivesegmenterlegacy.InteractiveSegmenterLegacy;
+import com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenter;
+import com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenterOptions;
+import com.google.mediapipe.tasks.vision.interactivesegmenter.Stroke;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.FloatBuffer;
-import java.util.List;
-import java.util.Optional;
+import java.util.Collections;
 
 /**
  * MediaPipe's interactive segmenter, behind {@link ObjectSelector.PointSource}: given a point, it
@@ -29,30 +29,36 @@ import java.util.Optional;
  * an app without MediaPipe never loads it: {@link ObjectSelector#isInteractiveAvailable} is asked
  * first.
  *
- * <p>Google publishes the model on its own storage as {@code magic_touch.tflite}, which MediaPipe
- * drives through the segmenter it now calls legacy; the newer one reads strokes and takes a model
- * published elsewhere.</p>
+ * <p>The segmenter reads a picture once, with {@code setImage}, and then segments it for each
+ * point, so a picture is handed over only when it changes. Its model is Google's
+ * {@code interactive_segmentation.task}.</p>
  */
 @RequiresApi(24)
 final class MediaPipeInteractiveSegmenter implements ObjectSelector.PointSource {
     /** Loaded to learn whether MediaPipe's interactive segmenter is on the classpath. */
-    static final String MEDIAPIPE_CLASS = "com.google.mediapipe.tasks.vision"
-            + ".interactivesegmenterlegacy.InteractiveSegmenterLegacy";
+    static final String MEDIAPIPE_CLASS =
+            "com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenter";
 
     /**
-     * One call into the segmenter. MediaPipe's loads its native library as its class loads, so a
+     * The calls into the segmenter. MediaPipe's loads its native library as its class loads, so a
      * test stands in for it here instead.
      */
     @VisibleForTesting
     interface Call {
+        void setImage(@NonNull MPImage image);
+
+        /** The mask of the object at a point, as fractions of the picture set. */
         @NonNull
-        ImageSegmenterResult segment(@NonNull MPImage image, float x, float y);
+        MPImage segment(float x, float y);
 
         void close();
     }
 
     /** The segmenter, released by {@link #close}. */
     private final Call mCall;
+    /** The picture the segmenter last read, so the same one is not read again. */
+    @Nullable
+    private Bitmap mPicture;
 
     @VisibleForTesting
     MediaPipeInteractiveSegmenter(@NonNull Call call) {
@@ -60,27 +66,33 @@ final class MediaPipeInteractiveSegmenter implements ObjectSelector.PointSource 
     }
 
     /**
-     * Builds the segmenter from a model, asking for the object's confidence rather than a hard
-     * mask, so a selection's edge is as soft as the model's.
+     * Builds the segmenter from a model.
      *
-     * @param model the {@code .tflite} model, in a direct buffer as MediaPipe requires
+     * @param model the {@code .task} bundle, in a direct buffer as MediaPipe requires
      * @throws RuntimeException if MediaPipe refuses the model
      */
     @NonNull
     static MediaPipeInteractiveSegmenter create(@NonNull Context context,
             @NonNull ByteBuffer model) {
-        InteractiveSegmenterLegacy segmenter = InteractiveSegmenterLegacy.createFromOptions(
-                context, InteractiveSegmenterLegacy.InteractiveSegmenterLegacyOptions.builder()
+        InteractiveSegmenter segmenter = InteractiveSegmenter.createFromOptions(context,
+                InteractiveSegmenterOptions.builder()
                         .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(model).build())
-                        .setOutputConfidenceMasks(true)
-                        .setOutputCategoryMask(false)
                         .build());
         return new MediaPipeInteractiveSegmenter(new Call() {
+            @Override
+            public void setImage(@NonNull MPImage image) {
+                segmenter.setImage(image);
+            }
+
             @NonNull
             @Override
-            public ImageSegmenterResult segment(@NonNull MPImage image, float x, float y) {
-                return segmenter.segment(image, InteractiveSegmenterLegacy.RegionOfInterest
-                        .create(NormalizedKeypoint.create(x, y)));
+            public MPImage segment(float x, float y) {
+                // A tap is a stroke of one point, marking what to keep.
+                return segmenter.segment(Collections.singletonList(Stroke.builder()
+                        .setBrushMode(Stroke.BrushMode.POSITIVE)
+                        .setPoints(Collections.singletonList(NormalizedKeypoint.create(x, y)))
+                        .setCompleted(true)
+                        .build()));
             }
 
             @Override
@@ -93,41 +105,47 @@ final class MediaPipeInteractiveSegmenter implements ObjectSelector.PointSource 
     @WorkerThread
     @NonNull
     @Override
-    public ObjectSelector.Grid segmentAt(@NonNull Bitmap picture, float x, float y)
+    public synchronized ObjectSelector.Grid segmentAt(@NonNull Bitmap picture, float x, float y)
             throws IOException {
-        // Left open: closing it recycles the bitmap, which stays the selector's.
-        MPImage image = new BitmapImageBuilder(picture).build();
-        return toGrid(mCall.segment(image, x, y));
+        if (picture != mPicture) {
+            // Left open: closing it recycles the bitmap, which stays the selector's.
+            mCall.setImage(new BitmapImageBuilder(picture).build());
+            mPicture = picture;
+        }
+        return toGrid(mCall.segment(x, y));
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        mPicture = null;
         mCall.close();
     }
 
     /**
-     * The object's confidence as a grid. The model's one mask is the object; a model that also
-     * reports the background puts the object last.
+     * The object's mask as a grid of confidences: from floats as they are, or from bytes as
+     * fractions of 255, whichever the model gives.
      *
-     * @throws IOException if the model gave no mask
+     * @throws IOException if the mask is neither
      */
     @VisibleForTesting
     @NonNull
-    static ObjectSelector.Grid toGrid(@NonNull ImageSegmenterResult result) throws IOException {
-        Optional<List<MPImage>> masks = result.confidenceMasks();
-        if (!masks.isPresent() || masks.get().isEmpty()) {
-            throw new IOException("The interactive segmenter gave no mask");
-        }
-        MPImage mask = masks.get().get(masks.get().size() - 1);
+    static ObjectSelector.Grid toGrid(@NonNull MPImage mask) throws IOException {
         int width = mask.getWidth();
         int height = mask.getHeight();
-        FloatBuffer values = ByteBufferExtractor.extract(mask).duplicate()
-                .order(ByteOrder.nativeOrder()).asFloatBuffer();
-        if (values.remaining() < width * height) {
-            throw new IOException("The interactive segmenter's mask is short");
+        int cells = width * height;
+        ByteBuffer bytes = ByteBufferExtractor.extract(mask).duplicate();
+        bytes.position(0);
+        float[] confidence = new float[cells];
+        if (cells > 0 && bytes.remaining() == cells * 4) {
+            bytes.order(ByteOrder.nativeOrder()).asFloatBuffer().get(confidence);
+        } else if (cells > 0 && bytes.remaining() == cells) {
+            for (int i = 0; i < cells; i++) {
+                confidence[i] = (bytes.get(i) & 0xFF) / 255f;
+            }
+        } else {
+            throw new IOException("The interactive segmenter's mask is " + bytes.remaining()
+                    + " bytes for " + width + "x" + height);
         }
-        float[] confidence = new float[width * height];
-        values.get(confidence);
         return new ObjectSelector.Grid(confidence, width, height);
     }
 }
