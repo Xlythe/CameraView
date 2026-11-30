@@ -214,7 +214,7 @@ public final class HdrStreams {
      * included.
      */
     @VisibleForTesting
-    @RequiresApi(19)
+    @RequiresApi(29)
     static float effectiveAlpha(@NonNull View view) {
         float alpha = 1f;
         View at = view;
