@@ -151,6 +151,18 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Detaches a custom surface, then runs {@code released} once the camera no longer fills it,
+     * which is when its owner may close it. Most cameras stop with the detach.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        released.run();
+    }
+
+    /**
      * Asks for pictures to carry the moments around the shutter as a clip, written into the JPEG
      * as a motion photo. A backend that can feed an encoder says so in
      * {@link #isMotionPhotoSupported}, and is told of a change in {@link #onMotionPhotoChanged}.
@@ -363,15 +375,17 @@ public abstract class ICameraModule {
                     }
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
-                    ICameraModule.this.detachSurface(surfaceProvider);
+                    // The main thread cannot wait on itself for the camera to let go.
+                    ICameraModule.this.detachSurface(surfaceProvider, () -> {});
                     return;
                 }
                 CountDownLatch detached = new CountDownLatch(1);
                 new Handler(Looper.getMainLooper()).post(() -> {
                     try {
-                        ICameraModule.this.detachSurface(surfaceProvider);
-                    } finally {
+                        ICameraModule.this.detachSurface(surfaceProvider, detached::countDown);
+                    } catch (RuntimeException error) {
                         detached.countDown();
+                        throw error;
                     }
                 });
                 // The caller closes the surface once this returns, so it waits out an interrupt
