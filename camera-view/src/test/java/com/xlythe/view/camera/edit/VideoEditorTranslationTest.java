@@ -7,35 +7,47 @@ import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.SpeedParameters;
+import androidx.media3.common.VideoCompositorSettings;
 import androidx.media3.common.util.Size;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
+import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
+import androidx.media3.transformer.Effects;
 
 import com.google.common.collect.ImmutableList;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.io.IOException;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** Covers the translation from {@link VideoEdits} into the composition media3 exports. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
-@OptIn(markerClass = UnstableApi.class)
+@OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
 public class VideoEditorTranslationTest {
 
     private static final File INPUT = new File("/recordings/clip.mp4");
+    private static final File SECOND = new File("/recordings/second.mp4");
+    private static final File THIRD = new File("/recordings/third.mp4");
 
     @Test
     public void anEmptyRequestIsACopyOfTheRecording() {
@@ -223,6 +235,250 @@ public class VideoEditorTranslationTest {
         assertEquals(1_000, onlyItem(composition, 0).mediaItem.clippingConfiguration.startPositionMs);
         assertEquals(MediaItem.ClippingConfiguration.UNSET,
                 onlyItem(composition, 1).mediaItem.clippingConfiguration);
+    }
+
+    @Test
+    public void clipsAreJoinedInOneSequenceInOrder() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 500, 1_500)
+                .addClip(THIRD, 0, VideoEdits.UNSET_TIME_MS)
+                .setRotationDegrees(90)
+                .build());
+
+        assertEquals(1, composition.sequences.size());
+        assertEquals(VideoCompositorSettings.DEFAULT, composition.videoCompositorSettings);
+        ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
+        assertEquals(3, items.size());
+        assertEquals(Uri.fromFile(INPUT), items.get(0).mediaItem.localConfiguration.uri);
+        assertEquals(1_000, items.get(0).mediaItem.clippingConfiguration.startPositionMs);
+        assertEquals(Uri.fromFile(SECOND), items.get(1).mediaItem.localConfiguration.uri);
+        assertEquals(500, items.get(1).mediaItem.clippingConfiguration.startPositionMs);
+        assertEquals(1_500, items.get(1).mediaItem.clippingConfiguration.endPositionMs);
+        assertEquals(Uri.fromFile(THIRD), items.get(2).mediaItem.localConfiguration.uri);
+        assertEquals(MediaItem.ClippingConfiguration.UNSET,
+                items.get(2).mediaItem.clippingConfiguration);
+        for (EditedMediaItem item : items) {
+            assertTrue("every clip is turned",
+                    item.effects.videoEffects.get(0) instanceof ScaleAndRotateTransformation);
+            assertTrue("a cut needs no fades", item.effects.audioProcessors.isEmpty());
+        }
+    }
+
+    @Test
+    public void aCrossfadeAlternatesTheClipsBetweenTwoSequences() throws IOException {
+        // 2 s of the recording, then the second clip, which runs to its end at 3 s, then 1 s of
+        // the third, fading over 0.5 s: they start at 0, 1.5 and 4 s and end at 5 s.
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 0, VideoEdits.UNSET_TIME_MS)
+                .addClip(THIRD, 2_000, 3_000)
+                .setCrossfadeMs(500)
+                .build(), file -> {
+                    assertEquals("only the clip that runs to its end is read", SECOND, file);
+                    return 3_000_000;
+                });
+
+        assertEquals(2, composition.sequences.size());
+        assertTrue(composition.videoCompositorSettings instanceof VideoEditTimeline);
+
+        ImmutableList<EditedMediaItem> top = composition.sequences.get(0).editedMediaItems;
+        assertEquals(3, top.size());
+        assertEquals(Uri.fromFile(INPUT), top.get(0).mediaItem.localConfiguration.uri);
+        assertGap(2_000_000, top.get(1));
+        assertEquals(Uri.fromFile(THIRD), top.get(2).mediaItem.localConfiguration.uri);
+
+        ImmutableList<EditedMediaItem> beneath = composition.sequences.get(1).editedMediaItems;
+        assertEquals(3, beneath.size());
+        assertGap(1_500_000, beneath.get(0));
+        assertEquals(Uri.fromFile(SECOND), beneath.get(1).mediaItem.localConfiguration.uri);
+        assertGap(500_000, beneath.get(2));
+
+        for (EditedMediaItemSequence sequence : composition.sequences) {
+            assertTrue(sequence.trackTypes.contains(C.TRACK_TYPE_AUDIO));
+            assertTrue(sequence.trackTypes.contains(C.TRACK_TYPE_VIDEO));
+            assertFalse(sequence.isLooping);
+        }
+
+        VideoEditTimeline timeline = (VideoEditTimeline) composition.videoCompositorSettings;
+        assertEquals(5_000_000, timeline.totalUs());
+        assertEquals(0.5f, timeline.topOpacityAt(1_750_000), 1e-4f);
+    }
+
+    @Test
+    public void crossfadedClipsFadeTheirSoundWhereTheyOverlap() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(0, 2_000)
+                .addClip(SECOND, 0, 2_000)
+                .setCrossfadeMs(500)
+                .build(), file -> {
+                    throw new IOException("Nothing runs to its end");
+                });
+
+        VideoEditGain first = (VideoEditGain) composition.sequences.get(0).editedMediaItems.get(0)
+                .effects.audioProcessors.get(0);
+        assertEquals("the first clip does not fade in", 1f, first.gainAt(0), 1e-4f);
+        assertEquals(1f, first.gainAt(1_500_000), 1e-4f);
+        assertEquals((float) Math.cos(Math.PI / 4), first.gainAt(1_750_000), 1e-4f);
+
+        VideoEditGain second = (VideoEditGain) composition.sequences.get(1).editedMediaItems.get(1)
+                .effects.audioProcessors.get(0);
+        assertEquals(0f, second.gainAt(0), 1e-4f);
+        assertEquals((float) Math.sin(Math.PI / 4), second.gainAt(250_000), 1e-4f);
+        assertEquals("the last clip does not fade out", 1f, second.gainAt(1_999_000), 1e-4f);
+    }
+
+    @Test
+    public void crossfadedClipsUnderReplacementAudioAreVideoAlone() throws IOException {
+        File music = new File("/music/track.m4a");
+
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(0, 2_000)
+                .addClip(SECOND, 0, 2_000)
+                .setCrossfadeMs(500)
+                .setAudioSource(music)
+                .build(), file -> 0);
+
+        assertEquals(3, composition.sequences.size());
+        for (int i = 0; i < 2; i++) {
+            EditedMediaItemSequence video = composition.sequences.get(i);
+            assertEquals(ImmutableList.of(C.TRACK_TYPE_VIDEO), ImmutableList.copyOf(video.trackTypes));
+            for (EditedMediaItem item : video.editedMediaItems) {
+                assertTrue(item.effects.audioProcessors.isEmpty());
+            }
+        }
+        assertTrue(composition.sequences.get(2).isLooping);
+        assertEquals(Uri.fromFile(music), onlyItem(composition, 2).mediaItem.localConfiguration.uri);
+    }
+
+    @Test
+    public void aCrossfadeWithNothingToJoinIsACopy() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setCrossfadeMs(500)
+                .build());
+
+        assertEquals(1, composition.sequences.size());
+        assertEquals(VideoCompositorSettings.DEFAULT, composition.videoCompositorSettings);
+    }
+
+    @Test
+    public void aSpeedChangesEveryClipsPaceAndKeepsItsPitch() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .addClip(SECOND, 0, 1_000)
+                .setSpeed(2f)
+                .build());
+
+        for (EditedMediaItem item : composition.sequences.get(0).editedMediaItems) {
+            SpeedParameters speed = item.speedParameters;
+            assertTrue(speed.shouldMaintainPitch);
+            assertEquals(2f, speed.speedProvider.getSpeed(0), 0f);
+            assertEquals(2f, speed.speedProvider.getSpeed(5_000_000), 0f);
+            assertEquals(C.TIME_UNSET, speed.speedProvider.getNextSpeedChangeTimeUs(0));
+        }
+    }
+
+    @Test
+    public void theRecordedPaceNeedsNoSpeedChange() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder().build());
+
+        assertEquals(SpeedParameters.DEFAULT, onlyItem(composition, 0).speedParameters);
+    }
+
+    @Test
+    public void aSpeedShortensTheCrossfadedClips() throws IOException {
+        // Two 4 s clips at double speed play for 2 s each, so a 0.5 s fade starts at 1.5 s.
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(0, 4_000)
+                .addClip(SECOND, 0, 4_000)
+                .setCrossfadeMs(500)
+                .setSpeed(2f)
+                .build(), file -> 0);
+
+        assertGap(1_500_000, composition.sequences.get(1).editedMediaItems.get(0));
+        assertEquals(3_500_000,
+                ((VideoEditTimeline) composition.videoCompositorSettings).totalUs());
+    }
+
+    @Test
+    public void musicIsALoopingSequenceAtAVolumeUnderTheRecordedSound() {
+        File music = new File("/music/track.m4a");
+
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setBackgroundMusic(music, 0.25f)
+                .build());
+
+        assertEquals(2, composition.sequences.size());
+        EditedMediaItemSequence recording = composition.sequences.get(0);
+        assertTrue("the recorded sound is kept", recording.trackTypes.contains(C.TRACK_TYPE_AUDIO));
+        assertFalse(onlyItem(composition, 0).removeAudio);
+
+        EditedMediaItemSequence audio = composition.sequences.get(1);
+        assertEquals(ImmutableList.of(C.TRACK_TYPE_AUDIO), ImmutableList.copyOf(audio.trackTypes));
+        assertTrue(audio.isLooping);
+        EditedMediaItem musicItem = onlyItem(composition, 1);
+        assertEquals(Uri.fromFile(music), musicItem.mediaItem.localConfiguration.uri);
+        assertTrue(musicItem.removeVideo);
+        VideoEditGain gain = (VideoEditGain) musicItem.effects.audioProcessors.get(0);
+        assertEquals(0.25f, gain.gainAt(0), 0f);
+        assertEquals(0.25f, gain.gainAt(600_000_000), 0f);
+    }
+
+    @Test
+    public void musicAtItsOwnVolumeIsMixedAsItIs() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setBackgroundMusic(new File("/music/track.m4a"), 1f)
+                .build());
+
+        assertTrue(onlyItem(composition, 1).effects.audioProcessors.isEmpty());
+    }
+
+    @Test
+    public void itemsAreDrawnOverTheWholeComposition() throws IOException {
+        Overlay text = Overlay.Builder.text("caption").setCenter(960, 900).build();
+
+        Composition composition = VideoEditor.toComposition(RuntimeEnvironment.getApplication(),
+                INPUT, new VideoEdits.Builder()
+                        .setOverlays(Collections.singletonList(text), 1920, 1080)
+                        .build(), file -> 0);
+
+        assertEquals(1, composition.effects.videoEffects.size());
+        assertTrue(composition.effects.videoEffects.get(0) instanceof OverlayEffect);
+        assertTrue(composition.effects.audioProcessors.isEmpty());
+        assertTrue("the clips are untouched", onlyItem(composition, 0).effects.videoEffects.isEmpty());
+    }
+
+    @Test
+    public void noItemsLeaveTheCompositionWithoutEffects() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder().build());
+
+        assertEquals(Effects.EMPTY.videoEffects, composition.effects.videoEffects);
+    }
+
+    @Test
+    public void itemsCannotBeReadWithoutAContext() {
+        VideoEdits edits = new VideoEdits.Builder()
+                .setOverlays(Collections.singletonList(Overlay.Builder.text("x").build()), 10, 10)
+                .build();
+
+        assertThrows(IllegalStateException.class, () -> VideoEditor.toComposition(INPUT, edits));
+    }
+
+    @Test
+    public void aClipLengthThatCannotBeReadFailsTheTranslation() {
+        VideoEdits edits = new VideoEdits.Builder()
+                .addClip(SECOND, 0, VideoEdits.UNSET_TIME_MS)
+                .setCrossfadeMs(500)
+                .build();
+
+        assertThrows(IOException.class, () -> VideoEditor.toComposition(null, INPUT, edits,
+                file -> {
+                    throw new IOException("unreadable");
+                }));
+    }
+
+    private static void assertGap(long durationUs, EditedMediaItem item) {
+        assertNull("a gap has no media", item.mediaItem.localConfiguration);
+        assertEquals(durationUs, item.durationUs);
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
