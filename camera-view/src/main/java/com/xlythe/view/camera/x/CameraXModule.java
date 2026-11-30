@@ -225,6 +225,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private final Set<VideoRecorder.SurfaceProvider> mSurfaceProviders = new LinkedHashSet<>();
     /** Custom Preview use cases in the currently bound atomic use-case group. */
     private final Map<VideoRecorder.SurfaceProvider, Preview> mBoundStreamPreviews = new LinkedHashMap<>();
+    /** The custom stream surfaces CameraX still holds, so a detach can wait for their release. */
+    private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
     /** Plain Activity containing CameraView when it does not expose a LifecycleOwner. */
@@ -3173,8 +3175,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Size resolution = request.getResolution();
                     Surface surface = surfaceProvider.getSurface(
                             resolution.getWidth(), resolution.getHeight(), getSensorOrientation(), mFrontFacing);
+                    mStreamSurfaceReleases.provided(surfaceProvider);
                     request.provideSurface(surface, mMainExecutor, result -> {
                         if (DEBUG) Log.d(TAG, "Stream surface released with result " + result.getResultCode());
+                        mStreamSurfaceReleases.released(surfaceProvider);
                     });
                 } catch (RuntimeException error) {
                     Log.e(TAG, "Unable to provide CameraX stream surface", error);
@@ -3688,6 +3692,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.e(TAG, "Device rejected the additional CameraX streaming Preview");
             }
         });
+    }
+
+    /**
+     * Detaches the surface, then waits for CameraX to release it: CameraX lets go of a surface
+     * after its use case is unbound, on its own schedule, and the stream closes it once told.
+     */
+    @Override protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        mStreamSurfaceReleases.whenReleased(surfaceProvider, released);
     }
 
     @Override protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
