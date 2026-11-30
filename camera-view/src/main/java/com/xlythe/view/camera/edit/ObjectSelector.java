@@ -444,7 +444,7 @@ public final class ObjectSelector implements Closeable {
      */
     @Nullable
     private static PointSource newPointSource(@NonNull Context context, @Nullable File model) {
-        if (!isInteractiveAvailable()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInteractiveAvailable()) {
             Log.i(TAG, "MediaPipe's interactive segmenter is not in this app; selecting people");
             return null;
         }
