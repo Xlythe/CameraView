@@ -113,6 +113,13 @@ public final class FakeImage extends Image {
                 new Plane[] {lumaPlane, uPlane, vPlane});
     }
 
+    /** As {@link #yuv420(int, int, int, int)}, taken at a chosen time on the camera's clock. */
+    public static FakeImage yuv420(int width, int height, int rowPadding, int uvPixelStride,
+            long timestamp) {
+        FakeImage image = yuv420(width, height, rowPadding, uvPixelStride);
+        return new FakeImage(image.format, width, height, image.planes, timestamp);
+    }
+
     /**
      * An RGBA_8888 frame of one colour, laid out the way an ImageReader holds what GL drew.
      *
