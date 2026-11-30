@@ -18,7 +18,6 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
-import androidx.annotation.RequiresPermission;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
@@ -226,9 +225,11 @@ final class SubjectTracking {
         return startPreviewFrames();
     }
 
-    /** Reads frames from frame analysis, which hands them over on a thread of its own. */
+    /**
+     * Reads frames from frame analysis, which hands them over on a thread of its own. The caller
+     * has checked the camera permission.
+     */
     @RequiresApi(21)
-    @RequiresPermission(Manifest.permission.CAMERA)
     @MainThread
     private void startFrameStream() {
         FrameStream stream = FrameStream.forLibrary(mModule.getCanvas(),
@@ -239,7 +240,7 @@ final class SubjectTracking {
                             luma.getRowStride(), frame.getRotationDegrees(), frame.isMirrored());
                 });
         mFrameStream = stream;
-        stream.start();
+        stream.startForLibrary();
     }
 
     /**

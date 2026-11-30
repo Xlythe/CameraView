@@ -238,6 +238,24 @@ public final class FrameStream implements Closeable {
     @RequiresApi(19)
     @RequiresPermission(Manifest.permission.CAMERA)
     public void start() {
+        startPump();
+    }
+
+    /**
+     * Starts delivering frames to the library, whose caller checked the camera permission at run
+     * time and fell back without it, which lint cannot follow up a tap or a camera callback.
+     *
+     * @hide
+     */
+    @RequiresApi(19)
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void startForLibrary() {
+        startPump();
+    }
+
+    /** Starts the thread that reads frames. Does nothing if already started. */
+    @RequiresApi(19)
+    private void startPump() {
         if (!mIsAlive.compareAndSet(false, true)) {
             Log.w(TAG, "FrameStream is already running");
             return;
