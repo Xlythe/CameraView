@@ -781,6 +781,33 @@ val file = editPicture(context, uri, output, edits)
 ```
 None of the views draws text; each takes its colours from the theme.
 
+SelectionView lets the user tap an object in a picture or draw a loop around it, and ObjectSelector
+picks it out: a mask the size of the picture, and a cutout at its bounds with everything around it
+transparent. The objects are the people the background segmenter finds, each separately. A loop
+around anything else cuts out what it encloses. What happens next, such as filling the hole or
+lifting the cutout into OverlayView, is up to your app. ObjectSelector blocks, so call it off the
+main thread. On the core build it needs `com.google.mlkit:segmentation-selfie` in your own
+dependencies.
+```java
+ObjectSelector selector = new ObjectSelector(picture);
+mSelectionView.setCanvasSize(picture.getWidth(), picture.getHeight());
+mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
+  @Override public void onTap(float x, float y) {
+    executor.execute(() -> show(selector.selectAt(x, y)));
+  }
+
+  @Override public void onLoop(float[] loop) {
+    executor.execute(() -> show(selector.selectWithin(loop)));
+  }
+});
+// show() posts to the main thread: mSelectionView.setSelection(selection), then use
+// selection.getMask(), selection.getCutout() and selection.getBounds().
+```
+```kotlin
+ObjectSelection(canvasWidth = width, canvasHeight = height, selection = selection,
+    onTap = { x, y -> scope.launch(Dispatchers.Default) { selection = selector.selectAt(x, y) } })
+```
+
 VideoEditor
 -----------------
 VideoEditor changes a video that has already been recorded - trimming it, cropping, scaling and
