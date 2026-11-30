@@ -112,7 +112,8 @@ public class AudioPairingTest {
         Played played = play(recorded.bytes);
         assertEquals(AudioCodec.OPUS, played.codec);
         assertArrayEquals(SIGNAL, played.pcm());
-        assertEquals(SAMPLE_RATE, played.sampleRates.get(0).intValue());
+        // Opus decodes at 48kHz whatever it was recorded at, and plays at that.
+        assertEquals(AudioCodec.OPUS_DECODE_RATE, played.sampleRates.get(0).intValue());
     }
 
     /** A receiver without an Opus decoder does not list it, and gets AAC. */
