@@ -5,6 +5,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.SystemClock;
@@ -201,7 +202,7 @@ public final class CountdownDeviceTest {
         File file = temporaryFile(".jpg");
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
-            open(scenario);
+            CameraView camera = open(scenario);
             AtomicInteger cancelled = new AtomicInteger();
             AtomicBoolean taken = new AtomicBoolean();
             scenario.onActivity(activity -> {
@@ -218,7 +219,9 @@ public final class CountdownDeviceTest {
                 view.takePicture(file);
             });
             Thread.sleep(1_200);
-            scenario.onActivity(activity -> tap(activity.getCameraView()));
+            // Straight onto the main thread: the scenario would wait for it to go idle first,
+            // which the count's animation holds off until the count is over.
+            camera.post(() -> tap(camera));
             Thread.sleep(3_000);
             assertEquals(1, cancelled.get());
             assertTrue("a cancelled count took a picture", !taken.get());
@@ -234,7 +237,9 @@ public final class CountdownDeviceTest {
         File file = temporaryFile(".jpg");
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
-            open(scenario);
+            CameraView camera = open(scenario);
+            AtomicReference<Activity> first = new AtomicReference<>();
+            scenario.onActivity(first::set);
             AtomicInteger cancelled = new AtomicInteger();
             AtomicBoolean taken = new AtomicBoolean();
             scenario.onActivity(activity -> {
@@ -251,10 +256,12 @@ public final class CountdownDeviceTest {
                 view.takePicture(file);
             });
             Thread.sleep(1_000);
-            scenario.recreate();
+            // Recreated as a rotation recreates it, straight away: the scenario's own recreate
+            // waits for the main thread to go idle, which the count's animation holds off.
+            camera.post(() -> first.get().recreate());
+            Thread.sleep(4_000);
             AtomicLong delay = new AtomicLong(-1);
             scenario.onActivity(activity -> delay.set(activity.getCameraView().getCaptureDelay()));
-            Thread.sleep(3_000);
             assertEquals(1, cancelled.get());
             assertTrue("the view that went still took its picture", !taken.get());
             assertEquals("the delay survives the recreation", 3_000, delay.get());
@@ -364,12 +371,15 @@ public final class CountdownDeviceTest {
         up.recycle();
     }
 
-    /** Each remaining time rounded to the second it stands for, as a person would read it. */
+    /**
+     * Each remaining time as the whole seconds the count shows for it, in ms. A busy main thread
+     * can hear a second late, so 400 ms left still reads as 1.
+     */
     @NonNull
     private static List<Long> rounded(@NonNull List<Long> millis) {
         Long[] seconds = new Long[millis.size()];
         for (int i = 0; i < seconds.length; i++) {
-            seconds[i] = Math.round(millis.get(i) / 1000.0) * 1000;
+            seconds[i] = (long) Math.ceil(millis.get(i) / 1000.0) * 1000;
         }
         return Arrays.asList(seconds);
     }
@@ -395,7 +405,8 @@ public final class CountdownDeviceTest {
         }
         Log.i(TAG, String.format(Locale.US, "%d of %d pixels changed in the middle", changed,
                 counted));
-        return changed > counted / 50;
+        // A number covers a fifth or more of the middle; the scene alone changes a few percent.
+        return changed > counted / 12;
     }
 
     @NonNull
