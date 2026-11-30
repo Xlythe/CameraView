@@ -106,14 +106,15 @@ import java.io.File
 /** Where a held burst stops on its own, so a button held by accident does not fill the disk. */
 private const val MAX_BURST_PICTURES = 50
 
-enum class DemoScreen(val title: String) {
+/** The screens; the editor is reached from the viewer, not the drawer. */
+enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
     SIMPLE("Simple Demo"),
     STREAM("Stream Demo"),
     RESIZING("Resizing Demo"),
     PANORAMA("Panorama Demo"),
     QR_CODE("QR Code Demo"),
     VIEWER("Media Demo"),
-    EDITOR("Editor Demo")
+    EDITOR("Edit", inDrawer = false)
 }
 
 /**
@@ -133,9 +134,12 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf(DemoScreen.SIMPLE) }
                 // The picture the viewer opens on, from the simple demo's last capture.
                 var viewerUri by remember { mutableStateOf<Uri?>(null) }
+                // The picture the viewer shows, if it is one the editor can edit.
+                var editableUri by remember { mutableStateOf<Uri?>(null) }
 
                 ModalNavigationDrawer(
                     drawerState = drawerState,
+                    gesturesEnabled = currentScreen.inDrawer,
                     drawerContent = {
                         ModalDrawerSheet(
                             drawerContainerColor = Color(0xFF1E1E1E),
@@ -149,7 +153,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(16.dp))
 
-                            DemoScreen.entries.forEach { screen ->
+                            DemoScreen.entries.filter { it.inDrawer }.forEach { screen ->
                                 NavigationDrawerItem(
                                     label = { Text(screen.title, style = MaterialTheme.typography.bodyLarge) },
                                     selected = currentScreen == screen,
@@ -165,7 +169,7 @@ class MainActivity : ComponentActivity() {
                                             DemoScreen.PANORAMA -> Icon(Icons.Default.Panorama, contentDescription = null)
                                             DemoScreen.QR_CODE -> Icon(Icons.Default.QrCode, contentDescription = null)
                                             DemoScreen.VIEWER -> Icon(Icons.Default.PhotoLibrary, contentDescription = null)
-                                            DemoScreen.EDITOR -> Icon(Icons.Default.Edit, contentDescription = null)
+                                            DemoScreen.EDITOR -> {}
                                         }
                                     },
                                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
@@ -185,7 +189,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         containerColor = Color(0xFF121212),
                         topBar = {
-                            CenterAlignedTopAppBar(
+                            // The editor has its own bar, with undo, redo and save.
+                            if (currentScreen.inDrawer) CenterAlignedTopAppBar(
                                 title = { 
                                     Text(
                                         text = currentScreen.title,
@@ -195,6 +200,17 @@ class MainActivity : ComponentActivity() {
                                 navigationIcon = {
                                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                         Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color.White)
+                                    }
+                                },
+                                actions = {
+                                    val editable = editableUri
+                                    if (currentScreen == DemoScreen.VIEWER && editable != null) {
+                                        IconButton(onClick = {
+                                            viewerUri = editable
+                                            currentScreen = DemoScreen.EDITOR
+                                        }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White)
+                                        }
                                     }
                                 },
                                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -217,8 +233,21 @@ class MainActivity : ComponentActivity() {
                                 DemoScreen.RESIZING -> ResizingDemoScreen()
                                 DemoScreen.PANORAMA -> PanoramaDemoScreen()
                                 DemoScreen.QR_CODE -> QrCodeDemoScreen()
-                                DemoScreen.VIEWER -> ViewerDemoScreen(initialUri = viewerUri)
-                                DemoScreen.EDITOR -> EditorDemoScreen(initialUri = viewerUri)
+                                DemoScreen.VIEWER -> ViewerDemoScreen(
+                                    initialUri = viewerUri,
+                                    onEditable = { editableUri = it },
+                                )
+                                DemoScreen.EDITOR -> viewerUri?.let { picture ->
+                                    EditorDemoScreen(
+                                        uri = picture,
+                                        // The copy shows in the viewer in place of the picture.
+                                        onSaved = { saved ->
+                                            viewerUri = saved
+                                            currentScreen = DemoScreen.VIEWER
+                                        },
+                                        onClose = { currentScreen = DemoScreen.VIEWER },
+                                    )
+                                }
                             }
                         }
                     }
@@ -761,10 +790,11 @@ fun QrCodeDemoScreen() {
 
 /**
  * Shows any picture, video or recording in the library's [Media], which works out what it is,
- * with a picker to open another.
+ * with a picker to open another. [onEditable] hears the file shown once it turns out to be a
+ * picture the editor can edit, and null otherwise.
  */
 @Composable
-fun ViewerDemoScreen(initialUri: Uri?) {
+fun ViewerDemoScreen(initialUri: Uri?, onEditable: (Uri?) -> Unit = {}) {
     val context = LocalContext.current
     var uri by remember(initialUri) { mutableStateOf(initialUri) }
     var shown by remember(uri) { mutableStateOf(MediaView.UNKNOWN) }
@@ -778,6 +808,7 @@ fun ViewerDemoScreen(initialUri: Uri?) {
         }
     }
     val hasRotationSensor = remember { hasRotationSensor(context) }
+    LaunchedEffect(uri, shown) { onEditable(uri?.takeIf { isEditable(shown) }) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -806,6 +837,10 @@ fun ViewerDemoScreen(initialUri: Uri?) {
         }
     }
 }
+
+/** Whether the editor can edit what a file turned out to be: a still picture of some kind. */
+fun isEditable(type: Int): Boolean = type == MediaView.PICTURE || type == MediaView.PANORAMA ||
+    type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO
 
 /** When, where, what and how special a file is, as its metadata says. */
 fun describeMedia(tags: MediaTags): String {
