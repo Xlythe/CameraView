@@ -35,9 +35,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * back, everything it draws would stop with it: the preview, and the camera's own buffers, which
  * the renderer frees by drawing them.</p>
  *
- * <p>The stalled encoder is a real one whose output is never read, so it soon stops taking input.
- * An {@link ImageReader} that is never read would not do: a reader the app controls lets the
- * writer drop frames rather than wait, which an encoder's input does not.</p>
+ * <p>The stalled encoder is a real one whose output is never read. The platform encoders before
+ * Android 10 then stop taking input; the codecs since go on taking it, so there the test passes
+ * either way. An {@link ImageReader} that is never read would not do: a reader the app controls
+ * lets the writer drop frames rather than wait, which an encoder's input does not. Nor would an
+ * encoder that has not started: it holds the renderer whatever the swap interval.</p>
  */
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 21)
