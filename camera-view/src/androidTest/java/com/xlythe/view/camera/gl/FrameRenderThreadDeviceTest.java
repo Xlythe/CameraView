@@ -7,6 +7,9 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -31,6 +34,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>An encoder that falls behind keeps the buffers it was given. If the renderer waited for one
  * back, everything it draws would stop with it: the preview, and the camera's own buffers, which
  * the renderer frees by drawing them.</p>
+ *
+ * <p>The stalled encoder is a real one whose output is never read, so it soon stops taking input.
+ * An {@link ImageReader} that is never read would not do: a reader the app controls lets the
+ * writer drop frames rather than wait, which an encoder's input does not.</p>
  */
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 21)
@@ -39,8 +46,11 @@ public final class FrameRenderThreadDeviceTest {
 
     /** The size of the camera frames fed in, and of both outputs. */
     private static final Size SIZE = new Size(320, 240);
-    /** How many frames are fed in, one a frame interval apart. */
-    private static final int FRAMES = 30;
+    /**
+     * How many frames are fed in, one a frame interval apart: enough to fill the encoder's
+     * buffers several times over.
+     */
+    private static final int FRAMES = 90;
     /** A frame interval at 30 frames a second. */
     private static final long FRAME_MILLIS = 33;
     /** How long anything here is waited for before the test gives up. */
@@ -67,16 +77,17 @@ public final class FrameRenderThreadDeviceTest {
                 shown.incrementAndGet();
             }
         }, new Handler(previewThread.getLooper()));
-        // Stands in for an encoder that has stopped: room for one frame, which nothing takes.
-        ImageReader stalled = ImageReader.newInstance(
-                SIZE.getWidth(), SIZE.getHeight(), PixelFormat.RGBA_8888, 1);
+        // An encoder whose output is never read, which stops taking frames once it is full.
+        MediaCodec stalled = stalledEncoder();
+        Surface encoderInput = stalled.createInputSurface();
+        stalled.start();
         Surface camera = null;
         Thread feeder = null;
         try {
             renderer.setInputBufferSize(SIZE);
             renderer.addOutput(preview, preview.getSurface(), SIZE, SIZE,
                     GlMath.ScaleType.FILL_CENTER, AS_REPORTED);
-            renderer.addEncoderOutput(stalled, stalled.getSurface(), SIZE, AS_REPORTED, 0, false);
+            renderer.addEncoderOutput(stalled, encoderInput, SIZE, AS_REPORTED, 0, false);
             // Stands in for the camera, writing a frame each frame interval.
             camera = new Surface(renderer.getInputSurfaceTexture());
             Surface input = camera;
@@ -105,14 +116,15 @@ public final class FrameRenderThreadDeviceTest {
                 SystemClock.sleep(FRAME_MILLIS);
             }
             Log.i(TAG, "The preview showed " + shown.get() + " of " + FRAMES
-                    + " frames beside an encoder that took none");
+                    + " frames beside an encoder that stopped taking them");
             assertTrue("the preview stopped at " + shown.get() + " of " + FRAMES
-                            + " frames while the encoder held its only buffer",
+                            + " frames while the encoder took none",
                     shown.get() >= FRAMES / 2);
         } finally {
-            // Closing the stalled reader frees a renderer that is waiting on it, and with it the
-            // feed, so both can be shut down.
-            stalled.close();
+            // Releasing the encoder frees a renderer that is waiting on it, and with it the feed,
+            // so both can be shut down.
+            stalled.release();
+            encoderInput.release();
             if (feeder != null) {
                 feeder.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
             }
@@ -123,5 +135,19 @@ public final class FrameRenderThreadDeviceTest {
             preview.close();
             previewThread.quitSafely();
         }
+    }
+
+    /** An H.264 encoder that takes its frames from a surface, configured but not started. */
+    private static MediaCodec stalledEncoder() throws Exception {
+        MediaFormat format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, SIZE.getWidth(), SIZE.getHeight());
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 1_000_000);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        return encoder;
     }
 }
