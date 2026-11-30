@@ -136,6 +136,44 @@ public class AmbientMetadataTest {
     }
 
     @Test
+    public void aReadingNoFieldCanHoldIsRefusedWithNothingChanged() throws IOException {
+        // The API 37 emulator's temperature, which once came back from an MP4 as -9.2e15.
+        AmbientConditions sentinel = new AmbientConditions.Builder().setTemperature(-1e30)
+                .setPressure(1000).build();
+        AmbientConditions negativeHumidity = new AmbientConditions.Builder().setHumidity(-5)
+                .build();
+        AmbientConditions infiniteLight = new AmbientConditions.Builder()
+                .setIlluminance(Double.POSITIVE_INFINITY).build();
+        AmbientConditions blinding = new AmbientConditions.Builder().setIlluminance(1e20).build();
+        for (File file : new File[] {resource("chromium_bear_rotate_90.mp4"), jpeg()}) {
+            MediaTags tags = MediaTags.open(file);
+            assertTrue(tags.setAmbientConditions(OUTSIDE));
+            tags.save();
+
+            for (AmbientConditions unholdable : new AmbientConditions[] {sentinel,
+                    negativeHumidity, infiniteLight, blinding}) {
+                tags = MediaTags.open(file);
+                assertFalse(file.getName() + " refuses " + unholdable,
+                        tags.setAmbientConditions(unholdable));
+                tags.save();
+                assertEquals("and keeps what it had", OUTSIDE,
+                        MediaTags.open(file).getAmbientConditions());
+            }
+        }
+    }
+
+    @Test
+    public void aRationalOfThousandthsRefusesWhatItCannotHold() {
+        assertEquals("-3500/1000", MediaTags.rational(-3.5));
+        assertEquals("12500000/1000", MediaTags.rational(12_500));
+        assertEquals("9200000000000000000/1000", MediaTags.rational(9.2e15));
+        assertNull("its numerator would saturate", MediaTags.rational(1e16));
+        assertNull(MediaTags.rational(-1e30));
+        assertNull(MediaTags.rational(Double.NEGATIVE_INFINITY));
+        assertNull(MediaTags.rational(Double.NaN));
+    }
+
+    @Test
     public void theConditionsKnowTheirReadings() {
         assertEquals(12_500, OUTSIDE.getIlluminance(), 0);
         assertTrue(OUTSIDE.toString().contains("illuminance=12500.0"));

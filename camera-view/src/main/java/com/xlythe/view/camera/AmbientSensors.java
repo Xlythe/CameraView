@@ -30,6 +30,23 @@ final class AmbientSensors implements SensorEventListener {
             Sensor.TYPE_RELATIVE_HUMIDITY,
     };
 
+    /**
+     * The coldest and hottest air a reading can describe, in degrees Celsius: absolute zero,
+     * and well past any temperature a phone survives. An emulator with no temperature to report
+     * gives -1e30, and a sensor that has failed can give anything.
+     */
+    private static final double MIN_TEMPERATURE = -273.15;
+    private static final double MAX_TEMPERATURE = 150;
+
+    /** Relative humidity is a percentage. */
+    private static final double MAX_HUMIDITY = 100;
+
+    /**
+     * The highest air pressure a reading can describe, in hectopascals: about twice the highest
+     * ever recorded at sea level, which still allows for a pressurised room.
+     */
+    private static final double MAX_PRESSURE = 2000;
+
     /** Null only on a device with no sensor service, where nothing is ever recorded. */
     @Nullable private final SensorManager mSensorManager;
 
@@ -100,24 +117,32 @@ final class AmbientSensors implements SensorEventListener {
             return;
         }
         // Each sensor gives one value: lux, hectopascals, degrees Celsius and percent, the units
-        // the conditions are kept in.
+        // the conditions are kept in. A value the air cannot have, such as an emulator's -1e30,
+        // is no reading: it clears the last one rather than leave a stale value standing.
         double value = event.values[0];
         switch (event.sensor.getType()) {
             case Sensor.TYPE_LIGHT:
-                mIlluminance = value;
+                mIlluminance = within(value, 0, Double.MAX_VALUE);
                 break;
             case Sensor.TYPE_PRESSURE:
-                mPressure = value;
+                // Above 0, since no air has no pressure: the smallest positive double.
+                mPressure = within(value, Double.MIN_VALUE, MAX_PRESSURE);
                 break;
             case Sensor.TYPE_AMBIENT_TEMPERATURE:
-                mTemperature = value;
+                mTemperature = within(value, MIN_TEMPERATURE, MAX_TEMPERATURE);
                 break;
             case Sensor.TYPE_RELATIVE_HUMIDITY:
-                mHumidity = value;
+                mHumidity = within(value, 0, MAX_HUMIDITY);
                 break;
             default:
                 break;
         }
+    }
+
+    /** A reading, or NaN where it is not a number from the least to the most, inclusive. */
+    @AnyThread
+    private static double within(double value, double least, double most) {
+        return value >= least && value <= most ? value : Double.NaN;
     }
 
     @MainThread

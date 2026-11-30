@@ -196,6 +196,9 @@ public final class MediaTags {
     /** The property of this library's own namespace the light is kept in, in lux. */
     private static final String ILLUMINANCE = "Illuminance";
 
+    /** How far from 0 a reading in thousandths can be before its numerator outgrows a long. */
+    private static final double MAX_RATIONAL_READING = Long.MAX_VALUE / 1000d;
+
     /** An XML name, which a property's name must be. */
     private static final Pattern XML_NAME = Pattern.compile("[A-Za-z_][\\w.-]*");
 
@@ -1248,11 +1251,13 @@ public final class MediaTags {
      * removes them for null. What Exif defines goes where the format keeps Exif, or in XMP; the
      * light, which no standard has a field for, goes in this library's own XMP namespace.
      *
-     * @return false, with nothing changed, if the file cannot keep them
+     * @return false, with nothing changed, if the file cannot keep them, which includes a
+     *     reading no field can hold: infinite, too far from 0, or below 0 where Exif's field
+     *     is unsigned, as a humidity's is
      */
     @WorkerThread
     public boolean setAmbientConditions(@Nullable AmbientConditions conditions) {
-        if (!editable()) {
+        if (!editable() || (conditions != null && !canHold(conditions))) {
             return false;
         }
         double illuminance = conditions == null ? Double.NaN : conditions.getIlluminance();
@@ -1272,7 +1277,7 @@ public final class MediaTags {
             if (!Double.isNaN(illuminance)
                     || mContainer.xmp().get(Xmp.NS_CAMERA_VIEW, ILLUMINANCE) != null) {
                 editXmp(xmp -> xmp.set(Xmp.NS_CAMERA_VIEW, ILLUMINANCE,
-                        Double.isNaN(illuminance) ? null : rational(illuminance)));
+                        rational(illuminance)));
             }
             return true;
         } catch (IOException e) {
@@ -1281,9 +1286,36 @@ public final class MediaTags {
         }
     }
 
-    /** A reading as XMP writes Exif's rationals, to a thousandth. */
-    @NonNull
-    private static String rational(double value) {
+    /**
+     * Whether every reading can be written: as a rational in XMP, and in Exif's own field for
+     * the readings Exif records, whichever of the two the file keeps them in.
+     */
+    private static boolean canHold(@NonNull AmbientConditions conditions) {
+        double[] readings = {conditions.getTemperature(), conditions.getHumidity(),
+                conditions.getPressure(), conditions.getWaterDepth(),
+                conditions.getAcceleration(), conditions.getCameraElevationAngle(),
+                conditions.getIlluminance()};
+        for (double reading : readings) {
+            if (!Double.isNaN(reading) && rational(reading) == null) {
+                return false;
+            }
+        }
+        return Exif.canHold(conditions);
+    }
+
+    /**
+     * A reading as XMP writes Exif's rationals, to a thousandth, or null for one no rational
+     * of thousandths can hold: NaN, infinite, or so far from 0 that its numerator would
+     * outgrow a long. Math.round saturates there, so writing it anyway would record the
+     * largest long rather than the reading.
+     */
+    @VisibleForTesting
+    @Nullable
+    static String rational(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)
+                || Math.abs(value) >= MAX_RATIONAL_READING) {
+            return null;
+        }
         return Math.round(value * 1000) + "/1000";
     }
 
@@ -1295,7 +1327,7 @@ public final class MediaTags {
                 conditions.getAcceleration(), conditions.getCameraElevationAngle()};
         for (int i = 0; i < names.length; i++) {
             double value = values == null ? Double.NaN : values[i];
-            xmp.set(Xmp.NS_EXIF_EX, names[i], Double.isNaN(value) ? null : rational(value));
+            xmp.set(Xmp.NS_EXIF_EX, names[i], rational(value));
         }
     }
 

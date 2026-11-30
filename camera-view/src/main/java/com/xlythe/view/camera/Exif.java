@@ -1190,13 +1190,41 @@ public class Exif {
     @AnyThread
     @Deprecated
     public void attachAmbientConditions(@NonNull AmbientConditions conditions) {
-        putReading(ExifTags.TAG_TEMPERATURE, conditions.getTemperature(), true);
-        putReading(ExifTags.TAG_HUMIDITY, conditions.getHumidity(), false);
-        putReading(ExifTags.TAG_PRESSURE, conditions.getPressure(), false);
-        putReading(ExifTags.TAG_WATER_DEPTH, conditions.getWaterDepth(), true);
-        putReading(ExifTags.TAG_ACCELERATION, conditions.getAcceleration(), false);
-        putReading(ExifTags.TAG_CAMERA_ELEVATION_ANGLE, conditions.getCameraElevationAngle(),
-                true);
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            putReading(AMBIENT_TAGS[i], readings[i], AMBIENT_SIGNED[i]);
+        }
+    }
+
+    /** The tags Exif records the conditions in, in the order of {@link #ambientReadings}. */
+    private static final int[] AMBIENT_TAGS = {ExifTags.TAG_TEMPERATURE, ExifTags.TAG_HUMIDITY,
+            ExifTags.TAG_PRESSURE, ExifTags.TAG_WATER_DEPTH, ExifTags.TAG_ACCELERATION,
+            ExifTags.TAG_CAMERA_ELEVATION_ANGLE};
+
+    /** Whether each of those tags is a signed rational, which can hold a reading below 0. */
+    private static final boolean[] AMBIENT_SIGNED = {true, false, false, true, false, true};
+
+    @NonNull
+    private static double[] ambientReadings(@NonNull AmbientConditions conditions) {
+        return new double[] {conditions.getTemperature(), conditions.getHumidity(),
+                conditions.getPressure(), conditions.getWaterDepth(),
+                conditions.getAcceleration(), conditions.getCameraElevationAngle()};
+    }
+
+    /**
+     * Whether Exif can hold every reading it records of the conditions, rather than dropping
+     * one, such as a negative humidity or a temperature too far from 0 for a rational.
+     */
+    @AnyThread
+    static boolean canHold(@NonNull AmbientConditions conditions) {
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            if (!Double.isNaN(readings[i])
+                    && ExifTags.rational(readings[i], AMBIENT_SIGNED[i]) == null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

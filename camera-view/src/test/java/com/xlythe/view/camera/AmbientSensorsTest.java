@@ -111,6 +111,50 @@ public class AmbientSensorsTest {
     }
 
     @Test
+    public void aReadingTheAirCannotHaveIsDropped() {
+        Sensor temperature = add(Sensor.TYPE_AMBIENT_TEMPERATURE);
+        Sensor humidity = add(Sensor.TYPE_RELATIVE_HUMIDITY);
+        Sensor pressure = add(Sensor.TYPE_PRESSURE);
+        Sensor light = add(Sensor.TYPE_LIGHT);
+        ambient.start();
+
+        // The API 37 emulator's temperature sensor, which has nothing to report.
+        assertDropped(temperature, -1e30f);
+        assertDropped(temperature, Float.NaN);
+        assertDropped(temperature, Float.POSITIVE_INFINITY);
+        assertDropped(temperature, -274f);
+        assertDropped(temperature, 151f);
+        assertDropped(humidity, -1f);
+        assertDropped(humidity, 100.5f);
+        assertDropped(pressure, 0f);
+        assertDropped(pressure, -5f);
+        assertDropped(pressure, 2500f);
+        assertDropped(light, -1f);
+        assertDropped(light, Float.POSITIVE_INFINITY);
+    }
+
+    @Test
+    public void readingsAtTheEdgesOfWhatTheAirCanHaveAreKept() {
+        Sensor temperature = add(Sensor.TYPE_AMBIENT_TEMPERATURE);
+        Sensor humidity = add(Sensor.TYPE_RELATIVE_HUMIDITY);
+        Sensor light = add(Sensor.TYPE_LIGHT);
+        ambient.start();
+
+        report(temperature, -40f);
+        report(humidity, 100f);
+        report(light, 0f);
+        AmbientConditions conditions = ambient.getConditions();
+        assertEquals(-40, conditions.getTemperature(), 1e-3);
+        assertEquals(100, conditions.getHumidity(), 1e-3);
+        assertEquals("darkness is a reading", 0, conditions.getIlluminance(), 0);
+
+        report(humidity, 0f);
+        report(light, 120_000f);
+        assertEquals(0, ambient.getConditions().getHumidity(), 0);
+        assertEquals("full sun", 120_000, ambient.getConditions().getIlluminance(), 1e-3);
+    }
+
+    @Test
     public void stoppingStopsListeningAndForgets() {
         Sensor light = add(Sensor.TYPE_LIGHT);
         ambient.start();
@@ -152,6 +196,34 @@ public class AmbientSensorsTest {
         Sensor sensor = SensorBuilder.newBuilder().setType(type).build();
         sensors.addSensor(sensor);
         return sensor;
+    }
+
+    /**
+     * Reports a sensible reading, then one the air cannot have, which leaves no reading of that
+     * kind rather than the last good one.
+     */
+    private void assertDropped(Sensor sensor, float value) {
+        report(sensor, 50f);
+        assertNotNull(ambient.getConditions());
+        report(sensor, value);
+        AmbientConditions conditions = ambient.getConditions();
+        double kept;
+        switch (sensor.getType()) {
+            case Sensor.TYPE_AMBIENT_TEMPERATURE:
+                kept = conditions == null ? Double.NaN : conditions.getTemperature();
+                break;
+            case Sensor.TYPE_RELATIVE_HUMIDITY:
+                kept = conditions == null ? Double.NaN : conditions.getHumidity();
+                break;
+            case Sensor.TYPE_PRESSURE:
+                kept = conditions == null ? Double.NaN : conditions.getPressure();
+                break;
+            default:
+                kept = conditions == null ? Double.NaN : conditions.getIlluminance();
+                break;
+        }
+        assertTrue(value + " from sensor " + sensor.getType() + " is dropped, not " + kept,
+                Double.isNaN(kept));
     }
 
     private void report(Sensor sensor, float value) {
