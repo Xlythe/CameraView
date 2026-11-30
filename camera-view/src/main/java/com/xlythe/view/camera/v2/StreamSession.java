@@ -141,8 +141,14 @@ class StreamSession extends PictureSession {
         mStreamSurface.close();
     }
 
-    private static final class StreamSurface extends CameraSurface {
-        private final VideoRecorder.SurfaceProvider mSurfaceProvider;
+    /**
+     * A caller's stream as a camera output, sized from the preview or within the cap the stream
+     * asks for. A recording carries one too, for a stream attached before it started.
+     */
+    static final class StreamSurface extends CameraSurface {
+        /** Whose stream it is, asked for the surface to fill. */
+        final VideoRecorder.SurfaceProvider mSurfaceProvider;
+        /** The preview, whose size the stream takes when it sets no cap. */
         private final CameraSurface mPreviewSurface;
 
         StreamSurface(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider, CameraSurface previewSurface) {

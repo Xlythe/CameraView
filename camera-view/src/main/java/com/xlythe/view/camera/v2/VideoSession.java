@@ -6,6 +6,7 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
@@ -20,6 +21,7 @@ import android.view.Surface;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
 import java.io.IOException;
@@ -54,10 +56,94 @@ class VideoSession extends PictureSession {
     /** Whether this session carries a still output alongside the recording. */
     private final boolean mSnapshotSupported;
 
-    VideoSession(Camera2Module camera2Module, File file) {
+    /**
+     * The stream attached when the recording started, carried beside it as CameraX carries one,
+     * or null. Frame analysis and a replaced background read their frames from a stream, so
+     * leaving it out froze both for as long as the recording ran.
+     */
+    @Nullable
+    private final StreamSession.StreamSurface mStreamSurface;
+
+    /** Where the camera writes the stream's frames, asked of the stream once it has a size. */
+    @Nullable
+    private Surface mStreamTarget;
+
+    /**
+     * Whether the requests still fill the stream. A stream detached mid-recording is left out of
+     * the requests rather than the session, since rebuilding the session would end the recording.
+     */
+    private boolean mFeedsStream;
+
+    /** Run once no request fills the stream any more, for the detach waiting on that, or null. */
+    @Nullable
+    private Runnable mStreamReleased;
+
+    /** Tags the requests built without the stream, so their results say the camera let it go. */
+    private static final Object WITHOUT_STREAM = new Object();
+
+    /**
+     * Whether this session is being closed for one built in its place, to record the same file
+     * with less beside it, so the recording it never started is not reported as failed.
+     */
+    private boolean mRetrying;
+
+    VideoSession(Camera2Module camera2Module, File file,
+            @Nullable VideoRecorder.SurfaceProvider stream) {
         super(camera2Module);
         mVideoSurface = new VideoSurface(camera2Module, file, getPreviewSurface());
         mSnapshotSupported = camera2Module.isRecordingSnapshotSupported();
+        mStreamSurface = stream == null
+                ? null : new StreamSession.StreamSurface(camera2Module, stream, getPreviewSurface());
+        mFeedsStream = stream != null;
+    }
+
+    /** Whether the requests fill this stream, which they do until it is detached. */
+    @MainThread
+    boolean feedsStream(@NonNull VideoRecorder.SurfaceProvider stream) {
+        return mFeedsStream && mStreamSurface != null && mStreamSurface.mSurfaceProvider == stream;
+    }
+
+    /** Whether this session was built to carry a stream beside the recording. */
+    boolean carriesStream() {
+        return mStreamSurface != null;
+    }
+
+    /**
+     * Stops filling the stream without stopping the recording, then runs {@code released} once a
+     * frame has been captured without it, which is when its owner may close it. Without a
+     * configured session nothing is filling it, so that is at once.
+     */
+    @MainThread
+    void stopFeedingStream(@Nullable CameraDevice device, @Nullable CameraCaptureSession session,
+            @NonNull Runnable released) {
+        mFeedsStream = false;
+        Runnable earlier = mStreamReleased;
+        mStreamReleased = released;
+        if (earlier != null) {
+            earlier.run();
+        }
+        if (device == null || session == null || !mVideoSurface.mIsInitialized) {
+            releaseStream();
+            return;
+        }
+        try {
+            session.setRepeatingRequest(createCaptureRequest(device), recordingCallback(),
+                    getHandler());
+        } catch (CameraAccessException | RuntimeException error) {
+            // A session that can no longer be asked is not filling anything either.
+            Log.w(TAG, "Unable to leave the stream out of the recording's requests", error);
+            releaseStream();
+        }
+    }
+
+    /** Runs the detach waiting for the camera to let the stream go, if one is. */
+    @MainThread
+    private void releaseStream() {
+        Runnable released = mStreamReleased;
+        mStreamReleased = null;
+        if (released != null) {
+            released.run();
+        }
     }
 
     /**
@@ -113,6 +199,10 @@ class VideoSession extends PictureSession {
         }
         // After the recorder has a size, which is what the renderer has to be told.
         attachRecorderToRenderer();
+        if (mStreamSurface != null) {
+            mStreamSurface.initialize(map);
+            mStreamTarget = mStreamSurface.getSurface();
+        }
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
@@ -133,6 +223,11 @@ class VideoSession extends PictureSession {
         if (recording != null) {
             builder.addTarget(recording);
         }
+        if (mStreamTarget != null && mFeedsStream) {
+            builder.addTarget(mStreamTarget);
+        } else if (mStreamTarget != null) {
+            builder.setTag(WITHOUT_STREAM);
+        }
         return builder.build();
     }
 
@@ -149,12 +244,25 @@ class VideoSession extends PictureSession {
         }
 
         mVideoSurface.mAwaitingRecording = true;
-        session.setRepeatingRequest(createCaptureRequest(device), new CameraCaptureSession.CaptureCallback() {
+        session.setRepeatingRequest(createCaptureRequest(device), recordingCallback(),
+                getHandler());
+    }
+
+    /**
+     * Starts the recorder on the first frame, lets a detached stream go on the first frame
+     * captured without it, and passes every result on to whoever is watching for faces.
+     */
+    @NonNull
+    private CameraCaptureSession.CaptureCallback recordingCallback() {
+        return new CameraCaptureSession.CaptureCallback() {
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
                 if (mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
                     mVideoSurface.startRecording();
+                }
+                if (request.getTag() == WITHOUT_STREAM) {
+                    releaseStream();
                 }
                 // Recording does not stop whoever is watching for faces.
                 CameraCaptureSession.CaptureCallback faces = repeatingCallback();
@@ -162,7 +270,16 @@ class VideoSession extends PictureSession {
                     faces.onCaptureCompleted(session, request, result);
                 }
             }
-        }, getHandler());
+
+            @Override
+            public void onCaptureFailed(@NonNull CameraCaptureSession session,
+                    @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
+                // A failed frame is over too, and it wrote nothing into the stream.
+                if (request.getTag() == WITHOUT_STREAM) {
+                    releaseStream();
+                }
+            }
+        };
     }
 
     @Override
@@ -177,7 +294,8 @@ class VideoSession extends PictureSession {
             return;
         }
 
-        session.setRepeatingRequest(createCaptureRequest(device), repeatingCallback(), getHandler());
+        session.setRepeatingRequest(createCaptureRequest(device), recordingCallback(),
+                getHandler());
     }
 
     /** A pre-flash would light the recording, so a snapshot is taken as the moment stands. */
@@ -207,8 +325,22 @@ class VideoSession extends PictureSession {
         }
         mPath = RecordingPath.CAMERA;
         super.close();
-        mVideoSurface.stopRecording();
+        // The capture session is closed before this, so nothing fills the stream now.
+        releaseStream();
+        if (mStreamSurface != null) {
+            mStreamSurface.close();
+        }
+        if (!mRetrying) {
+            mVideoSurface.stopRecording();
+        }
         mVideoSurface.close();
+    }
+
+    /** Closes this session for one that records the same file without the stream. */
+    @MainThread
+    void closeForRetry() {
+        mRetrying = true;
+        close();
     }
 
     /** Who fills the recorder's surface. */
@@ -279,6 +411,9 @@ class VideoSession extends PictureSession {
         Surface recording = cameraRecordingTarget();
         if (recording != null) {
             surfaces.add(recording);
+        }
+        if (mStreamTarget != null) {
+            surfaces.add(mStreamTarget);
         }
         return surfaces;
     }
