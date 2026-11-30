@@ -240,6 +240,10 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // A DNG beside each JPEG, where the camera can write one.
     var raw by remember { mutableStateOf(false) }
     val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
+    // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
+    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
+    var hdr by remember { mutableStateOf(false) }
+    val hdrSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
@@ -318,7 +322,11 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 Camera(
                     modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
-                    pictureFormat = if (raw && rawSupported) PictureFormat.RAW_JPEG else PictureFormat.JPEG,
+                    pictureFormat = when {
+                        hdr && hdrSupported -> PictureFormat.ULTRA_HDR
+                        raw && rawSupported -> PictureFormat.RAW_JPEG
+                        else -> PictureFormat.JPEG
+                    },
                     motionPhotoEnabled = motionPhoto,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
@@ -383,8 +391,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             ) {
                 if (rawSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = raw, onCheckedChange = { raw = it })
+                        Checkbox(checked = raw, onCheckedChange = { raw = it; if (it) hdr = false })
                         Text("RAW", color = Color.White)
+                    }
+                }
+                if (hdrSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = hdr, onCheckedChange = { hdr = it; if (it) raw = false })
+                        Text("HDR", color = Color.White)
                     }
                 }
                 if (motionPhotoSupported) {

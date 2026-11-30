@@ -572,11 +572,10 @@ public class MediaViewTest {
         assertTrue(mView.isHoldingHdr());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
-        mView.setHdrEnabled(false);
-        assertFalse(mView.isHdrEnabled());
-        assertEquals(before, mActivity.getWindow().getColorMode());
-        mView.setHdrEnabled(true);
+        // The released toggle is kept, and does nothing: HDR is the picture's to decide.
+        turnHdrOff(mView);
         assertTrue(mView.isHoldingHdr());
+        assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
         // Off the screen, the window goes back.
         ((ViewGroup) mView.getParent()).removeView(mView);
@@ -590,6 +589,12 @@ public class MediaViewTest {
         other.setFile(file(jpeg(64, 48, null), ".jpg"));
         ShadowLooper.idleMainLooper();
         assertFalse(other.isHoldingHdr());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void turnHdrOff(MediaView view) {
+        view.setHdrEnabled(false);
+        assertTrue(view.isHdrEnabled());
     }
 
     @Test
@@ -613,7 +618,6 @@ public class MediaViewTest {
                 .addAttribute(com.xlythe.view.camera.R.attr.tapToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.holdToPlay, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressVisible, "false")
-                .addAttribute(com.xlythe.view.camera.R.attr.hdrEnabled, "false")
                 .addAttribute(com.xlythe.view.camera.R.attr.gyroscopeEnabled, "true")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressColor, "#ff00ff00")
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressHeight, "4dp")
@@ -628,7 +632,6 @@ public class MediaViewTest {
         assertFalse(view.isTapToPlayEnabled());
         assertFalse(view.isHoldToPlayEnabled());
         assertFalse(view.isProgressVisible());
-        assertFalse(view.isHdrEnabled());
         assertTrue(view.isGyroscopeEnabled());
     }
 

@@ -6,6 +6,7 @@ import android.content.res.TypedArray;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
@@ -32,11 +33,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.stream.AudioPlayer;
 import com.xlythe.view.camera.stream.VideoPlayer;
@@ -76,6 +79,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private boolean mFitsInside;
     /** Hears whether a file or uri is ready to play. */
     @Nullable private PrepareListener mPrepareListener;
+    /** Shows an HDR file as HDR, on the TextureView, where the display can. */
+    private final HdrStreams mHdrStreams = new HdrStreams(this);
+    /** The current file's hold on the window's HDR colour mode, or null while it is SDR. */
+    @Nullable private HdrStreams.Hold mHdrHold;
 
     /** Whether the file now playing was prepared, so a later error is told from failing to open. */
     private boolean mPreparedFile;
@@ -118,6 +125,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             VideoView.this.toggleMute();
         }
     };
+
+    /**
+     * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
+     * it: the native status INVALID_OPERATION, which calls such as getDuration report as an error
+     * event rather than an exception.
+     */
+    private static final int INVALID_OPERATION = -38;
 
     // ---------- File ----------
 
@@ -458,12 +472,17 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Container dimensions, already corrected for the rotation recorded in the file. */
     private static final class VideoMetadata {
+        /** The width the video shows at, upright. */
         final int width;
+        /** The height the video shows at, upright. */
         final int height;
+        /** Whether its brightness is encoded as HLG or PQ. */
+        final boolean hdr;
 
-        VideoMetadata(int width, int height) {
+        VideoMetadata(int width, int height, boolean hdr) {
             this.width = width;
             this.height = height;
+            this.hdr = hdr;
         }
     }
 
@@ -482,11 +501,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             int rotation = Build.VERSION.SDK_INT >= 17
                     ? extractAsInt(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                     : 0;
+            boolean hdr = isHdr(retriever);
             if (DEBUG) Log.d(TAG, String.format(
-                    "Video metadata: width=%d, height=%d, rotation=%d", width, height, rotation));
+                    "Video metadata: width=%d, height=%d, rotation=%d, hdr=%b",
+                    width, height, rotation, hdr));
             return rotation == 90 || rotation == 270
-                    ? new VideoMetadata(height, width)
-                    : new VideoMetadata(width, height);
+                    ? new VideoMetadata(height, width, hdr)
+                    : new VideoMetadata(width, height, hdr);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Failed to read video metadata from " + (file == null ? uri : file), e);
             return null;
@@ -499,6 +520,36 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
     }
 
+    /**
+     * Whether a video's brightness is encoded as HLG or PQ.
+     *
+     * <p>Only asked where it can change anything: before Android 14 a TextureView shows such a
+     * video tone-mapped, whatever the window.</p>
+     */
+    @WorkerThread
+    private boolean isHdr(@NonNull MediaMetadataRetriever retriever) {
+        if (Build.VERSION.SDK_INT < HdrStreams.MIN_SDK) {
+            return false;
+        }
+        return isHdrTransfer(extractAsInt(
+                retriever, MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER));
+    }
+
+    private static boolean isHdrTransfer(int transfer) {
+        return transfer == MediaFormat.COLOR_TRANSFER_ST2084
+                || transfer == MediaFormat.COLOR_TRANSFER_HLG;
+    }
+
+    /** Holds the window in HDR colour mode for an HDR file, or lets go of it for an SDR one. */
+    @UiThread
+    private void holdHdr(boolean hdr) {
+        if (!hdr) {
+            releaseHdrHold();
+        } else if (mHdrHold == null) {
+            mHdrHold = mHdrStreams.hold();
+        }
+    }
+
     /** Prepares the player on the file, or on the uri when there is no file. */
     @UiThread
     private void startPreparing(@Nullable File file, @Nullable Uri uri,
@@ -506,6 +557,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         Object source = file == null ? uri : file;
         ensureMediaPlayer();
         transformPreview(metadata.width, metadata.height);
+        holdHdr(metadata.hdr);
 
         closePreparingInputStream();
         Surface surface = new Surface(surfaceTexture);
@@ -548,6 +600,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 }
             });
             mMediaPlayer.setOnErrorListener((mediaPlayer, what, extra) -> {
+                if (what == INVALID_OPERATION) {
+                    // A call made in the wrong state, such as asking a player that is still
+                    // preparing for its duration, is reported here rather than thrown. It says
+                    // nothing about the file.
+                    Log.w(TAG, "The player for " + source + " was called in the wrong state");
+                    return true;
+                }
                 Log.e(TAG, "Failed to prepare video " + source
                         + " (what=" + what + ", extra=" + extra + ")");
                 closePreparingInputStream();
@@ -657,6 +716,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private void releaseMediaPlayer() {
+        releaseHdrHold();
         // Invalidate any prepare still in flight, so its metadata cannot configure a player that
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
@@ -668,6 +728,15 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         mMediaPlayer = null;
         if (mediaPlayer != null) {
             mediaPlayer.release();
+        }
+    }
+
+    /** Lets the window out of HDR colour mode, once nothing else holds it there. */
+    private void releaseHdrHold() {
+        HdrStreams.Hold hold = mHdrHold;
+        mHdrHold = null;
+        if (hold != null) {
+            hold.release();
         }
     }
 
@@ -700,6 +769,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             case UNKNOWN:
                 break;
         }
+        // The window outlives the view, and should not stay in HDR on its behalf.
+        mHdrHold = null;
+        mHdrStreams.reset();
         super.onDetachedFromWindow();
     }
 
@@ -872,7 +944,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /**
      * Whether the file is prepared, so its player can be asked its position and length. Asked
-     * before then, the player reports an error that fails the file.
+     * before then, the player has no answer, and reports an error event that is ignored.
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @UiThread
@@ -908,6 +980,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public boolean isLooping() {
         return mIsLooping;
+    }
+
+    /** Whether the file is shown as HDR, with the window in HDR colour mode, for tests. */
+    @VisibleForTesting
+    boolean isShowingHdr() {
+        return mHdrHold != null && mHdrStreams.isShowing();
     }
 
     public void setVolume(float volume) {
