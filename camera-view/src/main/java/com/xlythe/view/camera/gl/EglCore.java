@@ -140,6 +140,20 @@ public final class EglCore {
     }
 
     /**
+     * Has the surface that is current drop a frame its reader has not taken yet, rather than wait
+     * for the reader to take one.
+     *
+     * <p>EGL's default is to wait. For an encoder that falls behind, that holds up this whole
+     * thread, and with it every other output and the camera's own buffers. A camera kept waiting
+     * on its buffers can stop answering altogether.</p>
+     *
+     * @return false if EGL refused, which leaves the surface waiting as before
+     */
+    public boolean dropFramesTheReaderHasNotTaken() {
+        return EGL14.eglSwapInterval(mDisplay, 0);
+    }
+
+    /**
      * Stamps the frame with the time the camera reported it.
      *
      * <p>Only an encoder reads this, and it is why a recording made through GL has the same
