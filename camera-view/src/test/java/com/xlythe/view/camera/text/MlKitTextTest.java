@@ -80,10 +80,12 @@ public class MlKitTextTest {
     /** The same word twice on a line is found twice, each after the last. */
     @Test
     public void aRepeatedWordIsFoundWhereItIs() {
+        // Built before the line's stubbing, which Mockito cannot have another inside.
+        Text.Element first = element("no", null, 1);
+        Text.Element second = element("no", null, 1);
         Text.Line line = mock(Text.Line.class);
         when(line.getText()).thenReturn("no no");
-        when(line.getElements()).thenReturn(Arrays.asList(
-                element("no", null, 1), element("no", null, 1)));
+        when(line.getElements()).thenReturn(Arrays.asList(first, second));
         Text.TextBlock block = mock(Text.TextBlock.class);
         when(block.getText()).thenReturn("no no");
         when(block.getLines()).thenReturn(Collections.singletonList(line));

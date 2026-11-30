@@ -29,9 +29,9 @@ import org.robolectric.fakes.RoboMenu;
 import org.robolectric.fakes.RoboMenuItem;
 import org.robolectric.shadows.ShadowLooper;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Selecting and copying recognised text by touch, and reading it out to accessibility services.
@@ -62,8 +62,8 @@ public class TextSelectionViewTest {
         long down = SystemClock.uptimeMillis();
         assertTrue("a touch on a word is the view's",
                 view.dispatchTouchEvent(event(down, MotionEvent.ACTION_DOWN, 85, 10)));
-        ShadowLooper.idleMainLooper(
-                Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 50));
+        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout() + 50,
+                TimeUnit.MILLISECONDS);
         view.dispatchTouchEvent(event(down, MotionEvent.ACTION_UP, 85, 10));
 
         assertEquals("world", view.getSelectedText());
