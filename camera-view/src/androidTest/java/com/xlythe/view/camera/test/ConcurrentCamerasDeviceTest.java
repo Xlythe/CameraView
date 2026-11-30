@@ -51,7 +51,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * stream, and each takes a picture. Where it does not, or the backend is the old camera API, the
  * second view opens as it always has: the camera service gives it the camera or refuses it, and
  * a refused one is tried again for a while before the view gives up. Either way the first keeps
- * streaming at its own sizes.</p>
+ * its own sizes. It keeps streaming too, except on CameraX: there, as in 3.0.0, one view's
+ * camera streams at a time outside a concurrent bind. The newest view's lifecycle suspends the
+ * older one's use cases, and the older one streams again once the newer one closes.</p>
  */
 @RunWith(Parameterized.class)
 public final class ConcurrentCamerasDeviceTest {
@@ -67,6 +69,12 @@ public final class ConcurrentCamerasDeviceTest {
      * a busy camera is tried for.
      */
     private static final long RETRIED_FOR_AT_LEAST_MILLIS = 1_000;
+
+    /**
+     * The most new frames a suspended preview may show in {@link #STREAM_MILLIS}: the ones
+     * already on their way when it was suspended.
+     */
+    private static final int STALLED_FRAMES = 2;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -129,69 +137,91 @@ public final class ConcurrentCamerasDeviceTest {
                 + " its back and front cameras as streaming together");
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
-            CountDownLatch backOpened = new CountDownLatch(1);
-            CountDownLatch frontOpened = new CountDownLatch(1);
             AtomicReference<CameraView> backView = new AtomicReference<>();
             AtomicReference<CameraView> frontView = new AtomicReference<>();
-            scenario.onActivity(activity -> {
-                CameraView back = activity.getCameraView();
-                backView.set(back);
-                DeviceState.turnTheFlashOff(back);
-                back.setShutterSoundEnabled(false);
-                back.setOnCameraStateChangedListener(opened(backOpened));
-                if (back.isOpen()) {
-                    backOpened.countDown();
-                } else {
-                    back.open();
-                }
-            });
-            assertTrue("the back camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
-                    backOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            try {
+                runBesideEachOther(scenario, together, backView, frontView);
+            } finally {
+                // Closed even after a failure, so the activity never goes with a camera open.
+                scenario.onActivity(activity -> {
+                    if (frontView.get() != null) {
+                        frontView.get().close();
+                    }
+                    if (backView.get() != null) {
+                        backView.get().close();
+                    }
+                });
+            }
+        }
+    }
 
-            long[] askedAt = new long[1];
-            scenario.onActivity(activity -> {
-                CameraView front = new CameraView(activity);
-                frontView.set(front);
-                int side = activity.getResources().getDisplayMetrics().widthPixels / 3;
-                activity.addContentView(front, new FrameLayout.LayoutParams(
-                        side, side * 4 / 3, Gravity.TOP | Gravity.END));
-                front.setLensFacing(CameraView.LensFacing.FRONT);
-                DeviceState.turnTheFlashOff(front);
-                front.setShutterSoundEnabled(false);
-                front.setOnCameraStateChangedListener(opened(frontOpened));
-                askedAt[0] = SystemClock.uptimeMillis();
-                front.open();
-            });
-
-            CameraView back = backView.get();
-            CameraView front = frontView.get();
-            if (together) {
-                assertTrue("the front camera did not open beside the back one",
-                        frontOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-                assertStreams(back, "back");
-                assertStreams(front, "front");
-                assertTakesAPicture(scenario, back, "back");
-                assertTakesAPicture(scenario, front, "front");
-                assertStreams(back, "back, after both pictures");
-                assertStreams(front, "front, after both pictures");
+    /** Opens the back camera, then the front beside it, and checks both as the device allows. */
+    private void runBesideEachOther(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            boolean together, @NonNull AtomicReference<CameraView> backView,
+            @NonNull AtomicReference<CameraView> frontView) throws Exception {
+        CountDownLatch backOpened = new CountDownLatch(1);
+        CountDownLatch frontOpened = new CountDownLatch(1);
+        scenario.onActivity(activity -> {
+            CameraView back = activity.getCameraView();
+            backView.set(back);
+            DeviceState.turnTheFlashOff(back);
+            back.setShutterSoundEnabled(false);
+            back.setOnCameraStateChangedListener(opened(backOpened));
+            if (back.isOpen()) {
+                backOpened.countDown();
             } else {
-                String status = waitForStatus(front, "OPEN", "ERROR");
-                long after = SystemClock.uptimeMillis() - askedAt[0];
-                Log.i(TAG, backend + ": the camera service " + ("OPEN".equals(status)
-                        ? "gave the front camera too" : "refused the front camera")
-                        + ", " + after + " ms after it was asked for");
-                if ("ERROR".equals(status)) {
-                    assertTrue("a refused camera is tried again before the view gives up, but"
-                            + " it gave up after " + after + " ms",
-                            after >= RETRIED_FOR_AT_LEAST_MILLIS);
-                }
+                back.open();
+            }
+        });
+        assertTrue("the back camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
+                backOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        long[] askedAt = new long[1];
+        scenario.onActivity(activity -> {
+            CameraView front = new CameraView(activity);
+            frontView.set(front);
+            int side = activity.getResources().getDisplayMetrics().widthPixels / 3;
+            activity.addContentView(front, new FrameLayout.LayoutParams(
+                    side, side * 4 / 3, Gravity.TOP | Gravity.END));
+            front.setLensFacing(CameraView.LensFacing.FRONT);
+            DeviceState.turnTheFlashOff(front);
+            front.setShutterSoundEnabled(false);
+            front.setOnCameraStateChangedListener(opened(frontOpened));
+            askedAt[0] = SystemClock.uptimeMillis();
+            front.open();
+        });
+
+        CameraView back = backView.get();
+        CameraView front = frontView.get();
+        if (together) {
+            assertTrue("the front camera did not open beside the back one",
+                    frontOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertStreams(back, "back");
+            assertStreams(front, "front");
+            assertTakesAPicture(scenario, back, "back");
+            assertTakesAPicture(scenario, front, "front");
+            assertStreams(back, "back, after both pictures");
+            assertStreams(front, "front, after both pictures");
+        } else {
+            String status = waitForStatus(front, "OPEN", "ERROR");
+            long after = SystemClock.uptimeMillis() - askedAt[0];
+            Log.i(TAG, backend + ": the camera service " + ("OPEN".equals(status)
+                    ? "gave the front camera too" : "refused the front camera")
+                    + ", " + after + " ms after it was asked for");
+            if ("ERROR".equals(status)) {
+                assertTrue("a refused camera is tried again before the view gives up, but"
+                        + " it gave up after " + after + " ms",
+                        after >= RETRIED_FOR_AT_LEAST_MILLIS);
+            }
+            if ("OPEN".equals(status) && backend == CameraView.Backend.CAMERA_X) {
+                // CameraX streams one lifecycle at a time outside a concurrent bind.
+                assertTrue("the back preview kept streaming while the front held CameraX",
+                        framesIn(back, "back, beside the front") <= STALLED_FRAMES);
+                scenario.onActivity(activity -> frontView.get().close());
+                assertStreams(back, "back, once the front closed");
+            } else {
                 assertStreams(back, "back, beside a front camera opened as ever");
             }
-
-            scenario.onActivity(activity -> {
-                frontView.get().close();
-                backView.get().close();
-            });
         }
     }
 
@@ -209,6 +239,12 @@ public final class ConcurrentCamerasDeviceTest {
     /** Asserts that a view's preview draws new frames. */
     private static void assertStreams(@NonNull CameraView view, @NonNull String which)
             throws InterruptedException {
+        assertTrue("the " + which + " preview stopped", framesIn(view, which) >= 3);
+    }
+
+    /** How many new frames a view's preview draws in a while, which it logs. */
+    private static int framesIn(@NonNull CameraView view, @NonNull String which)
+            throws InterruptedException {
         long first = timestamp(view);
         int changes = 0;
         long last = first;
@@ -223,7 +259,7 @@ public final class ConcurrentCamerasDeviceTest {
         }
         Log.i(TAG, String.format(Locale.US, "%s preview: %d new frames seen in %d ms",
                 which, changes, STREAM_MILLIS));
-        assertTrue("the " + which + " preview stopped", changes >= 3);
+        return changes;
     }
 
     private static long timestamp(@NonNull CameraView view) {
