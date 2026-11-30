@@ -62,8 +62,10 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * A {@link View} that displays a preview of the camera with methods {@link #takePicture()},
@@ -209,6 +211,8 @@ public class CameraView extends FrameLayout {
      */
     private static final String EXTRA_ZOOM_RATIO = "zoom_ratio";
     private static final String EXTRA_PINCH_TO_ZOOM_ENABLED = "pinch_to_zoom_enabled";
+    /** Saved-state key for the gestures turned on, as a mask of {@link Gesture} ids. */
+    private static final String EXTRA_GESTURES = "gestures";
     private static final String EXTRA_FLASH = "flash";
     private static final String EXTRA_LENS_FACING = "lens_facing";
     private static final String EXTRA_MAX_VIDEO_DURATION = "max_video_duration";
@@ -492,6 +496,19 @@ public class CameraView extends FrameLayout {
     private PinchToZoomGestureDetector mScaleDetector;
     private boolean mIsPinchToZoomEnabled = true;
 
+    // For the gestures an app turns on
+    /** Picks swipes and double taps out of the touches on the preview. */
+    private final PreviewGestures mPreviewGestures = new PreviewGestures(
+            mTouchSlop,
+            ViewConfiguration.get(getContext()).getScaledDoubleTapSlop(),
+            ViewConfiguration.getDoubleTapTimeout(),
+            mLongPressTimeout);
+    /** The gestures {@link #mOnGestureListener} hears. None until the app turns one on. */
+    private final EnumSet<Gesture> mEnabledGestures = EnumSet.noneOf(Gesture.class);
+    /** Hears the gestures in {@link #mEnabledGestures}. */
+    @Nullable
+    private OnGestureListener mOnGestureListener;
+
     /** Told of every zoom change. See {@link #setOnZoomChangedListener}. */
     @Nullable
     private OnZoomChangedListener mOnZoomChangedListener;
@@ -744,6 +761,7 @@ public class CameraView extends FrameLayout {
         state.putFloat(EXTRA_ZOOM_RATIO,
                 mZoomAnimator != null ? mZoomAnimationTarget : getZoomRatio());
         state.putBoolean(EXTRA_PINCH_TO_ZOOM_ENABLED, isPinchToZoomEnabled());
+        state.putInt(EXTRA_GESTURES, Gesture.toMask(mEnabledGestures));
         state.putInt(EXTRA_FLASH, getFlash().id);
         state.putInt(EXTRA_LENS_FACING, getLensFacing().id);
         state.putLong(EXTRA_MAX_VIDEO_DURATION, getMaxVideoDuration());
@@ -784,6 +802,9 @@ public class CameraView extends FrameLayout {
             setQuality(Quality.fromId(state.getInt(EXTRA_QUALITY)));
             setZoomRatio(state.getFloat(EXTRA_ZOOM_RATIO, 1f));
             setPinchToZoomEnabled(state.getBoolean(EXTRA_PINCH_TO_ZOOM_ENABLED));
+            for (Gesture gesture : Gesture.values()) {
+                setGestureEnabled(gesture, Gesture.inMask(state.getInt(EXTRA_GESTURES), gesture));
+            }
             setFlash(Flash.fromId(state.getInt(EXTRA_FLASH)));
             setLensFacing(LensFacing.fromId(state.getInt(EXTRA_LENS_FACING)));
             setMaxVideoDuration(state.getLong(EXTRA_MAX_VIDEO_DURATION));
@@ -2981,6 +3002,17 @@ public class CameraView extends FrameLayout {
         if (mPanoramaSession == null) {
             mScaleDetector.onTouchEvent(event);
         }
+        // Read before the pinch below returns early, since a second finger is what tells a pinch
+        // from a swipe.
+        Gesture gesture = mPreviewGestures.onTouchEvent(event, getHeight(),
+                mEnabledGestures.contains(Gesture.SWIPE_VERTICAL),
+                mEnabledGestures.contains(Gesture.DOUBLE_TAP));
+        if (gesture == Gesture.DOUBLE_TAP) {
+            // The second tap is the gesture's, and neither clicks nor focuses. The first did both.
+            mHandler.removeCallbacks(mLongPressRunnable);
+            dispatchGesture(gesture);
+            return true;
+        }
         if (event.getPointerCount() == 2 && isPinchToZoomEnabled() && isZoomSupported()) {
             return true;
         }
@@ -3018,7 +3050,18 @@ public class CameraView extends FrameLayout {
                 }
                 break;
         }
+        if (gesture != null) {
+            dispatchGesture(gesture);
+        }
         return true;
+    }
+
+    /** Tells the app's listener about a gesture it turned on. */
+    private void dispatchGesture(@NonNull Gesture gesture) {
+        OnGestureListener listener = mOnGestureListener;
+        if (listener != null) {
+            listener.onGesture(gesture);
+        }
     }
 
     private boolean movedBeyondTouchSlop(MotionEvent event) {
@@ -3052,6 +3095,76 @@ public class CameraView extends FrameLayout {
      */
     public boolean isPinchToZoomEnabled() {
         return mIsPinchToZoomEnabled;
+    }
+
+    /**
+     * A gesture on the preview that the camera apps people know respond to, reported to an
+     * {@link OnGestureListener} once {@link #setGestureEnabled} turns it on. The view does nothing
+     * with one itself: what it does is the app's to choose, such as {@link #toggleCamera()}.
+     */
+    public enum Gesture {
+        /**
+         * A swipe up or down across the preview, at least a tenth of its height and mostly
+         * vertical. Samsung's camera switches between the front and back cameras on it.
+         */
+        SWIPE_VERTICAL(0),
+        /**
+         * Two taps in quick succession at about the same place. Instagram and Snapchat switch
+         * cameras on it. The first tap still focuses, or clicks, as a tap does; the second only
+         * reports the gesture.
+         */
+        DOUBLE_TAP(1);
+
+        /** Stable saved-state identifier, a bit in the mask {@link #toMask} makes. */
+        private final int id;
+
+        Gesture(int id) {
+            this.id = id;
+        }
+
+        /** The gestures as a mask, one bit per {@link #id}, for saved state. */
+        static int toMask(@NonNull Set<Gesture> gestures) {
+            int mask = 0;
+            for (Gesture gesture : gestures) {
+                mask |= 1 << gesture.id;
+            }
+            return mask;
+        }
+
+        /** Whether the mask {@link #toMask} made has this gesture in it. */
+        static boolean inMask(int mask, @NonNull Gesture gesture) {
+            return (mask & (1 << gesture.id)) != 0;
+        }
+    }
+
+    /** Hears the gestures {@link #setGestureEnabled} turned on. */
+    public interface OnGestureListener {
+        /** Called on the main thread as a gesture finishes, as the finger lifts. */
+        @UiThread
+        void onGesture(@NonNull Gesture gesture);
+    }
+
+    /**
+     * Turns a gesture on or off. Each is off until turned on, and one that is off leaves the
+     * touches it would use to tap-to-focus, pinch-to-zoom and clicks exactly as before. Gestures
+     * are not reported while a capture waits for confirmation.
+     */
+    public void setGestureEnabled(@NonNull Gesture gesture, boolean enabled) {
+        if (enabled) {
+            mEnabledGestures.add(gesture);
+        } else {
+            mEnabledGestures.remove(gesture);
+        }
+    }
+
+    /** Whether a gesture is on. See {@link #setGestureEnabled}. */
+    public boolean isGestureEnabled(@NonNull Gesture gesture) {
+        return mEnabledGestures.contains(gesture);
+    }
+
+    /** Sets the listener the gestures turned on with {@link #setGestureEnabled} are reported to. */
+    public void setOnGestureListener(@Nullable OnGestureListener listener) {
+        mOnGestureListener = listener;
     }
 
     /**

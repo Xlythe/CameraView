@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.Button;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -137,6 +138,16 @@ public class MainFragment extends CameraFragment {
         // Heard for a pinch as well as for a tap on a preset, so the highlight follows the zoom
         // however it got there.
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
+        // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
+        // Through the toggle, so that it shows which lens is in use.
+        CompoundButton toggle = view.findViewById(R.id.toggle);
+        mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
+        mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+        mCameraView.setOnGestureListener(gesture -> {
+            if (toggle != null && toggle.getVisibility() == View.VISIBLE) {
+                toggle.toggle();
+            }
+        });
         mExposureSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
