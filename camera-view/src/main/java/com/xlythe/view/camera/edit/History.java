@@ -49,6 +49,12 @@ final class History<T> {
         void onHistoryEvent(@Event int event);
     }
 
+    /** Changes one value, for {@link #replaceAll}. */
+    interface Replacer<T> {
+        @NonNull
+        T replace(@NonNull T value);
+    }
+
     /** The most undo steps kept. */
     private final int mCapacity;
     /** Earlier values, newest last. */
@@ -140,6 +146,23 @@ final class History<T> {
             tell(EVENT_REDO);
         }
         return mCurrent;
+    }
+
+    /**
+     * Changes every value, the current one and those to undo and redo, in place: the steps stay
+     * as many and in the same order, so no one is told.
+     */
+    void replaceAll(@NonNull Replacer<T> replacer) {
+        mCurrent = replacer.replace(mCurrent);
+        replaceAll(mUndo, replacer);
+        replaceAll(mRedo, replacer);
+    }
+
+    private static <T> void replaceAll(@NonNull Deque<T> values, @NonNull Replacer<T> replacer) {
+        int count = values.size();
+        for (int i = 0; i < count; i++) {
+            values.addLast(replacer.replace(values.removeFirst()));
+        }
     }
 
     /** Starts again from a value, with nothing to undo or redo. */
