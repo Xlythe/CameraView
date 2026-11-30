@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
@@ -251,6 +252,10 @@ public final class ConfirmationDeviceTest {
      */
     @Test
     public void aMotionPhotoPlaysItsClipWhileHeld() throws Exception {
+        if (backend == CameraView.Backend.LEGACY) {
+            // The old API keeps a motion photo's frames from YUV_420_888 preview buffers.
+            DeviceState.assumeYuvBuffersWork();
+        }
         File file = File.createTempFile("confirm", ".jpg",
                 ApplicationProvider.getApplicationContext().getCacheDir());
         try (ActivityScenario<CameraTestActivity> scenario =
@@ -288,6 +293,9 @@ public final class ConfirmationDeviceTest {
             assertTrue("the confirmation never showed the motion photo",
                     shown.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             Thread.sleep(DRAWN_MILLIS);
+            // A camera that delivered no frames to its clip writes a plain picture, and says so.
+            Assume.assumeTrue("the camera wrote this picture without a clip",
+                    MediaTags.open(file).getMotionPhoto() != null);
 
             AtomicInteger type = new AtomicInteger();
             scenario.onActivity(activity -> type.set(
