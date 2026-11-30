@@ -119,6 +119,9 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Whether the sensor is being read. */
     private boolean mListening;
 
+    /** Whether the window the level is in is visible, as it last said. */
+    private boolean mWindowVisible;
+
     /** Whether the phone is held upright enough, and in portrait or landscape, to show it. */
     private boolean mShown;
 
@@ -194,18 +197,21 @@ final class LevelIndicator extends View implements SensorEventListener {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        mWindowVisible = getWindowVisibility() == VISIBLE;
         updateListening();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        mWindowVisible = false;
         updateListening();
     }
 
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
+        mWindowVisible = visibility == VISIBLE;
         updateListening();
     }
 
@@ -223,7 +229,7 @@ final class LevelIndicator extends View implements SensorEventListener {
     @UiThread
     private void updateListening() {
         boolean listen = mSensorManager != null && mSensor != null && isAttachedToWindowCompat()
-                && getWindowVisibility() == VISIBLE && isShown();
+                && mWindowVisible && isShown();
         if (listen == mListening) {
             return;
         }

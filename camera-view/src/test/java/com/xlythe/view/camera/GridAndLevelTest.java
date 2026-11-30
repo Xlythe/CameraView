@@ -245,19 +245,20 @@ public class GridAndLevelTest {
      */
     @Test
     public void itReadsTheSensorOnlyWhileItCanBeSeen() {
-        SensorManager sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        // The activity's own sensor service, which is the one the view asks.
+        SensorManager sensors = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
         ShadowSensorManager shadow = shadowOf(sensors);
         Sensor rotation = ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR);
         shadow.addSensor(rotation);
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         LevelIndicator level = new LevelIndicator(activity);
         assertFalse(level.isListening());
 
         FrameLayout root = new FrameLayout(activity);
         activity.setContentView(root);
         root.addView(level);
-        ShadowLooper.idleMainLooper();
-        assertTrue(level.isListening());
+        settle(level);
+        assertTrue(why(level), level.isListening());
         assertTrue(shadow.hasListener(level, rotation));
 
         // Upright in portrait: a quarter turn about the device's x axis.
@@ -273,6 +274,11 @@ public class GridAndLevelTest {
         assertFalse("a stale reading is not shown again", level.isLevelShown());
         level.setVisibility(View.VISIBLE);
         assertTrue(level.isListening());
+        // The app going into the background hides its window.
+        level.dispatchWindowVisibilityChanged(View.GONE);
+        assertFalse(level.isListening());
+        level.dispatchWindowVisibilityChanged(View.VISIBLE);
+        assertTrue(level.isListening());
         root.removeView(level);
         assertFalse(level.isListening());
     }
@@ -280,14 +286,14 @@ public class GridAndLevelTest {
     /** Without a rotation vector it falls back to gravity, smoothing what it reads. */
     @Test
     public void itFallsBackToGravity() {
-        SensorManager sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        SensorManager sensors = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
         Sensor gravity = ShadowSensor.newInstance(Sensor.TYPE_GRAVITY);
         shadowOf(sensors).addSensor(gravity);
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         LevelIndicator level = new LevelIndicator(activity);
         activity.setContentView(level);
-        ShadowLooper.idleMainLooper();
-        assertTrue(shadowOf(sensors).hasListener(level, gravity));
+        settle(level);
+        assertTrue(why(level), shadowOf(sensors).hasListener(level, gravity));
 
         level.onSensorChanged(SensorEventBuilder.newBuilder().setSensor(gravity)
                 .setValues(new float[] {0, 9.81f, 0}).build());
@@ -311,13 +317,17 @@ public class GridAndLevelTest {
         level.setAlpha(1f);
         Bitmap bitmap = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888);
         level.draw(new Canvas(bitmap));
-        assertEquals(Color.BLUE, bitmap.getPixel(200, 200));
+        // The line is thinner than a pixel at this density, so it is blended into its row.
+        int lit = bitmap.getPixel(200, 200);
+        assertTrue(Integer.toHexString(lit), Color.blue(lit) > 160 && Color.green(lit) < 60);
 
         float[] up = up(10, 0);
         level.update(up[0], up[1], up[2], 0);
         bitmap.eraseColor(0);
         level.draw(new Canvas(bitmap));
-        assertEquals(Color.GREEN, bitmap.getPixel(200, 200));
+        int tilted = bitmap.getPixel(200, 200);
+        assertTrue(Integer.toHexString(tilted),
+                Color.green(tilted) > 160 && Color.blue(tilted) < 60);
     }
 
     /**
@@ -330,6 +340,20 @@ public class GridAndLevelTest {
         float inPlane = (float) Math.cos(lean);
         return new float[] {(float) (-Math.sin(roll) * inPlane),
                 (float) (Math.cos(roll) * inPlane), (float) Math.sin(lean)};
+    }
+
+    /**
+     * Lets the window lay out what was added to it, and says it is visible: Robolectric's window
+     * never tells its views it is.
+     */
+    private static void settle(View view) {
+        ShadowLooper.idleMainLooper();
+        view.dispatchWindowVisibilityChanged(View.VISIBLE);
+    }
+
+    /** What decides whether the level reads its sensor, for a failure to explain itself. */
+    private static String why(View view) {
+        return "attached " + (view.getWindowToken() != null) + ", shown " + view.isShown();
     }
 
     private static <T extends View> T child(CameraView camera, Class<T> type) {
