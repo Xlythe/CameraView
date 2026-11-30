@@ -10,6 +10,7 @@ import android.os.PowerManager;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import org.junit.Assume;
@@ -22,6 +23,11 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -35,9 +41,15 @@ import java.nio.charset.StandardCharsets;
 public final class DeviceState {
     /** The fake camera HAL in emulator images older than API 29. */
     private static final String CAMERA_HAL_TAG = "EmulatedCamera_FakeCamera3";
-    /** What that HAL logs when it has stopped completing capture requests. */
-    private static final String CAMERA_HAL_STALL =
-            "waitForReadout: Timed out waiting for in-flight queue to shrink";
+    /**
+     * What that HAL logs when it has stopped completing capture requests: its readout falling
+     * behind, or a picture asked for while the last one's JPEG has not come back from its
+     * compressor in five seconds, which also fails the camera device.
+     */
+    private static final String[] CAMERA_HAL_STALLS = {
+            "waitForReadout: Timed out waiting for in-flight queue to shrink",
+            "processCaptureRequest: Timeout waiting for JPEG compression to complete!",
+    };
     /** Room in the log for two tests' worth of camera logging, which is what is searched. */
     private static final String LOG_BUFFER_SIZE = "16M";
 
@@ -143,11 +155,11 @@ public final class DeviceState {
      * Skips a test that failed because the emulator's camera HAL stalled.
      *
      * <p>The fake camera HAL in emulator images older than API 29 stops completing capture requests
-     * at random on a slow host: it logs {@value #CAMERA_HAL_STALL}, fails the camera device, and
-     * cameraserver then takes seconds to close it. Whichever test had the camera fails, and so can
-     * the next one, whose open collides with that close. A failing test is skipped only when the
-     * HAL logged that stall while it or the test before it ran; every other failure still fails,
-     * and on a phone or a newer emulator the rule does nothing.</p>
+     * at random on a slow host: it logs one of {@link #CAMERA_HAL_STALLS}, fails the camera
+     * device, and cameraserver then takes seconds to close it. Whichever test had the camera fails,
+     * and so can the next one, whose open collides with that close. A failing test is skipped only
+     * when the HAL logged that stall while it or the test before it ran; every other failure still
+     * fails, and on a phone or a newer emulator the rule does nothing.</p>
      */
     @NonNull
     public static TestRule skipWhenTheEmulatorCameraHalStalls() {
@@ -167,9 +179,10 @@ public final class DeviceState {
                 } catch (AssumptionViolatedException skipped) {
                     throw skipped;
                 } catch (Throwable failure) {
-                    if (theCameraHalStalledSince(since)) {
+                    String stall = theCameraHalStallSince(since);
+                    if (stall != null) {
                         throw new AssumptionViolatedException("this emulator's camera HAL stopped"
-                                + " completing capture requests: " + CAMERA_HAL_STALL, failure);
+                                + " completing capture requests: " + stall, failure);
                     }
                     throw failure;
                 }
@@ -189,23 +202,77 @@ public final class DeviceState {
         }
     }
 
-    /** Whether the camera HAL logged its stall at or after the given epoch time. */
-    private static boolean theCameraHalStalledSince(long sinceMillis) throws IOException {
-        for (String line : shell("logcat -d -v epoch -s " + CAMERA_HAL_TAG + ":E").split("\n")) {
-            if (!line.contains(CAMERA_HAL_STALL)) {
+    /** What the camera HAL logged of a stall at or after the given epoch time, or null. */
+    @Nullable
+    private static String theCameraHalStallSince(long sinceMillis) throws IOException {
+        // Epoch stamps arrived with Android 7.0. Before it, logcat turns that format down and
+        // prints nothing, so the time format is read instead.
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E")
+                .split("\n")) {
+            String stall = stallIn(line);
+            if (stall == null) {
                 continue;
             }
-            try {
-                // An epoch-format line starts with the seconds since 1970, to the millisecond.
-                double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
-                if ((long) (seconds * 1000) >= sinceMillis) {
-                    return true;
-                }
-            } catch (NumberFormatException notAStamp) {
-                // A line logcat wrapped, which carries no time of its own.
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                return stall;
             }
         }
-        return false;
+        return null;
+    }
+
+    /** When an epoch-format line was logged, or null for a line logcat wrapped. */
+    @Nullable
+    private static Long epochMillisOf(@NonNull String line) {
+        try {
+            // It starts with the seconds since 1970, to the millisecond.
+            double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
+            return (long) (seconds * 1000);
+        } catch (NumberFormatException notAStamp) {
+            return null;
+        }
+    }
+
+    /**
+     * When a time-format line was logged, or null for a line logcat wrapped. It starts with the
+     * month, day and local time to the millisecond, but no year: this year, unless that puts it
+     * in the future, as it would a line from late December read in January.
+     */
+    @Nullable
+    private static Long timeMillisOf(@NonNull String line) {
+        String[] parts = line.trim().split("\\s+", 3);
+        if (parts.length < 2) {
+            return null;
+        }
+        Calendar now = Calendar.getInstance();
+        SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+        try {
+            Date logged = stamp.parse(now.get(Calendar.YEAR) + "-" + parts[0] + " " + parts[1]);
+            if (logged == null) {
+                return null;
+            }
+            Calendar at = Calendar.getInstance();
+            at.setTime(logged);
+            if (at.after(now)) {
+                at.add(Calendar.YEAR, -1);
+            }
+            return at.getTimeInMillis();
+        } catch (ParseException notAStamp) {
+            return null;
+        }
+    }
+
+    /** Which of {@link #CAMERA_HAL_STALLS} a log line reports, or null. */
+    @Nullable
+    private static String stallIn(@NonNull String line) {
+        for (String stall : CAMERA_HAL_STALLS) {
+            if (line.contains(stall)) {
+                return stall;
+            }
+        }
+        return null;
     }
 
     /** Runs a command as the shell user, which may read and size the log, and returns its output. */

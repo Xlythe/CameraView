@@ -15,9 +15,11 @@ import com.xlythe.view.camera.edit.PictureEdits
  * what its frame snaps to, and perspective mode.
  *
  * @param modifier Modifier for layout.
- * @param picture The picture, upright, at about the screen's size.
- * @param edits The edits to start from; when they change to other than the view's own, the view
- *   shows them with nothing to undo.
+ * @param picture The picture, upright, at about the screen's size. Pages and screenshot bars
+ *   are found in it alone, not in the edits' overlay.
+ * @param edits The edits to show, their filter and overlay drawn over the picture. New edits
+ *   that differ from the view's own only in their filter, overlay or page cleanup keep its steps
+ *   to undo; any other new edits start again with nothing to undo.
  * @param perspective Whether the four perspective corners show, instead of the frame.
  * @param onEditsChanged Called with the edits as each drag ends, and after each turn, flip and
  *   undo.

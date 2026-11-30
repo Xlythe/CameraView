@@ -107,6 +107,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
@@ -225,6 +226,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private final Set<VideoRecorder.SurfaceProvider> mSurfaceProviders = new LinkedHashSet<>();
     /** Custom Preview use cases in the currently bound atomic use-case group. */
     private final Map<VideoRecorder.SurfaceProvider, Preview> mBoundStreamPreviews = new LinkedHashMap<>();
+    /** The custom stream surfaces CameraX still holds, so a detach can wait for their release. */
+    private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
     /** Plain Activity containing CameraView when it does not expose a LifecycleOwner. */
@@ -2442,8 +2445,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
             mSensorOrientation = cameraInfo.getSensorRotationDegrees();
-            Preview displayPreview = createDisplayPreview(generation, cameraInfo);
-            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews = createStreamPreviews(generation);
+            DynamicRange hdrPreviewRange = hdrPreviewRange(cameraInfo);
+            Preview displayPreview =
+                    createDisplayPreview(generation, cameraInfo, true, hdrPreviewRange);
+            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews =
+                    createStreamPreviews(generation, hdrPreviewRange != null);
             // Before the still, which is built as a JPEG whenever frames are drawn.
             boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
             // A still output is wanted alongside a recording, not instead of it: that is the
@@ -2463,6 +2469,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Preview motionPreview = imageCapture != null && mVideoCapture == null && !drawing
                     && streamPreviews.isEmpty() ? createMotionPreview(generation) : null;
             if (motionPreview != null) requested.add(motionPreview);
+
+            // An HDR viewfinder is worth less than any of the outputs, so where the camera cannot
+            // stream one beside them it is the part that gives way: the preview is left
+            // unspecified, which matches whatever the outputs settle on.
+            if (hdrPreviewRange != null
+                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+                Log.d(TAG, "This camera cannot stream an HDR preview beside its other outputs");
+                hdrPreviewRange = null;
+                requested.removeAll(streamPreviews.values());
+                displayPreview = createDisplayPreview(generation, cameraInfo, true, null);
+                requested.set(0, displayPreview);
+                streamPreviews = createStreamPreviews(generation, false);
+                requested.addAll(streamPreviews.values());
+            }
 
             // A preview, a still and analysis are guaranteed together, but not beside a stream
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
@@ -2487,7 +2507,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (!streamPreviews.isEmpty()
                     && !provider.getCameraInfo(selector).isSessionConfigSupported(createSessionConfig(requested))) {
                 if (isStabilizationEnabled()) {
-                    displayPreview = createDisplayPreview(generation, cameraInfo, false);
+                    displayPreview =
+                            createDisplayPreview(generation, cameraInfo, false, hdrPreviewRange);
                     requested.set(0, displayPreview);
                     Log.w(TAG, "Preview stabilization is unavailable while a custom stream is attached");
                 }
@@ -2743,15 +2764,59 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setScaleType(ViewPort.FILL_CENTER).build();
     }
 
-    @NonNull private Preview createDisplayPreview(long generation, @NonNull CameraInfo cameraInfo) {
-        return createDisplayPreview(generation, cameraInfo, true);
+    /**
+     * The range to stream the display preview in when HDR video is wanted, or null to leave it
+     * unspecified, which matches whatever else is bound.
+     *
+     * <p>Only where it will be shown as HDR. Asking for a 10-bit preview limits what else the
+     * camera can stream beside it, and on a display that cannot show HDR it buys nothing.</p>
+     */
+    @MainThread
+    @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
+        // Frames drawn through GL are 8-bit by the time they reach the view.
+        if (!getHdrStreams().isAvailable()
+                || getFrameRenderer() != null || getCameraTextureProvider() != null) {
+            return null;
+        }
+        if (getDynamicRange() == CameraView.DynamicRange.HDR) {
+            DynamicRange range = selectedDynamicRange(cameraInfo);
+            if (range.getEncoding() != DynamicRange.ENCODING_SDR) return range;
+        }
+        // An Ultra HDR picture is HDR too, so it is framed in HDR where the camera can.
+        if (getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                && writesUltraHdr(cameraInfo) && cameraInfo.querySupportedDynamicRanges(
+                        Collections.singleton(DynamicRange.HLG_10_BIT))
+                        .contains(DynamicRange.HLG_10_BIT)) {
+            return DynamicRange.HLG_10_BIT;
+        }
+        return null;
     }
 
-    @NonNull private Preview createDisplayPreview(
-            long generation, @NonNull CameraInfo cameraInfo, boolean allowStabilization) {
+    @Override public boolean isHdrPreviewSupported() {
+        Camera camera = mActiveCamera;
+        if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
+                || !getHdrStreams().isAvailable()) {
+            return false;
+        }
+        for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(
+                Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT))) {
+            if (range.getEncoding() != DynamicRange.ENCODING_SDR) return true;
+        }
+        return false;
+    }
+
+    /**
+     * @param hdrRange the range to stream in, the same one a recording would use, or null to
+     *     leave it unspecified
+     */
+    @NonNull private Preview createDisplayPreview(long generation, @NonNull CameraInfo cameraInfo,
+            boolean allowStabilization, @Nullable DynamicRange hdrRange) {
         Preview.Builder builder = new Preview.Builder()
                 .setResolutionSelector(createResolutionSelector())
                 .setTargetRotation(getTargetRotation());
+        if (hdrRange != null) {
+            builder.setDynamicRange(hdrRange);
+        }
         if (allowStabilization && isStabilizationEnabled()
                 && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
@@ -2969,12 +3034,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /** Whether a stream carries 10-bit HLG or PQ, which shows as HDR where the display can. */
+    private static boolean isTenBitHdr(@NonNull DynamicRange range) {
+        int encoding = range.getEncoding();
+        return range.getBitDepth() == DynamicRange.BIT_DEPTH_10_BIT
+                && encoding != DynamicRange.ENCODING_SDR
+                && encoding != DynamicRange.ENCODING_UNSPECIFIED
+                && encoding != DynamicRange.ENCODING_HDR_UNSPECIFIED;
+    }
+
     private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request) {
         SurfaceTexture texture = getSurfaceTexture();
         if (texture == null || generation != mGeneration || !mOpenRequested) {
             request.willNotProvideSurface();
             return;
         }
+        // An HDR stream holds the window in HDR colour mode until the camera is done with it.
+        HdrStreams.Hold hdrHold = isTenBitHdr(request.getDynamicRange())
+                ? getHdrStreams().hold() : null;
         Size resolution = request.getResolution();
         texture.setDefaultBufferSize(resolution.getWidth(), resolution.getHeight());
         request.setTransformationInfoListener(mMainExecutor, information -> {
@@ -2987,6 +3064,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
+            if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
     }
@@ -3154,16 +3232,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return analysis;
     }
 
-    @NonNull private Map<VideoRecorder.SurfaceProvider, Preview> createStreamPreviews(long generation) {
+    /**
+     * @param sdr whether to ask for SDR outright. Left unspecified, a stream matches the 10-bit
+     *     range of an HDR display preview, and the encoder behind a stream is 8-bit.
+     */
+    @NonNull private Map<VideoRecorder.SurfaceProvider, Preview> createStreamPreviews(
+            long generation, boolean sdr) {
         Map<VideoRecorder.SurfaceProvider, Preview> previews = new LinkedHashMap<>();
         for (VideoRecorder.SurfaceProvider surfaceProvider : mSurfaceProviders) {
             Size maxSize = surfaceProvider.getMaxSize();
-            Preview preview = new Preview.Builder()
+            Preview.Builder builder = new Preview.Builder()
                     .setResolutionSelector(maxSize == null
                             ? createResolutionSelector()
                             : createStreamResolutionSelector(maxSize))
-                    .setTargetRotation(getTargetRotation())
-                    .build();
+                    .setTargetRotation(getTargetRotation());
+            if (sdr) {
+                builder.setDynamicRange(DynamicRange.SDR);
+            }
+            Preview preview = builder.build();
             preview.setSurfaceProvider(mMainExecutor, request -> {
                 if (generation != mGeneration || !mOpenRequested) {
                     request.willNotProvideSurface();
@@ -3173,8 +3259,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Size resolution = request.getResolution();
                     Surface surface = surfaceProvider.getSurface(
                             resolution.getWidth(), resolution.getHeight(), getSensorOrientation(), mFrontFacing);
+                    mStreamSurfaceReleases.provided(surfaceProvider);
                     request.provideSurface(surface, mMainExecutor, result -> {
                         if (DEBUG) Log.d(TAG, "Stream surface released with result " + result.getResultCode());
+                        mStreamSurfaceReleases.released(surfaceProvider);
                     });
                 } catch (RuntimeException error) {
                     Log.e(TAG, "Unable to provide CameraX stream surface", error);
@@ -3567,8 +3655,52 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int getCaptureMode(@NonNull CameraInfo cameraInfo,
             @NonNull CameraView.PictureFormat format, boolean analyzing) {
         boolean keepsFrames = cameraInfo.isZslSupported()
-                && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)));
+                && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
+                && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)
+                        || reprocessesIntoUltraHdr(cameraInfo));
         return captureMode(getQuality(), keepsFrames, format);
+    }
+
+    /**
+     * Whether the camera turns a kept frame into an Ultra HDR picture, which is how zero shutter
+     * lag would take one. A camera can keep frames and write Ultra HDR, yet not reprocess the one
+     * into the other: the API 37 emulator fails the camera when asked ("Reprocess request with
+     * input format: 0x22 to output format: 0x36 not supported").
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static boolean reprocessesIntoUltraHdr(@NonNull CameraInfo cameraInfo) {
+        if (Build.VERSION.SDK_INT < 34) {
+            return false;
+        }
+        int[] outputs;
+        try {
+            StreamConfigurationMap map = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            outputs = map == null ? null : map.getValidOutputFormatsForInput(ImageFormat.PRIVATE);
+        } catch (RuntimeException | LinkageError error) {
+            // A camera that takes no PRIVATE input says so by throwing.
+            if (DEBUG) Log.d(TAG, "Camera cannot say what it reprocesses kept frames into", error);
+            outputs = null;
+        }
+        return reprocessesInto(outputs, ImageFormat.JPEG_R);
+    }
+
+    /**
+     * Whether a camera's outputs for a kept frame include a format.
+     *
+     * @param outputs what the camera reprocesses a PRIVATE frame into, or null if it cannot say
+     */
+    @AnyThread
+    static boolean reprocessesInto(@Nullable int[] outputs, int format) {
+        if (outputs == null) {
+            return false;
+        }
+        for (int output : outputs) {
+            if (output == format) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -3644,6 +3776,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.e(TAG, "Device rejected the additional CameraX streaming Preview");
             }
         });
+    }
+
+    /**
+     * Detaches the surface, then waits for CameraX to release it: CameraX lets go of a surface
+     * after its use case is unbound, on its own schedule, and the stream closes it once told.
+     */
+    @Override protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        mStreamSurfaceReleases.whenReleased(surfaceProvider, released);
     }
 
     @Override protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
