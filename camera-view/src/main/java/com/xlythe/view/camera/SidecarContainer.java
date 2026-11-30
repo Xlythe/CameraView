@@ -9,7 +9,7 @@ import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.io.RandomAccessFile;
 
 /**
  * A file whose own format cannot be written, with its metadata kept beside it in an XMP sidecar:
@@ -59,7 +59,11 @@ final class SidecarContainer extends MediaContainer {
         File sidecar = sidecarOf(file);
         Xmp xmp = null;
         if (sidecar.isFile() && sidecar.length() <= MAX_SIDECAR) {
-            xmp = Xmp.parse(Files.readAllBytes(sidecar.toPath()));
+            byte[] packet = new byte[(int) sidecar.length()];
+            try (RandomAccessFile in = new RandomAccessFile(sidecar, "r")) {
+                in.readFully(packet);
+            }
+            xmp = Xmp.parse(packet);
         }
         File folder = sidecar.getAbsoluteFile().getParentFile();
         boolean writable = sidecar.exists() ? sidecar.canWrite()
