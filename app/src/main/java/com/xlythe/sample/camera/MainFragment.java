@@ -74,6 +74,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mHdr;
 
+    /** Makes pictures motion photos, shown only where the camera can take them. */
+    @Nullable
+    private CheckBox mMotionPhoto;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -99,6 +103,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
+        mMotionPhoto = view.findViewById(R.id.motion_photo);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -114,6 +119,12 @@ public class MainFragment extends CameraFragment {
                 mHdr.setChecked(false);
             }
             applyCaptureFormat();
+        });
+        mMotionPhoto.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setMotionPhotoEnabled(checked);
+            }
         });
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
@@ -205,6 +216,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = null;
         mRaw = null;
         mHdr = null;
+        mMotionPhoto = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -216,6 +228,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showMotionPhoto();
     }
 
     @Override
@@ -227,6 +240,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showMotionPhoto();
     }
 
     /**
@@ -272,6 +286,18 @@ public class MainFragment extends CameraFragment {
         if (cameraView.getPictureFormat() != format) {
             cameraView.setPictureFormat(format);
         }
+    }
+
+    /** Offers motion photos where this lens can take them, and keeps the switch's state. */
+    @MainThread
+    private void showMotionPhoto() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mMotionPhoto == null) {
+            return;
+        }
+        mMotionPhoto.setChecked(cameraView.isMotionPhotoEnabled());
+        mMotionPhoto.setVisibility(
+                cameraView.isMotionPhotoSupported() ? View.VISIBLE : View.GONE);
     }
 
     /** Offers RAW where this lens can write it, and turns it off where it cannot. */

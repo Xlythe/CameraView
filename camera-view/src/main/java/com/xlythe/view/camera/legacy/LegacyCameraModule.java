@@ -31,6 +31,7 @@ import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
+import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.ByteArrayOutputStream;
@@ -199,6 +200,7 @@ public class LegacyCameraModule extends ICameraModule {
             applyFlash(parameters);
             float zoomRatio = applyZoom(parameters, mZoomRatio);
             Integer exposureCompensation = applyExposureCompensation(parameters);
+            applyExposureLock(parameters);
             mCamera.setParameters(parameters);
             if (exposureCompensation != null) {
                 super.setExposureCompensation(exposureCompensation);
@@ -563,6 +565,10 @@ public class LegacyCameraModule extends ICameraModule {
             stopRecording();
         }
         if (mCamera != null) {
+            // Frames already queued for the preview callback are still handled after release(),
+            // and for a callback set without buffers the camera re-arms it on each one, which
+            // throws on a released camera. With the callback taken off first, they're dropped.
+            mCamera.setPreviewCallback(null);
             mCamera.stopPreview();
             mCamera.release();
             mCamera = null;
@@ -1245,6 +1251,48 @@ public class LegacyCameraModule extends ICameraModule {
         super.setLowLightBoostEnabled(enabled);
     }
 
+    /** Holds auto-exposure and auto white balance, or frees them, on the open camera. */
+    @MainThread
+    @Override
+    public void setExposureLocked(boolean locked) {
+        super.setExposureLocked(locked);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (applyExposureLock(parameters)) {
+                mCamera.setParameters(parameters);
+                // Read back, since a driver may take the parameters and not the lock.
+                Camera.Parameters applied = mCamera.getParameters();
+                Log.i(TAG, "The camera's exposure lock is " + applied.getAutoExposureLock()
+                        + ", its white balance lock " + applied.getAutoWhiteBalanceLock());
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not hold its exposure", e);
+        }
+    }
+
+    /**
+     * Writes the exposure lock into a camera's parameters, for whichever of auto-exposure and
+     * auto white balance it can hold.
+     *
+     * @return whether the camera can hold either
+     */
+    private boolean applyExposureLock(@NonNull Camera.Parameters parameters) {
+        boolean locked = isExposureLocked();
+        boolean any = false;
+        if (parameters.isAutoExposureLockSupported()) {
+            parameters.setAutoExposureLock(locked);
+            any = true;
+        }
+        if (parameters.isAutoWhiteBalanceLockSupported()) {
+            parameters.setAutoWhiteBalanceLock(locked);
+            any = true;
+        }
+        return any;
+    }
+
     /**
      * Writes the exposure index into a camera's parameters, held to its range.
      *
@@ -1517,8 +1565,8 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Puts the one preview callback the camera allows on it, feeding whichever of the stream and
-     * the sweep want frames, or takes it off when neither does.
+     * Puts the one preview callback the camera allows on it, feeding whichever of the stream, the
+     * sweep and the motion photo encoder want frames, or takes it off when none does.
      */
     private void installPreviewCallback() {
         Camera camera = mCamera;
@@ -1528,11 +1576,17 @@ public class LegacyCameraModule extends ICameraModule {
         }
         Camera.PreviewCallback stream = mStreamCallback;
         PreviewFrameListener frames = mPreviewFrameListener;
-        if (stream == null && (frames == null || size == null)) {
+        // A stream takes the clip's place, as it does on every other backend.
+        Object motion = Build.VERSION.SDK_INT >= 21 && size != null && stream == null
+                ? getMotionPhotoRecorder() : null;
+        if (stream == null && (frames == null || size == null) && motion == null) {
             camera.setPreviewCallback(null);
             return;
         }
         int rotation = getSensorOrientation();
+        // A clip is turned and mirrored as the picture is, which is from the sensor's orientation
+        // to the display's, and not as the preview is drawn.
+        int pictureRotation = getRelativeCameraOrientation(false /* isPreview */);
         boolean frontFacing = isUsingFrontFacingCamera();
         camera.setPreviewCallback((data, source) -> {
             if (frames != null && size != null && data != null) {
@@ -1540,10 +1594,31 @@ public class LegacyCameraModule extends ICameraModule {
                 // tells it otherwise.
                 frames.onPreviewFrame(data, size.width, size.height, rotation, frontFacing);
             }
+            if (motion != null && data != null && Build.VERSION.SDK_INT >= 21) {
+                // The camera hands every callback a buffer of its own, so this one can be kept
+                // until the encoder has copied it.
+                ((MotionPhotoRecorder) motion).queueFrame(data, size.width, size.height,
+                        pictureRotation, frontFacing);
+            }
             if (stream != null) {
                 stream.onPreviewFrame(data, source);
             }
         });
+    }
+
+    /**
+     * Whether this camera can take motion photos: from API 21, on a device with an encoder that
+     * takes the preview's frames as they are copied in, since the old API has no surface to give
+     * one.
+     */
+    @Override
+    public boolean isMotionPhotoSupported() {
+        return Build.VERSION.SDK_INT >= 21 && MotionPhotoRecorder.isByteInputSupported();
+    }
+
+    @Override
+    protected void onMotionPhotoChanged() {
+        installPreviewCallback();
     }
 
     private Bitmap toBitmap(byte[] data, Camera camera) {

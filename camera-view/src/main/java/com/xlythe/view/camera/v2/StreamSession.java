@@ -85,6 +85,12 @@ class StreamSession extends PictureSession {
         return false;
     }
 
+    /** The stream's encoder holds the slot a motion photo's would take. */
+    @Override
+    protected boolean allowsMotionPhoto() {
+        return false;
+    }
+
     /**
      * A still is taken as the moment stands, as a recording's snapshot is: the stream's
      * repeating request runs without the flash strategy a pre-flash would be metered against.
@@ -99,6 +105,7 @@ class StreamSession extends PictureSession {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
