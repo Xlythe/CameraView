@@ -1475,7 +1475,12 @@ private fun CameraImpl(
 
     // Wrap our View in a Composable, and then keep it up to date on updates.
     AndroidView(factory = { _ -> cameraView }, update = { view ->
-        view.quality = quality.toCameraView()
+        // This runs again on every recomposition, every step of a pinch included, and some
+        // backends rebuild the session for these even when given the value they hold. So each
+        // reaches the view only when it differs from what the view has.
+        if (view.quality != quality.toCameraView()) {
+            view.quality = quality.toCameraView()
+        }
         view.flash = flash.toCameraView()
         view.lensFacing = lensFacing.toCameraView()
         view.isPinchToZoomEnabled = pinchToZoom
@@ -1491,16 +1496,24 @@ private fun CameraImpl(
         }
         view.isImageConfirmationEnabled = imageConfirmationEnabled
         view.isVideoConfirmationEnabled = videoConfirmationEnabled
-        view.setMatchPreviewAspectRatio(matchPreviewAspectRatioEnabled)
+        if (view.isMatchPreviewAspectRatioEnabled != matchPreviewAspectRatioEnabled) {
+            view.setMatchPreviewAspectRatio(matchPreviewAspectRatioEnabled)
+        }
         applyZoom(view)
         view.exposureCompensation = exposureCompensation
         view.isTorchEnabled = torchEnabled
         view.colorSpace = colorSpace.toCameraView()
         view.pictureFormat = pictureFormat.toCameraView()
-        view.dynamicRange = dynamicRange.toCameraView()
-        view.extension = extension.toCameraView()
+        if (view.dynamicRange != dynamicRange.toCameraView()) {
+            view.dynamicRange = dynamicRange.toCameraView()
+        }
+        if (view.extension != extension.toCameraView()) {
+            view.extension = extension.toCameraView()
+        }
         view.pictureQuality = pictureQuality
-        view.isStabilizationEnabled = stabilizationEnabled
+        if (view.isStabilizationEnabled != stabilizationEnabled) {
+            view.isStabilizationEnabled = stabilizationEnabled
+        }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
         view.isShutterSoundEnabled = shutterSoundEnabled

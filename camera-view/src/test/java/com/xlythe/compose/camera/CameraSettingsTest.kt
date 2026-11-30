@@ -10,11 +10,13 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
+import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -183,6 +185,43 @@ class CameraSettingsTest {
         assertEquals(view.zoomRatio, settings.zoomRatio!!, 0.01f)
     }
 
+    /**
+     * Each step of a pinch is written back into the settings, which runs the camera's update
+     * again. The session survives it: only a setting that changed reaches the camera, where a
+     * quality pushed again would rebuild the session on every step.
+     */
+    @Test
+    fun aPinchKeepsTheSession() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        awaitUntil { requireCameraView().isOpen && activeSession() != null }
+        val view = requireCameraView()
+        val session = activeSession()
+
+        view.setZoomRatio(2f)
+        compose.waitForIdle()
+        ShadowLooper.idleMainLooper()
+
+        assertEquals("the pinch was written back", 2f, settings.zoomRatio!!, 0.01f)
+        assertSame("a step of the pinch rebuilt the session", session, activeSession())
+    }
+
+    /** A setting the session is built around still rebuilds it when it does change. */
+    @Test
+    fun aChangedQualityRebuildsTheSession() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        awaitUntil { requireCameraView().isOpen && activeSession() != null }
+        val session = activeSession()
+
+        settings.quality = Quality.LOW
+        compose.waitForIdle()
+        awaitUntil { activeSession() != null }
+
+        assertEquals(CameraView.Quality.LOW, requireCameraView().quality)
+        assertNotSame("the session carries the quality", session, activeSession())
+    }
+
     /** Calls before any camera shows the controller are dropped, and say so, rather than throw. */
     @Test
     fun anUnboundControllerDropsItsCalls() {
@@ -227,6 +266,16 @@ class CameraSettingsTest {
             }
         }
         return null
+    }
+
+    /** The Camera2 session the camera runs, or null between sessions. */
+    private fun activeSession(): Any? {
+        val moduleField = CameraView::class.java.getDeclaredField("mCameraModule")
+        moduleField.isAccessible = true
+        val module = moduleField.get(requireCameraView())
+        val sessionField = Camera2Module::class.java.getDeclaredField("mActiveSession")
+        sessionField.isAccessible = true
+        return sessionField.get(module)
     }
 
     private fun awaitUntil(done: () -> Boolean) {
