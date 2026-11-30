@@ -24,6 +24,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
@@ -40,7 +41,11 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public abstract class ICameraModule {
     public static final String TAG = CameraView.TAG;
@@ -108,6 +113,19 @@ public abstract class ICameraModule {
     /** Holds each picture back until its clip is written into it. */
     @Nullable
     private MotionPhotos mMotionPhotos;
+
+    /**
+     * Writes captures' ambient conditions one at a time, in order, on a thread that ends when
+     * idle.
+     */
+    private final Executor mAmbientWriter = new ThreadPoolExecutor(
+            0, 1, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+
+    /** How many captures are waiting on {@link #mAmbientWriter} to be handed on. */
+    private final AtomicInteger mPendingAmbientWrites = new AtomicInteger();
+
+    /** Hands captures on once their conditions are written. */
+    private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
 
     public ICameraModule(CameraView view) {
         mView = view;
@@ -480,13 +498,14 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(files);
-        MotionPhotos motionPhotos = mMotionPhotos;
-        if (motionPhotos != null
-                && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
-            return;
-        }
-        mView.showImageConfirmation(file, files);
+        attachAmbientConditions(files, () -> {
+            MotionPhotos motionPhotos = mMotionPhotos;
+            if (motionPhotos != null
+                    && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
+                return;
+            }
+            mView.showImageConfirmation(file, files);
+        });
     }
 
     public void onImageFailed() {
@@ -654,7 +673,8 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        mView.showVideoConfirmation(file);
+        attachAmbientConditions(Collections.singletonList(file),
+                () -> mView.showVideoConfirmation(file));
     }
 
     /**
@@ -682,20 +702,51 @@ public abstract class ICameraModule {
             }
         }
         VideoMetadata.write(file, metadata);
-        attachAmbientConditions(Collections.singletonList(file));
     }
 
     /**
      * Records the conditions a capture was taken in, from the ambient sensors, in each of its
-     * files that can keep them: a picture's Exif, or XMP. A device with none of the sensors
-     * leaves the files as they are.
+     * files that can keep them, then hands the capture on, on the main thread.
+     *
+     * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
+     * thread of its own rather than the main one, one capture at a time and in the order they
+     * arrived. A device with none of the sensors leaves the files as they are and hands the
+     * capture on at once, unless one before it is still being written, which it waits behind
+     * to keep the order.</p>
+     *
+     * <p>It runs on the thread the capture is handed over on, which is the main one, and has no
+     * thread annotation of its own. A video is handed over from inside the recorder's
+     * {@code stopRecording}, which lint takes for a worker thread, so a main-thread annotation
+     * here would fail every backend's video path. A picture's hand-off is held to the main
+     * thread by the view's own {@code showImageConfirmation}.</p>
      */
-    private void attachAmbientConditions(@NonNull List<File> files) {
+    private void attachAmbientConditions(@NonNull List<File> files, @NonNull Runnable then) {
         AmbientConditions conditions = getAmbientConditions();
+        if (conditions == null && mPendingAmbientWrites.get() == 0) {
+            then.run();
+            return;
+        }
+        mPendingAmbientWrites.incrementAndGet();
+        mAmbientWriter.execute(() -> {
+            writeAmbientConditions(files, conditions);
+            mAmbientHandOff.post(() -> {
+                mPendingAmbientWrites.decrementAndGet();
+                then.run();
+            });
+        });
+    }
+
+    /** Writes the conditions into each file that can keep them, logging those that cannot. */
+    @WorkerThread
+    private static void writeAmbientConditions(@NonNull List<File> files,
+            @Nullable AmbientConditions conditions) {
         if (conditions == null) {
             return;
         }
         for (File file : files) {
+            if (file == null || !file.exists()) {
+                continue;
+            }
             try {
                 MediaTags tags = MediaTags.open(file);
                 if (tags.setAmbientConditions(conditions)) {

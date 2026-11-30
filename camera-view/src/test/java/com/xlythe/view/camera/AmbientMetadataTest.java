@@ -39,8 +39,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 /**
  * The ambient conditions in a capture's metadata: written where each belongs, Exif or XMP, read
@@ -151,12 +153,13 @@ public class AmbientMetadataTest {
         report(light, 640f);
         report(humidity, 55f);
         File picture = jpeg();
+        List<AmbientConditions> handedOn = listenForPictures();
 
         new LegacyCameraModule(cameraView).showImageConfirmation(picture);
-        ShadowLooper.idleMainLooper();
+        awaitHandOff(handedOn, 1);
 
-        AmbientConditions recorded = MediaTags.open(picture).getAmbientConditions();
-        assertNotNull(recorded);
+        AmbientConditions recorded = handedOn.get(0);
+        assertNotNull("written before the picture is handed on", recorded);
         assertEquals(640, recorded.getIlluminance(), 1e-3);
         assertEquals(55, recorded.getHumidity(), 1e-3);
         assertTrue("the device has no barometer", Double.isNaN(recorded.getPressure()));
@@ -169,13 +172,46 @@ public class AmbientMetadataTest {
         report(pressure, 1002f);
         File first = jpeg();
         File second = jpeg();
+        List<AmbientConditions> handedOn = listenForPictures();
 
         new LegacyCameraModule(cameraView).showImageConfirmation(first,
                 Arrays.asList(first, second));
-        ShadowLooper.idleMainLooper();
+        awaitHandOff(handedOn, 1);
 
         assertEquals(1002, MediaTags.open(first).getAmbientConditions().getPressure(), 1e-3);
         assertEquals(1002, MediaTags.open(second).getAmbientConditions().getPressure(), 1e-3);
+    }
+
+    @Test
+    public void picturesAreHandedOnInTheOrderTheyArrived() throws IOException {
+        Sensor light = add(Sensor.TYPE_LIGHT);
+        cameraView.getAmbientSensors().start();
+        report(light, 10f);
+        File first = jpeg();
+        File second = jpeg();
+        List<File> order = new ArrayList<>();
+        cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+            @Override
+            public void onImageConfirmation() {}
+
+            @Override
+            public void onImageCaptured(File file) {
+                order.add(file);
+            }
+
+            @Override
+            public void onFailure() {}
+        });
+        LegacyCameraModule module = new LegacyCameraModule(cameraView);
+
+        module.showImageConfirmation(first);
+        // The light goes out, so the second has nothing to write, but still waits its turn.
+        cameraView.getAmbientSensors().stop();
+        module.showImageConfirmation(second);
+        awaitHandOff(order, 2);
+
+        assertEquals(Arrays.asList(first, second), order);
+        assertNull(MediaTags.open(second).getAmbientConditions());
     }
 
     @Test
@@ -184,28 +220,41 @@ public class AmbientMetadataTest {
         cameraView.getAmbientSensors().start();
         report(temperature, 30f);
         File video = resource("chromium_bear_rotate_90.mp4");
+        List<AmbientConditions> handedOn = new ArrayList<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override
+            public void onVideoConfirmation() {}
+
+            @Override
+            public void onVideoCaptured(File file) {
+                handedOn.add(conditionsOf(file));
+            }
+
+            @Override
+            public void onFailure() {}
+        });
 
         new LegacyCameraModule(cameraView).showVideoConfirmation(video);
-        ShadowLooper.idleMainLooper();
+        awaitHandOff(handedOn, 1);
 
-        MediaTags tags = MediaTags.open(video);
-        assertEquals(30, tags.getAmbientConditions().getTemperature(), 1e-3);
-        assertNotNull("the device is recorded too", tags.getMake());
+        assertEquals(30, handedOn.get(0).getTemperature(), 1e-3);
+        assertNotNull("the device is recorded too", MediaTags.open(video).getMake());
     }
 
     @Test
-    public void aDeviceWithoutTheSensorsLeavesTheCaptureAlone() throws IOException {
+    public void aDeviceWithoutTheSensorsHandsTheCaptureOnUntouchedAtOnce() throws IOException {
         cameraView.getAmbientSensors().start();
         File picture = jpeg();
         byte[] before = Files.readAllBytes(picture.toPath());
+        List<AmbientConditions> handedOn = listenForPictures();
 
         new LegacyCameraModule(cameraView).showImageConfirmation(picture,
                 Collections.singletonList(picture));
-        ShadowLooper.idleMainLooper();
 
-        assertNull(MediaTags.open(picture).getAmbientConditions());
-        assertTrue(Arrays.equals(before,
-                Files.readAllBytes(picture.toPath())));
+        ShadowLooper.idleMainLooper();
+        assertEquals("handed on without waiting for a thread", 1, handedOn.size());
+        assertNull(handedOn.get(0));
+        assertTrue(Arrays.equals(before, Files.readAllBytes(picture.toPath())));
     }
 
     @Test
@@ -225,6 +274,46 @@ public class AmbientMetadataTest {
         cameraView.close();
         ShadowLooper.idleMainLooper();
         assertFalse(sensors.hasListener(ambient));
+    }
+
+    /** The conditions each picture held when it was handed on to the app. */
+    private List<AmbientConditions> listenForPictures() {
+        List<AmbientConditions> handedOn = new ArrayList<>();
+        cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+            @Override
+            public void onImageConfirmation() {}
+
+            @Override
+            public void onImageCaptured(File file) {
+                handedOn.add(conditionsOf(file));
+            }
+
+            @Override
+            public void onFailure() {}
+        });
+        return handedOn;
+    }
+
+    private static AmbientConditions conditionsOf(File file) {
+        try {
+            return MediaTags.open(file).getAmbientConditions();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Runs the main looper until the writing thread has handed on as many captures. */
+    private static void awaitHandOff(List<?> handedOn, int count) {
+        long until = System.currentTimeMillis() + 10_000;
+        while (handedOn.size() < count && System.currentTimeMillis() < until) {
+            ShadowLooper.idleMainLooper();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+        assertEquals("handed on", count, handedOn.size());
     }
 
     private Sensor add(int type) {
