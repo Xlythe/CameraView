@@ -8,11 +8,15 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
+import android.media.FakeImage;
+import android.media.ImageReader;
 import android.util.Range;
 import android.util.Rational;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.camera.core.ImageProxy;
@@ -27,14 +31,18 @@ import androidx.camera.core.ImageCapture;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.Test;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.List;
@@ -64,15 +72,16 @@ import org.robolectric.util.ReflectionHelpers;
  * fails before any of this library's code runs. Both are covered against the Camera2 backend
  * instead.</p>
  *
- * <p>That rules out {@code startRecording}, {@code attachSurface} and {@code detachSurface} from
- * this harness specifically - each one binds a second output and dies in the GL initializer
- * before reaching anything worth asserting. They are exercised on hardware by the device
- * matrix, which runs all three backends.</p>
+ * <p>That rules out {@code startRecording}, and {@code attachSurface} and {@code detachSurface}
+ * for an encoder's stream, from this harness specifically - each one binds a second output and
+ * dies in the GL initializer before reaching anything worth asserting. They are exercised on
+ * hardware by the device matrix, which runs all three backends. A frame stream is the exception:
+ * CameraX's own analysis reads its frames, which needs no GL.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
         shadows = {ShadowAnnouncingCameraManager.class, ShadowListingCamcorderProfile.class,
-                ShadowCallbackCameraCaptureSession.class})
+                ShadowCallbackCameraCaptureSession.class, ShadowInjectableImageReader.class})
 public class CameraXHarnessTest {
     /** The back camera's exposure range. */
     private static final Range<Integer> BACK_EXPOSURE_RANGE = new Range<>(-12, 12);
@@ -85,6 +94,7 @@ public class CameraXHarnessTest {
         // the shipped shadow's behaviour that the rest of this harness was written against.
         ShadowCallbackCameraCaptureSession.reset();
         ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
+        ShadowInjectableImageReader.reset();
         FakeCameraXHost host = new FakeCameraXHost();
         // Only the back camera can compensate, so the steps below that run on the front camera
         // still see one that declines.
@@ -139,6 +149,7 @@ public class CameraXHarnessTest {
             exerciseFrameEffectFallback(module);
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
+            exerciseFrameStreamThroughAnalysis(module);
             exerciseRebinds(module);
             exerciseCapture(module);
             exerciseBurst(module);
@@ -351,6 +362,93 @@ public class CameraXHarnessTest {
         assertTrue("stopping closes the analyzer", analyzer.closed);
         assertNull(ReflectionHelpers.getField(module, "mImageAnalysis"));
         assertNotNull(ReflectionHelpers.getField(module, "mImageCapture"));
+    }
+
+    /**
+     * A frame stream is read by CameraX's own analysis rather than bound as a second Preview, so
+     * a recording can run beside it without CameraX drawing its frames through GL - which is also
+     * why this harness, which has no GL, can bind it at all. A frame CameraX analyzes reaches the
+     * stream's analyzer labelled as the stream's surface would label it: the sensor's rotation,
+     * and whether the lens is mirrored. A lens switch rebinds the analysis for the new lens, and
+     * closing the stream lets it go.
+     */
+    private static void exerciseFrameStreamThroughAnalysis(CameraXModule module) throws Exception {
+        assertTrue("the harness starts on the front camera", module.isUsingFrontFacingCamera());
+        List<FrameStream.Frame> frames = new ArrayList<>();
+        FrameStream stream = FrameStream.forLibrary(module.getCanvas(),
+                new FrameStream.Params().setMaxSize(new Size(640, 480)), frame -> {
+                    synchronized (frames) {
+                        frames.add(frame);
+                        frames.notifyAll();
+                    }
+                });
+        stream.start();
+        try {
+            assertTrue("the stream's analysis has to bind", FakeCameraXHost.await(() ->
+                    ReflectionHelpers.getField(module, "mStreamAnalysis") != null
+                            && module.isCameraBoundForTesting()));
+            assertNotNull("a still is bound beside it",
+                    ReflectionHelpers.getField(module, "mImageCapture"));
+            Map<?, ?> streamPreviews =
+                    ReflectionHelpers.getField(module, "mBoundStreamPreviews");
+            assertTrue("and nothing is bound as a second Preview", streamPreviews.isEmpty());
+
+            FrameStream.Frame front = analyzeOne(frames);
+            assertEquals("the front sensor's rotation", 270, front.getRotationDegrees());
+            assertTrue("a front camera's frames are mirrored", front.isMirrored());
+            // The cap picks the size as it does for a stream's Preview: the largest in the view's
+            // shape within it, or else the smallest above it. The view is 16:9, and the fake
+            // camera's smallest 16:9 size is 1280x720.
+            assertEquals("the size the stream's cap picks",
+                    new Size(1280, 720), new Size(front.getWidth(), front.getHeight()));
+
+            Object before = ReflectionHelpers.getField(module, "mStreamAnalysis");
+            module.toggleCamera();
+            assertTrue("the analysis rebinds for the new lens", FakeCameraXHost.await(() -> {
+                Object after = ReflectionHelpers.getField(module, "mStreamAnalysis");
+                return after != null && after != before && module.isCameraBoundForTesting();
+            }));
+            FrameStream.Frame back = analyzeOne(frames);
+            assertEquals("the back sensor's rotation", 90, back.getRotationDegrees());
+            assertFalse(back.isMirrored());
+            module.toggleCamera();
+            assertTrue(FakeCameraXHost.awaitBind(module));
+            assertTrue(module.isUsingFrontFacingCamera());
+        } finally {
+            stream.close();
+        }
+        assertTrue("closing the stream lets its analysis go", FakeCameraXHost.await(() ->
+                ReflectionHelpers.getField(module, "mStreamAnalysis") == null));
+        assertTrue("and the camera stays bound", module.isCameraBoundForTesting());
+    }
+
+    /**
+     * Hands CameraX's analysis reader a frame and waits for the stream's analyzer to have it.
+     * Offered until one lands, since CameraX sends one frame at a time and drops any that arrive
+     * while the last is still with the stream.
+     */
+    private static FrameStream.Frame analyzeOne(List<FrameStream.Frame> frames)
+            throws InterruptedException {
+        int seen;
+        synchronized (frames) {
+            seen = frames.size();
+        }
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
+        while (System.currentTimeMillis() < deadline) {
+            ImageReader reader = ShadowInjectableImageReader.latestReader(ImageFormat.YUV_420_888);
+            if (reader != null) {
+                ShadowInjectableImageReader.offerImage(
+                        reader, FakeImage.yuv(reader.getWidth(), reader.getHeight()));
+            }
+            FakeCameraXHost.idle();
+            synchronized (frames) {
+                if (frames.size() > seen) {
+                    return frames.get(frames.size() - 1);
+                }
+                frames.wait(50);
+            }
+        }
+        throw new AssertionError("no frame reached the stream through CameraX's analysis");
     }
 
     /** An analyzer that drops every frame and remembers what it was told. */

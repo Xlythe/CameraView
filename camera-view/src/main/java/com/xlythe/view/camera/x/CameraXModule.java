@@ -132,6 +132,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -146,6 +147,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** A CameraView backend implemented with CameraX. */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -259,6 +263,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private CameraXFrameAnalyzer mFrameAnalyzer;
     /** Single-thread executor owned by the active native barcode analyzer. */
     @Nullable private ExecutorService mAnalysisExecutor;
+    /**
+     * The analysis feeding a frame stream in the latest successful bind, where a frame stream
+     * holds the analysis slot (see {@link #streamToAnalyze}).
+     */
+    @Nullable private StreamAnalysis mStreamAnalysis;
+    /**
+     * Where a frame stream's analysis hands its frames over. Its one thread ends when idle, so
+     * nothing has to shut it down, and CameraX can never find it refusing work.
+     */
+    private final Executor mStreamAnalysisExecutor = newStreamAnalysisExecutor();
     /** Video use case while a recording is being prepared, recorded, or finalized. */
     @Nullable private VideoCapture<Recorder> mVideoCapture;
     /** Active CameraX recording; cleared only by its Finalize event. */
@@ -2468,23 +2482,34 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
             mSensorOrientation = cameraInfo.getSensorRotationDegrees();
             DynamicRange hdrPreviewRange = hdrPreviewRange(cameraInfo);
-            Preview displayPreview =
-                    createDisplayPreview(generation, cameraInfo, true, hdrPreviewRange);
-            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews =
-                    createStreamPreviews(generation, hdrPreviewRange != null);
-            // Before the still, which is built as a JPEG whenever frames are drawn.
-            boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
             // A still output is wanted alongside a recording, not instead of it: that is the
             // combination a camera app's video-snapshot button uses. Analysis is bound beside the
             // still, which every camera can hold with a preview, and gives way to a recording.
             boolean analyzing = mVideoCapture == null && mFrameAnalyzer != null;
-            ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing);
+            // Frame analysis takes the analysis slot whenever the module's own analysis leaves it
+            // free, beside a recording too.
+            FrameStream.FrameSurfaceProvider analyzedStream =
+                    analyzing ? null : streamToAnalyze(mSurfaceProviders);
+            Preview displayPreview =
+                    createDisplayPreview(generation, cameraInfo, true, hdrPreviewRange);
+            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews =
+                    createStreamPreviews(generation, hdrPreviewRange != null, analyzedStream);
+            // Before the still, which is built as a JPEG whenever frames are drawn.
+            boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
+            // Beside a recording, the still is the one the recording would have had without frame
+            // analysis, which joins it only where the camera holds both (below).
+            boolean streamAnalyzing = analyzedStream != null && mVideoCapture == null;
+            ImageCapture imageCapture =
+                    createImageCapture(cameraInfo, drawing, analyzing || streamAnalyzing);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
+            StreamAnalysis streamAnalysis = analyzedStream == null
+                    ? null : createStreamAnalysis(analyzedStream, cameraInfo);
             List<UseCase> requested = new ArrayList<>();
             requested.add(displayPreview);
             if (mVideoCapture != null) requested.add(mVideoCapture);
             requested.add(imageCapture);
             if (imageAnalysis != null) requested.add(imageAnalysis);
+            if (streamAnalyzing) requested.add(streamAnalysis.useCase);
             requested.addAll(streamPreviews.values());
             // A third stream only beside a still and nothing else: a custom stream already holds
             // the slot, and a drawn frame or a recording has its own pipeline.
@@ -2502,14 +2527,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 requested.removeAll(streamPreviews.values());
                 displayPreview = createDisplayPreview(generation, cameraInfo, true, null);
                 requested.set(0, displayPreview);
-                streamPreviews = createStreamPreviews(generation, false);
+                streamPreviews = createStreamPreviews(generation, false, analyzedStream);
                 requested.addAll(streamPreviews.values());
             }
 
             // A preview, a still and analysis are guaranteed together, but not beside a stream
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
             // with it, so the still is the part that gives way, as it does to a recording.
-            if (imageAnalysis != null && !streamPreviews.isEmpty()
+            if ((imageAnalysis != null || streamAnalyzing) && !streamPreviews.isEmpty()
                     && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
                 Log.d(TAG, "This camera cannot take a picture while it analyzes a stream");
                 requested.remove(imageCapture);
@@ -2524,6 +2549,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.d(TAG, "This camera cannot take a picture while recording");
                 requested.remove(imageCapture);
                 imageCapture = null;
+            }
+            // Frame analysis joins a recording only where the camera holds it beside everything
+            // the recording has without it, so it never costs the recording its still. Where it
+            // does not fit, frames pause until the recording ends.
+            if (streamAnalysis != null && mVideoCapture != null
+                    && !joinsRecording(requested, streamAnalysis.useCase,
+                            useCases -> cameraInfo.isSessionConfigSupported(
+                                    createSessionConfig(useCases)))) {
+                Log.d(TAG, "This camera cannot analyze frames while recording");
+                streamAnalysis.stop();
+                streamAnalysis = null;
             }
             mSnapshotWhileRecording = mVideoCapture != null && imageCapture != null;
             if (!streamPreviews.isEmpty()
@@ -2554,13 +2590,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             try {
                 camera = bindAtomically(selector, requested, effect);
             } catch (IllegalArgumentException | IllegalStateException refused) {
-                if (motionPreview == null) throw refused;
-                // Nothing promises a third stream beside a still, and pictures matter more than
-                // their clips.
-                Log.w(TAG, "The camera will not feed a motion photo beside its preview and still,"
-                        + " so pictures are taken without clips", refused);
-                mMotionPhotoRefusals.add(mFrontFacing);
-                requested.remove(motionPreview);
+                if (streamAnalysis != null && mVideoCapture != null) {
+                    // The preflight can pass a set the bind then refuses, and a refused bind
+                    // loses the recording, which matters more than the frames beside it.
+                    Log.w(TAG, "The camera will not analyze frames beside a recording", refused);
+                    requested.remove(streamAnalysis.useCase);
+                    streamAnalysis.stop();
+                    streamAnalysis = null;
+                } else if (motionPreview != null) {
+                    // Nothing promises a third stream beside a still, and pictures matter more
+                    // than their clips.
+                    Log.w(TAG, "The camera will not feed a motion photo beside its preview and"
+                            + " still, so pictures are taken without clips", refused);
+                    mMotionPhotoRefusals.add(mFrontFacing);
+                    requested.remove(motionPreview);
+                } else {
+                    throw refused;
+                }
                 camera = bindAtomically(selector, requested, effect);
             }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
@@ -2570,6 +2616,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mPreview = displayPreview;
             mImageCapture = imageCapture;
             mImageAnalysis = imageAnalysis;
+            mStreamAnalysis = streamAnalysis;
             mBoundStreamPreviews.clear();
             mBoundStreamPreviews.putAll(streamPreviews);
             mBoundUseCases.clear();
@@ -3255,14 +3302,94 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
+     * An analysis feeding a frame stream, at the size a Preview for the stream would be given,
+     * with its frames labelled as that Preview's would be.
+     */
+    @NonNull private StreamAnalysis createStreamAnalysis(
+            @NonNull FrameStream.FrameSurfaceProvider stream, @NonNull CameraInfo cameraInfo) {
+        Size maxSize = stream.getMaxSize();
+        return StreamAnalysis.create(stream,
+                maxSize == null ? createResolutionSelector()
+                        : createStreamResolutionSelector(maxSize),
+                getTargetRotation(), cameraInfo.getSensorRotationDegrees(), mFrontFacing,
+                mStreamAnalysisExecutor);
+    }
+
+    /** One thread, started when frames come and ended once they stop for a second. */
+    @NonNull private static Executor newStreamAnalysisExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), runnable -> {
+                    Thread thread = new Thread(runnable, "CameraView-StreamAnalysis");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    /**
+     * The frame stream that takes the analysis slot when the module's own analysis leaves it free:
+     * the first attached whose frames are YUV, which is what an analysis reads. Any other stream
+     * is bound as a Preview, as before.
+     *
+     * <p>There is one slot, because a camera holds a preview, a still and one analysis, and a
+     * second analysis is a fourth output few cameras hold. The module's own analysis (the barcode
+     * scanner or the segmenter) keeps the slot whenever it is bound, since it has no other way to
+     * read frames, and a frame stream then takes a Preview, which a recording pauses. Two frame
+     * streams do not share the slot either: one size cannot keep both caps, nor follow the
+     * preview for one while capping the other.</p>
+     */
+    @VisibleForTesting
+    @Nullable
+    static FrameStream.FrameSurfaceProvider streamToAnalyze(
+            @NonNull Collection<VideoRecorder.SurfaceProvider> surfaceProviders) {
+        for (VideoRecorder.SurfaceProvider surfaceProvider : surfaceProviders) {
+            if (surfaceProvider instanceof FrameStream.FrameSurfaceProvider) {
+                FrameStream.FrameSurfaceProvider frames =
+                        (FrameStream.FrameSurfaceProvider) surfaceProvider;
+                if (frames.getImageFormat() == ImageFormat.YUV_420_888) {
+                    return frames;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Adds frame analysis to a recording's use cases where the camera holds it beside them, and
+     * leaves them as they were otherwise.
+     *
+     * @return whether the analysis joined
+     */
+    @VisibleForTesting
+    static boolean joinsRecording(@NonNull List<UseCase> useCases, @NonNull UseCase analysis,
+            @NonNull Combinations camera) {
+        useCases.add(analysis);
+        if (camera.holds(useCases)) {
+            return true;
+        }
+        useCases.remove(analysis);
+        return false;
+    }
+
+    /** What a camera can bind at once. */
+    @VisibleForTesting
+    interface Combinations {
+        /** Whether the camera holds these use cases together. */
+        boolean holds(@NonNull List<UseCase> useCases);
+    }
+
+    /**
      * @param sdr whether to ask for SDR outright. Left unspecified, a stream matches the 10-bit
      *     range of an HDR display preview, and the encoder behind a stream is 8-bit.
+     * @param analyzed the stream an analysis feeds instead, if one does
      */
     @NonNull private Map<VideoRecorder.SurfaceProvider, Preview> createStreamPreviews(
-            long generation, boolean sdr) {
+            long generation, boolean sdr, @Nullable VideoRecorder.SurfaceProvider analyzed) {
         Map<VideoRecorder.SurfaceProvider, Preview> previews = new LinkedHashMap<>();
         for (VideoRecorder.SurfaceProvider surfaceProvider : mSurfaceProviders) {
-            if (!shouldBindStream(surfaceProvider, mVideoCapture != null)) {
+            if (surfaceProvider == analyzed
+                    || !shouldBindStream(surfaceProvider, mVideoCapture != null)) {
                 continue;
             }
             Size maxSize = surfaceProvider.getMaxSize();
@@ -3300,8 +3427,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Whether a stream is bound now: frame analysis gives way to a recording, as the module's own
-     * analysis does, and joins the bind made once it ends.
+     * Whether a stream is bound as a Preview now: frame analysis that is not fed by the analysis
+     * slot gives way to a recording, and joins the bind made once it ends.
      *
      * <p>A recording beside a stream is more outputs than most cameras hold, and CameraX then
      * shares one stream among them, copying it to each with OpenGL. That suits an encoder's
@@ -3400,6 +3527,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mPreview = null;
         mImageCapture = null;
         mImageAnalysis = null;
+        StreamAnalysis streamAnalysis = mStreamAnalysis;
+        mStreamAnalysis = null;
+        if (streamAnalysis != null) streamAnalysis.stop();
         mPreviewResolution = null;
         mTransformationInfo = null;
         publishSnapshot();
@@ -3646,7 +3776,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mVideoCapture == null && extension != CameraView.Extension.NONE && manager != null) {
             try {
                 int extensionMode = toExtensionMode(extension);
-                boolean analysisCompatible = mFrameAnalyzer == null
+                // Analysis wins over an extension that cannot run beside it, and frame analysis
+                // takes the analysis slot whenever the module's own analysis leaves it free.
+                boolean analyzing = mFrameAnalyzer != null
+                        || streamToAnalyze(mSurfaceProviders) != null;
+                boolean analysisCompatible = !analyzing
                         || manager.isImageAnalysisSupported(selector, extensionMode);
                 if (analysisCompatible && manager.isExtensionAvailable(selector, extensionMode)) {
                     return manager.getExtensionEnabledCameraSelector(selector, extensionMode);
@@ -3812,7 +3946,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     && mCameraProvider != null && !reconcileUseCases(false)) {
                 mSurfaceProviders.remove(surfaceProvider);
                 reconcileUseCases(false);
-                Log.e(TAG, "Device rejected the additional CameraX streaming Preview");
+                Log.e(TAG, "Device rejected the additional CameraX stream");
             }
         });
     }
@@ -3831,6 +3965,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (surfaceProvider == null) return;
         runOnMainThread(() -> {
             if (!mSurfaceProviders.remove(surfaceProvider)) return;
+            if (!detachStreamAnalysis(surfaceProvider)) return;
             Preview streamPreview = mBoundStreamPreviews.remove(surfaceProvider);
             if (streamPreview != null && mCameraProvider != null) {
                 try {
@@ -3857,6 +3992,31 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    /**
+     * Stops the analysis feeding a stream that is going, if one does. Outside a recording it is
+     * unbound too; a recording keeps it bound, idle, until the bind made once the recording ends,
+     * because unbinding it would rebuild the session the recording runs in.
+     *
+     * @return false if unbinding it failed and the use cases were bound again instead
+     */
+    @MainThread
+    private boolean detachStreamAnalysis(@NonNull VideoRecorder.SurfaceProvider surfaceProvider) {
+        StreamAnalysis analysis = mStreamAnalysis;
+        if (analysis == null || analysis.stream != surfaceProvider) return true;
+        mStreamAnalysis = null;
+        analysis.stop();
+        if (mVideoRecording != null || mCameraProvider == null) return true;
+        try {
+            mCameraProvider.unbind(analysis.useCase);
+            mBoundUseCases.remove(analysis.useCase);
+            return true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to unbind the CameraX stream analysis", error);
+            reconcileUseCases(false);
+            return false;
+        }
+    }
+
     @Override public void onLayoutChanged() {
         runOnMainThread(() -> {
             applyPreviewTransform();
@@ -3864,6 +4024,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mPreview != null) mPreview.setTargetRotation(getTargetRotation());
             if (mImageCapture != null) mImageCapture.setTargetRotation(getTargetRotation());
             if (mImageAnalysis != null) mImageAnalysis.setTargetRotation(getTargetRotation());
+            if (mStreamAnalysis != null) {
+                mStreamAnalysis.useCase.setTargetRotation(getTargetRotation());
+            }
             if (mVideoCapture != null) mVideoCapture.setTargetRotation(getTargetRotation());
         });
     }
