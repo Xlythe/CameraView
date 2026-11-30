@@ -484,6 +484,10 @@ public class CameraXHarnessTest {
         // than throw: an app asks them to decide whether to show a button.
         module.isSnapshotWhileRecordingSupported();
 
+        // A camera that does not publish that it cannot hold its exposure is asked to, so a
+        // sweep's metadata says it was held.
+        assertTrue(module.canLockExposure());
+
         // This backend has somewhere to put a processor between the camera and its outputs, which
         // is what the probe answers. Whether one can actually be bound here is a different
         // question, and the answer is no for the reason recorded on this class.
@@ -573,7 +577,10 @@ public class CameraXHarnessTest {
     private static void exerciseExposureAcrossARebind(CameraXModule module) throws Exception {
         module.setLensFacing(CameraView.LensFacing.BACK);
         assertTrue(FakeCameraXHost.awaitBind(module));
-        assertTrue("the back camera publishes a range", module.isExposureCompensationSupported());
+        // Awaited as well: under a loaded build this read as unsupported straight after the
+        // bind, and that run left no log to say why.
+        assertTrue("the back camera publishes a range",
+                FakeCameraXHost.await(module::isExposureCompensationSupported));
         assertEquals(-12, module.getMinExposureCompensation());
         assertEquals(12, module.getMaxExposureCompensation());
         assertEquals("and a step of its own", 1 / 6f, module.getExposureCompensationStep(), 1e-6f);

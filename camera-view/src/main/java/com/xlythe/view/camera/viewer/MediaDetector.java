@@ -49,6 +49,10 @@ final class MediaDetector {
         /** Whether it is HDR: a picture with a gain map, or a video in HLG or PQ. */
         final boolean hdr;
 
+        /** How a video's brightness is encoded, or unknown for anything else. */
+        @MediaTags.Transfer
+        final int transfer;
+
         /** Where a motion photo keeps its clip, or null. */
         @Nullable
         final MediaTags.MotionPhoto motionPhoto;
@@ -92,8 +96,17 @@ final class MediaDetector {
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt,
                 @Nullable ImageLocation playable, boolean decodable) {
+            this(type, hdr, MediaTags.TRANSFER_UNKNOWN, motionPhoto, sphere, eye, coverArt,
+                    playable, decodable);
+        }
+
+        Detection(@MediaView.MediaType int type, boolean hdr, @MediaTags.Transfer int transfer,
+                @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
+                @NonNull float[] eye, @Nullable byte[] coverArt,
+                @Nullable ImageLocation playable, boolean decodable) {
             this.type = type;
             this.hdr = hdr;
+            this.transfer = transfer;
             this.motionPhoto = motionPhoto;
             this.sphere = sphere;
             this.eye = eye;
@@ -150,11 +163,12 @@ final class MediaDetector {
                         bounds, rotation), hdr, null, null, wholeFrame, null);
             }
             case MediaTags.KIND_VIDEO: {
-                boolean hdr = tags != null && isHdr(tags.getVideoTransfer());
-                if (!hdr && tags != null
-                        && tags.getVideoTransfer() == MediaTags.TRANSFER_UNKNOWN) {
-                    hdr = isHdrStream(context, location);
+                int transfer = tags == null ? MediaTags.TRANSFER_UNKNOWN
+                        : tags.getVideoTransfer();
+                if (tags != null && transfer == MediaTags.TRANSFER_UNKNOWN) {
+                    transfer = streamTransfer(context, location);
                 }
+                boolean hdr = isHdr(transfer);
                 MediaTags.SphericalVideo spherical =
                         tags == null ? null : tags.getSphericalVideo();
                 ImageLocation playable = playableCopy(context, location);
@@ -162,10 +176,11 @@ final class MediaDetector {
                         playable != null ? playable : location, -1, -1);
                 if (spherical != null && spherical.getProjection()
                         == MediaTags.SphericalVideo.PROJECTION_EQUIRECTANGULAR) {
-                    return new Detection(MediaView.SPHERICAL_VIDEO, hdr, null, sphereOf(spherical),
-                            eyeOf(spherical.getStereoMode()), null, playable, decodable);
+                    return new Detection(MediaView.SPHERICAL_VIDEO, hdr, transfer, null,
+                            sphereOf(spherical), eyeOf(spherical.getStereoMode()), null, playable,
+                            decodable);
                 }
-                return new Detection(MediaView.VIDEO, hdr, null, null, wholeFrame, null,
+                return new Detection(MediaView.VIDEO, hdr, transfer, null, null, wholeFrame, null,
                         playable, decodable);
             }
             case MediaTags.KIND_AUDIO:
@@ -320,14 +335,15 @@ final class MediaDetector {
     }
 
     /**
-     * Whether the platform finds a video's stream HDR, for a file whose container says
-     * nothing. The platform names the transfer from Android 7.0.
+     * The HDR transfer the platform finds in a video's stream, for a file whose container says
+     * nothing, or unknown. The platform names the transfer from Android 7.0.
      */
     @WorkerThread
-    private static boolean isHdrStream(@NonNull Context context,
+    @MediaTags.Transfer
+    private static int streamTransfer(@NonNull Context context,
             @NonNull ImageLocation location) {
         if (Build.VERSION.SDK_INT < 24) {
-            return false;
+            return MediaTags.TRANSFER_UNKNOWN;
         }
         MediaExtractor extractor = new MediaExtractor();
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context)) {
@@ -336,9 +352,11 @@ final class MediaDetector {
                 MediaFormat format = extractor.getTrackFormat(i);
                 if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
                     int transfer = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER);
-                    if (transfer == MediaFormat.COLOR_TRANSFER_ST2084
-                            || transfer == MediaFormat.COLOR_TRANSFER_HLG) {
-                        return true;
+                    if (transfer == MediaFormat.COLOR_TRANSFER_ST2084) {
+                        return MediaTags.TRANSFER_PQ;
+                    }
+                    if (transfer == MediaFormat.COLOR_TRANSFER_HLG) {
+                        return MediaTags.TRANSFER_HLG;
                     }
                 }
             }
@@ -347,6 +365,6 @@ final class MediaDetector {
         } finally {
             extractor.release();
         }
-        return false;
+        return MediaTags.TRANSFER_UNKNOWN;
     }
 }

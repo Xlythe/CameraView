@@ -368,6 +368,7 @@ public class PictureEditor {
     @WorkerThread
     private void run() {
         File temporary = null;
+        boolean edited = false;
         try {
             ensureWritableTempDir(mContext);
             File directory = mOutput.getAbsoluteFile().getParentFile();
@@ -381,17 +382,19 @@ public class PictureEditor {
                 throw new IOException("Unable to move the edit to " + mOutput);
             }
             temporary = null;
-            report(true);
+            edited = true;
         } catch (CancelledException cancelled) {
             Log.d(TAG, "Editing " + mSource + " was cancelled");
+            return;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             Log.w(TAG, "Unable to edit " + mSource, e);
-            report(false);
         } finally {
+            // Gone before the result is reported, so a listener never finds it beside the output.
             if (temporary != null && temporary.exists() && !temporary.delete()) {
                 Log.w(TAG, "Unable to delete " + temporary);
             }
         }
+        report(edited);
     }
 
     /** Writes the edited picture, or the edited still of the video, into a file. */
