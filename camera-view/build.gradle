@@ -53,6 +53,7 @@ android {
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXFrameAnalyzer.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXTextAnalyzer.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/x/**'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzerTest.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
@@ -211,6 +212,11 @@ def rangedModules = [
         'androidx.annotation:annotation',
         'androidx.exifinterface:exifinterface',
         'com.google.mlkit:barcode-scanning',
+        'com.google.mlkit:text-recognition',
+        'com.google.mlkit:text-recognition-chinese',
+        'com.google.mlkit:text-recognition-devanagari',
+        'com.google.mlkit:text-recognition-japanese',
+        'com.google.mlkit:text-recognition-korean',
         'com.google.guava:guava',
         'androidx.camera:camera-core',
         'androidx.camera:camera-camera2',
@@ -282,6 +288,15 @@ dependencies {
         api 'androidx.media3:media3-transformer:[1.11.1,)'
         api 'androidx.media3:media3-effect:[1.11.1,)'
     }
+    // Text recognition is optional in every build: each script is a model of several megabytes,
+    // so the app adds the ones it reads, and TextRecognizer#isAvailable says which it has. Both
+    // the bundled artifacts and Play services' thin ones provide these classes.
+    compileOnly 'com.google.mlkit:text-recognition:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-chinese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-devanagari:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-japanese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-korean:[16.0.1,)'
+    testImplementation 'com.google.mlkit:text-recognition:[16.0.1,)'
     // The test dependencies stay exact. They reach no consumer, and a suite that silently
     // changed runner underneath a failure is a worse trade than one that needs bumping.
     testImplementation 'org.robolectric:robolectric:4.18.1'
