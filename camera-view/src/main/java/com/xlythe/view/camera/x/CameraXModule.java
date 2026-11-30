@@ -111,6 +111,7 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
+import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -704,6 +705,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void openOnMainThread() {
         if (mDestroyed) return;
         if (mOpenRequested && mState != State.ERROR) return;
+        FaceTracker faces = mFaceTracker;
+        if (faces != null && mFrameAnalyzer == null) {
+            // Closing let the face analyzer go; it binds with the rest as the camera opens.
+            startFrameAnalyzerOnMainThread(new CameraXFaceAnalyzer(faces), "Face");
+        }
         mOpenRequested = true;
         mPaused = false;
         mLastCriticalCameraError = null;
@@ -1508,6 +1514,30 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override protected void stopSegmentation() {
         runOnMainThread(this::stopBarcodeScannerOnMainThread);
+    }
+
+    /**
+     * The tracker faces are found for, kept to hand frames to again when the camera reopens,
+     * until {@link #stopFaceTracking}; or null. Main thread only.
+     */
+    @Nullable
+    private FaceTracker mFaceTracker;
+
+    /** Finds faces in the analysis use case's frames, which is the one slot a model can take. */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        runOnMainThread(() -> {
+            mFaceTracker = tracker;
+            startFrameAnalyzerOnMainThread(new CameraXFaceAnalyzer(tracker), "Face");
+        });
+        return true;
+    }
+
+    @Override protected void stopFaceTracking() {
+        runOnMainThread(() -> {
+            mFaceTracker = null;
+            stopBarcodeScannerOnMainThread();
+        });
     }
 
     @Override protected void stopBarcodeScanner() {

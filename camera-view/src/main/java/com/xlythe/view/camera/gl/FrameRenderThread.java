@@ -517,8 +517,7 @@ public final class FrameRenderThread {
     private void drawWhenMasked(@NonNull MaskedStill waiting, boolean now) {
         Handler handler = mHandler;
         FrameRenderer renderer = mRenderer;
-        if (!now && handler != null && renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (!now && handler != null && awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline) {
             mMaskedStill = waiting;
             handler.postDelayed(waiting, STILL_MASK_POLL_MILLIS);
@@ -541,12 +540,25 @@ public final class FrameRenderThread {
     private void drawMaskedStillIfReady() {
         MaskedStill waiting = mMaskedStill;
         FrameRenderer renderer = mRenderer;
-        if (waiting == null || (renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (waiting == null || (awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline)) {
             return;
         }
         drawMaskedStillNow();
+    }
+
+    /**
+     * Whether a renderer is still waiting on the model's answer for a still taken at a time: a
+     * background replacer's mask, or a face mask's faces.
+     */
+    private static boolean awaitsAnalysis(@Nullable FrameRenderer renderer, long timestampNanos) {
+        if (renderer instanceof BackgroundReplacer) {
+            return !((BackgroundReplacer) renderer).hasMaskFor(timestampNanos);
+        }
+        if (renderer instanceof FaceMask) {
+            return !((FaceMask) renderer).hasFacesFor(timestampNanos);
+        }
+        return false;
     }
 
     /** Draws the still waiting on its mask, if one is, with whatever mask is nearest now. */

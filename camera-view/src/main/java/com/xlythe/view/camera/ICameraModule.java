@@ -341,6 +341,20 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
+
+    /**
+     * Starts handing frames to a face tracker until {@link #stopFaceTracking}, starting again
+     * whenever the camera reopens or switches lens. The tracker stays the caller's to close.
+     *
+     * @return whether it started. False where this camera cannot hand out frames.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        return false;
+    }
+
+    /** Stops handing frames to the face tracker. */
+    protected void stopFaceTracking() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return new VideoRecorder.Canvas() {

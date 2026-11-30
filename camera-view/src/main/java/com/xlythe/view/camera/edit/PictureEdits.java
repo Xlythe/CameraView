@@ -10,6 +10,7 @@ import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.gl.ColorMatrix;
+import com.xlythe.view.camera.gl.FaceMask;
 
 import java.util.Arrays;
 
@@ -29,6 +30,9 @@ import java.util.Arrays;
  * <p>The colour matrix applies to the picture alone unless {@link #isOverlayFiltered()}, and
  * the overlay is drawn over the picture before any of the geometry, so a drawing on it stays
  * where it was drawn when the picture is turned or cropped.</p>
+ *
+ * <p>A face mask is painted onto the faces in the picture before the geometry too, and beneath
+ * the overlay, with the colour matrix applied to it as it is to the faces.</p>
  */
 public final class PictureEdits {
     /** The clockwise quarter turn, in degrees: 0, 90, 180 or 270. */
@@ -54,6 +58,8 @@ public final class PictureEdits {
     @Nullable private final float[] mPerspective;
     /** Whether the picture is cleaned up as a scanned page: paper whitened, ink darkened. */
     private final boolean mDocumentCleanup;
+    /** What is painted onto each face in the picture, or null for nothing. */
+    @Nullable private final FaceMask mFaceMask;
 
     private PictureEdits(@NonNull Builder builder) {
         mRotationDegrees = builder.mRotationDegrees;
@@ -66,6 +72,7 @@ public final class PictureEdits {
         mOverlayFiltered = builder.mOverlayFiltered;
         mPerspective = builder.mPerspective == null ? null : builder.mPerspective.clone();
         mDocumentCleanup = builder.mDocumentCleanup;
+        mFaceMask = builder.mFaceMask;
     }
 
     /** How far the picture is turned clockwise: 0, 90, 180 or 270 degrees. */
@@ -125,6 +132,13 @@ public final class PictureEdits {
         return mOverlayFiltered;
     }
 
+    /** What is painted onto each face in the picture, or null for nothing. */
+    @AnyThread
+    @Nullable
+    public FaceMask getFaceMask() {
+        return mFaceMask;
+    }
+
     /**
      * The four corners of the upright picture that become the edited picture's corners, as
      * fractions of it: top left, top right, bottom right then bottom left, each x then y. Null
@@ -155,7 +169,8 @@ public final class PictureEdits {
      */
     @AnyThread
     boolean changesOnlyOrientation() {
-        return keepsFraming() && mColorMatrix == null && mOverlay == null && !mDocumentCleanup;
+        return keepsFraming() && mColorMatrix == null && mOverlay == null && !mDocumentCleanup
+                && mFaceMask == null;
     }
 
     /**
@@ -182,14 +197,16 @@ public final class PictureEdits {
                 && mOverlay == edits.mOverlay
                 && mOverlayFiltered == edits.mOverlayFiltered
                 && Arrays.equals(mPerspective, edits.mPerspective)
-                && mDocumentCleanup == edits.mDocumentCleanup;
+                && mDocumentCleanup == edits.mDocumentCleanup
+                && mFaceMask == edits.mFaceMask;
     }
 
     @Override
     public int hashCode() {
         return Arrays.hashCode(new Object[] {mRotationDegrees, mFlippedHorizontally,
                 mFlippedVertically, mStraightenDegrees, mCrop, Arrays.hashCode(mColorMatrix),
-                mOverlay, mOverlayFiltered, Arrays.hashCode(mPerspective), mDocumentCleanup});
+                mOverlay, mOverlayFiltered, Arrays.hashCode(mPerspective), mDocumentCleanup,
+                mFaceMask});
     }
 
     @NonNull
@@ -199,7 +216,8 @@ public final class PictureEdits {
                 + ", flipV=" + mFlippedVertically + ", straighten=" + mStraightenDegrees
                 + ", crop=" + mCrop + ", filtered=" + (mColorMatrix != null) + ", overlay="
                 + (mOverlay != null) + ", perspective=" + Arrays.toString(mPerspective)
-                + ", documentCleanup=" + mDocumentCleanup + "}";
+                + ", documentCleanup=" + mDocumentCleanup + ", faceMask=" + (mFaceMask != null)
+                + "}";
     }
 
     /** Builds the changes. Nothing changes until something is set. */
@@ -224,6 +242,8 @@ public final class PictureEdits {
         @Nullable private float[] mPerspective;
         /** Whether the picture is cleaned up as a scanned page. */
         private boolean mDocumentCleanup;
+        /** The face mask, or null. */
+        @Nullable private FaceMask mFaceMask;
 
         /** Starts with nothing changed. */
         public Builder() {}
@@ -240,6 +260,7 @@ public final class PictureEdits {
             mOverlayFiltered = edits.mOverlayFiltered;
             mPerspective = edits.mPerspective == null ? null : edits.mPerspective.clone();
             mDocumentCleanup = edits.mDocumentCleanup;
+            mFaceMask = edits.mFaceMask;
         }
 
         /**
@@ -374,6 +395,18 @@ public final class PictureEdits {
         @NonNull
         public Builder setDocumentCleanup(boolean cleanup) {
             mDocumentCleanup = cleanup;
+            return this;
+        }
+
+        /**
+         * Paints a mask onto each face in the picture, as {@link FaceMask} describes, or null for
+         * none. The faces are found as the edit runs, with the mask's model, so the app must
+         * include MediaPipe and the model; without them the editor reports a failure. Leave the
+         * mask's texture unchanged until the editor reports.
+         */
+        @NonNull
+        public Builder setFaceMask(@Nullable FaceMask mask) {
+            mFaceMask = mask;
             return this;
         }
 

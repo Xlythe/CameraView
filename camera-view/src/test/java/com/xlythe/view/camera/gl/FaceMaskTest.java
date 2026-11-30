@@ -1,0 +1,271 @@
+package com.xlythe.view.camera.gl;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import android.graphics.Bitmap;
+import android.opengl.GLES20;
+
+import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * What a face mask hands the GPU: the camera frame, then each face's visible triangles textured
+ * and blended over it, with the faces found nearest to the frame; and what it does when there
+ * is no face, no program, or a picture waiting on the model.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 37, shadows = {ShadowRecordingGles20.class})
+public class FaceMaskTest {
+    /** The external texture the camera frame is in, for a frame built by hand. */
+    private static final int CAMERA_TEXTURE = 900;
+
+    private GlFrame frame;
+    private FaceMask mask;
+    private Bitmap texture;
+
+    @Before
+    public void setUp() {
+        ShadowRecordingGles20.reset();
+        frame = new GlFrame(new OesTextureProgram());
+        frame.set(CAMERA_TEXTURE, GlMath.identity(), 1080, 1920, 5_000L,
+                new int[] {0, 0, 1080, 1920});
+        texture = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        mask = new FaceMask(texture);
+    }
+
+    @Test
+    public void withNoFaceOnlyTheCameraFrameIsDrawn() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.none(5_000L));
+
+        assertTrue(mask.onDrawFrame(frame));
+
+        assertEquals("the camera frame", 1, ShadowRecordingGles20.draws().size());
+        assertEquals(CAMERA_TEXTURE, ShadowRecordingGles20.draws().get(0).externalTexture);
+        assertTrue("and no mesh", ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void beforeAnyFaceIsFoundOnlyTheCameraFrameIsDrawn() {
+        mask.onRendererStarted();
+
+        assertTrue(mask.onDrawFrame(frame));
+
+        assertEquals(1, ShadowRecordingGles20.draws().size());
+        assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void aFaceIsDrawnOverTheFrameAsItsVisibleTriangles() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+
+        mask.onDrawFrame(frame);
+
+        List<ShadowRecordingGles20.ElementDraw> meshes = ShadowRecordingGles20.elementDraws();
+        assertEquals(1, meshes.size());
+        assertArrayEquals(new short[] {0, 1, 2, 0, 3, 2}, meshes.get(0).indices);
+        assertTrue("over the frame, not in place of it", meshes.get(0).blending);
+        assertNotZero("with the mask's own texture", meshes.get(0).texture2d);
+        assertFalse("blending is left off for whoever draws next",
+                ShadowRecordingGles20.isBlending());
+    }
+
+    @Test
+    public void everyFaceIsDrawn() {
+        mask.onRendererStarted();
+        float[] one = FaceMeshFixtures.face(0.5f);
+        float[] two = FaceMeshFixtures.face(0.25f);
+        mask.setFaces(new TrackedFaces(FaceMeshFixtures.topology(), Arrays.asList(one, two),
+                360, 640, false, 5_000L));
+
+        mask.onDrawFrame(frame);
+
+        assertEquals(2, ShadowRecordingGles20.elementDraws().size());
+    }
+
+    @Test
+    public void aFaceTurnedAwayIsNotDrawn() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.faceFromBehind(), 360, 640,
+                false, 5_000L));
+
+        mask.onDrawFrame(frame);
+
+        assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void normalBlendingCoversTheFaceByTheTexturesAlpha() {
+        assertEquals(FaceMask.BLEND_NORMAL, mask.getBlendMode());
+
+        assertArrayEquals(new int[] {GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA},
+                blendFunctionFor(FaceMask.BLEND_NORMAL));
+    }
+
+    @Test
+    public void multiplyingKeepsTheFaceWhereTheTextureIsClear() {
+        // S * D + D * (1 - Sa), which leaves D where the premultiplied texture is clear.
+        assertArrayEquals(new int[] {GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA},
+                blendFunctionFor(FaceMask.BLEND_MULTIPLY));
+    }
+
+    @Test
+    public void screeningLightensByTheTexture() {
+        assertArrayEquals(new int[] {GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_COLOR},
+                blendFunctionFor(FaceMask.BLEND_SCREEN));
+    }
+
+    @Test
+    public void aPictureIsDrawnWithTheFacesFoundNearestToIt() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                4_000L));
+        // Found after the picture and further from it.
+        mask.setFaces(FaceMeshFixtures.none(7_000L));
+
+        mask.onDrawFrame(frame);
+
+        assertEquals("the face at 4000 is nearer the picture at 5000 than none at 7000", 1,
+                ShadowRecordingGles20.elementDraws().size());
+    }
+
+    @Test
+    public void facesOnAnotherClockAreTakenNewestFirst() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                9_000_000_000L));
+        mask.setFaces(FaceMeshFixtures.none(9_000_000_001L));
+
+        mask.onDrawFrame(frame);
+
+        assertTrue("seconds from the frame, so the newest is drawn: no face",
+                ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void aPictureWaitsForFacesOnlyWhileTheCameraFindsThem() {
+        assertTrue("nothing to wait for", mask.hasFacesFor(5_000L));
+
+        mask.setTrackedByCamera(true);
+        assertFalse("no faces yet", mask.hasFacesFor(5_000L));
+        mask.setFaces(FaceMeshFixtures.none(4_000L));
+        assertFalse("only faces from before the picture", mask.hasFacesFor(5_000L));
+        mask.setFaces(FaceMeshFixtures.none(5_000L));
+        assertTrue("faces from its own moment", mask.hasFacesFor(5_000L));
+
+        mask.setTrackedByCamera(false);
+        assertTrue(mask.hasFacesFor(6_000L));
+        assertTrue("faces from one session are no use to the next",
+                mask.recentFaces().isEmpty());
+    }
+
+    @Test
+    public void onlyTheNewestFacesAreKept() {
+        for (int i = 1; i <= 20; i++) {
+            mask.setFaces(FaceMeshFixtures.none(i));
+        }
+
+        List<TrackedFaces> kept = mask.recentFaces();
+        assertEquals(8, kept.size());
+        assertEquals(20, kept.get(kept.size() - 1).getTimestampNanos());
+    }
+
+    @Test
+    public void aShaderTheDriverRefusesLeavesFramesAsTheyAre() {
+        ShadowRecordingGles20.setShadersCompile(false);
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+
+        assertFalse(mask.onDrawFrame(frame));
+        assertTrue(ShadowRecordingGles20.draws().isEmpty());
+        assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void stoppingGivesTheProgramAndTextureBackAndStartingAgainDrawsAgain() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+        mask.onDrawFrame(frame);
+        ShadowRecordingGles20.ElementDraw drawn = ShadowRecordingGles20.elementDraws().get(0);
+
+        mask.onRendererStopped();
+
+        assertTrue(ShadowRecordingGles20.isProgramDeleted(drawn.program));
+        assertTrue(ShadowRecordingGles20.isTextureDeleted(drawn.texture2d));
+        assertFalse("a stopped mask draws nothing", mask.onDrawFrame(frame));
+
+        mask.onRendererStarted();
+        mask.onDrawFrame(frame);
+        assertEquals("the texture is uploaded again into the new context", 2,
+                ShadowRecordingGles20.elementDraws().size());
+    }
+
+    @Test
+    public void aRecycledTextureIsNeverUploaded() {
+        texture.recycle();
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+
+        mask.onDrawFrame(frame);
+
+        assertTrue("no texture, so no mesh", ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    @Test
+    public void theModelIsAnAssetUntilAFileIsGiven() {
+        assertEquals(FaceMask.DEFAULT_MODEL_ASSET, mask.getModelAsset());
+        assertNull(mask.getModelFile());
+
+        File file = new File("/data/models/face.task");
+        mask.setModel(file);
+        assertSame(file, mask.getModelFile());
+        assertNull(mask.getModelAsset());
+
+        mask.setModel("models/face.task");
+        assertEquals("models/face.task", mask.getModelAsset());
+        assertNull(mask.getModelFile());
+    }
+
+    @Test
+    public void aNewTextureReplacesTheOld() {
+        Bitmap next = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+
+        mask.setTexture(next);
+
+        assertSame(next, mask.getTexture());
+    }
+
+    private int[] blendFunctionFor(@FaceMask.BlendMode int mode) {
+        ShadowRecordingGles20.reset();
+        FaceMask mask = new FaceMask(texture);
+        mask.setBlendMode(mode);
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+        mask.onDrawFrame(frame);
+        return ShadowRecordingGles20.elementDraws().get(0).blendFunction;
+    }
+
+    private static void assertNotZero(String message, int value) {
+        assertTrue(message, value != 0);
+    }
+}

@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -31,6 +32,8 @@ import androidx.annotation.WorkerThread;
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.FaceMask;
+import com.xlythe.view.camera.gl.TrackedFaces;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -497,6 +500,12 @@ public class PictureEditor {
         paint.setColorFilter(filter);
         canvas.drawBitmap(decoded.bitmap, decodedToOutput, paint);
 
+        FaceMask faceMask = mEdits.getFaceMask();
+        if (faceMask != null) {
+            paintFaceMask(faceMask, decoded, geometry, canvas, width, height, filter);
+            checkCancelled();
+        }
+
         Bitmap overlay = mEdits.getOverlay();
         Matrix overlayToOutput = null;
         if (overlay != null) {
@@ -536,6 +545,40 @@ public class PictureEditor {
         } finally {
             delete(clip);
         }
+    }
+
+    /**
+     * Finds the faces in the picture and paints the mask onto them, beneath the overlay and
+     * before the geometry, as the overlay is drawn.
+     *
+     * @throws IOException when the faces cannot be looked for, so the edit fails rather than
+     *     quietly leaving the mask off
+     */
+    private void paintFaceMask(@NonNull FaceMask mask, @NonNull Decoded decoded,
+            @NonNull PictureGeometry geometry, @NonNull Canvas canvas, int width, int height,
+            @Nullable ColorFilter filter) throws IOException {
+        Matrix decodedToUpright = new Matrix();
+        decodedToUpright.setScale(decoded.region.width() / (float) decoded.bitmap.getWidth(),
+                decoded.region.height() / (float) decoded.bitmap.getHeight());
+        decodedToUpright.postTranslate(decoded.region.left, decoded.region.top);
+        decodedToUpright.postConcat(geometry.storedToUpright());
+        Bitmap detection = FaceMaskPainter.detectionBitmap(decoded.bitmap, decodedToUpright,
+                geometry.getUprightWidth(), geometry.getUprightHeight());
+        TrackedFaces faces;
+        try {
+            faces = FaceMaskPainter.findFaces(mContext, mask, detection);
+        } finally {
+            detection.recycle();
+        }
+        checkCancelled();
+        Matrix uprightToOutput = geometry.uprightToOutput();
+        uprightToOutput.postScale(width / (float) geometry.getOutputWidth(),
+                height / (float) geometry.getOutputHeight());
+        canvas.save();
+        canvas.concat(uprightToOutput);
+        FaceMaskPainter.paint(canvas, mask, faces, geometry.getUprightWidth(),
+                geometry.getUprightHeight(), filter);
+        canvas.restore();
     }
 
     /** The largest power of two a picture can be decoded smaller by and still fill the result. */

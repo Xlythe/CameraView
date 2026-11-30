@@ -49,6 +49,7 @@ import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
@@ -553,6 +554,15 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private BackgroundReplacer mBackgroundReplacer;
+    /**
+     * The mask the face tracker's faces go to while {@link #enterFaceMask} is in force; null
+     * otherwise.
+     */
+    @Nullable
+    private FaceMask mFaceMask;
+    /** Finds the faces for {@link #mFaceMask}, held while it is shown, or null. */
+    @Nullable
+    private FaceTracker mFaceTracker;
 
     /** The caller's own frame analyzer, if one is running. */
     @Nullable
@@ -1340,6 +1350,11 @@ public class CameraView extends FrameLayout {
         mCameraModule.loadSounds();
         mCameraModule.open();
         resumeBackgroundReplacement();
+        FaceMask mask = mFaceMask;
+        if (mask != null) {
+            // The backend hands the tracker frames again as it opens.
+            mask.setTrackedByCamera(true);
+        }
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
     }
@@ -1370,6 +1385,12 @@ public class CameraView extends FrameLayout {
         mCameraModule.releaseMotionPhotoRecorder();
         mCameraModule.releaseSounds();
         mHdrStreams.reset();
+        FaceMask mask = mFaceMask;
+        if (mask != null) {
+            // Faces found before the close say nothing of the frames after it. The tracker
+            // stays loaded, and the backend hands it frames again when the camera reopens.
+            mask.setTrackedByCamera(false);
+        }
 
         if (!mHasSavedState) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
@@ -1783,6 +1804,10 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Barcodes cannot be scanned while the background is being replaced");
             return false;
         }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Barcodes cannot be scanned while a face mask is shown");
+            return false;
+        }
 
         if (Build.VERSION.SDK_INT < 21 || !BarcodeScanner.isAvailable()) {
             Log.w(TAG, "Barcode scanning needs API 21 and ML Kit's barcode-scanning library");
@@ -1839,6 +1864,10 @@ public class CameraView extends FrameLayout {
         }
         if (isReadingFrames()) {
             Log.w(TAG, "The background cannot be replaced while frames are being analyzed");
+            return false;
+        }
+        if (mFaceMask != null) {
+            Log.w(TAG, "The background cannot be replaced while a face mask is shown");
             return false;
         }
         if (!isFrameEffectSupported()) {
@@ -1901,6 +1930,97 @@ public class CameraView extends FrameLayout {
         return mReplacingBackground;
     }
 
+    /**
+     * Paints the mask's texture onto every face the camera sees, in the preview, the recording
+     * and the pictures, until {@link #exitFaceMask()} - across a lens switch and the camera
+     * closing and opening again. The mask becomes the frame renderer, in place of any other, and
+     * replaces a mask already shown.
+     *
+     * <p>Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see {@link FaceMask}. The model is loaded here, which takes a moment, and stays loaded,
+     * the camera open or closed, until {@link #exitFaceMask()} releases it.</p>
+     *
+     * @return whether it started. Returns false, changing nothing, while
+     *     {@link #startFrameAnalysis frame analysis}, the barcode scanner, a sweep or a background
+     *     replacement is running, since they read the same frames. False also where frames cannot
+     *     be drawn, which {@link #isFrameEffectSupported()} says in advance; below API 24; when
+     *     the app does not include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when
+     *     the mask's model cannot be read.
+     * @throws IllegalStateException if the camera is not open
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean enterFaceMask(@NonNull FaceMask mask) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before showing a face mask");
+        }
+        if (isReadingFrames() || mReplacingBackground) {
+            Log.w(TAG, "A face mask cannot be shown while frames are being analyzed");
+            return false;
+        }
+        if (!isFrameEffectSupported()) {
+            Log.w(TAG, "This backend draws no effects, so there is nothing to draw a mask with");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 21 || !FaceTracker.isAvailable()) {
+            Log.w(TAG, "Face masks need API 24 and MediaPipe's tasks-vision library");
+            return false;
+        }
+        FaceTracker tracker = createFaceTracker(mask);
+        if (tracker == null) {
+            return false;
+        }
+        exitFaceMask();
+        setFrameRenderer(mask);
+        if (!mCameraModule.startFaceTracking(tracker)) {
+            tracker.close();
+            setFrameRenderer(null);
+            return false;
+        }
+        mFaceMask = mask;
+        mFaceTracker = tracker;
+        // A picture then waits, within a bound, for the faces found at its own moment.
+        mask.setTrackedByCamera(true);
+        return true;
+    }
+
+    /**
+     * Loads the mask's model into a tracker that hands it each frame's faces, or returns null,
+     * logged, when MediaPipe or the model is missing.
+     */
+    @VisibleForTesting
+    @RequiresApi(21)
+    @Nullable
+    FaceTracker createFaceTracker(@NonNull FaceMask mask) {
+        return FaceTracker.create(getContext(), mask, true /* video */, mask::setFaces);
+    }
+
+    /** Stops showing the face mask, and shows the camera's own frames again. */
+    public void exitFaceMask() {
+        FaceMask mask = mFaceMask;
+        if (mask == null) {
+            return;
+        }
+        mFaceMask = null;
+        mCameraModule.stopFaceTracking();
+        closeFaceTracker();
+        mask.setTrackedByCamera(false);
+        setFrameRenderer(null);
+    }
+
+    /** Whether a face mask is being shown. */
+    public boolean isShowingFaceMask() {
+        return mFaceMask != null;
+    }
+
+    /** Releases the face model, which the camera has stopped handing frames to. */
+    private void closeFaceTracker() {
+        FaceTracker tracker = mFaceTracker;
+        mFaceTracker = null;
+        if (Build.VERSION.SDK_INT >= 21 && tracker != null) {
+            tracker.close();
+        }
+    }
+
     /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
     private boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
@@ -1957,6 +2077,10 @@ public class CameraView extends FrameLayout {
         }
         if (mReplacingBackground) {
             Log.w(TAG, "Frames cannot be analyzed while the background is being replaced");
+            return false;
+        }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
         if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameAnalysisSupported()) {
@@ -2101,6 +2225,10 @@ public class CameraView extends FrameLayout {
         }
         if (mReplacingBackground) {
             Log.w(TAG, "A sweep cannot run while the background is being replaced");
+            return false;
+        }
+        if (mFaceMask != null) {
+            Log.w(TAG, "A sweep cannot run while a face mask is shown");
             return false;
         }
         PanoramaCallback callback = new PanoramaCallback(listener, gallery);

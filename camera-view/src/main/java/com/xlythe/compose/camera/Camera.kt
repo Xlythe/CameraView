@@ -38,6 +38,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
 
@@ -350,6 +351,24 @@ interface CameraController {
 
     /** Stops replacing the background, and draws through [Camera]'s frameRenderer again. */
     fun exitBackgroundReplacement()
+
+    /**
+     * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
+     * frameRenderer, until [exitFaceMask]. Faces are found by MediaPipe's face landmarker, which
+     * the app adds along with its model; see [FaceMask].
+     *
+     * @return whether it started. Returns false, changing nothing, while [startFrameAnalysis],
+     *     the barcode scanner or a background replacement is running, since they read the same
+     *     frames. False also on a camera that cannot draw frames, which
+     *     [CameraState.isFrameEffectSupported] says in advance, below API 24, and where MediaPipe
+     *     or the mask's model is missing.
+     * @throws IllegalStateException if the camera is not open
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun enterFaceMask(mask: FaceMask): Boolean = false
+
+    /** Stops painting the face mask, and draws through [Camera]'s frameRenderer again. */
+    fun exitFaceMask() {}
 }
 
 private class CameraControllerImpl(
@@ -668,6 +687,33 @@ private class CameraControllerImpl(
             return
         }
         view.exitBackgroundReplacement()
+        frameEffects.restore(view)
+        onCameraStateChanged()
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterFaceMask(mask: FaceMask): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for enterFaceMask")
+            return false
+        }
+        val started = view.enterFaceMask(mask)
+        if (!started) {
+            // A refusal can clear the view's renderer, which was the caller's.
+            frameEffects.restore(view)
+        }
+        onCameraStateChanged()
+        return started
+    }
+
+    override fun exitFaceMask() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for exitFaceMask")
+            return
+        }
+        view.exitFaceMask()
         frameEffects.restore(view)
         onCameraStateChanged()
     }
@@ -1076,9 +1122,9 @@ private class ZoomSync {
 
 /**
  * Pushes [Camera]'s frameRenderer and cameraTextureProvider to the view when they change, rather
- * than on every recomposition. A background replacement draws in the renderer's place, and neither
- * an unrelated recomposition nor a new renderer may undo it; once it ends, [restore] puts the
- * latest renderer back.
+ * than on every recomposition. A background replacement or a face mask draws in the renderer's
+ * place, and neither an unrelated recomposition nor a new renderer may undo it; once it ends,
+ * [restore] puts the latest renderer back.
  */
 private class FrameEffectSync {
     /** The frameRenderer [Camera] was last given, which the view starts out matching as null. */
@@ -1095,7 +1141,7 @@ private class FrameEffectSync {
         }
         if (renderer !== this.renderer) {
             this.renderer = renderer
-            if (!view.isReplacingBackground) {
+            if (!view.isReplacingBackground && !view.isShowingFaceMask) {
                 view.frameRenderer = renderer
             }
         }

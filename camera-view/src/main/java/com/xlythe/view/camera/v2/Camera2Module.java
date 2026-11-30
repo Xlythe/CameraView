@@ -46,6 +46,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
@@ -620,6 +621,71 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /** The frames faces are found in, or null when nothing is finding them. */
+    @Nullable
+    private FrameStream mFaceStream;
+
+    /**
+     * Where the face frames go, kept to start again on another lens and when the camera reopens,
+     * until {@link #stopFaceTracking}; or null.
+     */
+    @Nullable
+    private FaceTracker mFaceTracker;
+
+    /**
+     * Starts handing frames to a face tracker, through a stream of this session's own, as
+     * segmenting does and for the same reasons. Frames are capped at the size the tracker reads.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        if (!isFrameAnalysisSupported()) {
+            return false;
+        }
+        closeFaceStream();
+        try {
+            FrameStream stream = FrameStream.forLibrary(getCanvas(), new FrameStream.Params()
+                    .setMaxSize(new Size(FaceTracker.MAX_FRAME_SIDE, FaceTracker.MAX_FRAME_SIDE)),
+                    tracker);
+            stream.start();
+            mFaceStream = stream;
+            mFaceTracker = tracker;
+            return true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to start finding faces", error);
+            mFaceTracker = null;
+            return false;
+        }
+    }
+
+    /**
+     * Finds faces in the next lens's frames through a stream of their own, if anything is finding
+     * them, for the reasons {@link #restartSegmentation} gives; and in the frames of a camera
+     * opening again after a close, which stopped the last stream.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void restartFaceTracking() {
+        FaceTracker tracker = mFaceTracker;
+        if (tracker != null) {
+            startFaceTracking(tracker);
+        }
+    }
+
+    @Override
+    protected void stopFaceTracking() {
+        mFaceTracker = null;
+        closeFaceStream();
+    }
+
+    /** Stops the face frames, keeping the tracker to start again when the camera reopens. */
+    private void closeFaceStream() {
+        FrameStream stream = mFaceStream;
+        mFaceStream = null;
+        if (stream != null) {
+            stream.close();
+        }
+    }
+
     /**
      * This is the id of the camera (eg. front or back facing) that we're currently using.
      */
@@ -797,6 +863,10 @@ public class Camera2Module extends ICameraModule {
 
     @SuppressLint("MissingPermission")
     private void openCamera(int generation) {
+        // Before the camera opens, as a lens switch starts it: the stream waits for the session.
+        if (mFaceStream == null) {
+            restartFaceTracking();
+        }
         try {
             mActiveCamera = getActiveCamera();
             if (DEBUG) Log.d(TAG, "Opening camera " + mActiveCamera);
@@ -1458,6 +1528,7 @@ public class Camera2Module extends ICameraModule {
         cancelPendingPicture();
         cancelPendingBurst();
         stopSegmentation();
+        closeFaceStream();
         FrameRenderThread effect = mEffect;
         mEffect = null;
         if (effect != null) {
@@ -1556,6 +1627,7 @@ public class Camera2Module extends ICameraModule {
         mActiveCamera = cameraId;
         clampZoomToActiveCamera();
         restartSegmentation();
+        restartFaceTracking();
         if (shouldReopen) {
             mIsOpen = true;
             int nextGeneration = ++mGeneration;
