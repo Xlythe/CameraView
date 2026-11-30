@@ -3,12 +3,16 @@ package com.xlythe.view.camera.v2;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.ColorSpace;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.media.FakeImage;
 import android.media.ImageReader;
 import android.view.Surface;
@@ -147,6 +151,48 @@ public class StreamSessionTest {
         FakeCamera2.idleMainLooper();
 
         assertTrue(carriesTheStream());
+    }
+
+    /**
+     * A setting the session carries takes hold while a stream runs, as CameraX applies it: the
+     * session is rebuilt with it, and the stream is asked for its surface again rather than
+     * dropped. Only a recording keeps its session until it ends.
+     */
+    @Test
+    public void aQualityChangeWhileStreamingRebuildsTheSession() {
+        openWithStream();
+        Camera2Module.Session before = activeSession();
+        int asked = stream.asked.get();
+
+        module.setQuality(CameraView.Quality.LOW);
+        FakeCamera2.idleMainLooper();
+
+        assertNotSame("the session is rebuilt with the new quality", before, activeSession());
+        assertTrue("and still carries the stream", carriesTheStream());
+        assertTrue("which is asked for its surface again", stream.asked.get() > asked);
+    }
+
+    /** The same for the colour space, which belongs to the session rather than a request. */
+    @Test
+    @Config(minSdk = 34)
+    public void aColourSpaceChangeWhileStreamingRebuildsTheSession() {
+        long[] packed = {
+                ColorSpace.Named.DISPLAY_P3.ordinal(),
+                ImageFormat.JPEG,
+                ColorSpaceProfiles.UNSPECIFIED,
+        };
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+                CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
+                new ColorSpaceProfiles(packed));
+        openWithStream();
+        Camera2Module.Session before = activeSession();
+
+        module.setColorSpace(CameraView.ColorSpace.DISPLAY_P3);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(CameraView.ColorSpace.DISPLAY_P3, module.getColorSpace());
+        assertNotSame("the session is rebuilt in the new colour space", before, activeSession());
+        assertTrue("and still carries the stream", carriesTheStream());
     }
 
     /** Nor does the camera closing and opening again, while the stream stays attached. */

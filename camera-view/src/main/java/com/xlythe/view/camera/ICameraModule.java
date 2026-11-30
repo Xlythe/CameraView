@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
@@ -147,6 +148,18 @@ public abstract class ICameraModule {
 
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
 
+    }
+
+    /**
+     * Detaches a custom surface, then runs {@code released} once the camera no longer fills it,
+     * which is when its owner may close it. Most cameras stop with the detach.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        released.run();
     }
 
     /**
@@ -362,24 +375,38 @@ public abstract class ICameraModule {
                     }
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
-                    ICameraModule.this.detachSurface(surfaceProvider);
+                    // The main thread cannot wait on itself for the camera to let go.
+                    ICameraModule.this.detachSurface(surfaceProvider, () -> {});
                     return;
                 }
                 CountDownLatch detached = new CountDownLatch(1);
                 new Handler(Looper.getMainLooper()).post(() -> {
                     try {
-                        ICameraModule.this.detachSurface(surfaceProvider);
-                    } finally {
+                        ICameraModule.this.detachSurface(surfaceProvider, detached::countDown);
+                    } catch (RuntimeException error) {
                         detached.countDown();
+                        throw error;
                     }
                 });
-                try {
-                    if (!detached.await(SURFACE_DETACH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                        Log.w(TAG, "Timed out detaching custom camera surface");
+                // The caller closes the surface once this returns, so it waits out an interrupt
+                // too: a stream stopping interrupts its own thread, and returning early let the
+                // camera fill a surface that had been closed. The interrupt is kept for after.
+                long deadline = SystemClock.elapsedRealtime()
+                        + TimeUnit.SECONDS.toMillis(SURFACE_DETACH_TIMEOUT_SECONDS);
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        long left = deadline - SystemClock.elapsedRealtime();
+                        if (left <= 0 || !detached.await(left, TimeUnit.MILLISECONDS)) {
+                            Log.w(TAG, "Timed out detaching custom camera surface");
+                        }
+                        break;
+                    } catch (InterruptedException error) {
+                        interrupted = true;
                     }
-                } catch (InterruptedException error) {
+                }
+                if (interrupted) {
                     Thread.currentThread().interrupt();
-                    Log.w(TAG, "Interrupted while detaching custom camera surface", error);
                 }
             }
         };
@@ -395,6 +422,16 @@ public abstract class ICameraModule {
 
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
+    }
+
+    /**
+     * Shows a preview stream that carries HDR, drawn on the TextureView behind
+     * {@link #getSurfaceTexture()}, as HDR where the display can.
+     */
+    @MainThread
+    @NonNull
+    protected final HdrStreams getHdrStreams() {
+        return mView.getHdrStreams();
     }
 
     protected void setTransform(Matrix matrix) {
@@ -787,6 +824,15 @@ public abstract class ICameraModule {
         return dynamicRange == CameraView.DynamicRange.SDR;
     }
 
+    /**
+     * Whether the camera now open can show its preview in HDR on this display. A camera that
+     * streams no HDR frames, or a display that shows none, cannot.
+     */
+    @MainThread
+    public boolean isHdrPreviewSupported() {
+        return false;
+    }
+
     public synchronized void setExtension(CameraView.Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
         mExtension = extension;
@@ -865,6 +911,16 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /**
+     * Whether the open camera can hold its exposure when {@link #setExposureLocked} asks, which a
+     * sweep's photo sphere metadata records. False when no camera is open.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean canLockExposure() {
+        return false;
     }
 
     /**

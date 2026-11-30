@@ -93,6 +93,24 @@ public class Camera2SessionTest {
         assertEquals("2*atan(1500/3200)", 50.22f, module.getVerticalFieldOfView(), 0.05f);
     }
 
+    /**
+     * Whether the camera can hold its exposure is what it publishes, and a camera that says
+     * nothing is asked anyway, as the session asks it.
+     */
+    @Test
+    public void saysWhetherTheCameraCanHoldItsExposure() throws Exception {
+        assertFalse("no camera is open yet", module.canLockExposure());
+        module.open();
+        FakeCamera2.idleMainLooper();
+        assertTrue("a camera that publishes nothing about it is asked",
+                module.canLockExposure());
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        ShadowCameraCharacteristics shadow =
+                Shadow.extract(manager.getCameraCharacteristics(FakeCamera2.BACK_ID));
+        shadow.set(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE, false);
+        assertFalse(module.canLockExposure());
+    }
+
     @Test
     public void readsCapabilitiesFromTheActiveCamera() throws Exception {
         assertEquals(FakeCamera2.BACK_ID, module.getActiveCamera());

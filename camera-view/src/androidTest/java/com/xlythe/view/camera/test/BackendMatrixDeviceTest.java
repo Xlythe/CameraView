@@ -28,6 +28,7 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.VideoStream;
 import com.xlythe.view.camera.ZoomPreset;
 
@@ -212,6 +213,45 @@ public final class BackendMatrixDeviceTest {
 
         assertNotNull("the capture failed on " + backend, captured.get());
         assertTrue(captured.get().length() > 0);
+    }
+
+    /**
+     * An Ultra HDR picture is taken, and carries its gain map, wherever the camera says it writes
+     * one. On the API 37 emulator CameraX took it from kept frames, which that camera cannot
+     * reprocess into Ultra HDR, and the camera failed instead.
+     */
+    @Test
+    public void anUltraHdrPictureIsTaken() throws Exception {
+        File file = temporaryFile(".jpg");
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicReference<File> captured = new AtomicReference<>();
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this camera writes no Ultra HDR on " + backend,
+                    camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
+            camera.setShutterSoundEnabled(false);
+            camera.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
+            sleep(SETTLE_MILLIS);
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onImageConfirmation() {}
+
+                @Override public void onImageCaptured(File saved) {
+                    captured.set(saved);
+                    finished.countDown();
+                }
+
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.takePicture(file);
+            assertTrue("the Ultra HDR capture never reported on " + backend,
+                    finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        });
+
+        assertNotNull("the Ultra HDR capture failed on " + backend, captured.get());
+        assertEquals("no gain map in the Ultra HDR picture on " + backend,
+                MediaTags.GAIN_MAP_ULTRA_HDR, MediaTags.open(captured.get()).getGainMap());
     }
 
     /**
@@ -422,6 +462,63 @@ public final class BackendMatrixDeviceTest {
         });
 
         assertNotNull(size.get());
+    }
+
+    /**
+     * Frame analysis reads every frame it is given through a recording, and frames come again
+     * once the recording ends.
+     *
+     * <p>On CameraX a recording beside the analyzer's stream asks for more streams than the camera
+     * holds, and CameraX then shares one stream among them, drawing each output with OpenGL. A
+     * reader of YUV planes behind that was handed buffers it could not lock, and the process
+     * aborted in {@code getPlanes()}. The analyzer reads every frame's planes, as a detector
+     * does.</p>
+     */
+    @Test
+    public void frameAnalysisReadsEveryFrameThroughARecording() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        DeviceState.assumeTheBackendCanRecord(backend);
+        File file = temporaryFile(".mp4");
+        AtomicInteger analyzed = new AtomicInteger();
+        CountDownLatch finished = new CountDownLatch(1);
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    camera.startFrameAnalysis(frame -> {
+                        // Reading a plane is what fails on a buffer that cannot be locked.
+                        frame.getImage().getPlanes()[0].getBuffer().get(0);
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
+            awaitFrames(analyzed, 2);
+            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                @Override public void onVideoConfirmation() {}
+
+                @Override public void onVideoCaptured(File saved) {
+                    finished.countDown();
+                }
+
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.startRecording(file);
+            sleep(3_000);
+            camera.stopRecording();
+            assertTrue("the recording never reported on " + backend,
+                    finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            awaitFrames(analyzed, analyzed.get() + 2);
+            camera.stopFrameAnalysis();
+        });
+    }
+
+    /** Waits for the analyzer to have counted this many frames. */
+    private void awaitFrames(AtomicInteger analyzed, int count) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (analyzed.get() < count && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue("only " + analyzed.get() + " of " + count + " frames reached the analyzer on "
+                + backend, analyzed.get() >= count);
     }
 
     /** A stream encodes on every backend that can attach a second output. */
