@@ -90,6 +90,12 @@ public class MainFragment extends CameraFragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         mCameraView = view.findViewById(R.id.camera);
+        // The volume keys take pictures here, as in a phone's camera app, and held they record.
+        // Keys reach the focused view, and nothing on this screen takes text, so the camera
+        // holds the focus.
+        mCameraView.setVolumeKeysEnabled(true);
+        mCameraView.setFocusableInTouchMode(true);
+        mCameraView.requestFocus();
         mZoomPresets = view.findViewById(R.id.zoom_presets);
         mExposureControl = view.findViewById(R.id.exposure_control);
         mExposureSlider = view.findViewById(R.id.exposure_slider);
