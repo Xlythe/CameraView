@@ -850,6 +850,33 @@ abandoned while it runs, and reports nothing when it is.
 ```java
 editor.cancel();
 ```
+It also joins recordings, fading each into the next or cutting, plays them faster or slower with
+voices kept at their pitch, and mixes music under the recorded sound. Stickers and text from an
+OverlayView are drawn over the video, each for its own time, and move by keyframes: where an item
+is, how large, how turned and how opaque at a moment, eased between.
+```java
+Overlay caption = new Overlay.Builder(mOverlayView.getOverlays().get(0))
+    .setTimeRangeMillis(1000, 4000)
+    .setKeyframes(Arrays.asList(
+        new Keyframe.Builder(0).setCenter(100, 900).setOpacity(0).build(),
+        new Keyframe.Builder(500).setCenter(540, 900).setOpacity(1)
+            .setEasing(Keyframe.EASING_OUT).build()))
+    .build();
+
+new VideoEdits.Builder()
+    .addClip(secondRecording, 0, VideoEdits.UNSET_TIME_MS)
+    .setCrossfadeMs(500)
+    .setSpeed(1.5f)
+    .setBackgroundMusic(music, 0.3f)
+    .setOverlays(Collections.singletonList(caption), width, height)
+    .build();
+```
+A still from a video is the frame on screen at a moment, at full resolution, with the video's
+metadata, edited as a picture.
+```java
+new PictureEditor(context, videoUri, positionMillis, output, new PictureEdits.Builder().build())
+    .start();
+```
 
 License
 -------
