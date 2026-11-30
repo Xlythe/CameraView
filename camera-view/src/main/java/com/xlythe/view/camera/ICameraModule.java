@@ -660,10 +660,20 @@ public abstract class ICameraModule {
         // The motion track is written off the thread the recording ended on, and the view
         // hears of the video once its file is finished.
         long startNs = mMotion.getStartNs();
+        Runnable confirmation = videoConfirmation(file);
         MOTION_WRITER.execute(() -> {
             MotionRecorder.writeQuietly(file, motion, startNs);
-            onMainThread(() -> mView.showVideoConfirmation(file));
+            onMainThread(confirmation);
         });
+    }
+
+    /**
+     * Shows a finished video, as a task for the main thread, made apart from the writer's task
+     * that posts it so each runs on the thread it says.
+     */
+    @NonNull
+    private Runnable videoConfirmation(@NonNull File file) {
+        return () -> mView.showVideoConfirmation(file);
     }
 
     /**
