@@ -16,6 +16,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
 import androidx.media3.effect.Presentation;
@@ -219,8 +221,28 @@ public class VideoEditor {
         // video track instead.
         return new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(ImmutableList.of(), toVideoEffects(edits)))
+                .setEffects(new Effects(toAudioProcessors(edits), toVideoEffects(edits)))
                 .build();
+    }
+
+    /**
+     * The changes to the recorded voice, in order: the pitch first, so a voice effect such as
+     * the robot's hum or the phone's band stays where it is rather than moving with the voice.
+     */
+    private static ImmutableList<AudioProcessor> toAudioProcessors(VideoEdits edits) {
+        ImmutableList.Builder<AudioProcessor> processors = ImmutableList.builder();
+        if (edits.getPitch() != 1f) {
+            // Sonic shifts the pitch and stretches the sound back to its own length, so it keeps
+            // its pace and stays in step with the picture.
+            SonicAudioProcessor pitch = new SonicAudioProcessor();
+            pitch.setPitch(edits.getPitch());
+            processors.add(pitch);
+        }
+        AudioProcessor voice = VideoEditVoices.of(edits.getVoice());
+        if (voice != null) {
+            processors.add(voice);
+        }
+        return processors.build();
     }
 
     /**

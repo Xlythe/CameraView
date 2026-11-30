@@ -7,6 +7,8 @@ import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
@@ -223,6 +225,45 @@ public class VideoEditorTranslationTest {
         assertEquals(1_000, onlyItem(composition, 0).mediaItem.clippingConfiguration.startPositionMs);
         assertEquals(MediaItem.ClippingConfiguration.UNSET,
                 onlyItem(composition, 1).mediaItem.clippingConfiguration);
+    }
+
+    @Test
+    public void aVoiceIsAnAudioProcessorOnTheRecording() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setVoice(VideoEdits.VOICE_PHONE)
+                .build());
+
+        ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
+        assertEquals(1, processors.size());
+        assertTrue(processors.get(0) instanceof VideoEditVoices.Phone);
+        assertTrue("the picture is untouched",
+                onlyItem(composition, 0).effects.videoEffects.isEmpty());
+    }
+
+    @Test
+    public void aPitchIsShiftedBeforeTheVoiceIsChanged() throws Exception {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setPitch(1.5f)
+                .setVoice(VideoEdits.VOICE_ROBOT)
+                .build());
+
+        ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
+        assertEquals(2, processors.size());
+        SonicAudioProcessor pitch = (SonicAudioProcessor) processors.get(0);
+        pitch.configure(new AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT));
+        assertTrue("Sonic has a pitch to shift", pitch.isActive());
+        assertEquals("and keeps the pace", 1_000_000, pitch.getPlayoutDuration(1_000_000));
+        assertTrue(processors.get(1) instanceof VideoEditVoices.Robot);
+    }
+
+    @Test
+    public void theRecordedVoiceNeedsNoProcessors() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setPitch(1f)
+                .setVoice(VideoEdits.VOICE_NONE)
+                .build());
+
+        assertTrue(onlyItem(composition, 0).effects.audioProcessors.isEmpty());
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
