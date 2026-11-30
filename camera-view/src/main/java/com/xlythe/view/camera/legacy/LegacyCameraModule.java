@@ -893,6 +893,13 @@ public class LegacyCameraModule extends ICameraModule {
             onVideoFailed();
             return;
         }
+        if (getSlowMotionFrameRate() > 0) {
+            // This API has no high-speed session and cannot say which sizes a camera runs fast
+            // at, so it offers no slow-motion frame rates and records none.
+            Log.w(TAG, "The old camera API cannot record slow motion");
+            onVideoFailed();
+            return;
+        }
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
 
