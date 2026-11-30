@@ -1325,6 +1325,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /** Whether the bound camera can hold its exposure, as its camera2 characteristics say. */
+    @MainThread
+    @Override
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public boolean canLockExposure() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            Log.w(TAG, "Could not tell whether the camera can hold its exposure", error);
+            return false;
+        }
+    }
+
     @Override public int getMinExposureCompensation() {
         synchronized (mSnapshotLock) {
             return mSnapshotMinExposure;
