@@ -1771,8 +1771,9 @@ public class Exif {
     }
 
     /**
-     * Attaches the given location to the file, unless part of it cannot be written: then the
-     * file keeps the location it had. See {@link #canHold(Location)}.
+     * Attaches the given location to the file, unless part of it cannot be written: a latitude
+     * or longitude off the globe, or an altitude, speed, bearing or accuracy that is not finite or
+     * is too large for Exif. Then the file keeps the location it had.
      * @deprecated Use {@link MediaTags#setLocation}.
      */
     @Deprecated
