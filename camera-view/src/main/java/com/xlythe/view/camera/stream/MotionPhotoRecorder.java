@@ -504,6 +504,10 @@ public final class MotionPhotoRecorder {
         }
         long previous = mBuffer.newestPresentationTimeUs();
         if (previous != Long.MIN_VALUE && presentationTimeUs - previous > MAX_GAP_US) {
+            // Said, because unless a capture is holding the buffer it starts again here, and a
+            // clip taken soon after has less before its shutter than it would have.
+            Log.d(TAG, String.format(Locale.US, "Motion photo frames paused for %d ms",
+                    (presentationTimeUs - previous) / 1000));
             // A stall the buffer keeps as one video, as the old camera API's preview stops for
             // a picture. The post-roll is counted in frames that show something, so a capture
             // waiting through it waits that much longer.
