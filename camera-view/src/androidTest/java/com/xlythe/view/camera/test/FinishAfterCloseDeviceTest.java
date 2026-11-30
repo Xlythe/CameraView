@@ -11,6 +11,7 @@ import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -29,14 +30,17 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,13 +91,29 @@ public final class FinishAfterCloseDeviceTest {
     }
 
     @Rule
-    public final GrantPermissionRule permissions = GrantPermissionRule.grant(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.ACCESS_FINE_LOCATION);
+    public final GrantPermissionRule permissions = GrantPermissionRule.grant(permissions());
+
+    /** Skips a test the old emulator's camera HAL stalled under, as the other camera tests do. */
+    @Rule
+    public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
 
     /** The backend under test. */
     private final CameraView.Backend backend;
+
+    /**
+     * The camera and microphone, a location for the recordings, and below API 29 shared storage,
+     * which is where a capture with no file of its own is filed there.
+     */
+    private static String[] permissions() {
+        List<String> permissions = new ArrayList<>(Arrays.asList(
+                Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.ACCESS_FINE_LOCATION));
+        if (Build.VERSION.SDK_INT < 29) {
+            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+        return permissions.toArray(new String[0]);
+    }
 
     public FinishAfterCloseDeviceTest(CameraView.Backend backend) {
         this.backend = backend;

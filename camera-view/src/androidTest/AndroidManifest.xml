@@ -8,6 +8,13 @@
       it was taken has to be able to hold the permission that supplies it.
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!--
+      Below API 29 a capture with no file of its own is filed in shared storage, which needs this,
+      so the tests that file one there can be granted it.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application>
         <activity
