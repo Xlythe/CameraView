@@ -10,6 +10,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /** Undo and redo over snapshots, as Muse's ink history keeps them. */
 public class HistoryTest {
@@ -90,6 +91,23 @@ public class HistoryTest {
         assertEquals("z", history.current());
         assertThrows(IllegalArgumentException.class, () -> new History<>("a", 0));
         assertTrue(new History<>("a", 1).current().equals("a"));
+    }
+
+    @Test
+    public void replacingEveryValueKeepsTheStepsAndTellsNoOne() {
+        History<String> history = new History<>("a", 10);
+        history.commit("b");
+        history.commit("c");
+        history.undo();
+        List<Integer> heard = new ArrayList<>();
+        history.setListener(heard::add);
+        history.replaceAll(value -> value.toUpperCase(Locale.ROOT));
+        assertTrue(heard.isEmpty());
+        assertEquals("B", history.current());
+        assertEquals("A", history.undo());
+        assertEquals("B", history.redo());
+        assertEquals("C", history.redo());
+        assertFalse(history.canRedo());
     }
 
     @Test
