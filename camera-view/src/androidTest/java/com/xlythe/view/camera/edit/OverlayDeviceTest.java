@@ -37,6 +37,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.test.DeviceState;
 import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
@@ -146,6 +147,7 @@ public final class OverlayDeviceTest {
                 cellHolder.set(cell);
             });
             instrumentation.waitForIdleSync();
+            DeviceState.awaitInputFocus(scenario);
             SystemClock.sleep(600);
             OverlayView view = holder.get();
             int[] at = new int[2];

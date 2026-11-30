@@ -27,6 +27,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.test.DeviceState;
 import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
@@ -88,6 +89,7 @@ public final class DrawingDeviceTest {
                 panel.set(brushes);
             });
             instrumentation.waitForIdleSync();
+            DeviceState.awaitInputFocus(scenario);
             SystemClock.sleep(800);
             DrawingView view = drawing.get();
             int[] at = new int[2];
