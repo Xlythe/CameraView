@@ -3643,8 +3643,52 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int getCaptureMode(@NonNull CameraInfo cameraInfo,
             @NonNull CameraView.PictureFormat format, boolean analyzing) {
         boolean keepsFrames = cameraInfo.isZslSupported()
-                && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)));
+                && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
+                && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)
+                        || reprocessesIntoUltraHdr(cameraInfo));
         return captureMode(getQuality(), keepsFrames, format);
+    }
+
+    /**
+     * Whether the camera turns a kept frame into an Ultra HDR picture, which is how zero shutter
+     * lag would take one. A camera can keep frames and write Ultra HDR, yet not reprocess the one
+     * into the other: the API 37 emulator fails the camera when asked ("Reprocess request with
+     * input format: 0x22 to output format: 0x36 not supported").
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static boolean reprocessesIntoUltraHdr(@NonNull CameraInfo cameraInfo) {
+        if (Build.VERSION.SDK_INT < 34) {
+            return false;
+        }
+        int[] outputs;
+        try {
+            StreamConfigurationMap map = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            outputs = map == null ? null : map.getValidOutputFormatsForInput(ImageFormat.PRIVATE);
+        } catch (RuntimeException | LinkageError error) {
+            // A camera that takes no PRIVATE input says so by throwing.
+            if (DEBUG) Log.d(TAG, "Camera cannot say what it reprocesses kept frames into", error);
+            outputs = null;
+        }
+        return reprocessesInto(outputs, ImageFormat.JPEG_R);
+    }
+
+    /**
+     * Whether a camera's outputs for a kept frame include a format.
+     *
+     * @param outputs what the camera reprocesses a PRIVATE frame into, or null if it cannot say
+     */
+    @AnyThread
+    static boolean reprocessesInto(@Nullable int[] outputs, int format) {
+        if (outputs == null) {
+            return false;
+        }
+        for (int output : outputs) {
+            if (output == format) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

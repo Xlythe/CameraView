@@ -9,6 +9,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -17,9 +18,12 @@ import android.graphics.PointF;
 import android.net.Uri;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.SystemClock;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 import org.junit.Before;
@@ -32,7 +36,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.DragEventBuilder;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowWindowManagerGlobal;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -41,6 +47,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Stickers and text, placed, moved, pinched, flipped, reordered and removed. The view is 400x200
@@ -298,6 +305,55 @@ public class OverlayViewTest {
                 view.getOverlays().get(0).getCenterX(), 0f);
         assertEquals(sticker.getId(), view.getOverlays().get(0).getId());
         assertTrue(changes.size() > before);
+    }
+
+    /**
+     * A sticker long pressed, which drags it out for another app, and dropped back on the same
+     * view moves there as one step, rather than being added a second time.
+     */
+    @Test
+    public void aStickerDraggedOutAndDroppedBackMovesRatherThanCopies() throws IOException {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout root = new FrameLayout(activity);
+        root.addView(view, new FrameLayout.LayoutParams(400, 200));
+        activity.setContentView(root);
+        ShadowLooper.idleMainLooper();
+        view.setDropTargetEnabled(true);
+        Overlay sticker = addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        ShadowWindowManagerGlobal.clearLastDragClipData();
+
+        // Held on the sticker's middle, (100, 100) in the view, until it is long pressed.
+        long down = SystemClock.uptimeMillis();
+        view.dispatchTouchEvent(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN,
+                100, 100, 0));
+        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout()
+                + ViewConfiguration.getTapTimeout() + 100, TimeUnit.MILLISECONDS);
+        ClipData clip = ShadowWindowManagerGlobal.getLastDragClipData();
+        assertNotNull("the long press dragged it out", clip);
+        view.dispatchTouchEvent(MotionEvent.obtain(down, SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_CANCEL, 100, 100, 0));
+
+        Uri uri = clip.getItemAt(0).getUri();
+        view.dispatchDragEvent(DragEventBuilder.newBuilder()
+                .setAction(DragEvent.ACTION_DRAG_STARTED).setLocalState(uri)
+                .setClipDescription(clip.getDescription()).build());
+        view.dispatchDragEvent(DragEventBuilder.newBuilder()
+                .setAction(DragEvent.ACTION_DROP).setX(300).setY(50).setLocalState(uri)
+                .setClipDescription(clip.getDescription()).setClipData(clip).build());
+        view.dispatchDragEvent(DragEventBuilder.newBuilder()
+                .setAction(DragEvent.ACTION_DRAG_ENDED).setResult(true).build());
+        awaitDecode();
+
+        assertEquals("still one sticker", 1, view.getOverlays().size());
+        Overlay moved = view.getOverlays().get(0);
+        assertEquals(sticker.getId(), moved.getId());
+        assertEquals("(300, 50) in the view is (600, 100) in the picture", 600f,
+                moved.getCenterX(), 1f);
+        assertEquals(100f, moved.getCenterY(), 1f);
+        assertEquals(sticker.getId(), view.getSelectedId());
+        view.undo();
+        assertEquals("one undo puts it back", 200f, view.getOverlays().get(0).getCenterX(), 0f);
+        assertEquals(1, view.getOverlays().size());
     }
 
     @Test

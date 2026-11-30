@@ -751,10 +751,11 @@ new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).buil
 ```
 
 Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
-straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars,
-and common proportions. FilterStripView offers filters as thumbnails of the picture. DrawingView is
-drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush. OverlayView places
-stickers, animated ones included, and text. EditHistory gives them one undo.
+straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars, and
+common proportions. It draws the filter and overlay of the edits it is given over the picture, so
+the frame crops what will be saved. FilterStripView offers filters as thumbnails of the picture.
+DrawingView is drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush.
+OverlayView places stickers, animated ones included, and text. EditHistory gives them one undo.
 ```java
 EditHistory history = new EditHistory();
 history.attach(mCropView);
