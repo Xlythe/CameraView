@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.media.FakeImage;
+import android.util.Size;
 
 import androidx.camera.core.ImageInfo;
 import androidx.camera.core.ImageProxy;
@@ -62,6 +63,13 @@ public class CameraXSegmentationAnalyzerTest {
     public void tearDown() {
         analyzer.close();
         MlKitForTests.takeDown();
+    }
+
+    /** It asks for frames no larger than the model can use. */
+    @Test
+    public void itAsksForSmallFrames() {
+        assertEquals(new Size(SegmentationAnalyzer.MAX_FRAME_SIDE,
+                SegmentationAnalyzer.MAX_FRAME_SIDE), analyzer.getMaxSize());
     }
 
     @Test
