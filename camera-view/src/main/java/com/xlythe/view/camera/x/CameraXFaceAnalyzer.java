@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.x;
 
 import android.media.Image;
+import android.util.Size;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -35,6 +36,14 @@ final class CameraXFaceAnalyzer implements CameraXFrameAnalyzer {
     @Override
     public void setMirrored(boolean mirrored) {
         mMirrored = mirrored;
+    }
+
+    /** Frames no larger than the tracker reads, as the Camera2 backend caps its stream. */
+    @MainThread
+    @NonNull
+    @Override
+    public Size getMaxSize() {
+        return new Size(FaceTracker.MAX_FRAME_SIDE, FaceTracker.MAX_FRAME_SIDE);
     }
 
     @ExperimentalGetImage
