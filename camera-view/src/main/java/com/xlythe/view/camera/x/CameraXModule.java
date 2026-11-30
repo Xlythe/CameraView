@@ -107,6 +107,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
@@ -3264,6 +3265,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             long generation, boolean sdr) {
         Map<VideoRecorder.SurfaceProvider, Preview> previews = new LinkedHashMap<>();
         for (VideoRecorder.SurfaceProvider surfaceProvider : mSurfaceProviders) {
+            if (!shouldBindStream(surfaceProvider, mVideoCapture != null)) {
+                continue;
+            }
             Size maxSize = surfaceProvider.getMaxSize();
             Preview.Builder builder = new Preview.Builder()
                     .setResolutionSelector(maxSize == null
@@ -3296,6 +3300,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             previews.put(surfaceProvider, preview);
         }
         return previews;
+    }
+
+    /**
+     * Whether a stream is bound now: frame analysis gives way to a recording, as the module's own
+     * analysis does, and joins the bind made once it ends.
+     *
+     * <p>A recording beside a stream is more outputs than most cameras hold, and CameraX then
+     * shares one stream among them, copying it to each with OpenGL. That suits an encoder's
+     * surface, but not a reader of YUV planes, which is handed buffers it cannot lock.</p>
+     */
+    @VisibleForTesting
+    static boolean shouldBindStream(
+            @NonNull VideoRecorder.SurfaceProvider surfaceProvider, boolean recording) {
+        return !recording || !(surfaceProvider instanceof FrameStream.FrameSurfaceProvider);
     }
 
     /**
