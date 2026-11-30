@@ -150,11 +150,15 @@ abstract class SessionImpl implements Camera2Module.Session {
      */
     @Nullable
     CameraCaptureSession.CaptureCallback repeatingCallback() {
+        boolean locked = mCamera2Module.isExposureLocked();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
-                && !tracksExposure()) {
+                && !tracksExposure() && !locked) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
+            /** Whether the camera has been heard holding its exposure, which is said once. */
+            private boolean mLockHeard;
+
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session,
                     @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
@@ -163,8 +167,29 @@ abstract class SessionImpl implements Camera2Module.Session {
                 }
                 mCamera2Module.onFocusCaptured(result);
                 onPreviewCaptured(result);
+                if (locked && !mLockHeard) {
+                    mLockHeard = reportExposureLock(result);
+                }
             }
         };
+    }
+
+    /**
+     * Says once that the camera holds its exposure, when a result first reports it: the camera,
+     * not just the request, is what a sweep's even frames depend on.
+     *
+     * @return whether it was said
+     */
+    private static boolean reportExposureLock(@NonNull CaptureResult result) {
+        Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+        if (ae == null || ae != CaptureResult.CONTROL_AE_STATE_LOCKED) {
+            return false;
+        }
+        Integer awb = result.get(CaptureResult.CONTROL_AWB_STATE);
+        Log.i(TAG, awb != null && awb == CaptureResult.CONTROL_AWB_STATE_LOCKED
+                ? "The camera holds its exposure and white balance"
+                : "The camera holds its exposure");
+        return true;
     }
 
     /**
@@ -263,6 +288,25 @@ abstract class SessionImpl implements Camera2Module.Session {
         Integer index = mCamera2Module.getRequestedExposureCompensation();
         if (index != null) {
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, index);
+        }
+    }
+
+    /**
+     * Holds auto-exposure and auto white balance where they have settled, while a sweep asks for
+     * it. A camera that publishes that it cannot lock one is not asked to.
+     */
+    void applyExposureLock(@NonNull CaptureRequest.Builder builder) {
+        if (!mCamera2Module.isExposureLocked()) {
+            return;
+        }
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        if (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
+                characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE))) {
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, true);
+        }
+        if (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
+                characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE))) {
+            builder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
         }
     }
 
@@ -418,6 +462,10 @@ abstract class SessionImpl implements Camera2Module.Session {
 
     void onShutter() {
         mCamera2Module.onShutter();
+    }
+
+    void onBurstShutter() {
+        mCamera2Module.onBurstShutter();
     }
 
     void onVideoFailed() {

@@ -13,10 +13,12 @@ import android.util.Size;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import com.xlythe.view.camera.stream.VideoRecorder;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -24,24 +26,80 @@ import java.util.List;
 import static com.xlythe.view.camera.ICameraModule.DEBUG;
 import static com.xlythe.view.camera.ICameraModule.TAG;
 
+/**
+ * The preview with a caller's stream beside it - frames for analysis, or an encoder for a live
+ * stream - and a still output, so a picture can be taken while either runs.
+ *
+ * <p>The still is the same picture a {@link PictureSession} takes, less what a camera promises
+ * only beside a preview alone: RAW, Ultra HDR and an unbinned readout, which also stalls the
+ * frames the stream is waiting on. A camera that will not configure the three outputs together
+ * gets this session again without the still, which is how it was before a stream could have
+ * one.</p>
+ */
 @RequiresApi(21)
-class StreamSession extends PreviewSession {
+class StreamSession extends PictureSession {
 
+    /** The caller's stream, sized once the preview has a size. */
     private final StreamSurface mStreamSurface;
 
-    StreamSession(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider) {
+    /** Whether this session carries a still output beside the stream. */
+    private final boolean mWithStill;
+
+    StreamSession(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider,
+            boolean withStill) {
         super(camera2Module);
         mStreamSurface = new StreamSurface(camera2Module, surfaceProvider, getPreviewSurface());
+        mWithStill = withStill;
     }
 
     public VideoRecorder.SurfaceProvider getSurfaceProvider() {
         return mStreamSurface.mSurfaceProvider;
     }
 
+    /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
     @Override
-    public void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException {
-        super.initialize(map);
+    protected boolean framesHdr() {
+        return false;
+    }
+
+    @Override
+    protected void onPreviewInitialized(@NonNull StreamConfigurationMap map) {
         mStreamSurface.initialize(map);
+    }
+
+    @Override
+    protected boolean hasStillCapture() {
+        return mWithStill;
+    }
+
+    @Override
+    protected boolean allowsUltraHdr() {
+        return false;
+    }
+
+    @Override
+    protected boolean allowsRaw() {
+        return false;
+    }
+
+    @Override
+    protected boolean allowsMaximumResolution() {
+        return false;
+    }
+
+    /** The stream's encoder holds the slot a motion photo's would take. */
+    @Override
+    protected boolean allowsMotionPhoto() {
+        return false;
+    }
+
+    /**
+     * A still is taken as the moment stands, as a recording's snapshot is: the stream's
+     * repeating request runs without the flash strategy a pre-flash would be metered against.
+     */
+    @Override
+    protected boolean metersForFlash() {
+        return false;
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
@@ -49,6 +107,7 @@ class StreamSession extends PreviewSession {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -116,7 +175,12 @@ class StreamSession extends PreviewSession {
             Size[] supported = map.getOutputSizes(MediaCodec.class);
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
-                super.initialize(Collections.max(candidates, new CompareSizesByArea()));
+                // The preview's shape where the camera offers it, as CameraX picks: a camera crops
+                // each stream to its own shape, so a frame of another shape shows another view.
+                List<Size> previewShaped = sameShape(candidates, mPreviewSurface.mSize);
+                super.initialize(Collections.max(
+                        previewShaped.isEmpty() ? candidates : previewShaped,
+                        new CompareSizesByArea()));
                 return;
             }
 
@@ -130,6 +194,23 @@ class StreamSession extends PreviewSession {
             }
             Log.w(TAG, "Camera reports no MediaCodec sizes, falling back to the preview");
             super.initialize(mPreviewSurface.mSize);
+        }
+
+        /** The sizes the shape of the given one, to within a percent, or none if it is null. */
+        @NonNull
+        private static List<Size> sameShape(@NonNull List<Size> sizes, @Nullable Size shape) {
+            List<Size> same = new ArrayList<>();
+            if (shape == null) {
+                return same;
+            }
+            for (Size size : sizes) {
+                long across = (long) size.getWidth() * shape.getHeight();
+                long down = (long) shape.getWidth() * size.getHeight();
+                if (Math.abs(across - down) * 100 <= down) {
+                    same.add(size);
+                }
+            }
+            return same;
         }
 
         @Override

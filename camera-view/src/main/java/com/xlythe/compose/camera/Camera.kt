@@ -82,6 +82,15 @@ enum class DynamicRange {
     HDR
 }
 
+/** What a sweep covers. See [CameraController.startPanorama]. */
+enum class PanoramaMode {
+    /** All the way round, at the height the sweep starts at. */
+    PANORAMA,
+
+    /** Everything, from straight up to straight down. */
+    PHOTOSPHERE
+}
+
 /** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
 enum class Extension {
     NONE,
@@ -149,6 +158,8 @@ data class CameraState(
     val supportedExtensions: Set<Extension> = emptySet(),
     val isStabilizationSupported: Boolean = false,
     val isLowLightBoostSupported: Boolean = false,
+    /** Whether [Camera]'s motionPhotoEnabled can make this camera's pictures motion photos. */
+    val isMotionPhotoSupported: Boolean = false,
     /** Whether [CameraController.takePicture] works while a recording is running. */
     val isSnapshotWhileRecordingSupported: Boolean = false,
     val isFaceDetectionSupported: Boolean = false,
@@ -167,7 +178,9 @@ data class CameraState(
      */
     val isFrameEffectSupported: Boolean = false,
     /** Whether [CameraController.enterBackgroundReplacement] is in force. */
-    val isReplacingBackground: Boolean = false
+    val isReplacingBackground: Boolean = false,
+    /** Whether a panorama or photosphere is being swept or saved. */
+    val isCapturingPanorama: Boolean = false
 )
 
 interface CameraController {
@@ -179,6 +192,38 @@ interface CameraController {
      */
     fun takePicture()
     fun takePicture(file: File)
+
+    /**
+     * Takes up to [count] pictures in quick succession and files each where the gallery looks, as
+     * takePicture() does, until [count] is reached or [stopBurst] is called. [onImageSaved] hears
+     * each picture as it is filed, and [onFinished] then how many there were.
+     *
+     * Each picture is the one takePicture() would take with the same settings, drawn through
+     * [Camera]'s frameRenderer when one is set, except that the flash never fires and no picture
+     * clicks: where the shutter sound is on or required, the burst plays a click looped at its rate
+     * while it runs, and a tone once it ends. Image confirmation does not apply. While
+     * frames are drawn, each picture is drawn and written before the next is taken, so the burst
+     * is slower.
+     *
+     * A burst that can't start finishes at once with 0. Below API 29, filing needs
+     * WRITE_EXTERNAL_STORAGE, as it does for takePicture().
+     */
+    fun startBurst(
+        count: Int,
+        onImageSaved: (uri: Uri) -> Unit = {},
+        onFinished: (count: Int) -> Unit = {}
+    )
+
+    /** Takes a burst into [directory] instead, reporting each picture's file to [onImageCaptured]. */
+    fun startBurst(
+        directory: File,
+        count: Int,
+        onImageCaptured: (file: File) -> Unit = {},
+        onFinished: (count: Int) -> Unit = {}
+    )
+
+    /** Ends a burst before its count. Pictures already being taken still arrive. */
+    fun stopBurst()
 
     /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
@@ -260,6 +305,45 @@ interface CameraController {
     ): Boolean
 
     /**
+     * Sweeps a panorama or a photosphere, with the guide drawn over the preview, and files it
+     * where the gallery looks. Below API 29 that needs WRITE_EXTERNAL_STORAGE, and without it
+     * [onFailed] is called instead.
+     *
+     * The sweep finishes on its own once everything is covered, or with what it has when
+     * [stopPanorama] is called, and [onSaved] or [onFailed] says what came of it. [onProgress]
+     * runs from 0 to 1 along the way. All three are called on the main thread.
+     *
+     * @return whether the sweep started. False on a device that cannot report its rotation, or a
+     *     camera that does not publish its angle of view, and while [enterBackgroundReplacement]
+     *     is in force.
+     * @throws IllegalStateException if the camera is not open, a sweep is already running, or
+     *     the camera's frames are already going to a barcode scanner, an analyzer or a recording
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun startPanorama(
+        mode: PanoramaMode = PanoramaMode.PANORAMA,
+        onProgress: (progress: Float) -> Unit = {},
+        onSaved: (uri: Uri) -> Unit = {},
+        onFailed: () -> Unit = {}
+    ): Boolean
+
+    /** [startPanorama], written to [file] and reported to [onCaptured] rather than filed. */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun startPanorama(
+        file: File,
+        mode: PanoramaMode = PanoramaMode.PANORAMA,
+        onProgress: (progress: Float) -> Unit = {},
+        onCaptured: (file: File) -> Unit = {},
+        onFailed: () -> Unit = {}
+    ): Boolean
+
+    /** Ends a sweep and saves what it covered. */
+    fun stopPanorama()
+
+    /** Ends a sweep and saves nothing. */
+    fun cancelPanorama()
+
+    /**
      * Segments the subject out of each frame and draws it over [replacer]'s background, in place
      * of [Camera]'s frameRenderer, until [exitBackgroundReplacement].
      *
@@ -299,6 +383,56 @@ private class CameraControllerImpl(
     override fun takePicture(file: File) {
         getView()?.takePicture(file)
             ?: Log.e(TAG, "View not available for takePicture")
+    }
+
+    override fun startBurst(
+        count: Int,
+        onImageSaved: (uri: Uri) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startBurst")
+            onFinished(0)
+            return
+        }
+        view.startBurst(count, object : CameraView.OnBurstListener {
+            override fun onBurstImageSaved(uri: Uri) {
+                onImageSaved(uri)
+            }
+
+            override fun onBurstFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
+    override fun startBurst(
+        directory: File,
+        count: Int,
+        onImageCaptured: (file: File) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startBurst")
+            onFinished(0)
+            return
+        }
+        view.startBurst(directory, count, object : CameraView.OnBurstListener {
+            override fun onBurstImageCaptured(file: File) {
+                onImageCaptured(file)
+            }
+
+            override fun onBurstFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
+    override fun stopBurst() {
+        getView()?.stopBurst()
+            ?: Log.e(TAG, "View not available for stopBurst")
     }
 
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
@@ -446,6 +580,43 @@ private class CameraControllerImpl(
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
+    override fun startPanorama(
+        mode: PanoramaMode,
+        onProgress: (progress: Float) -> Unit,
+        onSaved: (uri: Uri) -> Unit,
+        onFailed: () -> Unit
+    ): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startPanorama")
+            return false
+        }
+        val started = view.startPanorama(mode.toCameraView(),
+            panoramaListener(onProgress, {}, onSaved, onFailed))
+        onCameraStateChanged()
+        return started
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun startPanorama(
+        file: File,
+        mode: PanoramaMode,
+        onProgress: (progress: Float) -> Unit,
+        onCaptured: (file: File) -> Unit,
+        onFailed: () -> Unit
+    ): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startPanorama")
+            return false
+        }
+        val started = view.startPanorama(file, mode.toCameraView(),
+            panoramaListener(onProgress, onCaptured, {}, onFailed))
+        onCameraStateChanged()
+        return started
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBackgroundReplacement(replacer: BackgroundReplacer): Boolean {
         val view = getView()
         if (view == null) {
@@ -459,6 +630,48 @@ private class CameraControllerImpl(
         }
         onCameraStateChanged()
         return started
+    }
+
+    /** Passes a sweep's news on, republishing the state when it ends. */
+    private fun panoramaListener(
+        onProgress: (progress: Float) -> Unit,
+        onCaptured: (file: File) -> Unit,
+        onSaved: (uri: Uri) -> Unit,
+        onFailed: () -> Unit
+    ) = object : CameraView.PanoramaListener {
+        override fun onPanoramaProgress(progress: Float) {
+            onProgress(progress)
+        }
+
+        override fun onPanoramaCaptured(file: File) {
+            onCameraStateChanged()
+            onCaptured(file)
+        }
+
+        override fun onPanoramaSaved(uri: Uri) {
+            onCameraStateChanged()
+            onSaved(uri)
+        }
+
+        override fun onPanoramaFailed() {
+            onCameraStateChanged()
+            onFailed()
+        }
+    }
+
+    override fun stopPanorama() {
+        getView()?.stopPanorama()
+            ?: Log.e(TAG, "View not available for stopPanorama")
+    }
+
+    override fun cancelPanorama() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelPanorama")
+            return
+        }
+        view.cancelPanorama()
+        onCameraStateChanged()
     }
 
     override fun exitBackgroundReplacement() {
@@ -510,6 +723,7 @@ private fun CameraView.readCameraState(): CameraState {
         },
         isStabilizationSupported = isStabilizationSupported,
         isLowLightBoostSupported = isLowLightBoostSupported,
+        isMotionPhotoSupported = isMotionPhotoSupported,
         isSnapshotWhileRecordingSupported = isSnapshotWhileRecordingSupported,
         isFaceDetectionSupported = isFaceDetectionSupported,
         horizontalFieldOfView = horizontalFieldOfView,
@@ -517,7 +731,8 @@ private fun CameraView.readCameraState(): CameraState {
         isRecording = isRecording,
         isAnalyzingFrames = isAnalyzingFrames,
         isFrameEffectSupported = isFrameEffectSupported,
-        isReplacingBackground = isReplacingBackground
+        isReplacingBackground = isReplacingBackground,
+        isCapturingPanorama = isCapturingPanorama
     )
 }
 
@@ -554,6 +769,11 @@ private fun PictureFormat.toCameraView() = when (this) {
 private fun DynamicRange.toCameraView() = when (this) {
     DynamicRange.SDR -> CameraView.DynamicRange.SDR
     DynamicRange.HDR -> CameraView.DynamicRange.HDR
+}
+
+private fun PanoramaMode.toCameraView() = when (this) {
+    PanoramaMode.PANORAMA -> CameraView.PanoramaMode.PANORAMA
+    PanoramaMode.PHOTOSPHERE -> CameraView.PanoramaMode.PHOTOSPHERE
 }
 
 private fun Extension.toCameraView() = when (this) {
@@ -618,6 +838,12 @@ private fun Extension.toCameraView() = when (this) {
  *  made during a recording waits for the recording to end.
  * @param lowLightBoostEnabled Brightens the preview and recordings in a dark scene, on a camera
  *  with [CameraState.isLowLightBoostSupported], for which it may lower the frame rate.
+ * @param motionPhotoEnabled Makes each picture a motion photo, with the moments around the shutter
+ *  as a short clip in the JPEG, on a camera with [CameraState.isMotionPhotoSupported]. A picture
+ *  is then reported about a second and a half after its shutter. Pictures carry no clip while
+ *  recording,
+ *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
+ *  [extension].
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
@@ -627,7 +853,8 @@ private fun Extension.toCameraView() = when (this) {
  * @param cameraTextureProvider Creates the texture the camera writes its frames into, or null for
  *  the library's own. Changing it restarts the camera; changing [frameRenderer] does not.
  * @param controller Exposes the methods {@link CameraController#takePicture(File)},
- *  {@link CameraController#startRecording(File)} and {@link CameraController#stopRecording()}.
+ *  {@link CameraController#startBurst}, {@link CameraController#startRecording(File)} and
+ *  {@link CameraController#stopRecording()}.
  * @param state Receives what the camera can do and what it is doing, or null while it is closed.
  * @param onShutter Called as a picture is exposed, before it is saved: the moment for a shutter
  *  animation, or for a sound of the app's own with [shutterSoundEnabled] off.
@@ -665,6 +892,7 @@ fun Camera(
     pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
     stabilizationEnabled: Boolean = false,
     lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
     frameRenderer: FrameRenderer? = null,
@@ -708,6 +936,7 @@ fun Camera(
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -802,6 +1031,7 @@ fun Camera(
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = false,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -919,6 +1149,7 @@ private fun CameraImpl(
     pictureQuality: Int,
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
+    motionPhotoEnabled: Boolean,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     controller: MutableState<CameraController?>,
@@ -1152,6 +1383,7 @@ private fun CameraImpl(
         view.pictureQuality = pictureQuality
         view.isStabilizationEnabled = stabilizationEnabled
         view.isLowLightBoostEnabled = lowLightBoostEnabled
+        view.isMotionPhotoEnabled = motionPhotoEnabled
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

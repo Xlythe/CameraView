@@ -8,31 +8,54 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.ColorSpace;
+import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.ColorSpaceProfiles;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.os.Build;
 import android.util.Range;
 import android.util.Rational;
+import android.util.Size;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageProxy;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
 
 import com.xlythe.view.camera.Barcode;
+import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import androidx.lifecycle.Lifecycle;
 
+import androidx.annotation.NonNull;
+import androidx.camera.core.ImageCapture;
+
+import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.List;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 
 /**
@@ -61,12 +84,18 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
         shadows = {ShadowAnnouncingCameraManager.class, ShadowListingCamcorderProfile.class,
-                ShadowCallbackCameraCaptureSession.class})
+                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class})
 public class CameraXHarnessTest {
     /** The back camera's exposure range. */
     private static final Range<Integer> BACK_EXPOSURE_RANGE = new Range<>(-12, 12);
     /** The front camera's, which only goes one way and so counts as none. */
     private static final Range<Integer> FRONT_EXPOSURE_RANGE = new Range<>(0, 4);
+
+    @Before
+    public void resetShadows() {
+        // Robolectric runs no resetter for a shadow named in a test's own @Config.
+        ShadowConfigurableCameraDevice.reset();
+    }
 
     @Test
     public void theBackendBindsReportsCapabilitiesSwitchesLensAndCloses() throws Exception {
@@ -86,6 +115,12 @@ public class CameraXHarnessTest {
                 CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE, FRONT_EXPOSURE_RANGE);
         FakeCamera2.setCharacteristic(application, FakeCamera2.FRONT_ID,
                 CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP, new Rational(1, 3));
+        // Only the back camera lists Display P3, so exerciseColorSpace sees a lens that cannot.
+        if (Build.VERSION.SDK_INT >= 34) {
+            FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                    CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
+                    displayP3ForJpeg());
+        }
         CameraXModule module = new CameraXModule(host.getCameraView());
         try {
             // The scale is fixed, so it answers before anything is bound.
@@ -127,13 +162,17 @@ public class CameraXHarnessTest {
             exerciseQueries(module);
             exerciseFrameEffectFallback(module);
             exerciseAnalysis(module);
+            exerciseStillBesideAnalysis(module);
             exerciseRebinds(module);
             exerciseCapture(module);
+            exerciseBurst(module);
             exerciseLensToggle(module);
             exercisePausedOperations(module);
 
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
+            exerciseExposureLock(module);
+            exerciseColorSpace(module);
 
             module.close();
             FakeCameraXHost.idle();
@@ -307,6 +346,72 @@ public class CameraXHarnessTest {
     }
 
     /**
+     * Analysis is bound beside the still, so a picture can be taken while frames are analyzed -
+     * which is what background replacement and barcode scanning do. The still used to give its
+     * slot up to the analysis, and every picture taken during either failed.
+     */
+    private static void exerciseStillBesideAnalysis(CameraXModule module) {
+        RecordingAnalyzer analyzer = new RecordingAnalyzer();
+        ReflectionHelpers.callInstanceMethod(module, "startFrameAnalyzerOnMainThread",
+                ReflectionHelpers.ClassParameter.from(CameraXFrameAnalyzer.class, analyzer),
+                ReflectionHelpers.ClassParameter.from(String.class, "Harness"));
+        assertTrue("analysis has to rebind", FakeCameraXHost.awaitBind(module));
+        ImageAnalysis analysis = ReflectionHelpers.getField(module, "mImageAnalysis");
+        assertNotNull("frames are analyzed", analysis);
+        ResolutionSelector selector = analysis.getResolutionSelector();
+        assertEquals("at no more than the analyzer asked for", RecordingAnalyzer.MAX_SIZE,
+                selector.getResolutionStrategy().getBoundSize());
+        assertNotNull("and a picture can be taken beside them",
+                ReflectionHelpers.getField(module, "mImageCapture"));
+        assertEquals("the analyzer is told whether its lens is shown mirrored",
+                Boolean.valueOf(module.isUsingFrontFacingCamera()), analyzer.mirrored);
+
+        // A lens switch rebinds with the same analyzer, which has to hear about the new lens.
+        module.toggleCamera();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals(Boolean.valueOf(module.isUsingFrontFacingCamera()), analyzer.mirrored);
+        module.toggleCamera();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals(Boolean.valueOf(module.isUsingFrontFacingCamera()), analyzer.mirrored);
+
+        module.stopSegmentation();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("stopping closes the analyzer", analyzer.closed);
+        assertNull(ReflectionHelpers.getField(module, "mImageAnalysis"));
+        assertNotNull(ReflectionHelpers.getField(module, "mImageCapture"));
+    }
+
+    /** An analyzer that drops every frame and remembers what it was told. */
+    private static final class RecordingAnalyzer implements CameraXFrameAnalyzer {
+        /** The largest frame it asks for. */
+        static final Size MAX_SIZE = new Size(640, 640);
+        /** Whether it has been closed. */
+        volatile boolean closed;
+        /** What it was last told about mirroring, or null before it was told anything. */
+        volatile Boolean mirrored;
+
+        @Override
+        public void setMirrored(boolean mirrored) {
+            this.mirrored = mirrored;
+        }
+
+        @Override
+        public void analyze(@NonNull ImageProxy image) {
+            image.close();
+        }
+
+        @Override
+        public Size getMaxSize() {
+            return MAX_SIZE;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+
+    /**
      * A capture that cannot succeed is reported, not dropped.
      *
      * <p>There is no pipeline behind this camera to produce a JPEG, so the capture fails - which
@@ -335,6 +440,58 @@ public class CameraXHarnessTest {
 
 
     /**
+     * A burst against a camera with no pipeline behind it. The pictures fail, and what is checked
+     * is that the burst still finishes, with the flash given back and the camera still bound.
+     */
+    private static void exerciseBurst(CameraXModule module) throws Exception {
+        File directory = File.createTempFile("harness", "");
+        assertTrue(directory.delete() && directory.mkdirs());
+        int[] finishes = {0};
+        Burst burst = new Burst(directory, "harness", 10, new Burst.Callback() {
+            @Override public void onPictureTaken(@NonNull File file) {}
+            @Override public void onBurstFinished() { finishes[0]++; }
+        });
+        module.setFlash(CameraView.Flash.ON);
+        // The picture from exerciseCapture may still be in flight, and a burst waits for it, so
+        // it is given the time this camera allows a picture before it is failed.
+        ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+
+        module.startBurst(burst);
+        assertFalse("the camera should take the burst on", burst.isFinished());
+        assertEquals("a burst never fires the flash",
+                ImageCapture.FLASH_MODE_OFF, module.imageCaptureFlashModeForTesting());
+        module.setFlash(CameraView.Flash.AUTO);
+        assertEquals("a flash asked for during a burst waits for it to finish",
+                ImageCapture.FLASH_MODE_OFF, module.imageCaptureFlashModeForTesting());
+        FakeCameraXHost.idle();
+        Burst second = new Burst(directory, "second", 3, new Burst.Callback() {
+            @Override public void onPictureTaken(@NonNull File file) {}
+            @Override public void onBurstFinished() {}
+        });
+        module.startBurst(second);
+        FakeCameraXHost.idle();
+        assertTrue("only one burst runs at a time", second.isFinished());
+
+        burst.end();
+        for (int attempt = 0; attempt < 100 && !burst.isFinished(); attempt++) {
+            FakeCameraXHost.idle();
+            Thread.sleep(20);
+        }
+        if (!burst.isFinished()) {
+            // A capture this camera never answers is what the burst's own timeout is for.
+            ShadowLooper.idleMainLooper(30, TimeUnit.SECONDS);
+        }
+
+        assertTrue("a burst has to finish", burst.isFinished());
+        assertEquals(1, finishes[0]);
+        assertEquals("and the flash last asked for comes back once it is over",
+                ImageCapture.FLASH_MODE_AUTO, module.imageCaptureFlashModeForTesting());
+        module.setFlash(CameraView.Flash.OFF);
+        assertTrue("a burst must not cost the binding", FakeCameraXHost.awaitBind(module));
+    }
+
+    /**
      * Everything the backend can be asked about the camera it bound.
      *
      * <p>Queries rather than commands, so the property under test is that each one answers from
@@ -361,6 +518,10 @@ public class CameraXHarnessTest {
         // Both are hardware questions this camera answers no to, and both have to answer rather
         // than throw: an app asks them to decide whether to show a button.
         module.isSnapshotWhileRecordingSupported();
+
+        // A camera that does not publish that it cannot hold its exposure is asked to, so a
+        // sweep's metadata says it was held.
+        assertTrue(module.canLockExposure());
 
         // This backend has somewhere to put a processor between the camera and its outputs, which
         // is what the probe answers. Whether one can actually be bound here is a different
@@ -451,7 +612,10 @@ public class CameraXHarnessTest {
     private static void exerciseExposureAcrossARebind(CameraXModule module) throws Exception {
         module.setLensFacing(CameraView.LensFacing.BACK);
         assertTrue(FakeCameraXHost.awaitBind(module));
-        assertTrue("the back camera publishes a range", module.isExposureCompensationSupported());
+        // Awaited as well: under a loaded build this read as unsupported straight after the
+        // bind, and that run left no log to say why.
+        assertTrue("the back camera publishes a range",
+                FakeCameraXHost.await(module::isExposureCompensationSupported));
         assertEquals(-12, module.getMinExposureCompensation());
         assertEquals(12, module.getMaxExposureCompensation());
         assertEquals("and a step of its own", 1 / 6f, module.getExposureCompensationStep(), 1e-6f);
@@ -474,6 +638,146 @@ public class CameraXHarnessTest {
                     .get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
         }
         assertEquals("the rebind lost the exposure index", Integer.valueOf(3), applied);
+    }
+
+    /**
+     * Holding exposure and white balance reaches every repeating request, through Camera2
+     * interop, survives a rebind, and lets go again.
+     */
+    private static void exerciseExposureLock(CameraXModule module) throws Exception {
+        module.setExposureLocked(true);
+        assertTrue(module.isExposureLocked());
+        assertEquals("held", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
+        module.setQuality(module.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.HIGH : CameraView.Quality.LOW);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals("held across a rebind", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
+        module.setExposureLocked(false);
+        assertFalse(module.isExposureLocked());
+        assertEquals("let go", Boolean.FALSE, awaitLock(module, Boolean.FALSE));
+    }
+
+    /**
+     * Display P3 reaches the camera's session, as it does on the camera2 backend, and only on a
+     * camera that lists it for JPEG.
+     *
+     * <p>The back camera lists it and the front one does not. CameraX takes a colour space only
+     * through a SessionConfig, and lets one go only as a whole: a session left bound makes CameraX
+     * refuse the next bind. So each rebind here also proves the last session was let go.</p>
+     */
+    private static void exerciseColorSpace(CameraXModule module) throws Exception {
+        assertFalse("starts on the back camera", module.isUsingFrontFacingCamera());
+        if (Build.VERSION.SDK_INT < 34) {
+            assertFalse("a session cannot be told about a colour space before API 34",
+                    module.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3));
+            module.setColorSpace(CameraView.ColorSpace.DISPLAY_P3);
+            FakeCameraXHost.idle();
+            assertEquals("so the request is declined",
+                    CameraView.ColorSpace.SRGB, module.getColorSpace());
+            assertTrue(module.isCameraBoundForTesting());
+            return;
+        }
+        ColorSpace displayP3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3);
+        assertTrue("the back camera lists Display P3 for JPEG",
+                module.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3));
+        assertSrgb("and its session is sRGB until asked", awaitSessionColorSpace(0));
+
+        int sessions = sessionCount();
+        module.setColorSpace(CameraView.ColorSpace.DISPLAY_P3);
+        assertTrue("a colour space is the session's, so it rebinds",
+                FakeCameraXHost.awaitBind(module));
+        assertEquals(CameraView.ColorSpace.DISPLAY_P3, module.getColorSpace());
+        assertEquals("the camera is asked for Display P3",
+                displayP3, awaitSessionColorSpace(sessions));
+
+        sessions = sessionCount();
+        module.setQuality(module.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.HIGH : CameraView.Quality.LOW);
+        assertTrue("another setting still rebinds", FakeCameraXHost.awaitBind(module));
+        assertEquals("and keeps the colour space", displayP3, awaitSessionColorSpace(sessions));
+
+        sessions = sessionCount();
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        assertTrue("the front camera binds", FakeCameraXHost.awaitBind(module));
+        assertFalse("though it lists no Display P3",
+                module.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3));
+        assertSrgb("so its session is sRGB", awaitSessionColorSpace(sessions));
+        assertEquals("while the request stands for a camera that can",
+                CameraView.ColorSpace.DISPLAY_P3, module.getColorSpace());
+
+        sessions = sessionCount();
+        module.setLensFacing(CameraView.LensFacing.BACK);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals("back on the back camera, it is Display P3 again",
+                displayP3, awaitSessionColorSpace(sessions));
+
+        sessions = sessionCount();
+        module.setColorSpace(CameraView.ColorSpace.SRGB);
+        assertTrue("putting it back rebinds", FakeCameraXHost.awaitBind(module));
+        assertEquals(CameraView.ColorSpace.SRGB, module.getColorSpace());
+        assertSrgb("and the session is sRGB", awaitSessionColorSpace(sessions));
+    }
+
+    /**
+     * Whether a session is sRGB: named so, as CameraX names it to a camera that lists colour
+     * spaces, or left unnamed, which is sRGB too.
+     */
+    private static void assertSrgb(String message, @Nullable ColorSpace colorSpace) {
+        assertTrue(message + ", and was " + colorSpace, colorSpace == null
+                || colorSpace.equals(ColorSpace.get(ColorSpace.Named.SRGB)));
+    }
+
+    /** How many sessions the camera has been asked to build so far. */
+    private static int sessionCount() {
+        return ShadowConfigurableCameraDevice.getCreatedConfigurations().size();
+    }
+
+    /**
+     * The colour space of the first session built after the given count, or null for one that
+     * names none. Sessions are built on CameraX's own threads, after the bind returns.
+     */
+    @Nullable
+    private static ColorSpace awaitSessionColorSpace(int after) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            List<SessionConfiguration> created =
+                    ShadowConfigurableCameraDevice.getCreatedConfigurations();
+            if (created.size() > after) {
+                return created.get(after).getColorSpace();
+            }
+            settle();
+        }
+        throw new AssertionError("the camera was never asked for a session");
+    }
+
+    /**
+     * The profiles of a camera that writes JPEG in Display P3: three longs per entry, the colour
+     * space's ordinal, the image format and the dynamic range profile.
+     */
+    @RequiresApi(34)
+    private static ColorSpaceProfiles displayP3ForJpeg() {
+        return new ColorSpaceProfiles(new long[] {
+                ColorSpace.Named.DISPLAY_P3.ordinal(), ImageFormat.JPEG,
+                ColorSpaceProfiles.UNSPECIFIED,
+        });
+    }
+
+    /** Waits for the newest repeating request to hold, or free, both locks as wanted. */
+    private static Boolean awaitLock(CameraXModule module, Boolean wanted) throws Exception {
+        Boolean seen = null;
+        for (int attempt = 0; attempt < 100; attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (requests.isEmpty()) {
+                continue;
+            }
+            CaptureRequest last = requests.get(requests.size() - 1);
+            seen = last.get(CaptureRequest.CONTROL_AE_LOCK);
+            if (wanted.equals(seen) && wanted.equals(last.get(CaptureRequest.CONTROL_AWB_LOCK))) {
+                return seen;
+            }
+        }
+        return seen;
     }
 
     /** Lets CameraX's own threads catch up, since idling the main looper alone does not. */

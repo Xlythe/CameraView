@@ -28,6 +28,7 @@ import android.util.Size;
 import androidx.annotation.NonNull;
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureDelivery;
 import com.xlythe.view.camera.Exif;
@@ -52,6 +53,7 @@ import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -212,6 +214,84 @@ public class FrameEffectSessionTest {
 
         assertNull(module.getEffect());
         assertEquals(1, renderer.stopped.get());
+    }
+
+    /**
+     * A picture asked for on the line after the renderer is set is drawn by it. The session is
+     * rebuilt around the renderer's still input, and the picture waits for that session rather
+     * than going to the one being replaced, which has no input to draw from.
+     */
+    @Test
+    public void aPictureTakenStraightAfterSettingARendererIsDrawn() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.setFrameRenderer(renderer);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        deliverDrawnPicture(stillInput(effect));
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+        assertNotNull("a JPEG was written from the drawing",
+                BitmapFactory.decodeFile(output.getPath()));
+    }
+
+    /**
+     * The same once the renderer is running but the camera has yet to configure the session
+     * built for it: the session still active was built without the renderer's still input.
+     */
+    @Test
+    public void aPictureTakenBeforeTheRenderersSessionConfiguresWaitsForIt() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.setFrameRenderer(renderer);
+        // One task: the renderer comes up and the new session is asked for, not configured.
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).runOneTask();
+        module.takePicture(output);
+
+        assertFalse("the picture waits rather than failing", failed.get());
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        deliverDrawnPicture(stillInput(effect));
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+    }
+
+    /**
+     * A picture asked for on the line after the renderer is cleared is the camera's own JPEG,
+     * from the session rebuilt without the renderer, rather than a request aimed at the reader
+     * the outgoing session was never configured with.
+     */
+    @Test
+    public void aPictureTakenStraightAfterClearingTheRendererIsTheCamerasOwn() throws IOException {
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        assertNotNull(module.getEffect());
+
+        module.setFrameRenderer(null);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+
+        assertNull(module.getEffect());
+        assertEquals("one still, asked of the session without the renderer", 1, stills().size());
+        ImageReader jpeg = ShadowInjectableImageReader.latestReader(ImageFormat.JPEG);
+        assertNotNull(jpeg);
+        ShadowInjectableImageReader.offerImage(jpeg,
+                FakeImage.jpeg(STILL.getWidth(), STILL.getHeight(), cameraJpeg()));
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse("should not have reported a failure", failed.get());
+        assertEquals(output, captured.get());
+        assertNotNull("the camera's JPEG was written",
+                BitmapFactory.decodeFile(output.getPath()));
     }
 
     /**
@@ -482,6 +562,118 @@ public class FrameEffectSessionTest {
         deliverDrawnPicture(still);
         assertEquals("the second is written", output, captured.get());
         assertFalse(first.exists());
+    }
+
+    /**
+     * A burst while frames are drawn draws each picture as a single one is drawn, and asks for the
+     * next only once the last is written, so one drawing is held at a time.
+     */
+    @Test
+    public void aBurstDrawsAndWritesEachPictureBeforeTheNext() throws IOException {
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        SurfaceTexture still = stillInput(effect);
+        BurstHeard heard = new BurstHeard();
+        Burst burst = new Burst(burstDirectory(), "drawn", 2, heard);
+
+        module.startBurst(burst);
+        FakeCamera2.idleMainLooper();
+        assertEquals("one drawn picture at a time", 1, stills().size());
+        assertEquals("a burst never fires the flash",
+                Integer.valueOf(CaptureRequest.FLASH_MODE_OFF),
+                stills().get(0).get(CaptureRequest.FLASH_MODE));
+
+        deliverDrawnPicture(still);
+        assertEquals(1, heard.pictures.size());
+        assertEquals("the next is asked for once the last is written", 2, stills().size());
+        deliverDrawnPicture(still);
+
+        assertTrue(burst.isFinished());
+        assertEquals(1, heard.finishes);
+        assertEquals(2, heard.pictures.size());
+        Size upright = new Size(STILL.getHeight(), STILL.getWidth());
+        for (File picture : heard.pictures) {
+            Bitmap written = BitmapFactory.decodeFile(picture.getPath());
+            assertNotNull(picture.getName() + " should be a JPEG", written);
+            assertEquals(upright.getWidth(), written.getWidth());
+            assertEquals(upright.getHeight(), written.getHeight());
+            assertNoPadding(written);
+            ExifInterface exif = new ExifInterface(picture.getPath());
+            assertEquals("drawn the right way up, as a single picture is",
+                    ExifInterface.ORIENTATION_NORMAL,
+                    exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1));
+            assertEquals("tagged with the flash held off", "16",
+                    exif.getAttribute(ExifInterface.TAG_FLASH));
+        }
+        assertEquals("a burst picture reports no shutter to the picture listener",
+                0, shutters.get());
+        assertFalse(failed.get());
+    }
+
+    /** Closing while a burst picture is drawn loses that picture, and the burst finishes. */
+    @Test
+    public void closingDuringADrawnBurstFinishesIt() {
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        BurstHeard heard = new BurstHeard();
+        Burst burst = new Burst(burstDirectory(), "closed", 5, heard);
+        module.startBurst(burst);
+        FakeCamera2.idleMainLooper();
+
+        module.close();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(burst.isFinished());
+        assertEquals(1, heard.finishes);
+        assertTrue(heard.pictures.isEmpty());
+        assertEquals("nothing more is asked for once the camera closes", 1, stills().size());
+    }
+
+    /** Where the burst tests write, emptied first. */
+    private File burstDirectory() {
+        File directory = new File(output.getParentFile(), "drawn-burst");
+        File[] stale = directory.listFiles();
+        if (stale != null) {
+            for (File file : stale) {
+                assertTrue(file.delete());
+            }
+        }
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        return directory;
+    }
+
+    /** What a burst reported. */
+    private static final class BurstHeard implements Burst.Callback {
+        /** Each picture written, in the order reported. */
+        final List<File> pictures = new ArrayList<>();
+
+        /** How many times the burst said it was over. */
+        int finishes;
+
+        @Override
+        public void onPictureTaken(@NonNull File file) {
+            pictures.add(file);
+        }
+
+        @Override
+        public void onBurstFinished() {
+            finishes++;
+        }
+    }
+
+    /** A JPEG as the camera would write one at the still's size, a flat grey. */
+    private static byte[] cameraJpeg() throws IOException {
+        Bitmap frame = Bitmap.createBitmap(
+                STILL.getWidth(), STILL.getHeight(), Bitmap.Config.ARGB_8888);
+        frame.eraseColor(Color.GRAY);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(frame.compress(Bitmap.CompressFormat.JPEG, 90, bytes));
+        frame.recycle();
+        return bytes.toByteArray();
     }
 
     /** Lands the still's frame on the renderer's input, and hands back what it drew. */
