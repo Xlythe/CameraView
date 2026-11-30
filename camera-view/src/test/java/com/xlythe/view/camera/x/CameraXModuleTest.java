@@ -32,6 +32,8 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
+import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -49,6 +51,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
@@ -57,6 +62,41 @@ public final class CameraXModuleTest {
     private static final Size LANDSCAPE_BUFFER = new Size(1920, 1080);
     /** The whole buffer, which is the crop CameraX reports when no ViewPort is set. */
     private static final Rect FULL_CROP = new Rect(0, 0, 1920, 1080);
+
+    /**
+     * Frame analysis gives way to a recording, which would have CameraX draw the frames it reads
+     * with OpenGL, into buffers it cannot lock as YUV. Any other stream, an encoder's, stays.
+     */
+    @Test
+    public void frameAnalysisGivesWayToARecording() throws Exception {
+        AtomicReference<VideoRecorder.SurfaceProvider> attached = new AtomicReference<>();
+        CountDownLatch asked = new CountDownLatch(1);
+        FrameStream stream = FrameStream.forLibrary(new VideoRecorder.Canvas() {
+            @Override
+            public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                attached.set(surfaceProvider);
+                asked.countDown();
+            }
+
+            @Override
+            public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {}
+        }, new FrameStream.Params(), frame -> {});
+        stream.start();
+        try {
+            assertTrue(asked.await(5, TimeUnit.SECONDS));
+        } finally {
+            stream.close();
+        }
+        VideoRecorder.SurfaceProvider frames = attached.get();
+        VideoRecorder.SurfaceProvider encoder = (width, height, orientation, flipped) -> null;
+
+        assertTrue(CameraXModule.shouldBindStream(frames, false /* recording */));
+        assertFalse("frames give way to a recording",
+                CameraXModule.shouldBindStream(frames, true /* recording */));
+        assertTrue(CameraXModule.shouldBindStream(encoder, false /* recording */));
+        assertTrue("an encoder's stream stays",
+                CameraXModule.shouldBindStream(encoder, true /* recording */));
+    }
 
     @Test
     public void surfaceCoordinatesConvertCameraViewRangeAndClamp() {
