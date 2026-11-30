@@ -391,13 +391,26 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void setFrameRenderer(@Nullable FrameRenderer renderer) {
         super.setFrameRenderer(renderer);
-        mHandler.post(this::applyFrameEffect);
+        runOnMainThread(this::applyFrameEffect);
     }
 
     @Override
     public void setCameraTextureProvider(@Nullable CameraTextureProvider provider) {
         super.setCameraTextureProvider(provider);
-        mHandler.post(this::applyFrameEffect);
+        runOnMainThread(this::applyFrameEffect);
+    }
+
+    /**
+     * Runs the action now on the main thread, as CameraX does, so a picture asked for on the
+     * caller's next line already finds the camera waiting for the session the change needs. From
+     * any other thread it is posted there.
+     */
+    private void runOnMainThread(@NonNull Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mHandler.post(action);
+        }
     }
 
     /**
@@ -439,6 +452,11 @@ public class Camera2Module extends ICameraModule {
                 effect.stop();
             }
         }
+        // The still is built around whether frames are drawn: through the renderer's own input,
+        // or straight into the camera's JPEG reader. A picture asked for before the camera has
+        // configured the new session waits for it, as it does after a format change, rather than
+        // going to the outgoing session, which has the other output.
+        mAwaitingStillSession = true;
         restartActiveSession();
     }
 
@@ -692,8 +710,11 @@ public class Camera2Module extends ICameraModule {
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
 
-    /** True between a picture format change and the session built for it being configured. */
-    private boolean mAwaitingFormatSession;
+    /**
+     * True between a change the still is built around - its format, or whether frames are drawn -
+     * and the session built for it being configured.
+     */
+    private boolean mAwaitingStillSession;
 
     /** A capture waiting for that session, or null. */
     @Nullable
@@ -975,7 +996,7 @@ public class Camera2Module extends ICameraModule {
                         // The session is configured and targeted, which is the first moment a
                         // capture can succeed.
                         onCameraReady();
-                        mAwaitingFormatSession = false;
+                        mAwaitingStillSession = false;
                         capturePendingPicture();
                         startPendingBurst();
                     } catch (CameraAccessException | RuntimeException e) {
@@ -994,7 +1015,7 @@ public class Camera2Module extends ICameraModule {
                         cameraCaptureSession.close();
                         return;
                     }
-                    mAwaitingFormatSession = false;
+                    mAwaitingStillSession = false;
                     cancelPendingPicture();
                     cancelPendingBurst();
                     failSession(session, cameraCaptureSession,
@@ -1208,7 +1229,7 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void close() {
-        mAwaitingFormatSession = false;
+        mAwaitingStillSession = false;
         cancelPendingPicture();
         cancelPendingBurst();
         stopSegmentation();
@@ -2186,7 +2207,7 @@ public class Camera2Module extends ICameraModule {
         if (getPictureFormat() != before) {
             // The format belongs to the still's reader, which the session is built around. Until
             // the camera configures the new session, a capture in this format has nowhere to go.
-            mAwaitingFormatSession = true;
+            mAwaitingStillSession = true;
             restartActiveSession();
         }
     }
@@ -2244,7 +2265,7 @@ public class Camera2Module extends ICameraModule {
         mPendingPictureTimeout = () -> {
             mPendingPictureTimeout = null;
             if (mPendingPictureFile != null) {
-                Log.w(TAG, "The session for this picture format never configured");
+                Log.w(TAG, "The session this picture waits for never configured");
                 mPendingPictureFile = null;
                 onImageFailed();
             }
@@ -2289,7 +2310,7 @@ public class Camera2Module extends ICameraModule {
             mPendingBurstTimeout = null;
             Burst pending = mPendingBurst;
             if (pending != null) {
-                Log.w(TAG, "The session for this picture format never configured");
+                Log.w(TAG, "The session this picture waits for never configured");
                 mPendingBurst = null;
                 pending.end();
             }
@@ -2362,7 +2383,7 @@ public class Camera2Module extends ICameraModule {
                     || isRecordingOrStreaming()) {
                 // No session is coming, or none until the recording or stream ends, so a capture
                 // waiting for one goes to the session there is.
-                mAwaitingFormatSession = false;
+                mAwaitingStillSession = false;
                 capturePendingPicture();
                 startPendingBurst();
                 return;
@@ -2691,11 +2712,11 @@ public class Camera2Module extends ICameraModule {
         if (file == null) {
             throw new IllegalArgumentException("Picture destination cannot be null");
         }
-        // A format change rebuilds the session, and the camera configures the new one on its own
-        // schedule, so a caller who sets a format and takes a picture on the next line arrives
-        // before the session that can honour it exists. It waits rather than failing for a reason
-        // the caller cannot see.
-        if (mAwaitingFormatSession) {
+        // A format change rebuilds the session, as a renderer coming or going does, and the camera
+        // configures the new one on its own schedule, so a caller who sets a format and takes a
+        // picture on the next line arrives before the session that can honour it exists. It waits
+        // rather than failing for a reason the caller cannot see.
+        if (mAwaitingStillSession) {
             awaitSessionThenCapture(file);
             return;
         }
@@ -2716,7 +2737,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     protected void startBurst(@NonNull Burst burst) {
         // A burst waits for the session a new format needs, as takePicture does.
-        if (mAwaitingFormatSession && mPendingBurst == null && mPendingPictureFile == null) {
+        if (mAwaitingStillSession && mPendingBurst == null && mPendingPictureFile == null) {
             awaitSessionThenBurst(burst);
             return;
         }
