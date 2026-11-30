@@ -124,6 +124,8 @@ public class Exif {
 
     /** Thousandths, which is finer than any GPS reports and well inside a rational's range. */
     private static final long RATIONAL_SCALE = 1000;
+    /** The largest numerator an unsigned Exif rational holds. */
+    private static final long MAX_RATIONAL_NUMERATOR = 0xFFFFFFFFL;
 
     /** Exif 2.32, the version whose tags this class writes. */
     private static final String EXIF_VERSION_2_32 = "0232";
@@ -1784,11 +1786,17 @@ public class Exif {
     }
 
     /**
-     * Attaches the given location to the file.
+     * Attaches the given location to the file, unless part of it cannot be written: a latitude
+     * or longitude off the globe, or an altitude, speed, bearing or accuracy that is not finite or
+     * is too large for Exif. Then the file keeps the location it had.
      * @deprecated Use {@link MediaTags#setLocation}.
      */
     @Deprecated
     public void attachLocation(Location location) {
+        if (!canHold(location)) {
+            Log.w(TAG, "Keeping the location: Exif cannot hold " + location);
+            return;
+        }
         mExifInterface.setAttribute(ExifInterface.TAG_GPS_PROCESSING_METHOD, location.getProvider());
         mExifInterface.setLatLong(location.getLatitude(), location.getLongitude());
         // 2.3.0.0, the version every GPS IFD written this century declares. A reader that finds
@@ -1919,6 +1927,38 @@ public class Exif {
         } catch (ParseException e) {
             return -1;
         }
+    }
+
+    /**
+     * Whether {@link #attachLocation} can write every part of the location: a latitude and a
+     * longitude on the globe, and an altitude, speed, bearing and accuracy that are finite and
+     * small enough for the unsigned rationals Exif keeps them in. Rounding one that is not would
+     * write the largest long, or a wrapped number, rather than the reading.
+     */
+    @AnyThread
+    static boolean canHold(@NonNull Location location) {
+        // Written so that NaN fails each comparison.
+        if (!(Math.abs(location.getLatitude()) <= 90)
+                || !(Math.abs(location.getLongitude()) <= 180)) {
+            return false;
+        }
+        if (location.hasAltitude() && (!canHoldUnsigned(Math.abs(location.getAltitude()))
+                || !canHoldUnsigned(Math.abs(altitudeAboveSeaLevel(location))))) {
+            return false;
+        }
+        if (location.hasSpeed() && !canHoldUnsigned(
+                Speed.fromMetersPerSecond(location.getSpeed()).toKilometersPerHour())) {
+            return false;
+        }
+        if (location.hasBearing() && !canHoldUnsigned(location.getBearing())) {
+            return false;
+        }
+        return !location.hasAccuracy() || canHoldUnsigned(location.getAccuracy());
+    }
+
+    /** Whether {@link #rational} writes the value into an unsigned rational unchanged. */
+    private static boolean canHoldUnsigned(double value) {
+        return value >= 0 && value * RATIONAL_SCALE <= MAX_RATIONAL_NUMERATOR;
     }
 
     /**

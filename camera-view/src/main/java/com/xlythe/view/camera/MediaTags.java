@@ -1001,11 +1001,13 @@ public final class MediaTags {
      * altitude are written everywhere; a picture's Exif also keeps the fix's time, speed and
      * accuracy.
      *
-     * @return false, with nothing changed, if the file cannot keep a location
+     * @return false, with nothing changed, if the file cannot keep a location, which includes
+     *     one with a part no field can hold: a latitude or longitude off the globe, or an
+     *     altitude, speed or accuracy that is not finite or is too large
      */
     @WorkerThread
     public boolean setLocation(@Nullable Location location) {
-        if (!editable()
+        if (!editable() || (location != null && !Exif.canHold(location))
                 || removesFromSidecarFile(location == null, mContainer.location() != null)) {
             return false;
         }
@@ -1116,12 +1118,13 @@ public final class MediaTags {
      * Sets which way the camera faced, in degrees clockwise from true north, or removes it for
      * NaN.
      *
-     * @return false, with nothing changed, if the file cannot keep a heading
+     * @return false, with nothing changed, if the file cannot keep a heading, which includes an
+     *     infinite one: it has no direction to keep
      */
     @WorkerThread
     public boolean setHeading(float degrees) {
-        if (!editable() || removesFromSidecarFile(Float.isNaN(degrees),
-                !Float.isNaN(mContainer.heading()))) {
+        if (!editable() || Float.isInfinite(degrees) || removesFromSidecarFile(
+                Float.isNaN(degrees), !Float.isNaN(mContainer.heading()))) {
             return false;
         }
         try {

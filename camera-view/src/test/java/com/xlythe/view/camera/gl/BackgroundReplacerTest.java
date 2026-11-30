@@ -345,6 +345,47 @@ public class BackgroundReplacerTest {
         assertArrayEquals(new float[] {1f, 0.75f}, read(reads, 1f, 0f), TOLERANCE);
     }
 
+    /**
+     * The library's own mask is cropped about its centre to the frame's shape, since it was made
+     * from a smaller analysis frame that may be another shape, cropped by the camera about the
+     * same centre. A 4:3 mask over a square frame shows its middle three quarters across.
+     */
+    @Test
+    public void aLibraryMaskOfAnotherShapeIsCroppedToTheFrame() {
+        replacer.onRendererStarted();
+        replacer.setMask(timedMask(4, 3, 1_000L));
+        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+
+        replacer.onDrawFrame(frame);
+
+        float[] reads = ShadowRecordingGles20.uniform("uMaskMatrix");
+        assertArrayEquals(new float[] {0.125f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {0.875f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
+    /** Mirrored, it is cropped about the same centre. */
+    @Test
+    public void aMirroredLibraryMaskIsCroppedAboutTheSameCentre() {
+        float[] reads = BackgroundReplacer.croppedToFrame(GlMath.topRowFirst(true), 1000, 1000,
+                4, 3);
+        assertArrayEquals(new float[] {0.875f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {0.125f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
+    /** A mask an app hands over is still stretched over the frame, as it always was. */
+    @Test
+    public void anAppsMaskOfAnotherShapeIsStillStretched() {
+        replacer.onRendererStarted();
+        replacer.setMask(mask(4, 3, new float[12]));
+        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+
+        replacer.onDrawFrame(frame);
+
+        float[] reads = ShadowRecordingGles20.uniform("uMaskMatrix");
+        assertArrayEquals(new float[] {0f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {1f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
     @Test
     public void anImageOfTheFramesShapeIsShownWhole() {
         float[] reads = BackgroundReplacer.backgroundMatrix(960, 1280, 480, 640);
@@ -466,6 +507,76 @@ public class BackgroundReplacerTest {
     }
 
     /** A mask of these confidences, row major, in the native-order floats a model hands over. */
+    /**
+     * A background look draws the camera's own background through it, mixed with the subject by
+     * the same mask, from a program of its own, so the replacing one is untouched.
+     */
+    @Test
+    public void aBackgroundLookDrawsTheCamerasOwnBackgroundThroughIt() {
+        replacer.onRendererStarted();
+        replacer.setMask(mask(2, 1, 0f, 1f));
+        replacer.onDrawFrame(frame);
+        int replacing = ShadowRecordingGles20.draws().get(0).program;
+
+        Look grey = new Look.Builder().setColorMatrix(ColorMatrix.grayscale())
+                .setVignette(0.4f, 0.5f).build();
+        replacer.setBackgroundLook(grey);
+        assertTrue(replacer.onDrawFrame(frame));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        ShadowRecordingGles20.Draw looked = draws.get(draws.size() - 1);
+        assertNotEquals("drawn by the look's own program", replacing, looked.program);
+        assertArrayEquals("the camera frame through its own matrix", mirror,
+                looked.textureMatrix, TOLERANCE);
+        assertEquals(CAMERA_TEXTURE, looked.externalTexture);
+        assertArrayEquals("mixed by the mask", new float[] {1f},
+                ShadowRecordingGles20.uniform("uHasMask"), TOLERANCE);
+        assertArrayEquals(new float[] {1080, 1920, LookShader.seed(1_000L), 1},
+                ShadowRecordingGles20.uniform("uLookShape"), TOLERANCE);
+        assertArrayEquals(new float[] {0.4f, 0.5f, 0f, 2.16f},
+                ShadowRecordingGles20.uniform("uLookTexture"), 1e-5f);
+        List<ShadowRecordingGles20.TextureUpload> uploads = ShadowRecordingGles20.uploads();
+        assertArrayEquals("the grade goes up as a table", LookShader.texels(grey.table()),
+                uploads.get(uploads.size() - 1).pixels);
+        assertEquals(grey, replacer.getBackgroundLook());
+    }
+
+    /** Taking the look away gives the colour or image back, through the replacing program. */
+    @Test
+    public void clearingTheBackgroundLookGivesTheColourBack() {
+        replacer.onRendererStarted();
+        replacer.onDrawFrame(frame);
+        int replacing = ShadowRecordingGles20.draws().get(0).program;
+        replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.sepia()).build());
+        replacer.onDrawFrame(frame);
+
+        replacer.setBackgroundLook(null);
+        replacer.setBackgroundColor(0xFF00FF00);
+        replacer.onDrawFrame(frame);
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        assertEquals(replacing, draws.get(draws.size() - 1).program);
+        assertArrayEquals(new float[] {0f, 1f, 0f, 1f},
+                ShadowRecordingGles20.uniform("uBackgroundColor"), TOLERANCE);
+    }
+
+    /** Stopping gives back the look's program and table as well. */
+    @Test
+    public void stoppingGivesBackTheLooksProgramAndTable() {
+        replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.sepia()).build());
+        replacer.onRendererStarted();
+        replacer.onDrawFrame(frame);
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        int program = draws.get(draws.size() - 1).program;
+        List<ShadowRecordingGles20.TextureUpload> uploads = ShadowRecordingGles20.uploads();
+        int table = uploads.get(uploads.size() - 1).texture;
+
+        replacer.onRendererStopped();
+
+        assertTrue(ShadowRecordingGles20.isProgramDeleted(program));
+        assertTrue(ShadowRecordingGles20.isTextureDeleted(table));
+    }
+
     private static SegmentationMask mask(int width, int height, float... confidences) {
         return new SegmentationMask(floats(confidences), width, height, false);
     }
