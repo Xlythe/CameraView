@@ -20,15 +20,13 @@ dependencies {
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
-If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
-cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
-pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
-your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
-`com.google.mlkit:barcode-scanning` in your own dependencies, background replacement API 21 and
-`com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
-and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
-`startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`UnsupportedFeature`.
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
+covers API 14 and up, and leaves out the parts that cannot reach that far back: barcode scanning
+needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, background
+replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
+API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
+`enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
+`startRecording` reports `UnsupportedFeature`.
 
 Permissions
 -----------------
@@ -424,9 +422,9 @@ mCameraView.stopBurst();
 
 Video snapshot
 -----------------
-takePicture works during a recording, where the camera can hold a preview, a recording and a still
-at once - which is most of them, but not a LEGACY camera2 device. Ask before showing the button;
-where it is false the picture is refused and the recording carries on.
+takePicture works during a recording on a camera that can hold a preview, a recording and a still
+at once, which most can. Ask before showing the button; where it is false the picture is refused
+and the recording carries on.
 ```java
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
