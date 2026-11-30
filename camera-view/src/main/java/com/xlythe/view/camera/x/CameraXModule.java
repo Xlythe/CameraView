@@ -268,29 +268,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mVideoStarted;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
+    /** The largest still a camera streaming beside another is promised: s1440p. */
+    private static final Size CONCURRENT_STILL_SIZE = new Size(1920, 1440);
     /**
      * Whether another CameraView streams a camera beside this one's. CameraX then binds both in
      * one call, each with its preview and one output, at the sizes cameras streaming together
      * are promised.
      */
     private boolean mBesideOthers;
-    /** The camera of the last bind, kept so that another view can bind beside it. */
-    @Nullable private CameraSelector mBoundSelector;
-    /** The view port and effect of the last bind, kept for the same reason. */
-    @Nullable private UseCaseGroup mBoundGroup;
 
     /** How this module takes part in the process-wide record of open cameras. */
     private final OpenCameras.Holder mHolder = new OpenCameras.Holder() {
         @Override
         public void onCompanyChanged(boolean hasCompany) {
             mBesideOthers = hasCompany;
-            if (hasCompany) {
-                joinConcurrentBinding();
-                return;
+            if (!hasCompany) {
+                // The view that left unbound everything, CameraX allowing nothing less.
+                ConcurrentBinding.forget(mMember);
             }
-            // The view that left unbound everything, CameraX allowing nothing less, so this one
-            // binds again as the only camera.
-            ConcurrentBinding.forget(mMember);
+            // Bound again with use cases sized for company, or for none: alone, as the only
+            // camera; with company, still alone until the newcomer binds the two together.
             if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(false);
         }
 
@@ -2153,7 +2150,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
-        Recorder recorder = new Recorder.Builder().setQualitySelector(createQualitySelector()).build();
+        // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
+        // combinations promise.
+        Recorder recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
+                ? QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                : createQualitySelector()).build();
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
         VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                 .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
@@ -2679,36 +2680,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return sets;
     }
 
-    /**
-     * Offers what is bound now to the next view that binds beside this one: the preview and the
-     * still, all a camera streaming beside another has room for. The rest is unbound by that
-     * bind and let go here.
-     */
-    @MainThread
-    private void joinConcurrentBinding() {
-        CameraSelector selector = mBoundSelector;
-        Preview preview = mPreview;
-        if (selector == null || preview == null || mActiveCamera == null) {
-            return;
-        }
-        UseCaseGroup.Builder group = new UseCaseGroup.Builder();
-        UseCaseGroup bound = mBoundGroup;
-        if (bound != null && bound.getViewPort() != null) group.setViewPort(bound.getViewPort());
-        if (bound != null) {
-            for (CameraEffect effect : bound.getEffects()) group.addEffect(effect);
-        }
-        group.addUseCase(preview);
-        mBoundUseCases.clear();
-        mBoundUseCases.add(preview);
-        if (mImageCapture != null) {
-            group.addUseCase(mImageCapture);
-            mBoundUseCases.add(mImageCapture);
-        }
-        mImageAnalysis = null;
-        mBoundStreamPreviews.clear();
-        ConcurrentBinding.join(mMember, selector, group.build());
-    }
-
     /** Takes the camera another view's concurrent bind made for this one. */
     @MainThread
     private void adoptReboundCamera(@NonNull Camera camera) {
@@ -2746,9 +2717,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         for (UseCase useCase : useCases) group.addUseCase(useCase);
         if (effect != null) group.addEffect(effect);
         UseCaseGroup built = group.build();
-        // Kept whichever way it is bound, for a view that later binds beside this one.
-        mBoundSelector = selector;
-        mBoundGroup = built;
         if (mBesideOthers) {
             return ConcurrentBinding.bind(mCameraProvider, mMember, selector, built);
         }
@@ -3186,6 +3154,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private ImageCapture createImageCapture(
             @NonNull CameraInfo cameraInfo, boolean drawing, boolean analyzing) {
+        if (mBesideOthers) {
+            return createConcurrentImageCapture();
+        }
         boolean plain = drawing || analyzing;
         CameraView.PictureFormat format = boundPictureFormat(getPictureFormat(), plain);
         int captureMode = getCaptureMode(cameraInfo, format, analyzing);
@@ -3214,6 +3185,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             applyRawCaptureCallback(builder);
         }
         return builder.build();
+    }
+
+    /**
+     * The still a camera streaming beside another takes: a JPEG no larger than s1440p, the most
+     * the concurrent stream combinations promise beside a preview, taken without kept frames,
+     * which would need a stream of their own.
+     */
+    @NonNull private ImageCapture createConcurrentImageCapture() {
+        return new ImageCapture.Builder()
+                .setResolutionSelector(new ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(getAspectRatioStrategy())
+                        .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                        .build())
+                .setTargetRotation(getTargetRotation())
+                .setFlashMode(getFlashMode())
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(getPictureQuality())
+                .build();
     }
 
     @OptIn(markerClass = ExperimentalCamera2Interop.class)

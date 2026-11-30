@@ -59,15 +59,6 @@ final class ConcurrentBinding {
     }
 
     /**
-     * Records what a member has bound on its own, so that the next member to bind binds it
-     * alongside. Nothing is bound or unbound.
-     */
-    static void join(@NonNull Member member, @NonNull CameraSelector selector,
-            @NonNull UseCaseGroup group) {
-        sMembers.put(member, new Request(selector, group));
-    }
-
-    /**
      * Binds a member's use cases beside every other member's, as one concurrent bind.
      *
      * @return the member's camera
@@ -79,6 +70,11 @@ final class ConcurrentBinding {
             @NonNull CameraSelector selector, @NonNull UseCaseGroup group) {
         sMembers.put(member, new Request(selector, group));
         List<Member> members = new ArrayList<>(sMembers.keySet());
+        if (members.size() < 2) {
+            // The first of two, binding its use cases for company before the second arrives:
+            // alone, as CameraX binds one camera, until the second binds both.
+            return provider.bindToLifecycle(member.lifecycleOwner(), selector, group);
+        }
         List<ConcurrentCamera.SingleCameraConfig> configs = new ArrayList<>();
         for (Member each : members) {
             Request request = sMembers.get(each);
