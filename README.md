@@ -524,6 +524,11 @@ the top of the preview, the recording and the picture, and left stays left, from
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
 frame.getWidth and frame.getHeight are the size of that upright picture.
 
+While the camera frames HDR, the preview through ColorFilter or a background replacement shows in
+HDR as the camera's own preview does, from Android 14, where the camera, the display and the GPU
+can. Recordings and pictures drawn beside it stay SDR. A renderer of your own is always handed
+SDR frames, so the preview through it stays SDR.
+
 For a mask rather than a filter, enterBackgroundReplacement segments the subject out of each frame
 and draws it over a colour or an image, in place of any frame renderer. It takes the frames an
 analyzer would, so it returns false while startFrameAnalysis or the barcode scanner is running,

@@ -55,6 +55,7 @@ import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
@@ -498,13 +499,26 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Whether an effect draws into an output that is HDR, which is the only reason for the camera
-     * to stream HLG into it. None is: every output an effect draws is 8-bit, so the camera streams
-     * SDR into the effect and nothing is tone-mapped, exactly as before an effect could draw HLG.
-     * The tone map is measured on one camera, so it stays out of what is already SDR.
+     * to stream HLG into it: the preview, on Android 14 and up, where the display shows HDR and
+     * EGL makes HLG windows. Recordings and streams an effect draws are 8-bit. Without an HDR
+     * output the camera streams SDR into the effect and nothing is tone-mapped, exactly as before
+     * an effect could draw HLG, since the tone map is measured on one camera.
      */
+    @MainThread
     @VisibleForTesting
     boolean drawsHdrOutput() {
-        return false;
+        return Build.VERSION.SDK_INT >= 34 && showsHdrPreview()
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * Whether the renderer set could show the preview in HDR, as far as can be known before its
+     * effect is made: one of the library's own, on Android 14 and up, where EGL makes HLG windows.
+     */
+    private boolean effectCouldShowHdr() {
+        return Build.VERSION.SDK_INT >= 34 && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
     }
 
     /**
@@ -517,7 +531,8 @@ public class Camera2Module extends ICameraModule {
     @RequiresApi(33)
     long effectInputProfile() {
         FrameRenderThread effect = mEffect;
-        if (effect == null || !effect.isHdrInputReady() || !allowsHdrEffect()) {
+        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
+                || !allowsHdrEffect()) {
             return STANDARD_PROFILE;
         }
         CameraCharacteristics characteristics = getCameraCharacteristics();
@@ -1362,7 +1377,7 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public boolean isHdrPreviewSupported() {
-        return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
+        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldShowHdr())
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && getHdrStreams().isAvailable();
     }
