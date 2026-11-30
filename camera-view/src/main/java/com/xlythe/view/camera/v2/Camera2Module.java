@@ -47,7 +47,7 @@ import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.FrameStream;
-import com.xlythe.view.camera.HdrSurface;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.TransformMath;
@@ -961,22 +961,7 @@ public class Camera2Module extends ICameraModule {
                 throw new IllegalStateException("Camera has no stream configuration map");
             }
             session.initialize(map);
-            // An HDR preview's surface can still be on its way; the session is built once it is.
-            if (!session.awaitSurfaces(() -> mHandler.post(() -> configureSession(session)))) {
-                return;
-            }
-            configureSession(session);
-        } catch (CameraAccessException | RuntimeException e) {
-            failSession(session, null, "Failed to create capture session", e);
-        }
-    }
 
-    /** Asks the device for a session around every surface the session has. */
-    private void configureSession(@NonNull final Session session) {
-        if (!mIsOpen || mCameraDevice == null || mRegisteringSession != session) {
-            return;
-        }
-        try {
             // Now, with all of our surfaces, we'll ask for a new session
             createCaptureSession(session, new CameraCaptureSession.StateCallback() {
                 @Override
@@ -1288,28 +1273,23 @@ public class Camera2Module extends ICameraModule {
     }
 
     @Override
-    public void onHdrSurfaceAvailabilityChanged() {
-        restartActiveSession();
-    }
-
-    @Override
     public boolean isHdrPreviewSupported() {
         return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
-                && getHdrSurface().isAvailable();
+                && getHdrStreams().isAvailable();
     }
 
-    /** Whether a preview that streams HDR is to be shown as HDR, on the HDR surface. */
+    /** Whether a preview that streams HDR would be shown as HDR. */
     @MainThread
     boolean showsHdrPreview() {
-        return getHdrSurface().isAvailable();
+        return getHdrStreams().isAvailable();
     }
 
-    /** Where a preview that streams HDR is shown as HDR. */
+    /** Shows a preview that streams HDR as HDR. */
     @MainThread
     @NonNull
-    HdrSurface hdrSurface() {
-        return getHdrSurface();
+    HdrStreams hdrStreams() {
+        return getHdrStreams();
     }
 
     /**
@@ -1356,14 +1336,6 @@ public class Camera2Module extends ICameraModule {
                 probeReader.close();
             }
         }
-    }
-
-    /**
-     * Builds the session again around a new HDR surface, after the window hid the one it had.
-     */
-    @MainThread
-    void onHdrSurfaceLost() {
-        restartActiveSession();
     }
 
     private void failSession(Session session, @Nullable CameraCaptureSession captureSession,
@@ -3335,14 +3307,6 @@ public class Camera2Module extends ICameraModule {
      */
     interface Session {
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
-
-        /**
-         * Whether every surface is ready, once initialized; if not, the session is configured
-         * once {@code whenReady} runs.
-         */
-        default boolean awaitSurfaces(@NonNull Runnable whenReady) {
-            return true;
-        }
 
         /** The dynamic range profile an output streams in. */
         default long getDynamicRangeProfile(@NonNull Surface surface) {

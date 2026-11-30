@@ -107,7 +107,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.Face;
-import com.xlythe.view.camera.HdrSurface;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
@@ -283,13 +283,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * on the main thread again on every rotation.</p>
      */
     private boolean mGlUnavailable;
-    /** The HDR surface the display stream is shown on, or null while it is on the TextureView. */
-    @Nullable private HdrSurface.Lease mHdrLease;
-    /**
-     * The bind whose HDR stream arrived without the camera's own transform, which a SurfaceView
-     * cannot make up for, so that its display stream goes to the TextureView instead.
-     */
-    private long mHdrRefusedGeneration = -1;
 
     /** Whether the bound configuration can take a still while it records. */
     private boolean mSnapshotWhileRecording;
@@ -2779,7 +2772,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
         // Frames drawn through GL are 8-bit by the time they reach the view.
-        if (!getHdrSurface().isAvailable()
+        if (!getHdrStreams().isAvailable()
                 || getFrameRenderer() != null || getCameraTextureProvider() != null) {
             return null;
         }
@@ -2797,14 +2790,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return null;
     }
 
-    @Override public void onHdrSurfaceAvailabilityChanged() {
-        rebindConfiguration();
-    }
-
     @Override public boolean isHdrPreviewSupported() {
         Camera camera = mActiveCamera;
         if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
-                || !getHdrSurface().isAvailable()) {
+                || !getHdrStreams().isAvailable()) {
             return false;
         }
         for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(
@@ -3043,7 +3032,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    /** Whether a stream carries 10-bit HLG or PQ, which the HDR surface shows as HDR. */
+    /** Whether a stream carries 10-bit HLG or PQ, which shows as HDR where the display can. */
     private static boolean isTenBitHdr(@NonNull DynamicRange range) {
         int encoding = range.getEncoding();
         return range.getBitDepth() == DynamicRange.BIT_DEPTH_10_BIT
@@ -3053,18 +3042,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request) {
-        if (generation == mGeneration && mOpenRequested && isTenBitHdr(request.getDynamicRange())
-                && generation != mHdrRefusedGeneration && getHdrSurface().isAvailable()) {
-            new HdrDisplaySurface(generation, request).provide();
-            return;
-        }
         SurfaceTexture texture = getSurfaceTexture();
         if (texture == null || generation != mGeneration || !mOpenRequested) {
             request.willNotProvideSurface();
             return;
         }
-        mHdrLease = null;
-        getHdrSurface().showSdr();
+        // An HDR stream holds the window in HDR colour mode until the camera is done with it.
+        HdrStreams.Hold hdrHold = isTenBitHdr(request.getDynamicRange())
+                ? getHdrStreams().hold() : null;
         Size resolution = request.getResolution();
         texture.setDefaultBufferSize(resolution.getWidth(), resolution.getHeight());
         request.setTransformationInfoListener(mMainExecutor, information -> {
@@ -3077,79 +3062,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
+            if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
-    }
-
-    /**
-     * Puts one HDR display stream on the HDR preview surface, from asking for the surface to
-     * giving it up once the camera is done with it.
-     */
-    private final class HdrDisplaySurface implements HdrSurface.Listener {
-        /** The bind the stream belongs to. */
-        private final long mStreamGeneration;
-        /** CameraX's request for the stream's surface. */
-        private final SurfaceRequest mRequest;
-        /** The claim on the HDR surface, held until the camera has finished with it. */
-        @Nullable private HdrSurface.Lease mLease;
-        /** Whether the surface has been handed to CameraX, which then says when it is done. */
-        private boolean mProvided;
-
-        HdrDisplaySurface(long generation, @NonNull SurfaceRequest request) {
-            mStreamGeneration = generation;
-            mRequest = request;
-        }
-
-        @MainThread
-        void provide() {
-            Size resolution = mRequest.getResolution();
-            HdrSurface.Lease lease = getHdrSurface().acquire(resolution.getWidth(), resolution.getHeight(), this);
-            mLease = lease;
-            mHdrLease = lease;
-            mRequest.addRequestCancellationListener(mMainExecutor, lease::release);
-            mRequest.setTransformationInfoListener(mMainExecutor, information -> {
-                if (mStreamGeneration != mGeneration || mHdrLease != lease) return;
-                if (!information.hasCameraTransform()) {
-                    // CameraX copied the stream through its own pipeline, so nothing turns it
-                    // upright on the way to the display, and a SurfaceView cannot be turned.
-                    Log.w(TAG, "Showing the HDR preview as SDR, because it arrived unrotated");
-                    mHdrRefusedGeneration = mStreamGeneration;
-                    mHdrLease = null;
-                    if (!mProvided) lease.release();
-                    mRequest.invalidate();
-                    return;
-                }
-                mPreviewResolution = resolution;
-                mTransformationInfo = information;
-                applyPreviewTransform();
-            });
-        }
-
-        @MainThread
-        @Override
-        public void onSurfaceReady(@NonNull Surface surface) {
-            HdrSurface.Lease lease = mLease;
-            if (lease == null) return;
-            if (mStreamGeneration != mGeneration || !mOpenRequested || mHdrLease != lease) {
-                lease.release();
-                mRequest.willNotProvideSurface();
-                return;
-            }
-            mProvided = true;
-            mRequest.provideSurface(surface, mMainExecutor, result -> {
-                mRequest.clearTransformationInfoListener();
-                lease.release();
-                if (DEBUG) Log.d(TAG, "HDR display surface released with result "
-                        + result.getResultCode());
-            });
-        }
-
-        @MainThread
-        @Override
-        public void onSurfaceLost() {
-            // Asks CameraX for a new request, which is given the surface once it exists again.
-            mRequest.invalidate();
-        }
     }
 
     /**
@@ -3444,7 +3359,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mImageAnalysis = null;
         mPreviewResolution = null;
         mTransformationInfo = null;
-        mHdrLease = null;
         publishSnapshot();
     }
 
@@ -3897,13 +3811,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Size resolution = mPreviewResolution;
         SurfaceRequest.TransformationInfo information = mTransformationInfo;
         if (resolution == null || information == null) return;
-        HdrSurface.Lease hdrLease = mHdrLease;
-        if (hdrLease != null) {
-            hdrLease.setTransform(CameraXMath.createSurfaceViewTransform(
-                    resolution, information.getCropRect(), information.getRotationDegrees(),
-                    information.isMirroring(), getSensorOrientation(), getWidth(), getHeight()));
-            return;
-        }
         setTransform(CameraXMath.createTextureTransform(
                 resolution, information.getCropRect(), information.getRotationDegrees(),
                 information.isMirroring(), information.hasCameraTransform(),

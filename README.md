@@ -79,11 +79,10 @@ frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProv
 do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
-preview shows in HDR too, on a display that can show it and with a camera that can stream it. The
-window is put into HDR colour mode meanwhile, and the mode it had before comes back when the HDR
-preview ends, the camera closes or the Camera leaves the composition. An HDR preview is clipped
-as the modifiers around it say, rounded shapes included, and follows their scaling and
-translation. While it is turned or mirrored, it shows tone-mapped.
+preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
+can stream it. The window is put into HDR colour mode meanwhile, and the mode it had before comes
+back when the HDR preview ends, the camera closes or the Camera leaves the composition. The
+preview is drawn exactly as an SDR one is, so every modifier applies to it as before.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -318,12 +317,11 @@ getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
-ULTRA_HDR, the preview shows in HDR too, where the camera and the display can. CameraView puts
-its window into HDR colour mode meanwhile, and the mode the window had before comes back when the
-HDR preview ends, the camera closes or the view is removed from the window. An HDR preview is
-clipped as the view and its parents are, rounded outlines included, and follows their scaling,
-translation and alpha. While the view or a parent is turned or mirrored, or faded where the
-display cannot fade it, the preview shows tone-mapped.
+ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
+CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
+comes back when the HDR preview ends, the camera closes or the view is removed from the window.
+The preview is drawn exactly as an SDR one is, so the view and its parents clip, fade, turn and
+mirror it as before.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
@@ -656,11 +654,10 @@ mVideoView.play();
 mVideoView.pause();
 ```
 
-An HDR video, one whose frames are HLG or PQ, plays in HDR on a display that can show it, and the
-window is in HDR colour mode while it does. It is clipped as the view and its parents are, rounded
-outlines included, and follows their scaling, translation and alpha. A video that is turned or
-mirrored, by the view, a parent or setShouldMirror, plays tone-mapped, as does one faded where the
-display cannot fade it.
+An HDR video, one whose frames are HLG or PQ, plays in HDR from Android 14 on a display that can
+show it, and the window is in HDR colour mode while it does. It is drawn exactly as an SDR video
+is, so the view and its parents clip, fade, turn and mirror it as before. Before Android 14 it
+plays tone-mapped.
 
 Viewing pictures
 -----------------
@@ -724,7 +721,7 @@ What shows depends on what the device decodes:
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
-| HLG and PQ videos, in HDR | Android 8.0 and newer, on a screen that shows HDR; 360° videos are tone-mapped |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos are tone-mapped |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |

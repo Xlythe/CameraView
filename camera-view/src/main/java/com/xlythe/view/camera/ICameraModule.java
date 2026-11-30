@@ -17,7 +17,6 @@ import android.util.Log;
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.RawRes;
-import androidx.annotation.MainThread;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.NonNull;
@@ -399,13 +398,13 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Where to show a preview stream that carries HDR, which the TextureView behind
-     * {@link #getSurfaceTexture()} cannot show as HDR.
+     * Shows a preview stream that carries HDR, drawn on the TextureView behind
+     * {@link #getSurfaceTexture()}, as HDR where the display can.
      */
     @MainThread
     @NonNull
-    protected final HdrSurface getHdrSurface() {
-        return mView.getHdrSurface();
+    protected final HdrStreams getHdrStreams() {
+        return mView.getHdrStreams();
     }
 
     protected void setTransform(Matrix matrix) {
@@ -797,14 +796,6 @@ public abstract class ICameraModule {
     public synchronized boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
         return dynamicRange == CameraView.DynamicRange.SDR;
     }
-
-    /**
-     * The HDR surface has become available, or stopped being: the view was turned, mirrored or
-     * faded in a way it cannot follow, or stopped being. A backend whose preview streams HDR
-     * moves it to wherever it belongs now.
-     */
-    @MainThread
-    public void onHdrSurfaceAvailabilityChanged() {}
 
     /**
      * Whether the camera now open can show its preview in HDR on this display. A camera that
