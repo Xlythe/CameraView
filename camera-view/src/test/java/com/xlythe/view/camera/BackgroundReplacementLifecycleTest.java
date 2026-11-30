@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.util.Size;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
@@ -133,6 +134,23 @@ public class BackgroundReplacementLifecycleTest {
         assertFalse("the last lens's stream has stopped", back.isAnalyzing());
         awaitStreamInSession(front);
         assertTrue(cameraView.isReplacingBackground());
+    }
+
+    /**
+     * The segmenter reads frames no larger than the model can use, rather than the preview's,
+     * whose masks ran a phone out of memory.
+     */
+    @Test
+    public void theSegmenterReadsSmallFrames() {
+        FrameStream stream = segmentationStream();
+        awaitStreamInSession(stream);
+        Camera2Module module = ReflectionHelpers.getField(cameraView, "mCameraModule");
+        Object session = ReflectionHelpers.getField(module, "mActiveSession");
+        Object streamSurface = ReflectionHelpers.getField(session, "mStreamSurface");
+        Size size = ReflectionHelpers.getField(streamSurface, "mSize");
+        assertTrue("the segmenter reads " + size, size.getWidth()
+                <= SegmentationAnalyzer.MAX_FRAME_SIDE
+                && size.getHeight() <= SegmentationAnalyzer.MAX_FRAME_SIDE);
     }
 
     /** The module's segmentation stream, which it keeps private. */
