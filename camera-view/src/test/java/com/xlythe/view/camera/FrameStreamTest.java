@@ -359,6 +359,53 @@ public class FrameStreamTest {
         assertTrue(frame.isMirrored());
     }
 
+    /**
+     * A frame being analyzed keeps its image and its reader while the backend moves to another
+     * surface and the stream is closed from another thread: only the pump closes either, once
+     * the analyzer has returned.
+     */
+    @Test
+    public void aFrameBeingAnalyzedOutlivesARebindAndAClose() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 90, false);
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        FrameStream stream = start(canvas, frame -> {
+            analyzing.countDown();
+            // Held through the interrupt a close sends the pump, as a detector busy in native
+            // code would be.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+            boolean interrupted = false;
+            while (finish.getCount() > 0 && System.nanoTime() < deadline) {
+                try {
+                    finish.await(10, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        FakeImage image = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, image);
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        // A recording's rebind hands the stream a surface of another size, and the camera
+        // closes the stream; both while the analyzer holds the frame.
+        canvas.askAgain(576, 1280, 0, false);
+        Thread closer = new Thread(stream::close, "closer");
+        closer.start();
+        closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+
+        assertFalse("the frame's image is still the analyzer's", image.isClosed());
+        assertEquals("and so is its reader", 2, ShadowInjectableImageReader.openReaderCount());
+
+        finish.countDown();
+        assertTrue("the image goes once the analyzer returns", awaitClosed(image));
+        assertTrue("and every reader with it", awaitOpenReaders(0));
+    }
+
     /** Ending the stream closes every reader it made, including one the camera never reached. */
     @Test
     public void closingClosesEveryReader() throws Exception {
