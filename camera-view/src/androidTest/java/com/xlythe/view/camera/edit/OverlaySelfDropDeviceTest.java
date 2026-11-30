@@ -24,6 +24,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.test.DeviceState;
 import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
@@ -74,6 +75,7 @@ public final class OverlaySelfDropDeviceTest {
                 holder.set(overlays);
             });
             instrumentation.waitForIdleSync();
+            DeviceState.awaitInputFocus(scenario);
             onMain(() -> holder.get().addImage(Uri.fromFile(heart), "image/png",
                     new PointF(250, 300)));
             waitForDecode(holder);
