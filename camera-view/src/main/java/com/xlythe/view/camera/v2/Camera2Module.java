@@ -46,6 +46,7 @@ import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SegmentationAnalyzer;
+import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -949,7 +950,7 @@ public class Camera2Module extends ICameraModule {
             session.initialize(map);
 
             // Now, with all of our surfaces, we'll ask for a new session
-            createCaptureSession(session.getSurfaces(), new CameraCaptureSession.StateCallback() {
+            createCaptureSession(session, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(@NonNull CameraCaptureSession cameraCaptureSession) {
                     if (!mIsOpen || mCameraDevice == null || mRegisteringSession != session) {
@@ -1086,12 +1087,20 @@ public class Camera2Module extends ICameraModule {
      * everything else rather than replaced: it is the path every device this library has ever run
      * on uses, and it has nothing to gain from being rewritten for a feature that is not in
      * play.</p>
+     *
+     * <p>A slow-motion recording takes a constrained high-speed session instead, which names no
+     * colour space, so it is always sRGB.</p>
      */
-    private void createCaptureSession(@NonNull List<Surface> surfaces,
+    private void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
         CameraDevice device = mCameraDevice;
         if (device == null) {
             throw new IllegalStateException("Camera has no device to configure");
+        }
+        List<Surface> surfaces = session.getSurfaces();
+        if (session.isHighSpeed() && Build.VERSION.SDK_INT >= 23) {
+            HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
+            return;
         }
         if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
             device.createCaptureSession(surfaces, callback, mHandler);
@@ -2491,7 +2500,68 @@ public class Camera2Module extends ICameraModule {
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
-        return isRecordingSnapshotSupported();
+        // A slow-motion session has room for the preview and the recorder and nothing else.
+        return getSlowMotionFrameRate() == 0 && isRecordingSnapshotSupported();
+    }
+
+    /**
+     * The frame rates the active camera publishes for constrained high-speed recording.
+     *
+     * <p>None from a front camera. A high-speed session carries the preview and the recorder and
+     * nothing between them, so a front recording could not be mirrored like its preview; and
+     * CameraX, which takes no mirror mode in such a session, could not either.</p>
+     */
+    @NonNull
+    @Override
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        return map == null ? Collections.emptyList()
+                : SlowMotion.frameRates(Arrays.asList(map.getHighSpeedVideoFpsRanges()));
+    }
+
+    /**
+     * The active camera's stream configurations, if it records slow motion here; null otherwise.
+     *
+     * <p>The capability is checked as well as the configurations, because it is the capability
+     * that promises the session. The session itself arrived in API 23.</p>
+     */
+    @Nullable
+    private StreamConfigurationMap highSpeedConfigurations() {
+        if (Build.VERSION.SDK_INT < 23 || isUsingFrontFacingCamera()) {
+            return null;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null || !contains(
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) {
+            return null;
+        }
+        return characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    }
+
+    /**
+     * The size and frame rate range a slow-motion recording at this rate is made with, or null
+     * where the active camera does not record at it.
+     */
+    @Nullable
+    private VideoSession.HighSpeed highSpeedFor(int frameRate) {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        if (map == null) {
+            return null;
+        }
+        try {
+            Range<Integer> range = SlowMotion.rangeFor(
+                    Arrays.asList(map.getHighSpeedVideoFpsRanges()), frameRate);
+            if (range == null) {
+                return null;
+            }
+            Size size = SlowMotion.sizeFor(
+                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), getQuality());
+            return size == null ? null : new VideoSession.HighSpeed(size, range);
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);
+            return null;
+        }
     }
 
     boolean isRecordingSnapshotSupported() {
@@ -2756,8 +2826,25 @@ public class Camera2Module extends ICameraModule {
             return;
         }
 
+        VideoSession.HighSpeed highSpeed = null;
+        int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0) {
+            // Refused rather than recorded at the normal rate, which would be a file that plays
+            // at a speed nobody asked for. A renderer would have to draw every frame at the
+            // camera's full rate into a session that has room for nothing but the preview and the
+            // recorder, so frames being drawn refuse it too.
+            boolean drawing = getEffect() != null;
+            highSpeed = drawing ? null : highSpeedFor(slowMotionFrameRate);
+            if (highSpeed == null) {
+                Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
+                        + " frames a second" + (drawing ? " while frames are drawn" : ""));
+                onVideoFailed();
+                return;
+            }
+        }
+
         mIsRecording = true;
-        setSession(new VideoSession(this, file));
+        setSession(new VideoSession(this, file, highSpeed));
     }
 
     @Override
@@ -3081,6 +3168,14 @@ public class Camera2Module extends ICameraModule {
      * A session has multiple surfaces for the camera to draw to.
      */
     interface Session {
+        /**
+         * Whether this session is a constrained high-speed one, which is a kind of session
+         * rather than a setting on one, so it is asked before the session is made.
+         */
+        default boolean isHighSpeed() {
+            return false;
+        }
+
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
         void onLayoutChanged() throws CameraAccessException;
         @NonNull List<Surface> getSurfaces();

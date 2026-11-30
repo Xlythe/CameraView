@@ -21,6 +21,7 @@ import com.xlythe.view.camera.gl.GlMath;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import static com.xlythe.view.camera.ICameraModule.DEBUG;
@@ -42,6 +43,14 @@ class PreviewSession extends SessionImpl {
 
     CameraSurface getPreviewSurface() {
         return mPreviewSurface;
+    }
+
+    /**
+     * Holds the preview to one size instead of choosing one for the view, for a constrained
+     * high-speed session, which takes every surface at the size published for it.
+     */
+    void requirePreviewSize(@NonNull Size size) {
+        mPreviewSurface.mRequiredSize = size;
     }
 
     @Override
@@ -150,6 +159,10 @@ class PreviewSession extends SessionImpl {
         /** Whether the camera is writing into the renderer rather than into the view. */
         private boolean mThroughGl;
 
+        /** The one size this preview may be, or null to choose one for the view. */
+        @Nullable
+        private Size mRequiredSize;
+
         PreviewSurface(Camera2Module cameraView) {
             super(cameraView);
         }
@@ -157,7 +170,8 @@ class PreviewSession extends SessionImpl {
         @Override
         void initialize(StreamConfigurationMap map) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
-            super.initialize(chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
+            super.initialize(mRequiredSize != null ? mRequiredSize
+                    : chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
 
             SurfaceTexture texture = mCameraView.getSurfaceTexture();
             if (texture == null) {
