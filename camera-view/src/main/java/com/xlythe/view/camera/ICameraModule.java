@@ -642,6 +642,37 @@ public abstract class ICameraModule {
         mView.showVideoConfirmation(file);
     }
 
+    /** Records the camera's motion with each video, or null before the first one. */
+    @Nullable
+    private MotionRecorder mMotion;
+
+    /**
+     * Starts recording the gyroscope and accelerometer for a video that is starting now, in the
+     * axes of the camera recording it.
+     */
+    void startRecordingMotion() {
+        if (mMotion == null) {
+            mMotion = new MotionRecorder(getContext());
+        }
+        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera());
+    }
+
+    /** Stops reading the sensors, keeping what they read for the video being finished. */
+    void stopRecordingMotion() {
+        if (mMotion != null) {
+            mMotion.stop();
+        }
+    }
+
+    /**
+     * How far the active camera's sensor turns its picture clockwise to stand it upright on the
+     * device in its natural orientation, as Camera2 says it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected int getSensorOrientation() {
+        return 0;
+    }
+
     /**
      * Writes which device recorded the video, when, and where if the app may know, which
      * MediaRecorder leaves out, as both user data and keyed metadata. Done before the caller is
@@ -667,6 +698,9 @@ public abstract class ICameraModule {
             }
         }
         VideoMetadata.write(file, metadata);
+        if (mMotion != null) {
+            mMotion.finish(file);
+        }
     }
 
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
@@ -682,6 +716,9 @@ public abstract class ICameraModule {
     }
 
     public void onVideoFailed() {
+        if (mMotion != null) {
+            mMotion.discard();
+        }
         mView.onVideoFailed();
     }
 

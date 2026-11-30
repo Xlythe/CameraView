@@ -1639,7 +1639,8 @@ public class LegacyCameraModule extends ICameraModule {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), isUsingFrontFacingCamera(), isPreview);
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(getActiveCamera(), info);
         return info.orientation;

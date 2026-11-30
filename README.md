@@ -620,6 +620,15 @@ MediaTags.MotionPhoto motion = tags.getMotionPhoto();
 boolean hdr = tags.getGainMap() != MediaTags.GAIN_MAP_NONE;
 original.copyTo(MediaTags.open(edited));
 ```
+Every video also records how the camera moved: its gyroscope and accelerometer readings, as the
+Camera Motion Metadata track Street View reads, each on the video's own clock.
+```java
+for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
+    if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+        double[] radiansPerSecond = sample.getValues();   // around the camera's x, y and z
+    }
+}
+```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
 tags.setExifTag(0xA4F0, Exif.TYPE_ASCII, "A tag from a later standard");

@@ -1357,6 +1357,8 @@ public class CameraView extends FrameLayout {
         mLocationTracker.stop();
         finishZoomAnimation();
         mCameraModule.close();
+        // A recording the close ends keeps what was read until it is written.
+        mCameraModule.stopRecordingMotion();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
@@ -1656,6 +1658,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         mCameraModule.startRecording(file);
+        mCameraModule.startRecordingMotion();
     }
 
     /**

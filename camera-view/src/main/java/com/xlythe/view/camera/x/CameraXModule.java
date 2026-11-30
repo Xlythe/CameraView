@@ -3672,7 +3672,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera camera = mActiveCamera;
         return camera == null ? mSensorOrientation : camera.getCameraInfo().getSensorRotationDegrees();
     }
