@@ -2241,6 +2241,7 @@ public class CameraView extends FrameLayout {
             if (mSession != null && mSession == mPanoramaSession) {
                 // Every frame from here on is exposed and coloured as this one.
                 mCameraModule.setExposureLocked(true);
+                mSession.setExposureLockUsed(mCameraModule.canLockExposure());
             }
         }
 
