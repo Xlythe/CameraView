@@ -277,6 +277,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * are promised.
      */
     private boolean mBesideOthers;
+    /**
+     * Whether this view asked to bind again while the view beside it recorded, and waits for that
+     * recording to end: binding together unbinds both cameras, which would end it.
+     */
+    private boolean mBindHeld;
+    /** Whether a bind that waits was asked for by a caller to whom a failure is reported. */
+    private boolean mBindHeldReportsFailure;
 
     /** How this module takes part in the process-wide record of open cameras. */
     private final OpenCameras.Holder mHolder = new OpenCameras.Holder() {
@@ -323,6 +330,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Bound together only while it streams beside another; a camera the newest open
             // took, or one that went, is out.
             return CameraXModule.this.holdsCamera() && OpenCameras.hasCompany(mHolder);
+        }
+
+        @Override
+        public boolean isRecording() {
+            return mVideoCapture != null;
+        }
+
+        @Override
+        public void onBindAllowed() {
+            // Posted, because it is told from inside another view's bind.
+            mMainHandler.post(CameraXModule.this::bindHeld);
         }
     };
     /** The GL effect every frame passes through, while a caller has asked for one. */
@@ -2187,6 +2205,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             onVideoFailed();
             return;
         }
+        if (isHeldByRecordingBeside()) {
+            // A recording needs a bind of its own, and binding again unbinds both cameras bound
+            // together, which would end the recording beside this one.
+            Log.w(TAG, "Cannot start recording while the camera beside this one records");
+            onVideoFailed();
+            return;
+        }
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
         // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
@@ -2524,6 +2549,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return false;
         }
         if (mVideoRecording != null) return true;
+        // Before anything is let go, so a view that waits keeps streaming what it has.
+        if (isHeldByRecordingBeside()) return holdBind(reportFailure);
+        mBindHeld = false;
+        mBindHeldReportsFailure = false;
         long generation = ++mGeneration;
         mState = State.BINDING;
         CameraSelector selector = getCameraSelector();
@@ -2531,6 +2560,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
             claimCamera(provider, cameraInfo);
+            if (isHeldByRecordingBeside()) {
+                // A first bind beside a view already recording, which has nothing to let go.
+                return holdBind(reportFailure);
+            }
             mSensorOrientation = cameraInfo.getSensorRotationDegrees();
             DynamicRange hdrPreviewRange = hdrPreviewRange(cameraInfo);
             Preview displayPreview =
@@ -2708,6 +2741,42 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 == OpenCameras.BESIDE;
         if (!mBesideOthers) {
             ConcurrentBinding.forget(mMember);
+            // CameraX binds no camera alone while cameras are bound together.
+            ConcurrentBinding.releaseLeftovers(provider);
+        }
+    }
+
+    /**
+     * Whether a recording runs on a camera bound together with this one, or about to be, so that
+     * this one cannot bind again until it ends.
+     */
+    @MainThread
+    private boolean isHeldByRecordingBeside() {
+        return (mBesideOthers || ConcurrentBinding.isMember(mMember))
+                && ConcurrentBinding.isRecordingBeside(mMember);
+    }
+
+    /**
+     * Puts off a bind until the recording beside this camera ends, since binding together
+     * unbinds both cameras. Like a bind asked for during this view's own recording, it counts as
+     * done and happens once the recording ends.
+     */
+    @MainThread
+    private boolean holdBind(boolean reportFailure) {
+        Log.d(TAG, "Binding once the recording beside this camera ends");
+        mBindHeld = true;
+        mBindHeldReportsFailure |= reportFailure;
+        ConcurrentBinding.await(mMember);
+        return true;
+    }
+
+    /** Binds what was put off while the view beside this one recorded. */
+    @MainThread
+    private void bindHeld() {
+        if (!mBindHeld) return;
+        boolean reportFailure = mBindHeldReportsFailure;
+        if (mOpenRequested && mVideoRecording == null && !mPaused) {
+            reconcileUseCases(reportFailure);
         }
     }
 
@@ -2764,6 +2833,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         ConcurrentBinding.forget(mMember);
         mBesideOthers = false;
+        mBindHeld = false;
+        mBindHeldReportsFailure = false;
         OpenCameras.release(mHolder);
     }
 
