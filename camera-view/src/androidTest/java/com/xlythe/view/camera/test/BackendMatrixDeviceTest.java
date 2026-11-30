@@ -470,6 +470,9 @@ public final class BackendMatrixDeviceTest {
      * reader of YUV planes behind that was handed buffers it could not lock, and the process
      * aborted in {@code getPlanes()}. The analyzer reads every frame's planes, as a detector
      * does.</p>
+     *
+     * <p>CameraX reads the frames through an analysis of its own, which it never shares, so they
+     * keep coming while it records. Camera2 does once a recording carries its stream (#173).</p>
      */
     @Test
     public void frameAnalysisReadsEveryFrameThroughARecording() throws Exception {
@@ -477,6 +480,7 @@ public final class BackendMatrixDeviceTest {
         DeviceState.assumeTheBackendCanRecord(backend);
         File file = temporaryFile(".mp4");
         AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger whileRecording = new AtomicInteger();
         CountDownLatch finished = new CountDownLatch(1);
 
         withOpenCamera(camera -> {
@@ -499,13 +503,33 @@ public final class BackendMatrixDeviceTest {
                 }
             });
             camera.startRecording(file);
-            sleep(3_000);
+            awaitRecording(camera);
+            // Past the rebind, so the count is of frames from the recording's own bind.
+            sleep(500);
+            int atStart = analyzed.get();
+            sleep(2_500);
+            whileRecording.set(analyzed.get() - atStart);
             camera.stopRecording();
             assertTrue("the recording never reported on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             awaitFrames(analyzed, analyzed.get() + 2);
             camera.stopFrameAnalysis();
         });
+
+        Log.i(TAG, backend + " analyzed " + whileRecording.get() + " frames while recording");
+        if (backend == CameraView.Backend.CAMERA_X) {
+            assertTrue("frames stopped while " + backend + " recorded",
+                    whileRecording.get() >= 2);
+        }
+    }
+
+    /** Waits for the camera to say it is recording. */
+    private void awaitRecording(CameraView camera) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (!camera.isRecording() && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue(backend + " never started recording", camera.isRecording());
     }
 
     /** Waits for the analyzer to have counted this many frames. */
