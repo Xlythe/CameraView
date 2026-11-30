@@ -11,6 +11,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.transformer.Codec;
@@ -30,7 +31,7 @@ import java.nio.ByteBuffer;
  * are left alone.</p>
  */
 @RequiresApi(23)
-@OptIn(markerClass = UnstableApi.class)
+@OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
 final class PrimingEncoderFactory implements Codec.EncoderFactory {
     /** The platform's software AAC encoder before Android 10, which ignores its own priming. */
     @VisibleForTesting
