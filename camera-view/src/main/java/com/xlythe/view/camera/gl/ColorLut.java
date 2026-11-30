@@ -93,7 +93,7 @@ public final class ColorLut {
         while ((line = reader.readLine()) != null) {
             number++;
             String trimmed = line.trim();
-            if (number == 1 && trimmed.startsWith("﻿")) {
+            if (number == 1 && trimmed.startsWith("\uFEFF")) {
                 trimmed = trimmed.substring(1).trim();
             }
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {

@@ -145,7 +145,7 @@ public class ColorLutTest {
     @Test
     public void numbersMayBeScientificAndTheFileMayStartWithAByteOrderMark()
             throws IOException {
-        ColorLut lut = cube("﻿LUT_1D_SIZE 2\n0e0 0 0\n1E0 5e-1 1\n");
+        ColorLut lut = cube("\uFEFFLUT_1D_SIZE 2\n0e0 0 0\n1E0 5e-1 1\n");
         assertColour(new float[] {0.5f, 0.25f, 0.5f}, lut.apply(new float[] {0.5f, 0.5f, 0.5f}));
     }
 
