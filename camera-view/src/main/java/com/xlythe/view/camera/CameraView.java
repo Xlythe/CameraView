@@ -438,7 +438,12 @@ public class CameraView extends FrameLayout {
             if (state == Status.OPEN || state == Status.OPENING
                     || state == Status.WAITING_FOR_SURFACE) {
                 Log.w(TAG, "Surface destroyed while camera was active.");
-                close();
+                mSurfaceDestroying = true;
+                try {
+                    close();
+                } finally {
+                    mSurfaceDestroying = false;
+                }
             }
             return true;
         }
@@ -581,6 +586,13 @@ public class CameraView extends FrameLayout {
     // loss), it's especially important since calling removeView(TextureView) after
     // onSaveInstanceState() will trigger a NPE on Android N.
     private boolean mHasSavedState = false;
+
+    /**
+     * Whether the preview's TextureView is telling us its surface is going, as it does while it
+     * leaves the window. Swapping it for a new one then would detach it again from inside its own
+     * detach, and the outer detach would release a surface the inner one already let go of.
+     */
+    private boolean mSurfaceDestroying;
 
     public CameraView(Context context) {
         this(context, null);
@@ -1382,7 +1394,7 @@ public class CameraView extends FrameLayout {
         mCameraModule.releaseSounds();
         mHdrStreams.reset();
 
-        if (!mHasSavedState) {
+        if (!mHasSavedState && !mSurfaceDestroying) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
             // because the TextureView will continue to show a bitmap of the old view until the camera
             // is able to draw to it again. We'd rather clear the TextureView, but since there's no such
