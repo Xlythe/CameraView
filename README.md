@@ -80,7 +80,8 @@ While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set t
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
 can stream it. The window is put into HDR colour mode meanwhile, and the mode it had before comes
 back when the HDR preview ends, the camera closes or the Camera leaves the composition. The
-preview is drawn exactly as an SDR one is, so every modifier applies to it as before.
+preview is drawn as an SDR one is, so every modifier applies to it as before. While the window is
+in HDR colour mode, a fade over a saturated colour blends a little differently.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -318,8 +319,9 @@ While the camera frames HDR, with dynamicRange set to HDR or the picture format 
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
 comes back when the HDR preview ends, the camera closes or the view is removed from the window.
-The preview is drawn exactly as an SDR one is, so the view and its parents clip, fade, turn and
-mirror it as before.
+The preview is drawn as an SDR one is, so the view and its parents clip, turn and mirror it as
+before. While the view or a parent is faded, or the window is translucent, the window keeps its
+own mode and the preview shows tone-mapped, exactly as before.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
@@ -653,9 +655,10 @@ mVideoView.pause();
 ```
 
 An HDR video, one whose frames are HLG or PQ, plays in HDR from Android 14 on a display that can
-show it, and the window is in HDR colour mode while it does. It is drawn exactly as an SDR video
-is, so the view and its parents clip, fade, turn and mirror it as before. Before Android 14 it
-plays tone-mapped.
+show it, and the window is in HDR colour mode while it does. It is drawn as an SDR video is, so
+the view and its parents clip, turn and mirror it as before. While the view or a parent is faded,
+or the window is translucent, it plays tone-mapped, exactly as before, and so it does before
+Android 14.
 
 Viewing pictures
 -----------------
