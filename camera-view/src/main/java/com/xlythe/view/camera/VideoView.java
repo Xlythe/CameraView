@@ -617,6 +617,8 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
         closePreparingInputStream();
+        // Whatever plays next is prepared first.
+        mPreparedFile = false;
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
@@ -698,6 +700,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public void seekToFirstFrame() {
         if (DEBUG) Log.d(TAG, "seekToFirstFrame()");
+        if (!mPreparedFile) {
+            // Preparing shows the first frame itself, and the player cannot seek until then.
+            return;
+        }
         ensureMediaPlayer();
 
         try {
@@ -730,6 +736,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean playFile() {
+        if (!mPreparedFile) {
+            // Started now, the player would report an error of its own ("start called in state
+            // 4" on Android 9) that fails the file. Preparing starts a file that is playing.
+            setPlayingState(true);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -774,6 +786,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean pauseFile() {
+        if (!mPreparedFile) {
+            // Nothing has started, and the player cannot pause until it is prepared.
+            setPlayingState(false);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -803,6 +820,16 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public boolean isPlaying() {
         return mIsPlaying;
+    }
+
+    /**
+     * Whether the file is prepared, so its player can be asked its position and length. Asked
+     * before then, the player reports an error that fails the file.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @UiThread
+    public boolean isPrepared() {
+        return mInputType == InputType.FILE && mPreparedFile;
     }
 
     private void setPlayingState(boolean state) {
