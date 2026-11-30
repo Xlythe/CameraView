@@ -414,6 +414,21 @@ in the bitmap's pixels. Map them to where the picture is shown with RecognizedTe
 ```java
 TextRecognizer.recognize(bitmap, TextRecognizer.SCRIPT_LATIN, callback);
 ```
+TextEntities finds the phone numbers, email and postal addresses, web addresses, and dates and
+times in the text, and TextIntents turns them into intents for your app to offer: a business card
+as a new contact, filled in, with the card as its photo; a number as a call; a date as an event.
+It needs `com.google.mlkit:entity-extraction` in your own dependencies, and the first extraction
+in a language downloads that language's model.
+```java
+TextEntities.extract(text.getText(), new TextEntities.Callback() {
+  @Override public void onEntitiesFound(List<TextEntity> entities) {
+    Intent contact = TextIntents.newContact(text, entities, bitmap);
+    // Or TextIntents.forEntity(entity) for each, or TextIntents.share(text.getText())
+  }
+
+  @Override public void onFailure() {}
+});
+```
 
 
 Burst
