@@ -987,6 +987,7 @@ public class LegacyCameraModule extends ICameraModule {
      * on MediaRecorder's own thread.</p>
      */
     private void finishLimitedRecording() {
+        onRecorderStoppedItself();
         new Handler(Looper.getMainLooper()).post(() -> {
             if (isRecording()) {
                 stopRecording();
@@ -998,6 +999,8 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
+                // MediaRecorder keeps the frames captured until stop() is called.
+                onRecorderStopping();
                 mVideoRecorder.stop();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {

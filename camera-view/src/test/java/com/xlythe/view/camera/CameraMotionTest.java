@@ -315,6 +315,89 @@ public class CameraMotionTest {
     }
 
     /**
+     * Where the recorder was told to stop is known, the first frame is counted back from the last
+     * one captured before the stop, by how far apart the movie shows its first and last frames:
+     * a recorder drops frames while its encoder starts, so the first frame captured once it
+     * started is earlier than its real first.
+     */
+    @Test
+    public void theFirstFrameIsCountedBackFromTheLast() throws IOException {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false);
+        recorder.setStartNs(10 * SECOND_NS);
+        long started = 10 * SECOND_NS + 200_000_000L;
+        recorder.onRecorderStarted(started);
+        long frame = 33_333_333L;
+        long first = started + 10_000_000L;
+        long now = 20 * SECOND_NS;
+        for (int i = 0; i < 40; i++) {
+            recorder.onFrame(first + i * frame, now, now);
+        }
+        long last = first + 39 * frame;
+        // Told to stop between two frames: those captured later are not the recorder's.
+        recorder.onRecorderStopping(last + 5_000_000L);
+        recorder.onFrame(last + frame, now, now);
+        recorder.onFrame(last + 2 * frame, now, now);
+        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        assertEquals(first, anchors.firstFrameNs);
+        assertEquals(last, anchors.lastFrameNs);
+
+        // The encoder dropped its first three frames, so the movie spans the other 36.
+        long spanUs = 36 * frame / 1000;
+        assertEquals(last - spanUs * 1000, MotionRecorder.firstFrameNs(anchors, spanUs));
+        // With no span to count back by, the first frame captured once it started stands in.
+        assertEquals(first, MotionRecorder.firstFrameNs(anchors, -1));
+        // Nor is a span longer than the recording believed.
+        assertEquals(first, MotionRecorder.firstFrameNs(anchors, 20 * SECOND_NS / 1000));
+
+        // A real movie's span, from the first frame it shows to the last, B-frames reordered.
+        File video = copy("androidx_h265_bframes.mp4");
+        assertEquals(966_666, Mp4Container.videoSpanUs(video));
+        long movieFirst = last - 966_666_000L;
+        List<MotionRecorder.Reading> readings = Arrays.asList(
+                gyroscope(movieFirst - 1_000_000L), gyroscope(movieFirst),
+                gyroscope(movieFirst + 40_000_000L));
+        assertTrue(MotionRecorder.writeQuietly(video, readings, anchors));
+        List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
+        assertEquals(2, samples.size());
+        assertEquals(0, samples.get(0).getTimeUs());
+        assertEquals(40_000, samples.get(1).getTimeUs());
+        // A file with no video track has no span.
+        assertEquals(-1, Mp4Container.videoSpanUs(copy("androidx_bbb_1ch_8kHz_aac_lc.m4a")));
+    }
+
+    /**
+     * A recorder that ended on its own at a limit stopped taking frames before anything told it
+     * to stop, so that stop is not where its last frame is, and its start stands in.
+     */
+    @Test
+    public void aRecorderThatStoppedAtALimitIsTimedFromItsStart() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false);
+        recorder.setStartNs(10 * SECOND_NS);
+        recorder.onRecorderStarted(11 * SECOND_NS);
+        long now = 20 * SECOND_NS;
+        recorder.onFrame(11 * SECOND_NS + 1_000_000L, now, now);
+        recorder.onFrame(12 * SECOND_NS, now, now);
+        recorder.onRecorderStoppedItself();
+        recorder.onFrame(13 * SECOND_NS, now, now);
+        recorder.onRecorderStopping(14 * SECOND_NS);
+
+        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        assertEquals(-1, anchors.lastFrameNs);
+        assertEquals(11 * SECOND_NS + 1_000_000L,
+                MotionRecorder.firstFrameNs(anchors, 500_000));
+
+        // Nor is a recording that was never told to stop, and the next one starts afresh.
+        recorder.start(0, false);
+        recorder.onRecorderStarted(30 * SECOND_NS);
+        recorder.onFrame(30 * SECOND_NS + 1_000_000L, now + 20 * SECOND_NS, now + 20 * SECOND_NS);
+        assertEquals(-1, recorder.getAnchors().lastFrameNs);
+        recorder.onRecorderStopping(31 * SECOND_NS);
+        assertEquals(30 * SECOND_NS + 1_000_000L, recorder.getAnchors().lastFrameNs);
+    }
+
+    /**
      * A camera stamps its frames on the elapsed-realtime clock or on the monotonic one, which
      * stops while the device sleeps; either way the frame is put on the sensors' clock.
      */

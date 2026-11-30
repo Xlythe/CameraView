@@ -710,6 +710,7 @@ class VideoSession extends PictureSession {
          * stopRecording() would and let it tear the VideoSession down.
          */
         private void finishLimitedRecording() {
+            mCameraView.onRecorderStoppedItself();
             mCameraView.getHandler().post(() -> {
                 if (mIsRecordingVideo && mCameraView.isRecording()) {
                     mCameraView.stopRecording();
@@ -728,6 +729,8 @@ class VideoSession extends PictureSession {
                 mIsRecordingVideo = false;
                 boolean stopped = false;
                 try {
+                    // MediaRecorder keeps the frames captured until stop() is called.
+                    mCameraView.onRecorderStopping();
                     mMediaRecorder.stop();
                     stopped = true;
                     mCameraView.onRecordingStopped();

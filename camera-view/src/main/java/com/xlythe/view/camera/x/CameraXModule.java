@@ -2267,6 +2267,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelDurationStop();
         mState = State.STOPPING;
         try {
+            // The recorder keeps the frames captured until it is told to stop.
+            onRecorderStopping();
             recording.stop();
             scheduleRecordingFinalizeTimeout(mVideoOperationId);
         } catch (RuntimeException error) {

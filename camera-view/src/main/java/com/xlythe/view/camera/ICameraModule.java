@@ -658,12 +658,17 @@ public abstract class ICameraModule {
             return;
         }
         // The motion track is written off the thread the recording ended on, and the view
-        // hears of the video once its file is finished.
-        long startNs = mMotion.getStartNs();
+        // hears of the video once its file is finished. Where it is timed from is read on the
+        // main thread's next turn: frames captured before the stop can still be queued there
+        // behind it, and the last of them is the video's last.
+        MotionRecorder recorder = mMotion;
         Runnable confirmation = videoConfirmation(file);
-        MOTION_WRITER.execute(() -> {
-            MotionRecorder.writeQuietly(file, motion, startNs);
-            onMainThread(confirmation);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            MotionRecorder.Anchors anchors = recorder.getAnchors();
+            MOTION_WRITER.execute(() -> {
+                MotionRecorder.writeQuietly(file, motion, anchors);
+                onMainThread(confirmation);
+            });
         });
     }
 
@@ -712,8 +717,35 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes that the recorder is told to stop now, so the camera's motion is timed back from the
+     * last frame captured before it. Each backend calls it just before it tells its recorder to
+     * stop.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStopping() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStopping();
+        }
+    }
+
+    /**
+     * Notes that the recorder ended on its own at a duration or size limit, so the stop that
+     * follows says nothing about its last frame.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStoppedItself() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStoppedItself();
+        }
+    }
+
+    /**
      * Notes when the camera captured a frame, by its timestamp, as a backend sees each one while
-     * recording: the first captured once the recorder started is the video's first.
+     * recording, up to and past the recorder's stop.
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread

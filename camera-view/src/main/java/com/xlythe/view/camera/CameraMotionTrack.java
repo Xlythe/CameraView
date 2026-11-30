@@ -353,6 +353,78 @@ final class CameraMotionTrack {
         return new Table(offsets, sizes, timesUs);
     }
 
+    /**
+     * How far apart a track shows its first and last samples, in microseconds, or -1 if its
+     * tables cannot be read. A sample shows at its decoding time plus its composition offset,
+     * which reorders frames that are decoded ahead of when they are shown.
+     */
+    static long presentationSpanUs(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak) {
+        IsoBoxes.Box mdhd = IsoBoxes.path(moov, trak, "mdia", "mdhd");
+        IsoBoxes.Box stbl = IsoBoxes.path(moov, trak, "mdia", "minf", "stbl");
+        if (mdhd == null || stbl == null || mdhd.dataSize() < 24) {
+            return -1;
+        }
+        int at = (int) mdhd.data();
+        long timescale = moov[at] == 1 ? Bytes.u32(moov, at + 20) : Bytes.u32(moov, at + 12);
+        List<IsoBoxes.Box> tables = IsoBoxes.children(moov, stbl, 0);
+        IsoBoxes.Box stts = IsoBoxes.find(tables, "stts");
+        IsoBoxes.Box stsz = IsoBoxes.find(tables, "stsz");
+        if (timescale == 0 || stts == null || stsz == null || stsz.dataSize() < 12) {
+            return -1;
+        }
+        long count = Bytes.u32(moov, (int) stsz.data() + 8);
+        if (count == 0 || count > Integer.MAX_VALUE / 8) {
+            return -1;
+        }
+        long[] times = times(moov, stts, (int) count);
+        long[] offsets = compositionOffsets(moov, IsoBoxes.find(tables, "ctts"), (int) count);
+        if (times == null || offsets == null) {
+            return -1;
+        }
+        long first = Long.MAX_VALUE;
+        long last = Long.MIN_VALUE;
+        for (int i = 0; i < count; i++) {
+            long shown = times[i] + offsets[i];
+            first = Math.min(first, shown);
+            last = Math.max(last, shown);
+        }
+        return (last - first) * TIMESCALE / timescale;
+    }
+
+    /**
+     * Each sample's composition offset, in the track's timescale, from a ctts: all 0 without
+     * one, or null if it cannot be read. Version 1 offsets are signed.
+     */
+    @Nullable
+    private static long[] compositionOffsets(@NonNull byte[] moov, @Nullable IsoBoxes.Box ctts,
+            int count) {
+        long[] offsets = new long[count];
+        if (ctts == null) {
+            return offsets;
+        }
+        if (ctts.dataSize() < 8) {
+            return null;
+        }
+        int at = (int) ctts.data();
+        boolean signed = moov[at] == 1;
+        long runs = Bytes.u32(moov, at + 4);
+        if (runs > (ctts.dataSize() - 8) / 8) {
+            return null;
+        }
+        int sample = 0;
+        for (int run = 0; run < runs && sample < count; run++) {
+            long samples = Bytes.u32(moov, at + 8 + run * 8);
+            long offset = Bytes.u32(moov, at + 12 + run * 8);
+            if (signed) {
+                offset = (int) offset;
+            }
+            for (long i = 0; i < samples && sample < count; i++) {
+                offsets[sample++] = offset;
+            }
+        }
+        return offsets;
+    }
+
     /** Each chunk's place, from an stco or co64. */
     @Nullable
     private static long[] chunks(@NonNull byte[] moov, @NonNull IsoBoxes.Box box, boolean wide) {

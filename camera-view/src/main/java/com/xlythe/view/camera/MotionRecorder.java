@@ -37,12 +37,20 @@ import java.util.List;
  *
  * <p>Each reading's time is its sensor event's, on the elapsed-realtime clock, counted from the
  * capture of the video's first frame, and put where that frame is on the movie's clock, so the
- * readings line up with the frames that show the motion. A recorder takes its first frame some
- * time after it is asked to record, a fifth of a second or more as the encoder starts, so each
- * backend says when its recorder started and when the camera captured each frame: the first
- * frame captured once the recorder started is the video's first, as the platform's encoders
- * take frames only from when they start. A reading from before that frame is left out, since
- * a track has no time before the movie's start.</p>
+ * readings line up with the frames that show the motion. A reading from before that frame is
+ * left out, since a track has no time before the movie's start.</p>
+ *
+ * <p>Which frame is the video's first is not something a recorder says. It drops frames while
+ * its encoder starts, a tenth of a second or more after it is asked to record, and the old
+ * camera API's recorder takes none until the camera has reconfigured its streams for it, most
+ * of a second later. Its last frame is better defined: the platform's recorders keep every frame
+ * captured before they are told to stop, and none after. So each backend says when its recorder
+ * started and stopped, and when the camera captured each frame, and the first frame's capture
+ * is counted back from the last frame captured before the stop, by how far apart the movie's
+ * own first and last frames are. The movie keeps the camera's timestamps, so that span is the
+ * camera's, whatever frames were dropped in between. Where the stop is not known, as when the
+ * recorder ends on its own at a limit, the first frame captured once the recorder started
+ * stands in.</p>
  */
 final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
@@ -105,8 +113,51 @@ final class MotionRecorder implements SensorEventListener {
      */
     private long mFirstFrameNs = -1;
 
+    /**
+     * When the recorder was told to stop, on the elapsed-realtime clock, in nanoseconds, or -1
+     * until it has been, or when it ended on its own. Guarded by this recorder.
+     */
+    private long mRecorderStopNs = -1;
+
+    /**
+     * Whether the recorder ended on its own, at a duration or size limit, before it was told to
+     * stop, so the stop says nothing about its last frame. Guarded by this recorder.
+     */
+    private boolean mRecorderStoppedItself;
+
+    /**
+     * The last frame the camera captured by the time the recorder was told to stop, which is the
+     * video's last, on the elapsed-realtime clock, in nanoseconds, or -1 until there is one.
+     * Guarded by this recorder.
+     */
+    private long mLastFrameNs = -1;
+
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
+
+    /** Where a recording's motion is timed from, as it stood when the recording ended. */
+    static final class Anchors {
+        /**
+         * The first frame captured once the recorder started, on the elapsed-realtime clock, or
+         * the best stand-in for it; see {@link #getStartNs}.
+         */
+        final long firstFrameNs;
+
+        /**
+         * The last frame captured before the recorder was told to stop, on the elapsed-realtime
+         * clock, or -1 when that is not known.
+         */
+        final long lastFrameNs;
+
+        /** When the sensors started, before which no frame can be the video's. */
+        final long earliestNs;
+
+        Anchors(long firstFrameNs, long lastFrameNs, long earliestNs) {
+            this.firstFrameNs = firstFrameNs;
+            this.lastFrameNs = lastFrameNs;
+            this.earliestNs = earliestNs;
+        }
+    }
 
     MotionRecorder(@NonNull Context context) {
         mSensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
@@ -128,6 +179,9 @@ final class MotionRecorder implements SensorEventListener {
         mStartNs = now();
         mRecorderStartNs = -1;
         mFirstFrameNs = -1;
+        mRecorderStopNs = -1;
+        mRecorderStoppedItself = false;
+        mLastFrameNs = -1;
         if (mSensorManager == null) {
             return;
         }
@@ -206,12 +260,44 @@ final class MotionRecorder implements SensorEventListener {
     synchronized void onRecorderStarted(long elapsedNs) {
         mRecorderStartNs = elapsedNs;
         mFirstFrameNs = -1;
+        mRecorderStopNs = -1;
+        mRecorderStoppedItself = false;
+        mLastFrameNs = -1;
+    }
+
+    /**
+     * Notes that the recorder is told to stop now: the last frame the camera captured by now is
+     * the video's last.
+     */
+    @AnyThread
+    synchronized void onRecorderStopping() {
+        onRecorderStopping(now());
+    }
+
+    /** Notes when the recorder was told to stop, on the elapsed-realtime clock. */
+    @VisibleForTesting
+    synchronized void onRecorderStopping(long elapsedNs) {
+        if (mRecorderStopNs < 0 && !mRecorderStoppedItself) {
+            mRecorderStopNs = elapsedNs;
+        }
+    }
+
+    /**
+     * Notes that the recorder ended on its own, at a limit, before anything told it to stop: the
+     * stop that follows comes after its last frame.
+     */
+    @AnyThread
+    synchronized void onRecorderStoppedItself() {
+        if (mRecorderStopNs < 0) {
+            mRecorderStoppedItself = true;
+        }
     }
 
     /**
      * Notes a frame the camera captured, by its timestamp, which is on the elapsed-realtime
      * clock or the monotonic one as the camera chooses: the first captured once the recorder
-     * started is the video's first.
+     * started stands in for the video's first, and the last captured before it was told to stop
+     * is the video's last.
      */
     @AnyThread
     void onFrame(long timestampNs) {
@@ -221,13 +307,30 @@ final class MotionRecorder implements SensorEventListener {
     /** Notes a frame, with both clocks read as it arrived. */
     @VisibleForTesting
     synchronized void onFrame(long timestampNs, long monotonicNowNs, long elapsedNowNs) {
-        if (mRecorderStartNs < 0 || mFirstFrameNs >= 0) {
+        if (mRecorderStartNs < 0) {
             return;
         }
         long elapsedNs = toElapsedRealtime(timestampNs, monotonicNowNs, elapsedNowNs);
-        if (elapsedNs >= mRecorderStartNs) {
+        if (elapsedNs < mRecorderStartNs) {
+            return;
+        }
+        if (mFirstFrameNs < 0) {
             mFirstFrameNs = elapsedNs;
         }
+        if ((mRecorderStopNs < 0 || elapsedNs <= mRecorderStopNs) && elapsedNs > mLastFrameNs) {
+            mLastFrameNs = elapsedNs;
+        }
+    }
+
+    /**
+     * Where the recording's motion is timed from, as it stands now. Read once every frame
+     * captured before the stop has been heard.
+     */
+    @AnyThread
+    @NonNull
+    synchronized Anchors getAnchors() {
+        return new Anchors(getStartNs(),
+                mRecorderStopNs >= 0 && !mRecorderStoppedItself ? mLastFrameNs : -1, mStartNs);
     }
 
     /**
@@ -265,8 +368,26 @@ final class MotionRecorder implements SensorEventListener {
     @WorkerThread
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             long startNs) {
+        return writeQuietly(video, readings, new Anchors(startNs, -1, startNs));
+    }
+
+    /**
+     * Writes readings into a recording as its motion track, timed from its first frame as
+     * {@link #firstFrameNs} finds it, with a failure logged: the recording is still whole
+     * without it.
+     *
+     * @return whether a track was written
+     */
+    @WorkerThread
+    static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
+            @NonNull Anchors anchors) {
         try {
-            return write(video, readings, startNs);
+            long spanUs = Mp4Container.videoSpanUs(video);
+            long firstFrameNs = firstFrameNs(anchors, spanUs);
+            Log.d(TAG, "Timing the camera's motion from " + firstFrameNs + " ns: the last frame "
+                    + anchors.lastFrameNs + " ns less the movie's " + spanUs + " us, or the first "
+                    + "frame after the recorder started, " + anchors.firstFrameNs + " ns");
+            return write(video, readings, firstFrameNs);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
@@ -355,6 +476,25 @@ final class MotionRecorder implements SensorEventListener {
             }
         }
         return camera;
+    }
+
+    /**
+     * When the video's first frame was captured, on the elapsed-realtime clock: its last frame's
+     * capture, less how far apart the movie shows its first and last frames, which the movie
+     * keeps from the camera's own timestamps. The first frame captured once the recorder started
+     * stands in where the last frame is not known, the movie's span cannot be read, or counting
+     * back lands before the recording began.
+     *
+     * @param spanUs how far apart the movie shows its first and last video frames, in
+     *     microseconds, or -1 if that cannot be read
+     */
+    @VisibleForTesting
+    static long firstFrameNs(@NonNull Anchors anchors, long spanUs) {
+        if (anchors.lastFrameNs < 0 || spanUs < 0) {
+            return anchors.firstFrameNs;
+        }
+        long countedBackNs = anchors.lastFrameNs - spanUs * 1000;
+        return countedBackNs >= anchors.earliestNs ? countedBackNs : anchors.firstFrameNs;
     }
 
     /**

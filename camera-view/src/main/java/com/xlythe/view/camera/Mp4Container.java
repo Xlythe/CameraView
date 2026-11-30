@@ -320,6 +320,20 @@ final class Mp4Container extends MediaContainer {
                 : CameraMotionTrack.emptyEditUs(container.mMoov, video, timescale);
     }
 
+    /**
+     * How far apart a movie shows its first and last video frames, in microseconds, or -1 for a
+     * movie with no video track, or one whose tables this cannot read.
+     */
+    @WorkerThread
+    static long videoSpanUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        return video == null ? -1 : CameraMotionTrack.presentationSpanUs(container.mMoov, video);
+    }
+
     @Nullable
     @Override
     CameraMotionTrack.Table cameraMotion() {
