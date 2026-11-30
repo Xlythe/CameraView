@@ -1,0 +1,219 @@
+package com.xlythe.view.camera.v2;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.util.Size;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.OpenCameras;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
+import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.io.File;
+
+/**
+ * Two Camera2 views in one app: the back camera in one, the front in the other.
+ *
+ * <p>Where the device lists the two as streaming together, both open, and both sessions are held
+ * to the sizes the platform promises cameras streaming together until one closes. Where it does
+ * not, the second is turned away as it asks, rather than tried again as a busy camera.</p>
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {30, 37}, shadows = {
+        ShadowAvailableTextureView.class,
+        ShadowCallbackCameraCaptureSession.class,
+        ShadowConcurrentCameraManager.class,
+        ShadowGeotaggingMediaRecorder.class},
+        qualifiers = "w360dp-h800dp-xxxhdpi")
+public class ConcurrentCamera2Test {
+    private Context context;
+    private FakeCamera2.TestCameraView backView;
+    private FakeCamera2.TestCameraView frontView;
+    private Camera2Module back;
+    private Camera2Module front;
+
+    @Before
+    public void setUp() {
+        context = RuntimeEnvironment.getApplication();
+        OpenCameras.resetForTesting();
+        ShadowConcurrentCameraManager.reset();
+        ShadowCallbackCameraCaptureSession.reset();
+        ShadowGeotaggingMediaRecorder.forgetLocation();
+        FakeCamera2.addBackAndFrontCameras(context);
+        backView = FakeCamera2.laidOutCameraView(context, 1080, 1920);
+        frontView = FakeCamera2.laidOutCameraView(context, 360, 480);
+        back = new Camera2Module(backView);
+        front = new Camera2Module(frontView);
+        front.setLensFacing(CameraView.LensFacing.FRONT);
+    }
+
+    @After
+    public void tearDown() {
+        front.close();
+        back.close();
+        FakeCamera2.idleMainLooper();
+        backView.release();
+        frontView.release();
+        OpenCameras.resetForTesting();
+    }
+
+    @Nullable
+    private static Camera2Module.Session activeSession(@NonNull Camera2Module module) {
+        return ReflectionHelpers.getField(module, "mActiveSession");
+    }
+
+    @NonNull
+    private static Size previewSize(@NonNull Camera2Module module) {
+        Camera2Module.Session session = activeSession(module);
+        assertNotNull("the camera has no session", session);
+        SessionImpl.CameraSurface surface = ((PreviewSession) session).getPreviewSurface();
+        return new Size(surface.getWidth(), surface.getHeight());
+    }
+
+    private static boolean fits(@NonNull Size size, @NonNull Size cap) {
+        return size.getWidth() <= cap.getWidth() && size.getHeight() <= cap.getHeight();
+    }
+
+    @Test
+    public void twoCamerasTheDeviceStreamsTogetherBothOpen() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        back.open();
+        FakeCamera2.idleMainLooper();
+        Size alone = previewSize(back);
+        assertFalse(back.isBesideOtherCameras());
+
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        assertNotNull("the front camera should have opened", activeSession(front));
+        assertNotNull("the back camera should still be open", activeSession(back));
+        assertTrue(back.isBesideOtherCameras());
+        assertTrue(front.isBesideOtherCameras());
+        assertTrue("the back preview should be rebuilt to the concurrent size, not " + alone,
+                fits(previewSize(back), Camera2Module.CONCURRENT_PREVIEW_SIZE));
+        assertTrue(fits(previewSize(front), Camera2Module.CONCURRENT_PREVIEW_SIZE));
+        assertFalse("alone, the preview is larger than the concurrent size: " + alone,
+                fits(alone, Camera2Module.CONCURRENT_PREVIEW_SIZE));
+    }
+
+    @Test
+    public void theCameraLeftOpenGoesBackToItsOwnSizes() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        back.open();
+        FakeCamera2.idleMainLooper();
+        Size alone = previewSize(back);
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        front.close();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(back.isBesideOtherCameras());
+        assertEquals(alone, previewSize(back));
+    }
+
+    @Test
+    public void aCameraTheDeviceCannotStreamBesideIsTurnedAwayAtOnce() {
+        back.open();
+        FakeCamera2.idleMainLooper();
+
+        front.open();
+        // Not idled for the retry window: the answer comes as the view asks.
+        FakeCamera2.idleMainLooper();
+
+        assertNull(activeSession(front));
+        assertEquals("ERROR", statusOf(frontView));
+        assertNotNull("the back camera keeps streaming", activeSession(back));
+        assertFalse(back.isBesideOtherCameras());
+    }
+
+    @Test
+    public void theSameCameraTwiceIsTurnedAway() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        front.setLensFacing(CameraView.LensFacing.BACK);
+        back.open();
+        FakeCamera2.idleMainLooper();
+
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        assertNull(activeSession(front));
+        assertNotNull(activeSession(back));
+    }
+
+    @Test
+    public void aRecordingAtFullSizeKeepsTheOtherCameraOut() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        File output = new File(context.getCacheDir(), "concurrent-test.mp4");
+        back.open();
+        FakeCamera2.idleMainLooper();
+        back.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertTrue(back.isRecording());
+
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        assertNull("a recording cannot shrink to make room", activeSession(front));
+        assertTrue(back.isRecording());
+        back.stopRecording();
+        FakeCamera2.idleMainLooper();
+        if (!output.delete()) {
+            output.deleteOnExit();
+        }
+    }
+
+    @Test
+    public void besideAnotherCameraARecordingCarriesNoStill() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        File output = new File(context.getCacheDir(), "concurrent-test.mp4");
+        back.open();
+        FakeCamera2.idleMainLooper();
+        front.open();
+        FakeCamera2.idleMainLooper();
+
+        back.startRecording(output);
+        FakeCamera2.idleMainLooper();
+
+        Camera2Module.Session session = activeSession(back);
+        assertTrue(session instanceof VideoSession);
+        assertFalse("beside another camera, the recording is the one output",
+                ((VideoSession) session).hasStillCapture());
+        back.stopRecording();
+        FakeCamera2.idleMainLooper();
+        if (!output.delete()) {
+            output.deleteOnExit();
+        }
+    }
+
+    /** The view's lifecycle status, which has no public accessor. */
+    @NonNull
+    private static String statusOf(@NonNull CameraView view) {
+        Object status = ReflectionHelpers.callInstanceMethod(CameraView.class, view, "getStatus");
+        return String.valueOf(status);
+    }
+}
