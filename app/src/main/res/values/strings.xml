@@ -48,6 +48,9 @@
     <string name="btn_view">View</string>
     <!-- Takes a DNG beside each JPEG -->
     <string name="raw">RAW</string>
+    <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can
+         show it -->
+    <string name="hdr">HDR</string>
     <string name="motion_photo">Motion photo</string>
 
     <!-- The viewer before a file is picked -->

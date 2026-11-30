@@ -70,6 +70,13 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mRaw;
 
+    /**
+     * Captures in HDR: Ultra HDR pictures and HDR video, each where this lens can, shown where it
+     * can do either. Where the display can show HDR as well, the preview turns HDR with it.
+     */
+    @Nullable
+    private CheckBox mHdr;
+
     /** Makes pictures motion photos, shown only where the camera can take them. */
     @Nullable
     private CheckBox mMotionPhoto;
@@ -102,15 +109,24 @@ public class MainFragment extends CameraFragment {
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
+        mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
+        // HDR and RAW are each a picture format, so turning one on turns the other off.
+        if (mHdr != null) {
+            mHdr.setOnCheckedChangeListener((button, checked) -> {
+                if (checked && mRaw != null) {
+                    mRaw.setChecked(false);
+                }
+                applyCaptureFormat();
+            });
+        }
         mRaw.setOnCheckedChangeListener((button, checked) -> {
-            CameraView cameraView = mCameraView;
-            if (cameraView != null) {
-                cameraView.setPictureFormat(checked
-                        ? CameraView.PictureFormat.RAW_JPEG : CameraView.PictureFormat.JPEG);
+            if (checked && mHdr != null) {
+                mHdr.setChecked(false);
             }
+            applyCaptureFormat();
         });
         mMotionPhoto.setOnCheckedChangeListener((button, checked) -> {
             CameraView cameraView = mCameraView;
@@ -217,6 +233,7 @@ public class MainFragment extends CameraFragment {
         mExposureSlider = null;
         mExposureValue = null;
         mRaw = null;
+        mHdr = null;
         mMotionPhoto = null;
         mSpeed = null;
         mViewLast = null;
@@ -229,6 +246,7 @@ public class MainFragment extends CameraFragment {
         showZoomPresets();
         showExposureControl();
         showRaw();
+        showHdr();
         showMotionPhoto();
         showSpeed();
     }
@@ -241,6 +259,7 @@ public class MainFragment extends CameraFragment {
         showZoomPresets();
         showExposureControl();
         showRaw();
+        showHdr();
         showMotionPhoto();
         showSpeed();
     }
@@ -270,6 +289,51 @@ public class MainFragment extends CameraFragment {
     private static int nextSlowMotionFrameRate(List<Integer> rates, int rate) {
         int next = rates.indexOf(rate) + 1;
         return next < rates.size() ? rates.get(next) : 0;
+    }
+
+    /**
+     * Offers HDR where this lens can take Ultra HDR pictures or record HDR video, and turns it off
+     * where it can do neither. The preview follows on its own where the display shows HDR.
+     */
+    @MainThread
+    private void showHdr() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mHdr == null) {
+            return;
+        }
+        boolean supported = cameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)
+                || cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR);
+        if (!supported) {
+            mHdr.setChecked(false);
+        }
+        mHdr.setVisibility(supported ? View.VISIBLE : View.GONE);
+        applyCaptureFormat();
+    }
+
+    /**
+     * Captures as the toggles say, with what this lens can do: with HDR on, Ultra HDR pictures and
+     * HDR video; with RAW on, a DNG beside each JPEG; otherwise JPEG and SDR video.
+     */
+    @MainThread
+    private void applyCaptureFormat() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        boolean hdr = mHdr != null && mHdr.isChecked();
+        boolean raw = mRaw != null && mRaw.isChecked();
+        cameraView.setDynamicRange(hdr
+                && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
+                ? CameraView.DynamicRange.HDR : CameraView.DynamicRange.SDR);
+        CameraView.PictureFormat format = CameraView.PictureFormat.JPEG;
+        if (hdr && cameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)) {
+            format = CameraView.PictureFormat.ULTRA_HDR;
+        } else if (raw) {
+            format = CameraView.PictureFormat.RAW_JPEG;
+        }
+        if (cameraView.getPictureFormat() != format) {
+            cameraView.setPictureFormat(format);
+        }
     }
 
     /** Offers motion photos where this lens can take them, and keeps the switch's state. */

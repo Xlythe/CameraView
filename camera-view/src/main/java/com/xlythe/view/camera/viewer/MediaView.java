@@ -85,9 +85,10 @@ import java.util.concurrent.TimeUnit;
  * error placeholder in place of. That includes a video this device has no decoder for, which
  * would otherwise play its sound over nothing, and one whose decoder gives up while it plays.</p>
  *
- * <p>HDR pictures and videos put the window in HDR colour mode while they show, where the device
- * has one, and it goes back once nothing in the window shows HDR. A picture's gain map is drawn
- * in HDR; a video is drawn tone-mapped to standard range.</p>
+ * <p>HDR pictures and videos show in HDR on a display that can, with the window in HDR colour
+ * mode while they do; it goes back once nothing in the window shows HDR. Whether something is
+ * HDR is the file's to say and the display's to show. A video whose frames are HLG or PQ is drawn
+ * in HDR, a 360&deg; one included where the device can draw it so; see {@link PhotosphereView}.</p>
  *
  * <h2>What each release shows</h2>
  * <ul>
@@ -104,6 +105,10 @@ import java.util.concurrent.TimeUnit;
  *       fails.</li>
  *   <li>Gain maps in HDR from Android 14. Before it, an Ultra HDR picture shows as an ordinary
  *       one.</li>
+ *   <li>Pictures that are HDR without a gain map - a 10-bit HEIF or AVIF in HLG or PQ, or a PNG
+ *       whose cICP chunk names one - in HDR from Android 14. Before it they are tone-mapped.</li>
+ *   <li>HLG and PQ videos in HDR from Android 14, on a display that can show HDR. Before it
+ *       they are tone-mapped.</li>
  *   <li>Videos and sound in whichever codecs the device decodes. From Android 4.1 a video's
  *       format, profile and level are checked against the device's decoders before it plays,
  *       and one none of them takes fails. Android 4.0 lists no decoders, so there a video fails
@@ -186,9 +191,6 @@ public class MediaView extends FrameLayout {
 
     /** Whether holding a motion photo plays its clip. */
     private boolean mHoldToPlay = true;
-
-    /** Whether HDR content puts the window in HDR colour mode. */
-    private boolean mHdrEnabled = true;
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
@@ -300,7 +302,6 @@ public class MediaView extends FrameLayout {
                 mHoldToPlay = a.getBoolean(R.styleable.MediaView_holdToPlay, true);
                 mProgressVisible = a.getBoolean(R.styleable.MediaView_mediaProgressVisible,
                         true);
-                mHdrEnabled = a.getBoolean(R.styleable.MediaView_hdrEnabled, true);
                 mGyroscopeEnabled = a.getBoolean(R.styleable.MediaView_gyroscopeEnabled, false);
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
@@ -592,18 +593,25 @@ public class MediaView extends FrameLayout {
         setContent(sphere);
         float[] eye = detection.eye;
         final int generation = mGeneration;
-        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], surface -> {
-            if (generation != mGeneration) {
-                surface.release();
-                return;
-            }
-            if (mPlayer != null) {
-                mPlayer.setSurface(surface);
-                surface.release();
-                return;
-            }
-            preparePlayer(location, -1, -1, surface, true);
-        });
+        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], detection.transfer,
+                surface -> {
+                    if (generation != mGeneration) {
+                        surface.release();
+                        return;
+                    }
+                    MediaPlayer player = mPlayer;
+                    if (player != null && mPlayerPrepared) {
+                        // A new surface for a prepared player, as after the view came back: it
+                        // carries on from where it was.
+                        player.setSurface(surface);
+                        surface.release();
+                        return;
+                    }
+                    // A player still being prepared may hold a surface that has already gone,
+                    // as when the sphere moves onto the HDR surface just after it starts, so it
+                    // is prepared again with this one.
+                    preparePlayer(location, -1, -1, surface, true);
+                });
     }
 
     @MainThread
@@ -1188,7 +1196,7 @@ public class MediaView extends FrameLayout {
     /** Holds the window in HDR colour mode, or lets go of it. */
     @MainThread
     private void holdHdr(boolean hdr) {
-        boolean want = hdr && mHdrEnabled && mAttached;
+        boolean want = hdr && mAttached;
         if (want && mHdrWindow == null) {
             Window window = HdrColorMode.windowOf(this);
             if (window != null) {
@@ -1292,18 +1300,24 @@ public class MediaView extends FrameLayout {
     }
 
     /**
-     * Whether HDR pictures and videos put the window in HDR colour mode while they show. On by
-     * default.
+     * Does nothing: HDR pictures and videos show in HDR wherever the file is HDR and the display
+     * can show it.
+     *
+     * @deprecated Whether something shows in HDR is the media's and the display's to decide.
      */
+    @Deprecated
     @MainThread
-    public void setHdrEnabled(boolean enabled) {
-        mHdrEnabled = enabled;
-        holdHdr(mDetection != null && mDetection.hdr && mType != AUDIO);
-    }
+    public void setHdrEnabled(boolean enabled) {}
 
+    /**
+     * Always true: HDR content shows in HDR wherever the display can.
+     *
+     * @deprecated Whether something shows in HDR is the media's and the display's to decide.
+     */
+    @Deprecated
     @MainThread
     public boolean isHdrEnabled() {
-        return mHdrEnabled;
+        return true;
     }
 
     /**

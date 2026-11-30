@@ -8,6 +8,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -161,6 +162,116 @@ public class VideoEditsTest {
     public void anOutputHeightMustBePositive() {
         assertRejected(new VideoEdits.Builder().setOutputHeight(0));
         assertRejected(new VideoEdits.Builder().setOutputHeight(-2));
+    }
+
+    @Test
+    public void theNewEditsDefaultToNothing() {
+        VideoEdits edits = new VideoEdits.Builder().build();
+
+        assertTrue(edits.getClips().isEmpty());
+        assertEquals(0, edits.getCrossfadeMs());
+        assertEquals(1f, edits.getSpeed(), 0f);
+        assertNull(edits.getBackgroundMusic());
+        assertEquals(1f, edits.getBackgroundMusicVolume(), 0f);
+        assertTrue(edits.getOverlays().isEmpty());
+        assertEquals(0f, edits.getOverlayCanvasWidth(), 0f);
+    }
+
+    @Test
+    public void clipsAreJoinedInTheOrderTheyWereAdded() {
+        File second = new File("second.mp4");
+        File third = new File("third.mp4");
+
+        VideoEdits edits = new VideoEdits.Builder()
+                .addClip(second, 500, 2_500)
+                .addClip(third, 0, VideoEdits.UNSET_TIME_MS)
+                .setCrossfadeMs(300)
+                .build();
+
+        assertEquals(2, edits.getClips().size());
+        assertEquals(second, edits.getClips().get(0).getFile());
+        assertEquals(500, edits.getClips().get(0).getStartMs());
+        assertEquals(2_500, edits.getClips().get(0).getEndMs());
+        assertEquals(third, edits.getClips().get(1).getFile());
+        assertEquals(VideoEdits.UNSET_TIME_MS, edits.getClips().get(1).getEndMs());
+        assertEquals(300, edits.getCrossfadeMs());
+    }
+
+    @Test
+    public void aClipHasTheSameRulesAsTheRecording() {
+        assertRejected(new VideoEdits.Builder().addClip(new File("a.mp4"), -1, 100));
+        assertRejected(new VideoEdits.Builder().addClip(new File("a.mp4"), 100, 100));
+        assertRejected(new VideoEdits.Builder().setCrossfadeMs(-1));
+    }
+
+    @Test
+    public void theClipsCannotBeChangedOnceBuilt() {
+        VideoEdits.Builder builder = new VideoEdits.Builder().addClip(new File("a.mp4"), 0, 100);
+        VideoEdits edits = builder.build();
+        builder.addClip(new File("b.mp4"), 0, 100);
+
+        assertEquals(1, edits.getClips().size());
+        try {
+            edits.getClips().clear();
+            fail("Expected the clips to be unmodifiable");
+        } catch (UnsupportedOperationException expected) {
+            // Expected.
+        }
+    }
+
+    @Test
+    public void aSpeedIsKeptWithinWhatSoundCanBeStretchedTo() {
+        assertEquals(2f, new VideoEdits.Builder().setSpeed(2f).build().getSpeed(), 0f);
+        assertEquals(VideoEdits.MIN_SPEED,
+                new VideoEdits.Builder().setSpeed(VideoEdits.MIN_SPEED).build().getSpeed(), 0f);
+        assertRejected(new VideoEdits.Builder().setSpeed(0f));
+        assertRejected(new VideoEdits.Builder().setSpeed(VideoEdits.MAX_SPEED * 2));
+        assertRejected(new VideoEdits.Builder().setSpeed(Float.NaN));
+    }
+
+    @Test
+    public void musicGoesUnderTheRecordedSoundAtAVolume() {
+        File music = new File("music.m4a");
+
+        VideoEdits edits = new VideoEdits.Builder().setBackgroundMusic(music, 0.3f).build();
+
+        assertEquals(music, edits.getBackgroundMusic());
+        assertEquals(0.3f, edits.getBackgroundMusicVolume(), 0f);
+        assertRejected(new VideoEdits.Builder().setBackgroundMusic(music, 1.5f));
+        assertRejected(new VideoEdits.Builder().setBackgroundMusic(music, -0.1f));
+    }
+
+    @Test
+    public void musicNeedsTheRecordedSoundToGoUnder() {
+        File music = new File("music.m4a");
+
+        for (VideoEdits.Builder builder : new VideoEdits.Builder[] {
+                new VideoEdits.Builder().setBackgroundMusic(music, 0.5f).setAudioRemoved(true),
+                new VideoEdits.Builder().setBackgroundMusic(music, 0.5f)
+                        .setAudioSource(new File("other.m4a"))}) {
+            try {
+                builder.build();
+                fail("Expected music over no recorded sound to be rejected");
+            } catch (IllegalStateException expected) {
+                // Expected.
+            }
+        }
+    }
+
+    @Test
+    public void itemsAreDrawnOnACanvasOfASize() {
+        Overlay text = Overlay.Builder.text("hi").setCenter(10, 10).build();
+
+        VideoEdits edits = new VideoEdits.Builder()
+                .setOverlays(Collections.singletonList(text), 1920, 1080)
+                .build();
+
+        assertEquals(1, edits.getOverlays().size());
+        assertEquals(text, edits.getOverlays().get(0));
+        assertEquals(1920f, edits.getOverlayCanvasWidth(), 0f);
+        assertEquals(1080f, edits.getOverlayCanvasHeight(), 0f);
+        assertRejected(new VideoEdits.Builder()
+                .setOverlays(Collections.singletonList(text), 0, 1080));
     }
 
     private static void assertRejected(VideoEdits.Builder builder) {

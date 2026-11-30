@@ -31,6 +31,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.test.DeviceState;
 import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
@@ -50,9 +51,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Cropping, snapping, squaring up and filtering on a device, by the system's own input: a frame
  * dragged near a square snaps to it; a screenshot's bars are cropped off by snapping to them; a
- * page photographed at an angle is squared up, a corner dragged away and snapped back; a filter
- * chosen and undone with the crop through one EditHistory; and each result saved by
- * PictureEditor. Each snap is counted where the view asks for haptic feedback. Paced for a
+ * page photographed at an angle is squared up, a corner dragged away and snapped back; the page
+ * found and squared up under a sticker the edits lay over it; a filter chosen and undone with
+ * the crop through one EditHistory; and each result saved by PictureEditor. Each snap is counted where the view asks for haptic feedback. Paced for a
  * screen recording; what the screen shows is written to editor-proof.
  */
 @RunWith(AndroidJUnit4.class)
@@ -99,6 +100,7 @@ public final class CropDeviceTest {
                 stripHolder.set(strip);
             });
             instrumentation.waitForIdleSync();
+            DeviceState.awaitInputFocus(scenario);
             CropView view = holder.get();
 
             // 1. A landscape, its frame dragged by a corner to about a square: it snaps there.
@@ -219,6 +221,41 @@ public final class CropDeviceTest {
             assertTrue("the red mark is at the top left", Color.red(mark) > 160
                     && Color.blue(mark) < 110);
             proof("crop-9-page-after", squaredPage);
+            SystemClock.sleep(800);
+
+            // 5. The page under a sticker the edits lay over its middle: the view draws the
+            // sticker, still finds the page beneath it, and squares the two up together.
+            Bitmap sticker = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888);
+            Paint red = new Paint(Paint.ANTI_ALIAS_FLAG);
+            red.setColor(Color.rgb(220, 30, 60));
+            float pageX = (corners[0] + corners[2] + corners[4] + corners[6]) / 4 * 1600;
+            float pageY = (corners[1] + corners[3] + corners[5] + corners[7]) / 4 * 1200;
+            new Canvas(sticker).drawCircle(pageX, pageY, 220, red);
+            scenario.onActivity(activity -> view.setEdits(
+                    new PictureEdits.Builder().setOverlay(sticker).build()));
+            SystemClock.sleep(800);
+            screenshot(instrumentation, "crop-10-page-under-sticker");
+            assertTrue("the page is found beneath the sticker",
+                    onMain(scenario, view::hasDocument));
+            assertTrue(onMain(scenario, view::fitDocument));
+            SystemClock.sleep(800);
+            screenshot(instrumentation, "crop-11-squared-up-with-sticker");
+            float[] under = onMain(scenario, view::getEdits).getPerspective();
+            assertNotNull(under);
+            for (int i = 0; i < 8; i++) {
+                assertEquals("corner " + i / 2, corners[i], under[i], 0.015f);
+            }
+            File stickerPage = new File(context.getCacheDir(), "crop-sticker-page.jpg");
+            edit(photoFile, stickerPage, onMain(scenario, view::getEdits));
+            Bitmap squaredWithSticker = BitmapFactory.decodeFile(stickerPage.getPath());
+            assertNotNull(squaredWithSticker);
+            assertEquals("A4", 210f / 297f, squaredWithSticker.getWidth()
+                    / (float) squaredWithSticker.getHeight(), 0.012f);
+            int middle = squaredWithSticker.getPixel(squaredWithSticker.getWidth() / 2,
+                    squaredWithSticker.getHeight() / 2);
+            assertTrue("the sticker is squared up with the page", Color.red(middle) > 160
+                    && Color.green(middle) < 90);
+            proof("crop-12-sticker-page-after", squaredWithSticker);
             SystemClock.sleep(800);
         }
     }

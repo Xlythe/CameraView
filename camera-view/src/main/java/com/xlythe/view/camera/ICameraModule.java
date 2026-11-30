@@ -430,6 +430,16 @@ public abstract class ICameraModule {
         return mView.getTransform(matrix);
     }
 
+    /**
+     * Shows a preview stream that carries HDR, drawn on the TextureView behind
+     * {@link #getSurfaceTexture()}, as HDR where the display can.
+     */
+    @MainThread
+    @NonNull
+    protected final HdrStreams getHdrStreams() {
+        return mView.getHdrStreams();
+    }
+
     protected void setTransform(Matrix matrix) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
@@ -820,6 +830,15 @@ public abstract class ICameraModule {
         return dynamicRange == CameraView.DynamicRange.SDR;
     }
 
+    /**
+     * Whether the camera now open can show its preview in HDR on this display. A camera that
+     * streams no HDR frames, or a display that shows none, cannot.
+     */
+    @MainThread
+    public boolean isHdrPreviewSupported() {
+        return false;
+    }
+
     public synchronized void setExtension(CameraView.Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
         mExtension = extension;
@@ -898,6 +917,16 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /**
+     * Whether the open camera can hold its exposure when {@link #setExposureLocked} asks, which a
+     * sweep's photo sphere metadata records. False when no camera is open.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean canLockExposure() {
+        return false;
     }
 
     /**
