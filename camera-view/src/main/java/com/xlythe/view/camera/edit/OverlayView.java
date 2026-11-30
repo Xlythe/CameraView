@@ -296,8 +296,7 @@ public class OverlayView extends View {
                 if (overlay.getKind() == Overlay.KIND_IMAGE) {
                     load(overlay, false);
                 } else if (overlay.getText() != null) {
-                    mContents.put(overlay.getId(), OverlayContent.text(overlay.getText(),
-                            overlay.getTextColor(), overlay.getHeight() * 0.8f));
+                    mContents.put(overlay.getId(), OverlayContent.text(overlay));
                 }
             }
         }
@@ -666,8 +665,8 @@ public class OverlayView extends View {
 
     /**
      * Draws every item that has decoded, in order, at a moment. On screen every item shows on
-     * one clock; in a picture of a moment of a video, only the items shown then, each animated
-     * from when it starts showing.
+     * one clock, where it was placed; in a picture of a moment of a video, only the items shown
+     * then, each animated from when it starts showing and moved by its keyframes.
      */
     private void drawItems(@NonNull Canvas canvas, long timeMillis, boolean screen) {
         for (Overlay overlay : mHistory.current()) {
@@ -675,12 +674,15 @@ public class OverlayView extends View {
             if (content == null || (!screen && !overlay.isShownAt(timeMillis))) {
                 continue;
             }
+            Overlay pose = screen ? overlay : overlay.at(timeMillis);
             int saved = canvas.save();
-            canvas.concat(overlay.matrix());
+            canvas.concat(pose.matrix());
+            float alpha = 255 * pose.getOpacity();
             if (screen && mOverDeleteZone && overlay.getId().equals(mSelected)) {
-                mBitmapPaint.setAlpha(128);
+                alpha /= 2;
             }
-            content.draw(canvas, overlay,
+            mBitmapPaint.setAlpha(Math.round(alpha));
+            content.draw(canvas, pose,
                     screen ? timeMillis : timeMillis - overlay.getStartMillis(), mBitmapPaint);
             mBitmapPaint.setAlpha(255);
             canvas.restoreToCount(saved);
