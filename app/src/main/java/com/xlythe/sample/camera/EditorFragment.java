@@ -7,9 +7,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -275,9 +273,9 @@ public class EditorFragment extends Fragment {
         }
         boolean cropping = tool == TOOL_CROP;
         if (cropping && mPreview != null) {
-            // The frame crops what will be saved: the picture under its filter, with the drawing
-            // and stickers on it.
-            mCrop.setPicture(flattened(mPreview.getWidth(), mPreview.getHeight(), mPreview));
+            // The frame crops what will be saved: the view draws the filter and the drawing and
+            // stickers over the picture, keeping its steps to undo, and finds a page beneath them.
+            mCrop.setEdits(edits(mPreview.getWidth(), mPreview.getHeight()));
         }
         mCrop.setVisibility(cropping ? View.VISIBLE : View.GONE);
         mCanvas.setVisibility(cropping ? View.GONE : View.VISIBLE);
@@ -406,22 +404,16 @@ public class EditorFragment extends Fragment {
     }
 
     /**
-     * The drawing with the stickers over it, at a size, drawn over a picture of that size under
-     * the chosen filter if one is given.
+     * The edits as they stand: the crop's geometry, the filter, and the drawing with the stickers
+     * over it, drawn at a size.
      */
     @NonNull
-    private Bitmap flattened(int width, int height, @Nullable Bitmap beneath) {
-        Bitmap overlay = mOverlays.toBitmap(width, height, 0, mDrawing.getDrawing());
-        if (beneath == null) {
-            return overlay;
-        }
-        Bitmap picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(picture);
-        Paint filtered = new Paint(Paint.FILTER_BITMAP_FLAG);
-        filtered.setColorFilter(ColorMatrix.toColorFilter(mFilters.getColorMatrix()));
-        canvas.drawBitmap(beneath, 0, 0, filtered);
-        canvas.drawBitmap(overlay, 0, 0, null);
-        return picture;
+    private PictureEdits edits(int overlayWidth, int overlayHeight) {
+        return new PictureEdits.Builder(mCrop.getEdits())
+                .setColorMatrix(mFilters.getColorMatrix())
+                .setOverlay(mOverlays.toBitmap(overlayWidth, overlayHeight, 0,
+                        mDrawing.getDrawing()))
+                .build();
     }
 
     // ---------- Saving ----------
@@ -437,11 +429,8 @@ public class EditorFragment extends Fragment {
         requireActivity().invalidateMenu();
         float scale = MAX_OVERLAY_SIDE / (float) Math.max(mPreview.getWidth(),
                 mPreview.getHeight());
-        PictureEdits edits = new PictureEdits.Builder(mCrop.getEdits())
-                .setColorMatrix(mFilters.getColorMatrix())
-                .setOverlay(flattened(Math.round(mPreview.getWidth() * scale),
-                        Math.round(mPreview.getHeight() * scale), null))
-                .build();
+        PictureEdits edits = edits(Math.round(mPreview.getWidth() * scale),
+                Math.round(mPreview.getHeight() * scale));
         Context context = requireContext().getApplicationContext();
         File output = new File(context.getCacheDir(), "edited-" + System.currentTimeMillis()
                 + ".jpg");

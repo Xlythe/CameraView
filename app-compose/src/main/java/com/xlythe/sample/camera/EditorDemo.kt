@@ -5,8 +5,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -148,8 +146,6 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
     var preview by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var saving by remember { mutableStateOf(false) }
     var tool by remember { mutableStateOf(Tool.DRAW) }
-    // The picture as the crop tool shows it, with the drawing and stickers on it.
-    var flattened by remember { mutableStateOf<Bitmap?>(null) }
     var perspective by remember { mutableStateOf(false) }
     var straighten by remember { mutableFloatStateOf(0f) }
     var choosingProportions by remember { mutableStateOf(false) }
@@ -214,23 +210,14 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
     }
 
     /**
-     * The drawing with the stickers over it, at a size, over a picture of that size under the
-     * chosen filter if one is given.
+     * The edits as they stand: the crop's geometry, the filter, and the drawing with the stickers
+     * over it, drawn at a size.
      */
-    fun flatten(width: Int, height: Int, beneath: Bitmap?): Bitmap {
-        val overlay = overlayView!!.toBitmap(width, height, 0, drawing)
-        if (beneath == null) {
-            return overlay
-        }
-        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(picture)
-        val filtered = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = filter?.let { ColorMatrix.toColorFilter(it) }
-        }
-        canvas.drawBitmap(beneath, 0f, 0f, filtered)
-        canvas.drawBitmap(overlay, 0f, 0f, null)
-        return picture
-    }
+    fun edits(crop: CropView, overlayWidth: Int, overlayHeight: Int): PictureEdits =
+        PictureEdits.Builder(crop.edits)
+            .setColorMatrix(filter)
+            .setOverlay(overlayView!!.toBitmap(overlayWidth, overlayHeight, 0, drawing))
+            .build()
 
     /** Writes the edited picture, files it in the gallery, and hands it on. */
     fun save() {
@@ -238,11 +225,8 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
         val crop = cropView ?: return
         saving = true
         val scale = MAX_OVERLAY_SIDE / maxOf(picture.width, picture.height).toFloat()
-        val edits = PictureEdits.Builder(crop.edits)
-            .setColorMatrix(filter)
-            .setOverlay(flatten(Math.round(picture.width * scale),
-                Math.round(picture.height * scale), null))
-            .build()
+        val edits = edits(crop, Math.round(picture.width * scale),
+            Math.round(picture.height * scale))
         val output = File(context.cacheDir, "edited-${System.currentTimeMillis()}.jpg")
         scope.launch {
             val saved = try {
@@ -325,7 +309,7 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                 )
                 Crop(
                     modifier = Modifier.fillMaxSize(),
-                    picture = flattened ?: shown,
+                    picture = shown,
                     perspective = perspective,
                     onEditsChanged = { straighten = it.straightenDegrees },
                     onView = {
@@ -435,10 +419,13 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                     selected = tool == each,
                     onClick = {
                         val picture = preview
-                        if (each == Tool.CROP && picture != null && overlayView != null) {
-                            // The frame crops what will be saved: the picture under its filter,
-                            // with the drawing and stickers on it.
-                            flattened = flatten(picture.width, picture.height, picture)
+                        val crop = cropView
+                        if (each == Tool.CROP && picture != null && crop != null
+                            && overlayView != null) {
+                            // The frame crops what will be saved: the view draws the filter and
+                            // the drawing and stickers over the picture, keeping its steps to
+                            // undo, and finds a page beneath them.
+                            crop.edits = edits(crop, picture.width, picture.height)
                         }
                         tool = each
                     },
