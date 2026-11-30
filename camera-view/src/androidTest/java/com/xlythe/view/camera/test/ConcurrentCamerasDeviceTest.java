@@ -26,6 +26,7 @@ import androidx.test.rule.GrantPermissionRule;
 import com.xlythe.view.camera.CameraView;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -41,6 +42,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -175,6 +177,11 @@ public final class ConcurrentCamerasDeviceTest {
         });
         assertTrue("the back camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
                 backOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        // A device with no front camera would open its only one for the "front" view, which
+        // evicts the back's: CI's managed emulators have none.
+        AtomicBoolean hasFront = new AtomicBoolean();
+        scenario.onActivity(activity -> hasFront.set(backView.get().hasFrontFacingCamera()));
+        Assume.assumeTrue("this device has no front camera", hasFront.get());
 
         long[] askedAt = new long[1];
         scenario.onActivity(activity -> {
