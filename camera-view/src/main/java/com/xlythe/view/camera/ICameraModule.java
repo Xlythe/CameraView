@@ -599,6 +599,14 @@ public abstract class ICameraModule {
         }
     }
 
+    /**
+     * Called each second a delayed capture counts down: a tick, where the caller wants the
+     * camera's sounds. A tick is never required, so it is silent otherwise.
+     */
+    public void onCountdownTick() {
+        mSounds.playTick(getContext(), mShutterSoundEnabled);
+    }
+
     /** Called once the recorder has stopped, so the tone is not in the recording. */
     public void onRecordingStopped() {
         if (!playsSystemSounds()) {

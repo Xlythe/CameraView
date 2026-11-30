@@ -226,6 +226,12 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Cancels a picture or recording counting down to [Camera]'s captureDelayMillis, which then
+     * calls onCountdownCancelled. Does nothing when nothing is counting down.
+     */
+    fun cancelCapture() {}
+
+    /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
      * onVideoSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onVideoCaptureFailed is called instead.
@@ -465,6 +471,15 @@ private class CameraControllerImpl(
         }
         view.stopRecording()
         onCameraStateChanged()
+    }
+
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
     }
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
@@ -847,6 +862,13 @@ private fun Extension.toCameraView() = when (this) {
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
+ * @param captureDelayMillis Delays every picture and recording by this long, counting down on
+ *  screen as a self-timer does: a large number each second for the last ten, and every five
+ *  seconds before that. 0 takes them at once. A tap on the preview,
+ *  [CameraController.cancelCapture], or the camera closing cancels the count.
+ * @param onCountdown Called as a delayed capture starts counting down and then once a second,
+ *  with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.
@@ -895,6 +917,9 @@ fun Camera(
     motionPhotoEnabled: Boolean = false,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
+    captureDelayMillis: Long = 0,
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
     controller: MutableState<CameraController?>,
@@ -939,6 +964,9 @@ fun Camera(
         motionPhotoEnabled = motionPhotoEnabled,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -956,6 +984,96 @@ fun Camera(
             zoomSync.onReported(ratio)
             onZoomChanged(ratio)
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with captureDelayMillis replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onZoomChanged = onZoomChanged,
     )
 }
 
@@ -1034,6 +1152,9 @@ fun Camera(
         motionPhotoEnabled = false,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1152,6 +1273,9 @@ private fun CameraImpl(
     motionPhotoEnabled: Boolean,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
+    captureDelayMillis: Long,
+    onCountdown: (remainingMillis: Long) -> Unit,
+    onCountdownCancelled: () -> Unit,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1187,6 +1311,8 @@ private fun CameraImpl(
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnCountdown by rememberUpdatedState(onCountdown)
+    val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -1224,6 +1350,16 @@ private fun CameraImpl(
 
                 override fun onFailure() {
                     currentOnImageCaptureFailed()
+                }
+            })
+
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
+                override fun onCountdown(remainingMillis: Long) {
+                    currentOnCountdown(remainingMillis)
+                }
+
+                override fun onCountdownCancelled() {
+                    currentOnCountdownCancelled()
                 }
             })
 
@@ -1386,6 +1522,7 @@ private fun CameraImpl(
         view.isMotionPhotoEnabled = motionPhotoEnabled
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
+        view.captureDelay = captureDelayMillis
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

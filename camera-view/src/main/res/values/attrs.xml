@@ -50,6 +50,10 @@
         <attr name="focusReticleEnabled" format="boolean" />
         <attr name="focusReticleColor" format="color" />
         <attr name="focusReticleLockedColor" format="color" />
+        <!-- How long a picture or recording counts down on screen before it is taken, in ms. -->
+        <attr name="captureDelay" format="integer" />
+        <!-- The count's typeface and colour; the theme's textAppearanceLarge when unset. -->
+        <attr name="countdownTextAppearance" format="reference" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />

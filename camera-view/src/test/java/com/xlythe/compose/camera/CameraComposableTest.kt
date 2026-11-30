@@ -109,12 +109,14 @@ class CameraComposableTest {
                 imageConfirmationEnabled = true,
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
+                captureDelayMillis = 3_000L,
                 controller = controller,
             )
         }
         compose.waitForIdle()
 
         val camera = requireCameraView()
+        assertEquals(3_000L, camera.captureDelay)
         assertEquals(CameraView.Quality.LOW, camera.quality)
         assertEquals(CameraView.Flash.ON, camera.flash)
         assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
@@ -124,6 +126,36 @@ class CameraComposableTest {
         assertTrue(camera.isImageConfirmationEnabled)
         assertTrue(camera.isVideoConfirmationEnabled)
         assertFalse(camera.isMatchPreviewAspectRatioEnabled)
+    }
+
+    /**
+     * A delayed picture counts down, telling onCountdown, and the controller's cancelCapture
+     * stops it, telling onCountdownCancelled.
+     */
+    @Test
+    fun aDelayedPictureCountsDownAndTheControllerCancelsIt() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val counted = mutableListOf<Long>()
+        var cancelled = 0
+        compose.setContent {
+            Camera(
+                captureDelayMillis = 3_000L,
+                onCountdown = { counted.add(it) },
+                onCountdownCancelled = { cancelled++ },
+                controller = controller,
+            )
+        }
+        compose.waitForIdle()
+
+        compose.runOnUiThread {
+            controller.value!!.takePicture(java.io.File("delayed.jpg"))
+        }
+        compose.waitForIdle()
+        assertEquals(3_000L, counted.first())
+
+        compose.runOnUiThread { controller.value!!.cancelCapture() }
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
     }
 
     /** An attribute left out means "no limit", not zero. */
@@ -136,6 +168,7 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
+        assertEquals(0L, camera.captureDelay)
         assertEquals(CameraView.Quality.HIGH, camera.quality)
         assertEquals(CameraView.Flash.AUTO, camera.flash)
         assertTrue(camera.isPinchToZoomEnabled)
