@@ -288,16 +288,31 @@ public final class TranslatedText {
     }
 
     /**
-     * Maps an upright box of a size onto four corners, turned, slanted and mirrored as they are.
+     * Maps an upright box of a size onto a block's corners, turned, slanted and mirrored as they
+     * are: its top left onto the top left corner, its top edge along the top, and its left edge
+     * down the left. Text read from a picture sits in a parallelogram near enough for that.
      *
      * @return the matrix, or null where the corners are too degenerate to map onto
      */
     @VisibleForTesting
     @Nullable
     static Matrix boxToCorners(float width, float height, @NonNull float[] corners) {
+        if (width <= 0f || height <= 0f) {
+            return null;
+        }
+        float acrossX = (corners[2] - corners[0]) / width;
+        float acrossY = (corners[3] - corners[1]) / width;
+        float downX = (corners[6] - corners[0]) / height;
+        float downY = (corners[7] - corners[1]) / height;
+        if (Math.abs(acrossX * downY - downX * acrossY) < 1e-6f) {
+            return null;
+        }
         Matrix matrix = new Matrix();
-        float[] box = {0f, 0f, width, 0f, width, height, 0f, height};
-        return matrix.setPolyToPoly(box, 0, corners, 0, 4) ? matrix : null;
+        matrix.setValues(new float[] {
+                acrossX, downX, corners[0],
+                acrossY, downY, corners[1],
+                0f, 0f, 1f});
+        return matrix;
     }
 
     /**

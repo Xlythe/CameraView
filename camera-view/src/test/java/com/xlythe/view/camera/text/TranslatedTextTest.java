@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -164,6 +165,12 @@ public class TranslatedTextTest {
         for (int i = 0; i < points.length; i++) {
             assertEquals(corners[i], points[i], 1e-3f);
         }
+    }
+
+    @Test
+    public void aBlockWithNoAreaHasNoBox() {
+        float[] line = {0, 0, 30, 0, 30, 0, 0, 0};
+        assertNull(TranslatedText.boxToCorners(30, 1, line));
     }
 
     @Test
