@@ -9,7 +9,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -77,8 +77,9 @@ public final class ColorLut {
     @WorkerThread
     @NonNull
     public static ColorLut fromCube(@NonNull InputStream in) throws IOException {
+        // By name, since StandardCharsets is API 19 and the core build reaches back to 14.
         BufferedReader reader =
-                new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                new BufferedReader(new InputStreamReader(in, Charset.forName("UTF-8")));
         String title = null;
         float[] domainMin = {0, 0, 0};
         float[] domainMax = {1, 1, 1};
