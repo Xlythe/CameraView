@@ -73,6 +73,22 @@ abstract class MediaContainer {
         return keeps(field);
     }
 
+    /**
+     * Whether the format keeps its metadata in a sidecar beside the file rather than in it, so
+     * it can only be written when it was opened from a file.
+     */
+    boolean needsSidecar() {
+        return false;
+    }
+
+    /**
+     * Whether a field's XMP is read ahead of the format's own, as a sidecar's is: it holds the
+     * changes made since the file was written, which the file itself never takes.
+     */
+    boolean xmpFirst() {
+        return false;
+    }
+
     /** A text field as the format keeps it, or null. */
     @Nullable
     String text(@Field int field) {

@@ -597,8 +597,10 @@ Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
 more to do. MediaTags reads and writes it afterwards, the same way for pictures, videos and sound:
-JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
-and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
+JPEG, PNG, WebP, HEIF, AVIF, GIF, DNG and TIFF, MP4, QuickTime, Matroska and WebM, MP3, AAC, FLAC,
+Ogg and WAV. It works out the format from the file's own bytes. A camera's own raw format and AMR
+are never written into: opened from a file, their changes go in an XMP sidecar beside it, as
+Lightroom keeps them.
 ```java
 MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
