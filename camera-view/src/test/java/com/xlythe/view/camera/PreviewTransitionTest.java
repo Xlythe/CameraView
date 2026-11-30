@@ -431,22 +431,26 @@ public class PreviewTransitionTest {
 
     @Test
     public void stoppingDuringAGlideGlidesBackFromWhereThePreviewIs() {
+        // A long glide, so that it is still under way however Robolectric paces its frames.
+        long slow = 10_000;
+        transition = new PreviewTransition(matrix -> shown.add(new Matrix(matrix)), slow);
+        transition.show(new Matrix(), BUFFER_WIDTH, BUFFER_HEIGHT, VIEW_WIDTH, VIEW_HEIGHT);
         rebuild(zoom(1.3333334f));
-        // A frame or two in.
-        advance(16);
+        advance(slow / 3);
         assertTrue(transition.isGliding());
         Matrix midway = new Matrix(shown.get(shown.size() - 1));
+        float total = PreviewTransition.displacement(new Matrix(), zoom(1.3333334f),
+                VIEW_WIDTH, VIEW_HEIGHT);
+        float travelled = PreviewTransition.displacement(new Matrix(), midway,
+                VIEW_WIDTH, VIEW_HEIGHT);
+        assertTrue("the glide should be on its way: " + travelled,
+                travelled > 0.05f * total && travelled < 0.95f * total);
 
         shown.clear();
         rebuild(new Matrix());
         assertTrue(transition.isGliding());
-        advance(GLIDE_MILLIS / 8);
-        assertFalse(shown.isEmpty());
-        assertTrue("the glide back should start near where the first one was",
-                PreviewTransition.displacement(midway, shown.get(0), VIEW_WIDTH, VIEW_HEIGHT)
-                        < PreviewTransition.displacement(midway, new Matrix(),
-                        VIEW_WIDTH, VIEW_HEIGHT));
-        advance(GLIDE_MILLIS);
+        assertEquals("the glide back starts where the preview was", midway, shown.get(0));
+        advance(slow * 3);
         assertEquals(new Matrix(), shown.get(shown.size() - 1));
     }
 
