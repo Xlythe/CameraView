@@ -123,6 +123,9 @@ public final class TextRecognitionDeviceTest {
         Context context = ApplicationProvider.getApplicationContext();
         Assume.assumeTrue(context.getPackageManager().hasSystemFeature(
                 PackageManager.FEATURE_CAMERA_ANY));
+        // Every backend reads YUV_420_888 frames to recognise text, which an emulator older than
+        // API 29 dies filling (charlotte-vm-1's API 28 image exits on "Unknown format: 0x18").
+        DeviceState.assumeYuvBuffersWork();
         for (CameraView.Backend backend : Arrays.asList(CameraView.Backend.CAMERA2,
                 CameraView.Backend.CAMERA_X, CameraView.Backend.LEGACY)) {
             CameraView.setDefaultBackend(backend);
