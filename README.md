@@ -701,8 +701,8 @@ Viewing any media
 MediaView shows whatever a file turns out to be, worked out from its contents: a picture to zoom
 into, a panorama to pan along, a photo sphere to look around, a video, a motion photo whose clip
 plays while it is held, a 360° video, a recording, or an animated picture. A tap plays and pauses;
-a thin line along the bottom shows how far it has played. HDR pictures and videos show in HDR
-where the screen can, except a 360° video, which is drawn in standard range.
+a thin line along the bottom shows how far it has played. HDR pictures and videos, 360° videos
+included, show in HDR where the screen can.
 ```java
 mMediaView.setUri(uri);                  // or setFile(file)
 mMediaView.setMediaListener(new MediaListener() {
@@ -731,7 +731,7 @@ What shows depends on what the device decodes:
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
-| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos are tone-mapped |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
