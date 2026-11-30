@@ -11,6 +11,9 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -169,5 +172,59 @@ public class XmpTest {
         Xmp xmp = Xmp.parse("<!DOCTYPE x [<!ENTITY a \"aaaa\">]><x:xmpmeta xmlns:x=\"adobe:ns:"
                 + "meta/\"><rdf:RDF xmlns:rdf=\"" + Xmp.NS_RDF + "\"/></x:xmpmeta>");
         assertFalse(xmp.isWritable());
+    }
+
+    /**
+     * The tree is read from the root element alone, so a packet that ends in its xpacket
+     * instruction, as Adobe's, GIMP's, cameras' and this library's own do, parses on Android
+     * 4.0 too, whose parser fails on a document that ends in a processing instruction.
+     */
+    @Test
+    public void readsTheTreeFromTheRootElementAlone() throws IOException {
+        // GIMP's packet in a corpus JPEG: wrapped in xpacket instructions, and padded.
+        byte[] jpeg = corpus("libavif_paris_exif_xmp_gainmap_littleendian.jpg");
+        String latin1 = new String(jpeg, StandardCharsets.ISO_8859_1);
+        int start = latin1.indexOf("<?xpacket begin");
+        int end = latin1.indexOf("?>", latin1.indexOf("<?xpacket end", start)) + 2;
+        String gimp = new String(jpeg, start, end - start, StandardCharsets.UTF_8);
+        String markup = Xmp.markup(gimp);
+        assertTrue(markup.startsWith("<?xpacket begin="));
+        assertTrue(markup.endsWith("</x:xmpmeta>"));
+        assertEquals(gimp.indexOf("</x:xmpmeta>") + "</x:xmpmeta>".length(), markup.length());
+        Xmp xmp = Xmp.parse(gimp);
+        assertTrue(xmp.isWritable());
+        assertEquals("GIMP 2.10", xmp.get(Xmp.NS_XMP, "CreatorTool"));
+
+        // The library's own packet, and a copy of it, which every size check edits.
+        Xmp own = Xmp.empty();
+        own.set(NS, "Name", "value");
+        String written = own.toString();
+        assertTrue(written.endsWith("<?xpacket end=\"w\"?>"));
+        assertTrue(Xmp.markup(written).endsWith("</x:xmpmeta>"));
+        Xmp copy = own.copy();
+        assertTrue(copy.isWritable());
+        copy.set(NS, "Other", "o");
+        assertEquals("o", Xmp.parse(copy.toBytes()).get(NS, "Other"));
+
+        // A comment after the root goes too; a root with no end tag, or none, is left as it is.
+        String root = xmp("xmlns:e=\"" + NS + "\"", "e:Name=\"v\"");
+        assertEquals(root, Xmp.markup(root + "<!-- end -->"));
+        assertEquals(root, Xmp.markup("<!-- start --><?pi?>" + root).substring(
+                "<!-- start --><?pi?>".length()));
+        String empty = "<rdf:RDF xmlns:rdf=\"" + Xmp.NS_RDF + "\"/><?xpacket end=\"w\"?>";
+        assertEquals(empty, Xmp.markup(empty));
+        assertEquals("not xml", Xmp.markup("not xml"));
+    }
+
+    private static byte[] corpus(String name) throws IOException {
+        try (InputStream in = XmpTest.class.getResourceAsStream("/media/" + name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        }
     }
 }

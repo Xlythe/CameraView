@@ -218,6 +218,48 @@ public class MediaTagsJpegTest {
         assertTrue(Float.isNaN(MediaTags.open(file).getHeading()));
     }
 
+    /**
+     * A location or heading no field can hold is refused, and the file keeps what it had: an
+     * infinite, NaN or vast altitude, or an infinite heading. A vast but finite heading is still
+     * a direction, and is kept turned into one.
+     */
+    @Test
+    public void aLocationOrHeadingNoFieldCanHoldIsRefused() throws IOException {
+        File file = exifJpeg();
+        MediaTags tags = MediaTags.open(file);
+        Location location = new Location("gps");
+        location.setLatitude(-33.8568);
+        location.setLongitude(151.2153);
+        location.setAltitude(-12.5);
+        assertTrue(tags.setLocation(location));
+        assertTrue(tags.setHeading(123.45f));
+        tags.save();
+
+        tags = MediaTags.open(file);
+        for (double altitude : new double[] {Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                Double.NaN, 1e15}) {
+            Location bad = new Location("gps");
+            bad.setLatitude(10);
+            bad.setLongitude(20);
+            bad.setAltitude(altitude);
+            assertFalse("an altitude of " + altitude, tags.setLocation(bad));
+        }
+        assertFalse(tags.setHeading(Float.POSITIVE_INFINITY));
+        assertFalse(tags.setHeading(Float.NEGATIVE_INFINITY));
+        tags.save();
+
+        MediaTags read = MediaTags.open(file);
+        assertEquals(-33.8568, read.getLocation().getLatitude(), 1e-4);
+        assertEquals(-12.5, read.getLocation().getAltitude(), 1e-3);
+        assertEquals(123.45f, read.getHeading(), 0.01f);
+
+        tags = MediaTags.open(file);
+        assertTrue(tags.setHeading(1e30f));
+        tags.save();
+        float heading = MediaTags.open(file).getHeading();
+        assertTrue("a vast heading comes back as " + heading, heading >= 0 && heading < 360);
+    }
+
     @Test
     public void everyOrientationRoundTrips() throws IOException {
         File file = exifJpeg();

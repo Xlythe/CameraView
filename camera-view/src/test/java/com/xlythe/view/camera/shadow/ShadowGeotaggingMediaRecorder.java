@@ -1,11 +1,14 @@
 package com.xlythe.view.camera.shadow;
 
+import android.graphics.SurfaceTexture;
 import android.media.MediaRecorder;
+import android.view.Surface;
 
 import androidx.annotation.Nullable;
 
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowMediaRecorder;
 
 /**
@@ -16,6 +19,9 @@ import org.robolectric.shadows.ShadowMediaRecorder;
  * Robolectric's shadow keeps no record of either, so without this neither can be seen at all. The
  * audio source is kept per recorder by Robolectric, which a test that never sees the recorder
  * cannot read.</p>
+ *
+ * <p>Its input surface is a new Surface object on every call, as the platform's is, so code that
+ * tells surfaces apart by the object it was given is tested against that.</p>
  */
 @Implements(MediaRecorder.class)
 public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
@@ -27,6 +33,32 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
 
     /** The last capture rate any recorder was given, or null when none has been. */
     @Nullable private static Double sCaptureRate;
+
+    /** The last recorder given a video source, or null when there has been none. */
+    @Nullable private static MediaRecorder sLastRecorder;
+
+    /** The recorder this shadows. */
+    @RealObject private MediaRecorder mRecorder;
+
+    @Implementation
+    @Override
+    protected Surface getSurface() {
+        super.getSurface();
+        return new Surface(new SurfaceTexture(0));
+    }
+
+    @Implementation
+    @Override
+    protected void setVideoSource(int videoSource) {
+        sLastRecorder = mRecorder;
+        super.setVideoSource(videoSource);
+    }
+
+    /** The last recorder given a video source, or null for none since {@link #forgetLocation}. */
+    @Nullable
+    public static MediaRecorder getLastRecorder() {
+        return sLastRecorder;
+    }
 
     @Implementation
     protected void setLocation(float latitude, float longitude) {
@@ -69,6 +101,7 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
      */
     public static void forgetLocation() {
         sLocation = null;
+        sLastRecorder = null;
     }
 
     /** Forgets everything, for the same reason as {@link #forgetLocation}: call it in a setUp. */
@@ -76,5 +109,6 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
         sLocation = null;
         sAudioSource = null;
         sCaptureRate = null;
+        sLastRecorder = null;
     }
 }
