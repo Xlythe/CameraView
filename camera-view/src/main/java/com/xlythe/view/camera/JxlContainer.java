@@ -23,8 +23,9 @@ import java.util.TreeMap;
  * <p>A bare codestream starts FF 0A and has no place for metadata. The container starts with
  * the "JXL " signature box. It keeps Exif in an "Exif" box, as a four-byte offset to the TIFF
  * header followed by the TIFF block, and XMP in an "xml " box. Either can instead be stored
- * Brotli-compressed in a "brob" box, which this cannot read. A file with one keeps that kind
- * of metadata as it is, since a new box would mean dropping one whose contents are unknown, or
+ * Brotli-compressed in a "brob" box, which is read where the JPEG XL add-on is, and replaced by
+ * an ordinary box when it is written. Without the add-on a file with one keeps that kind of
+ * metadata as it is, since a new box would mean dropping one whose contents are unknown, or
  * leaving two for readers to choose between.</p>
  *
  * <p>A box whose new contents fit where the old ones were is written over them, padded to the
@@ -215,23 +216,32 @@ final class JxlContainer extends ExifImageContainer {
         boolean exifSeen = false;
         boolean exifUnreadable = false;
         Xmp xmp = null;
+        boolean xmlSeen = false;
         boolean xmpUnreadable = false;
+        // The first box of each kind is read, compressed or not. Any box of a kind that cannot be
+        // read, such as a compressed one without the add-on, keeps that kind as it is.
         for (int i = 0; i < layout.boxes.size(); i++) {
             IsoBoxes.Box box = layout.boxes.get(i);
-            if (EXIF.equals(box.type) && !exifSeen) {
-                exifSeen = true;
-                tiff = exifTiff(contents(source, box));
-                exifUnreadable = tiff == null;
-            } else if (XML.equals(box.type) && xmp == null && !xmpUnreadable) {
-                byte[] packet = contents(source, box);
-                if (packet == null) {
-                    xmpUnreadable = true;
-                } else {
-                    xmp = Xmp.parse(packet);
+            String compressed = layout.compressed.get(i);
+            String type = compressed != null ? compressed : box.type;
+            if (!EXIF.equals(type) && !XML.equals(type)) {
+                continue;
+            }
+            byte[] contents = compressed != null ? decompressed(source, box)
+                    : contents(source, box);
+            if (EXIF.equals(type)) {
+                byte[] read = exifTiff(contents);
+                exifUnreadable |= read == null;
+                if (!exifSeen) {
+                    tiff = read;
                 }
-            } else if (layout.compressed.get(i) != null) {
-                exifUnreadable |= EXIF.equals(layout.compressed.get(i));
-                xmpUnreadable |= XML.equals(layout.compressed.get(i));
+                exifSeen = true;
+            } else {
+                xmpUnreadable |= contents == null;
+                if (!xmlSeen && contents != null) {
+                    xmp = Xmp.parse(contents);
+                }
+                xmlSeen = true;
             }
         }
         return new JxlContainer(layout.bare, exifUnreadable ? null : tiff, exifUnreadable,
@@ -265,6 +275,21 @@ final class JxlContainer extends ExifImageContainer {
             }
         }
         return new Layout(false, boxes, compressed, codestream);
+    }
+
+    /**
+     * What a brob box holds, decompressed by the JPEG XL add-on, or null where it is not here or
+     * the box is not Brotli.
+     */
+    @WorkerThread
+    @Nullable
+    private static byte[] decompressed(@NonNull ByteSource source, @NonNull IsoBoxes.Box box)
+            throws IOException {
+        byte[] contents = contents(source, box);
+        if (contents == null || contents.length <= 4) {
+            return null;
+        }
+        return JpegXl.decompress(Arrays.copyOfRange(contents, 4, contents.length));
     }
 
     /** A metadata box's contents, or null if it is too large to be metadata. */

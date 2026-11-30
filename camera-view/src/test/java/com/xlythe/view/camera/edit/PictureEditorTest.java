@@ -29,6 +29,7 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MediaTestFiles;
 import com.xlythe.view.camera.gl.ColorMatrix;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -43,6 +44,7 @@ import org.robolectric.shadows.ShadowLooper;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -72,6 +74,49 @@ public class PictureEditorTest {
     public void setUp() {
         context = RuntimeEnvironment.getApplication();
         output = new File(folder.getRoot(), "edited");
+        MediaTestFiles.useFakeJpegXl(false);
+    }
+
+    @After
+    public void tearDown() {
+        MediaTestFiles.useFakeJpegXl(false);
+    }
+
+    // ---------- JPEG XL ----------
+
+    /** A real JPEG XL stored transposed, 500 by 606, which stands 606 by 500 upright. */
+    private File orientedJpegXl() throws IOException {
+        File file = new File(folder.getRoot(), "oriented.jxl");
+        try (InputStream in = PictureEditorTest.class.getResourceAsStream(
+                "/media/libjxl_bench_oriented_brg.jxl");
+                OutputStream out = new FileOutputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+        return file;
+    }
+
+    @Test
+    public void aJpegXlIsDecodedUprightByTheAddOnAndThenEdited() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        edit(orientedJpegXl(), new PictureEdits.Builder().setRotationDegrees(90).build());
+        // Decoded upright and turned once, not turned by its header a second time.
+        Bitmap seen = seen(output);
+        assertEquals(500, seen.getWidth());
+        assertEquals(606, seen.getHeight());
+        assertQuarters(seen, BLUE, RED, YELLOW, GREEN);
+        assertEquals(0, MediaTags.open(output).getRotation());
+    }
+
+    @Test
+    public void aJpegXlCannotBeEditedWithoutTheAddOn() throws IOException {
+        File source = orientedJpegXl();
+        PictureEditor editor = new PictureEditor(context, Uri.fromFile(source), output,
+                new PictureEdits.Builder().setRotationDegrees(90).build());
+        assertThrows(IOException.class, () -> editor.edit(output));
     }
 
     // ---------- Geometry ----------
