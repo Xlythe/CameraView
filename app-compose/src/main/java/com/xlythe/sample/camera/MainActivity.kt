@@ -229,14 +229,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** What to tell the user about a picture that failed, and what they can do about it. */
-private fun describe(error: CameraError): String = when (error) {
+/**
+ * What to tell the user about a picture that failed, and what they can do about it, or null when
+ * there is nothing to tell: a cancelled capture was called off by the user (rejecting it, or
+ * taking another) or by the screen going away, so it is no news to them.
+ */
+private fun describe(error: CameraError): String? = when (error) {
     is CameraError.UnsupportedFeature -> "This camera can't do that"
     is CameraError.StorageFull -> "Storage is full"
     is CameraError.CameraDisconnected -> "The camera disconnected"
     is CameraError.PermissionDenied -> "Needs ${error.permission.substringAfterLast('.')}"
     is CameraError.CameraBusy -> "Another app is using the camera"
-    is CameraError.Cancelled -> ""
+    is CameraError.Cancelled -> null
     is CameraError.Unknown -> "Capture failed"
 }
 
@@ -373,7 +377,10 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                         lastSaved = result.uris.last()
                                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                                     }
-                                    is CaptureResult.Failure -> uiStatusText = describe(result.error)
+                                    // An empty status hides the status line, which clears
+                                    // "Capturing..." when there is nothing to report.
+                                    is CaptureResult.Failure ->
+                                        uiStatusText = describe(result.error) ?: ""
                                 }
                             }
                         }
