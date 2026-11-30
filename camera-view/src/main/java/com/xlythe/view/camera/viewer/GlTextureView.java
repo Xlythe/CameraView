@@ -10,7 +10,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
-import android.view.Surface;
 import android.view.TextureView;
 
 import androidx.annotation.AnyThread;
@@ -23,25 +22,22 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.HdrEglSurface;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Draws a GL renderer into a TextureView, on a thread of its own, a frame each time one is asked
- * for; or, while its owner hands it one, into an HDR window surface instead.
+ * for, in SDR or, while its owner asks for it, in HDR.
  *
  * <p>A TextureView rather than a SurfaceView because it is part of the view hierarchy: it is
  * clipped, faded, animated and covered like any other view, which a SurfaceView, a hole cut
- * through the window to a surface behind it, is not. Inside Compose a SurfaceView's hole is
- * painted over by whatever the composition draws behind it. The view hierarchy composites in 8
- * bits, though, so HDR goes into a SurfaceView's surface, which the owner hands over with
- * {@link #setHdrTarget}.</p>
+ * through the window to a surface behind it, is not. From Android 14 a TextureView draws a 10-bit
+ * HLG or PQ buffer as HDR in a window in HDR colour mode, so HDR is drawn into the same texture,
+ * in the colour space the owner names with {@link #setHdrMode}.</p>
  *
  * <p>The renderer hears onSurfaceCreated for each new GL context: one each time drawing starts
- * after there was nowhere to draw, one each time it moves between the TextureView and an HDR
- * surface, whose configs differ, and again if the context is lost. The TextureView is drawn
- * through an {@link SdrEglSurface}, an HDR surface through an {@link HdrEglSurface}.</p>
+ * after there was nowhere to draw, one each time it moves between SDR and HDR, whose configs
+ * differ, and again if the context is lost. SDR is drawn through an {@link SdrEglSurface}, HDR
+ * through an {@link HdrEglSurface}.</p>
  */
 final class GlTextureView extends TextureView implements TextureView.SurfaceTextureListener {
     /** A renderer that can draw into an HDR surface as well. */
@@ -66,23 +62,20 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
         void onContextReleasing();
     }
 
-    /** Hears that an HDR surface cannot be drawn into here. */
+    /** Hears that HDR cannot be drawn here. */
     interface HdrListener {
         @MainThread
         void onHdrUnavailable();
     }
 
-    /** How long the main thread waits for the GL thread to stop drawing into a going surface. */
-    private static final long RELEASE_TIMEOUT_MILLIS = 1000;
-
     /** What draws each frame. */
     @NonNull
     private final Renderer mRenderer;
 
-    /** Tells the owner, on the main thread, that an HDR surface cannot be drawn into. */
+    /** Tells the owner, on the main thread, that HDR cannot be drawn here. */
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
 
-    /** Hears that an HDR surface cannot be drawn into, or null. */
+    /** Hears that HDR cannot be drawn here, or null. */
     @Nullable
     private HdrListener mHdrListener;
 
@@ -90,11 +83,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
     @Nullable
     private SurfaceTexture mTexture;
 
-    /** The HDR surface drawn into instead, while the owner hands one over. */
-    @Nullable
-    private Surface mHdrWindow;
-
-    /** What the HDR surface is drawn in. */
+    /** What the texture is drawn in: an HDR colour space, or NONE for SDR. */
     @HdrEglSurface.ColorSpace
     private int mHdrMode = HdrEglSurface.NONE;
 
@@ -108,37 +97,23 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
         setSurfaceTextureListener(this);
     }
 
-    /** Hears that an HDR surface cannot be drawn into. */
+    /** Hears that HDR cannot be drawn here. */
     @MainThread
     void setHdrListener(@Nullable HdrListener listener) {
         mHdrListener = listener;
     }
 
-    /**
-     * Draws into an HDR surface, in a mode, instead of the TextureView; or back into the
-     * TextureView for null. Returns once nothing draws into a surface handed over before, so that
-     * it can go.
-     */
+    /** Draws the texture in an HDR colour space from now on, or in SDR for NONE. */
     @MainThread
-    void setHdrTarget(@Nullable Surface surface, @HdrEglSurface.ColorSpace int mode) {
-        Surface old = mHdrWindow;
-        mHdrWindow = surface;
-        mHdrMode = surface == null ? HdrEglSurface.NONE : mode;
-        RenderThread thread = mThread;
-        if (old != null && old != surface && thread != null) {
-            thread.awaitRelease(old);
+    void setHdrMode(@HdrEglSurface.ColorSpace int mode) {
+        if (mode == mHdrMode) {
+            return;
         }
+        mHdrMode = mode;
         updateTarget();
     }
 
-    /** The HDR surface drawn into, or null while it is the TextureView, for tests. */
-    @VisibleForTesting
-    @Nullable
-    Surface getHdrTarget() {
-        return mHdrWindow;
-    }
-
-    /** What the HDR surface is drawn in, for tests. */
+    /** What the texture is drawn in, for tests. */
     @VisibleForTesting
     @HdrEglSurface.ColorSpace
     int getHdrMode() {
@@ -189,13 +164,13 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
     public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {}
 
     /**
-     * Points the thread at the HDR surface, else the TextureView's, starting one if need be; or
-     * stops it when there is neither.
+     * Points the thread at the TextureView's surface, in the mode asked for, starting one if need
+     * be; or stops it when there is no surface.
      */
     @MainThread
     private void updateTarget() {
-        Object window = mHdrWindow != null ? mHdrWindow : mTexture;
-        int mode = mHdrWindow != null ? mHdrMode : HdrEglSurface.NONE;
+        Object window = mTexture;
+        int mode = mHdrMode;
         RenderThread thread = mThread;
         if (window == null) {
             if (thread != null) {
@@ -212,7 +187,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
         thread.setTarget(window, mode);
     }
 
-    /** Hears from the thread that it cannot draw into an HDR surface. */
+    /** Hears from the thread that it cannot draw in HDR, and has gone back to SDR. */
     @AnyThread
     private void onHdrFailed() {
         mMainHandler.post(() -> {
@@ -229,7 +204,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
         @NonNull
         private final Renderer mRenderer;
 
-        /** Told when an HDR surface cannot be drawn into. */
+        /** Told when HDR cannot be drawn here. */
         @NonNull
         private final Runnable mHdrFailed;
 
@@ -294,23 +269,6 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
             });
         }
 
-        /** Stops drawing into a window, and waits a while until that is done. */
-        @MainThread
-        void awaitRelease(@NonNull Object window) {
-            CountDownLatch released = new CountDownLatch(1);
-            post(() -> {
-                forget(window);
-                released.countDown();
-            });
-            try {
-                if (!released.await(RELEASE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
-                    Log.w(TAG, "The photo sphere is still drawing into a surface that is going");
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
         /** Releases the TextureView's surface once nothing draws into it. */
         @AnyThread
         void releaseTexture(@NonNull SurfaceTexture texture) {
@@ -357,7 +315,7 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
          */
         @WorkerThread
         private void retarget() {
-            // Only an Android 13 or later view asks for HDR; the check is for the compiler.
+            // Only an Android 14 or later view asks for HDR; the check is for the compiler.
             if (mMode != HdrEglSurface.NONE && Build.VERSION.SDK_INT >= 17) {
                 releaseSdr();
                 retargetHdr();
@@ -448,10 +406,11 @@ final class GlTextureView extends TextureView implements TextureView.SurfaceText
             draw();
         }
 
-        /** Gives up on the HDR window. */
+        /** Gives up on HDR, and draws the same window in SDR instead. */
         @WorkerThread
         private void failed() {
-            mWindow = null;
+            mMode = HdrEglSurface.NONE;
+            retargetSdr();
             mHdrFailed.run();
         }
 

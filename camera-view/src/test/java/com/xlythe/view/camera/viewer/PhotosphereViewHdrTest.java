@@ -12,6 +12,8 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
+import android.graphics.PixelFormat;
+import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.os.Looper;
 import android.view.Display;
@@ -25,7 +27,7 @@ import com.xlythe.view.camera.gl.HdrYuv;
 import com.xlythe.view.camera.shadow.ShadowConfiguredEgl14;
 import com.xlythe.view.camera.shadow.ShadowDataSpaceSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
-import com.xlythe.view.camera.shadow.ShadowSizedSurfaceView;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -41,15 +43,15 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
- * A 360° HLG or PQ video drawn in HDR: when it is, how it reaches the 10-bit surface, following
- * the frames' own dataspace, and every way back to the tone-mapped TextureView.
+ * A 360° HLG or PQ video drawn in HDR: when it is, how it reaches a 10-bit surface over the
+ * TextureView's own texture, following the frames' own dataspace, and every way back to SDR.
  *
  * <p>The GL thread runs for real against shadows that describe an EGL with a 10-bit config and
  * the BT.2020 colour spaces, a GPU with GL_EXT_YUV_target, and frames in a dataspace the test
  * names.</p>
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, shadows = {ShadowSizedSurfaceView.class, ShadowConfiguredEgl14.class,
+@Config(sdk = 37, shadows = {ShadowAvailableTextureView.class, ShadowConfiguredEgl14.class,
         ShadowDataSpaceSurfaceTexture.class, ShadowRecordingGles20.class})
 public class PhotosphereViewHdrTest {
     private static final String HDR_EXTENSIONS = "EGL_KHR_gl_colorspace "
@@ -72,7 +74,6 @@ public class PhotosphereViewHdrTest {
 
     @Before
     public void setUp() {
-        ShadowSizedSurfaceView.reset();
         ShadowConfiguredEgl14.reset();
         ShadowDataSpaceSurfaceTexture.reset();
         ShadowRecordingGles20.reset();
@@ -109,11 +110,10 @@ public class PhotosphereViewHdrTest {
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         awaitHdr(view, HdrEglSurface.HLG);
 
-        Surface surface = view.getHdrSurface().getSurfaceView().getHolder().getSurface();
-        assertSame("drawn into the HDR surface", surface, view.getGlView().getHdrTarget());
-        assertEquals(View.INVISIBLE, view.getGlView().getVisibility());
+        // Drawn into the TextureView's own texture, which shows it as HDR from Android 14.
+        assertEquals(View.VISIBLE, view.getGlView().getVisibility());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
-        ShadowConfiguredEgl14.WindowSurface window = awaitValue(() -> liveWindow(surface));
+        ShadowConfiguredEgl14.WindowSurface window = awaitValue(() -> liveWindow(texture(view)));
         assertEquals(10, (int) window.config.get(EGL14.EGL_RED_SIZE));
         assertEquals(0x3540, (int) window.attributes.get(ShadowConfiguredEgl14.EGL_GL_COLORSPACE_KHR));
         assertEquals(HdrEglSurface.HLG, view.getRenderer().getColorMode());
@@ -134,7 +134,7 @@ public class PhotosphereViewHdrTest {
             Thread.sleep(20);
         }
         assertEquals(HdrEglSurface.HLG, view.getHdrMode());
-        assertTrue(view.getHdrSurface().isShowing());
+        assertTrue(view.getHdrStreams().isShowing());
     }
 
     /** The frames are converted with the matrix their dataspace picks. */
@@ -162,8 +162,7 @@ public class PhotosphereViewHdrTest {
         ShadowDataSpaceSurfaceTexture.setDefaultDataSpace(ITU_PQ);
         PhotosphereView view = showVideo(MediaTags.TRANSFER_PQ);
         awaitHdr(view, HdrEglSurface.PQ);
-        Surface surface = view.getHdrSurface().getSurfaceView().getHolder().getSurface();
-        ShadowConfiguredEgl14.WindowSurface window = awaitValue(() -> liveWindow(surface));
+        ShadowConfiguredEgl14.WindowSurface window = awaitValue(() -> liveWindow(texture(view)));
         assertEquals(0x3340, (int) window.attributes.get(ShadowConfiguredEgl14.EGL_GL_COLORSPACE_KHR));
     }
 
@@ -175,9 +174,9 @@ public class PhotosphereViewHdrTest {
         await(() -> {
             ShadowDataSpaceSurfaceTexture.deliverFrames();
             view.lookAt(10, 0);
-            return view.getHdrMode() == HdrEglSurface.PQ && view.getHdrSurface().isShowing();
+            return view.getHdrMode() == HdrEglSurface.PQ && view.getHdrStreams().isShowing();
         });
-        Surface surface = view.getHdrSurface().getSurfaceView().getHolder().getSurface();
+        SurfaceTexture surface = texture(view);
         ShadowConfiguredEgl14.WindowSurface window = awaitValue(() -> {
             ShadowConfiguredEgl14.WindowSurface live = liveWindow(surface);
             Integer colorSpace = live == null ? null
@@ -245,25 +244,50 @@ public class PhotosphereViewHdrTest {
         ShadowConfiguredEgl14.refuseWindowAttribute(ShadowConfiguredEgl14.EGL_GL_COLORSPACE_KHR,
                 0x3540);
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
-        await(() -> view.getHdrMode() == HdrEglSurface.NONE
-                && view.getHdrSurface().getSurfaceView() != null);
+        await(() -> view.getHdrMode() == HdrEglSurface.NONE && PhotosphereView.hasHdrFailed());
         assertSdr(view);
     }
 
-    /** A turned view is drawn on the TextureView, which a SurfaceView cannot be, and back. */
+    /** Turned or mirrored, the TextureView draws HDR as it draws anything, so HDR stays. */
     @Test
-    public void aTurnedViewIsDrawnOnTheTextureViewAndBack() {
+    public void aTurnedOrMirroredViewStaysInHdr() {
         PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         awaitHdr(view, HdrEglSurface.HLG);
 
         view.setRotation(20f);
+        mParent.setScaleX(-1f);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        settle();
+        assertEquals(HdrEglSurface.HLG, view.getHdrMode());
+        assertTrue(view.getHdrStreams().isShowing());
+    }
+
+    /**
+     * An HDR window blends a fade differently, so a faded view is drawn in SDR, as before HDR,
+     * with the window in its own mode, and in HDR again once it is opaque.
+     */
+    @Test
+    public void aFadedViewIsDrawnInSdrWhileItLasts() {
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
+        awaitHdr(view, HdrEglSurface.HLG);
+
+        view.setAlpha(0.5f);
         view.getViewTreeObserver().dispatchOnPreDraw();
         assertSdr(view);
-        assertNull(view.getGlView().getHdrTarget());
 
-        view.setRotation(0f);
+        view.setAlpha(1f);
         view.getViewTreeObserver().dispatchOnPreDraw();
         awaitHdr(view, HdrEglSurface.HLG);
+    }
+
+    /** In a translucent window HDR would lose a fade, so the sphere is drawn in SDR there. */
+    @Test
+    public void aTranslucentWindowIsDrawnInSdr() {
+        mActivity.getWindow().setFormat(PixelFormat.TRANSLUCENT);
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        settle();
+        assertSdr(view);
     }
 
     /**
@@ -281,10 +305,11 @@ public class PhotosphereViewHdrTest {
             return !mVideoSurfaces.isEmpty();
         });
 
-        view.setRotation(20f);
+        // Faded and back: drawn in SDR, then in HDR again, each through a context of its own.
+        view.setAlpha(0.5f);
         view.getViewTreeObserver().dispatchOnPreDraw();
         assertSdr(view);
-        view.setRotation(0f);
+        view.setAlpha(1f);
         view.getViewTreeObserver().dispatchOnPreDraw();
         awaitHdr(view, HdrEglSurface.HLG);
         await(() -> {
@@ -357,11 +382,11 @@ public class PhotosphereViewHdrTest {
         assertNeverHdr(view);
     }
 
+    /** A TextureView shows HDR from Android 14. */
     @Test
-    public void norInAMirroredView() {
-        PhotosphereView view = attach();
-        mParent.setScaleX(-1f);
-        show(view, MediaTags.TRANSFER_HLG);
+    @Config(sdk = 33)
+    public void norBeforeAndroid14() {
+        PhotosphereView view = showVideo(MediaTags.TRANSFER_HLG);
         settle();
         assertNeverHdr(view);
     }
@@ -398,23 +423,26 @@ public class PhotosphereViewHdrTest {
     }
 
     private static void awaitHdr(PhotosphereView view, @HdrEglSurface.ColorSpace int mode) {
-        await(() -> view.getHdrMode() == mode && view.getHdrSurface().isShowing()
-                && view.getGlView().getHdrTarget() != null);
+        await(() -> view.getHdrMode() == mode && view.getHdrStreams().isShowing()
+                && liveWindow(texture(view)) != null);
+    }
+
+    /** The TextureView's own texture, which HDR and SDR alike are drawn into. */
+    private static SurfaceTexture texture(PhotosphereView view) {
+        return view.getGlView().getSurfaceTexture();
     }
 
     private void assertSdr(PhotosphereView view) {
         settle();
         assertEquals(HdrEglSurface.NONE, view.getHdrMode());
-        assertNull(view.getGlView().getHdrTarget());
-        assertFalse(view.getHdrSurface().isShowing());
+        assertFalse(view.getHdrStreams().isShowing());
         assertEquals(View.VISIBLE, view.getGlView().getVisibility());
         assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, mActivity.getWindow().getColorMode());
     }
 
     private void assertNeverHdr(PhotosphereView view) {
         assertSdr(view);
-        assertNull("the HDR surface was never asked for", view.getHdrSurface().getSurfaceView());
-        assertTrue(ShadowConfiguredEgl14.getWindowSurfaces().isEmpty());
+        assertTrue("an HDR surface was made", ShadowConfiguredEgl14.getWindowSurfaces().isEmpty());
     }
 
     /** The live window surface over a window, or null. */

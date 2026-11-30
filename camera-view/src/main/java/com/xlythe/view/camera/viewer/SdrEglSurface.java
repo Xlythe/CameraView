@@ -62,7 +62,14 @@ final class SdrEglSurface {
     @WorkerThread
     @Nullable
     static SdrEglSurface create() {
-        EGL10 egl = (EGL10) EGLContext.getEGL();
+        EGL10 egl;
+        try {
+            egl = (EGL10) EGLContext.getEGL();
+        } catch (LinkageError noEgl10) {
+            // A runtime without EGL 1.0's classes, as a JVM test's is, has nothing to draw with.
+            Log.e(TAG, "EGL 1.0 is missing", noEgl10);
+            return null;
+        }
         EGLDisplay display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY);
         if (display == EGL10.EGL_NO_DISPLAY || !egl.eglInitialize(display, null)) {
             Log.e(TAG, "Unable to initialize EGL: " + egl.eglGetError());

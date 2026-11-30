@@ -38,23 +38,22 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A 360° HLG or PQ video in MediaView, drawn in HDR where the display shows HDR: on the HDR
- * surface, in a 10-bit window surface whose dataspace the compositor reports as HLG or PQ, the
- * window in HDR colour mode, looking around by drag and by heading; tone-mapped on the TextureView
- * again with HDR off; and on a display without HDR, tone-mapped throughout.
+ * A 360° HLG or PQ video in MediaView, drawn in HDR where the display shows HDR: into the
+ * TextureView's texture through a 10-bit window surface in HLG or PQ, the window in HDR colour
+ * mode, reading brighter than SDR white, looking around by drag and by heading, and turned; in
+ * SDR while faded; and on a display without HDR, in SDR throughout.
  *
  * <p>The clips are the test assets hdr360/*-equirect.mp4 (see {@code HdrYuvDeviceTest}), made 360°
  * here by {@link SphericalMp4Writer}. Ahead is red, to the right green, behind blue, to the left
  * yellow, with white above and near-black below, so a turn or a mirror shows.</p>
  *
- * <p>A screenshot cannot show HDR, so the compositor's account is logged for each step; the
- * screenshots show what is where.</p>
+ * <p>A screenshot cannot show HDR, so brightness is read in a copy of the window, against a white
+ * view in the same copy; the screenshots show what is where.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public class HdrSphereDeviceTest {
@@ -135,7 +134,7 @@ public class HdrSphereDeviceTest {
             SystemClock.sleep(1500);
             onMain(() -> {
                 assertEquals(HdrEglSurface.NONE, sphere.getHdrMode());
-                assertFalse(sphere.getHdrSurface().isShowing());
+                assertFalse(sphere.getHdrStreams().isShowing());
                 logWindow(name + "-sdr-display");
             });
             HdrDeviceEvidence.compositor(TAG, name + "-sdr-display");
@@ -145,7 +144,8 @@ public class HdrSphereDeviceTest {
             return;
         }
 
-        assertTrue(name + " never moved onto the HDR surface", waitFor(() -> isHdr(sphere)));
+        View white = addWhite();
+        assertTrue(name + " never went HDR", waitFor(() -> isHdr(sphere)));
         onMain(() -> assertEquals(colorSpace, sphere.getHdrMode()));
         SystemClock.sleep(1500);
         AtomicInteger mode = new AtomicInteger();
@@ -154,9 +154,6 @@ public class HdrSphereDeviceTest {
             logWindow(name + "-hdr");
         });
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mode.get());
-        String dump = HdrDeviceEvidence.compositor(TAG, name + "-hdr");
-        assertTrue(name + ": no HLG or PQ layer composed", HdrDeviceEvidence.showsHdr(dump));
-        assertTrue(name + ": the composed layer is not " + name, composesAs(dump, colorSpace));
 
         // Looking around: the colours are where they belong, and it stays HDR.
         expect(sphere, 0, 0, 'R', name + "-hdr-ahead");
@@ -165,6 +162,7 @@ public class HdrSphereDeviceTest {
         expect(sphere, -90, 0, 'Y', name + "-hdr-left");
         expect(sphere, 0, 70, 'W', name + "-hdr-up");
         onMain(() -> assertTrue(isHdr(sphere)));
+        assertBrighterThanWhite(name + "-hdr-up", sphere, white);
 
         // A drag turns it, as on the TextureView.
         onMain(() -> sphere.lookAt(0, 0));
@@ -185,23 +183,24 @@ public class HdrSphereDeviceTest {
         HdrDeviceEvidence.screenshot("sphere-" + name + "-hdr-gyroscope");
         onMain(() -> view.setGyroscopeEnabled(false));
 
-        // Turned a little, which a SurfaceView cannot follow: back to the TextureView,
-        // tone-mapped, with nothing HDR composed.
+        // Turned a little: the TextureView draws it turned, and it stays HDR.
         onMain(() -> view.setRotation(5f));
-        assertTrue(name + " did not go back to the TextureView",
-                waitFor(() -> !isHdr(sphere) && !sphere.getHdrSurface().isShowing()));
-        SystemClock.sleep(1500);
-        onMain(() -> logWindow(name + "-turned"));
-        String off = HdrDeviceEvidence.compositor(TAG, name + "-turned");
-        assertFalse(name + " kept an HDR layer while turned", HdrDeviceEvidence.showsHdr(off));
-        expect(sphere, 0, 0, 'R', name + "-turned-ahead");
-        expect(sphere, 90, 0, 'G', name + "-turned-right");
-
-        // And upright again.
-        onMain(() -> view.setRotation(0f));
-        assertTrue(waitFor(() -> isHdr(sphere)));
         SystemClock.sleep(1000);
-        HdrDeviceEvidence.compositor(TAG, name + "-hdr-again");
+        onMain(() -> assertTrue(name + " left HDR when turned", isHdr(sphere)));
+        expect(sphere, 0, 70, 'W', name + "-turned-up");
+        assertBrighterThanWhite(name + "-turned-up", sphere, white);
+        onMain(() -> view.setRotation(0f));
+
+        // Faded: an HDR window would blend the fade differently, so the sphere is drawn in SDR
+        // with the window in its own mode, as before HDR, and in HDR again once opaque.
+        onMain(() -> view.setAlpha(0.5f));
+        assertTrue(name + " stayed HDR while faded", waitFor(() -> !isHdr(sphere)
+                && activity().getWindow().getColorMode() == ActivityInfo.COLOR_MODE_DEFAULT));
+        expect(sphere, 0, 0, 'R', name + "-faded-ahead");
+        onMain(() -> view.setAlpha(1f));
+        assertTrue(name + " did not go HDR again", waitFor(() -> isHdr(sphere)));
+        SystemClock.sleep(1000);
+        remove(white);
 
         remove(view);
         SystemClock.sleep(800);
@@ -213,25 +212,57 @@ public class HdrSphereDeviceTest {
         HdrDeviceEvidence.compositor(TAG, name + "-removed");
     }
 
-    /** Whether the sphere is drawn on the HDR surface now. */
+    /** Whether the sphere is drawn in HDR now, with the window in HDR colour mode. */
     private static boolean isHdr(PhotosphereView sphere) {
-        return sphere.getHdrMode() != HdrEglSurface.NONE && sphere.getHdrSurface().isShowing()
-                && sphere.getGlView().getHdrTarget() != null;
+        return sphere.getHdrMode() != HdrEglSurface.NONE && sphere.getHdrStreams().isShowing();
     }
 
-    /** Whether a composed layer of this app's has the colour space's dataspace. */
-    private static boolean composesAs(String dump, @HdrEglSurface.ColorSpace int colorSpace) {
-        for (Map.Entry<String, String> layer
-                : HdrDeviceEvidence.composedDataspaces(dump).entrySet()) {
-            String dataspace = layer.getValue();
-            boolean match = colorSpace == HdrEglSurface.HLG ? dataspace.contains("HLG")
-                    : dataspace.contains("PQ") || dataspace.contains("ST2084");
-            if (match) {
-                Log.i(TAG, "composed as " + dataspace + ": " + layer.getKey());
-                return true;
-            }
-        }
-        return false;
+    /** A small white view, over the sphere and clear of the bars, for SDR white to read as. */
+    private View addWhite() {
+        AtomicReference<View> white = new AtomicReference<>();
+        onMain(() -> {
+            View view = new View(activity());
+            view.setBackgroundColor(android.graphics.Color.WHITE);
+            view.setTranslationZ(100f);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(120, 120);
+            params.leftMargin = 120;
+            params.topMargin = 400;
+            activity().getRoot().addView(view, params);
+            white.set(view);
+        });
+        return white.get();
+    }
+
+    /**
+     * The middle of the sphere reads brighter than the white view in a copy of the window: HDR,
+     * since an HDR window reads SDR white below the display's full range.
+     */
+    private void assertBrighterThanWhite(String label, View sphere, View white) throws Exception {
+        AtomicReference<android.view.Window> window = new AtomicReference<>();
+        android.graphics.Rect middle = new android.graphics.Rect();
+        android.graphics.Rect whiteRect = new android.graphics.Rect();
+        int[] size = new int[2];
+        onMain(() -> {
+            window.set(activity().getWindow());
+            View decor = activity().getWindow().getDecorView();
+            size[0] = decor.getWidth();
+            size[1] = decor.getHeight();
+            int[] at = new int[2];
+            sphere.getLocationInWindow(at);
+            int cx = at[0] + sphere.getWidth() / 2;
+            int cy = at[1] + sphere.getHeight() / 2;
+            middle.set(cx - 60, cy - 60, cx + 60, cy + 60);
+            white.getLocationInWindow(at);
+            whiteRect.set(at[0] + 30, at[1] + 30, at[0] + 90, at[1] + 90);
+        });
+        Bitmap copy = HdrDeviceEvidence.readWindow(window.get(), size[0], size[1]);
+        float peak = HdrDeviceEvidence.peak(copy, middle);
+        float sdrWhite = HdrDeviceEvidence.peak(copy, whiteRect);
+        Log.i(TAG, String.format(java.util.Locale.US, "%s: the sphere peaks at %.3f, SDR white"
+                + " at %.3f, %.2f times", label, peak, sdrWhite, peak / sdrWhite));
+        assertTrue(String.format(java.util.Locale.US, "%s: the sphere peaks at %.3f against SDR"
+                + " white at %.3f, which is not HDR", label, peak, sdrWhite),
+                peak > 1.2f * sdrWhite);
     }
 
     /** The asset made 360° by the writer, in the cache. */

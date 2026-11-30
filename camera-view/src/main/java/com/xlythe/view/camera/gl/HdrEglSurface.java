@@ -28,11 +28,10 @@ import javax.microedition.khronos.egl.EGL10;
  * A 10-bit (RGBA_1010102) EGL window surface in BT.2020 HLG or BT.2020 PQ, and the OpenGL ES 3.0
  * context that draws into it: how HDR is drawn through GL.
  *
- * <p>The compositor gets the surface's buffers with the dataspace its colour space names, so code
- * values drawn here reach the display as HLG or PQ, as a video played straight onto a SurfaceView
- * does. Drawing into anything the view hierarchy composites instead, such as a TextureView, ends
- * in 8 bits, tone-mapped. The window is normally a SurfaceView's surface, shown through
- * {@link com.xlythe.view.camera.HdrSurface}.</p>
+ * <p>The surface's buffers carry the dataspace its colour space names, so code values drawn here
+ * reach the display as HLG or PQ. The window is normally a TextureView's texture, which from
+ * Android 14 draws such a buffer as HDR in a window in HDR colour mode, held through
+ * {@link com.xlythe.view.camera.HdrStreams}.</p>
  *
  * <p>{@link #isSupported} says, once per process, whether EGL offers the colour space and a 10-bit
  * config; the constructor throws where making the context or surface fails anyway. Either way the
