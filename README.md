@@ -414,9 +414,10 @@ if (mCameraView.isSnapshotWhileRecordingSupported()) {
 
 Time-lapse
 -----------------
-Set a speed above 1 and recordings become time-lapses: one frame is kept in every that many, and
-they play back at the normal frame rate without sound. At 30, a minute of recording plays for
-two seconds. The speed is read when a recording starts.
+The time-lapse speed is a multiplier: how many times faster than real time a recording plays
+back. 1, the default, records normally. Above 1, a recording becomes a time-lapse: it keeps one
+frame in every that many and plays them back at the normal frame rate, without sound. At 30, a
+minute of recording plays for two seconds. The speed is read when a recording starts.
 ```java
 mCameraView.setTimeLapseSpeed(30);
 mCameraView.startRecording();
