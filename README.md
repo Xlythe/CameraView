@@ -781,6 +781,14 @@ abandoned while it runs, and reports nothing when it is.
 ```java
 editor.cancel();
 ```
+The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
+keeping its pace.
+```java
+new VideoEdits.Builder()
+    .setPitch(1.5f)
+    .setVoice(VideoEdits.VOICE_ROBOT)
+    .build();
+```
 
 License
 -------
