@@ -243,6 +243,9 @@ public final class SteadyModeSwitchDeviceTest {
         Zoom drift = Zoom.between(still, before);
         if (!Zoom.hasDetail(before)) {
             Log.i(TAG, "The scene is too plain to compare screenshots of");
+        } else if (DeviceState.isEmulator() && Build.VERSION.SDK_INT < 29) {
+            // The fake camera before 29 shakes at random, so one quiet baseline proves nothing.
+            Log.i(TAG, "The pre-29 emulator's camera shakes, so screenshots aren't compared");
         } else if (drift.cornerPixels() > RETURN_LIMIT * halfDiagonal) {
             Log.i(TAG, "The scene moves on its own (" + drift + "), so screenshots aren't compared");
         } else {
