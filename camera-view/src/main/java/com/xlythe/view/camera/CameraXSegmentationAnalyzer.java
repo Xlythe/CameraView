@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import android.media.Image;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -58,6 +59,14 @@ public final class CameraXSegmentationAnalyzer implements CameraXFrameAnalyzer {
                 Segmentation.getClient(new SelfieSegmenterOptions.Builder()
                         .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
                         .build()));
+    }
+
+    /** Frames no larger than the model can use: see {@link SegmentationAnalyzer#MAX_FRAME_SIDE}. */
+    @MainThread
+    @NonNull
+    @Override
+    public Size getMaxSize() {
+        return SegmentationAnalyzer.maxFrameSize();
     }
 
     /** Runs frames through the given segmenter, which a test supplies in ML Kit's place. */

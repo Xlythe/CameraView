@@ -284,6 +284,9 @@ public final class PanoramaSession implements GuideState.Source {
     /** How far behind the sensor the camera's frames are, averaged, in nanoseconds. */
     private volatile long mLatencyNanos;
 
+    /** Whether the camera held its exposure for the sweep, for the metadata. */
+    private volatile boolean mExposureLockUsed;
+
     /**
      * @param sensorHorizontalFov the lens's angle of view across the sensor's width
      * @param sensorVerticalFov its angle of view down the sensor's height
@@ -350,6 +353,15 @@ public final class PanoramaSession implements GuideState.Source {
     @AnyThread
     public boolean isRunning() {
         return mState.get() == RUNNING;
+    }
+
+    /**
+     * Says whether the camera holds its exposure for the sweep, which the photo sphere metadata
+     * records. The camera is asked to once the sweep begins.
+     */
+    @AnyThread
+    public void setExposureLockUsed(boolean used) {
+        mExposureLockUsed = used;
     }
 
     /**
@@ -942,7 +954,7 @@ public final class PanoramaSession implements GuideState.Source {
                 .setFirstPhotoDate(mFirstPhotoMillis)
                 .setLastPhotoDate(mLastPhotoMillis)
                 .setSourcePhotosCount(photos)
-                .setExposureLockUsed(false)
+                .setExposureLockUsed(mExposureLockUsed)
                 .setInitialCameraDolly(0f)
                 .build();
     }
