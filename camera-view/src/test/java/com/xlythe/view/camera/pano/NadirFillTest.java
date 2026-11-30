@@ -90,6 +90,37 @@ public class NadirFillTest {
         assertFalse(fill.covers(direction(0, fill.holeTop + NadirFill.RIM_DEGREES + 1)[2]));
     }
 
+    /**
+     * The hole is what joins the floor's empty pixels to the bottom row: a sliver two frames left
+     * between them at the horizon is not part of it, and does not stop the floor being filled.
+     */
+    @Test
+    public void theHoleIsWhatReachesTheNadir() {
+        int n = SeamFinder.NONE;
+        // 8 across and 8 down, labelled from the top: a sliver at row 4, a hole from row 6 down.
+        int[] labels = {
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                n, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, n, n, n, n, 0, 0,
+                n, n, n, n, n, n, n, n};
+        assertEquals(6, NadirFill.holeTopRow(labels, 0, 8, 8, 8));
+        // Joined round the picture's seam, and through rows no frame was labelled for.
+        labels[5 * 8 + 7] = n;
+        labels[6 * 8 + 7] = n;
+        assertEquals(5, NadirFill.holeTopRow(labels, 0, 8, 8, 8));
+        assertEquals("rows below the labelled ones are empty", 5,
+                NadirFill.holeTopRow(java.util.Arrays.copyOf(labels, 6 * 8), 0, 6, 8, 8));
+        // A covered bottom row has no hole.
+        for (int x = 0; x < 8; x++) {
+            labels[7 * 8 + x] = 0;
+        }
+        assertEquals(-1, NadirFill.holeTopRow(labels, 0, 8, 8, 8));
+    }
+
     @Test
     public void fill_leavesAHoleThatReachesTooHigh() {
         // Only the horizon was swept: what is missing is half the sphere, not the floor.

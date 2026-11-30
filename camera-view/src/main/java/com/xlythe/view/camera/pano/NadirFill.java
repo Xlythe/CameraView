@@ -51,23 +51,12 @@ final class NadirFill {
     @Nullable
     static NadirFill of(@NonNull int[] labels, int top, int rows, @NonNull Equirect small,
             @NonNull List<FrameWarp> warps, @NonNull StitchFrame[] frames) {
-        // How high the hole reaches: the highest row with an empty pixel in the bottom half.
-        double holeTop = -90;
-        boolean any = false;
-        for (int y = small.height / 2; y < small.height; y++) {
-            double pitch = Math.toDegrees(small.pitch(y));
-            int row = y - top;
-            for (int x = 0; x < small.width; x++) {
-                boolean empty = row < 0 || row >= rows
-                        || labels[row * small.width + x] == SeamFinder.NONE;
-                if (empty) {
-                    any = true;
-                    holeTop = Math.max(holeTop, pitch);
-                    break;
-                }
-            }
+        int topRow = holeTopRow(labels, top, rows, small.width, small.height);
+        if (topRow < 0) {
+            return null;
         }
-        if (!any || holeTop > LOWEST_PITCH) {
+        double holeTop = Math.toDegrees(small.pitch(topRow));
+        if (holeTop > LOWEST_PITCH) {
             return null;
         }
         FrameWarp[] byFrame = new FrameWarp[frames.length];
@@ -119,6 +108,60 @@ final class NadirFill {
                     | clamp(planes[2][p]);
         }
         return new NadirFill(new ArgbImage(pixels, side, side), radius, holeTop);
+    }
+
+    /**
+     * The highest row the hole round the nadir reaches: the empty pixels joined to the bottom
+     * row, followed up through empty neighbours and round the picture's seam. A gap elsewhere,
+     * a sliver two frames left between them at the horizon, is not part of it, and does not
+     * stop the floor being filled.
+     *
+     * @param labels which frame owns each pixel of the small picture, rows from {@code top}
+     * @return the row, counted from the small picture's top, or -1 where the bottom row is
+     *     covered and there is no hole
+     */
+    static int holeTopRow(@NonNull int[] labels, int top, int rows, int width, int height) {
+        boolean[] seen = new boolean[width * height];
+        int[] queue = new int[width * height];
+        int head = 0;
+        int tail = 0;
+        for (int x = 0; x < width; x++) {
+            int p = (height - 1) * width + x;
+            if (isEmpty(labels, top, rows, width, x, height - 1)) {
+                seen[p] = true;
+                queue[tail++] = p;
+            }
+        }
+        if (tail == 0) {
+            return -1;
+        }
+        int highest = height - 1;
+        while (head < tail) {
+            int p = queue[head++];
+            int x = p % width;
+            int y = p / width;
+            highest = Math.min(highest, y);
+            int[][] next = {{(x + 1) % width, y}, {(x + width - 1) % width, y}, {x, y - 1},
+                    {x, y + 1}};
+            for (int[] n : next) {
+                if (n[1] < height / 2 || n[1] >= height) {
+                    continue;
+                }
+                int q = n[1] * width + n[0];
+                if (!seen[q] && isEmpty(labels, top, rows, width, n[0], n[1])) {
+                    seen[q] = true;
+                    queue[tail++] = q;
+                }
+            }
+        }
+        return highest;
+    }
+
+    /** Whether no frame owns a pixel of the small picture. */
+    private static boolean isEmpty(@NonNull int[] labels, int top, int rows, int width, int x,
+            int y) {
+        int row = y - top;
+        return row < 0 || row >= rows || labels[row * width + x] == SeamFinder.NONE;
     }
 
     /** Whether the fill reaches a world direction, given as its upward component. */
