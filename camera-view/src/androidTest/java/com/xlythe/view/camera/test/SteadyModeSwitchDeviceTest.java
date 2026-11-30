@@ -4,10 +4,12 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
@@ -52,6 +54,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * by finding the zoom and shift that best line one screenshot up with the other, and reports how
  * far that moves a corner of the view, in pixels. It also samples the view's transform on every
  * frame across the switch, which says whether a change that does happen is a snap or a glide.</p>
+ *
+ * <p>Every screenshot waits for the session it is meant to show to draw, rather than for a time:
+ * an emulator on a shared CI runner can take seconds to rebuild a session.</p>
  */
 @RunWith(Parameterized.class)
 public final class SteadyModeSwitchDeviceTest {
@@ -188,8 +193,9 @@ public final class SteadyModeSwitchDeviceTest {
             before = ShownFrames.onScreen(camera);
             startedAt = SystemClock.uptimeMillis();
             scenario.onActivity(activity -> activity.getCameraView().startRecording(file));
-            // Recording, which on every backend means the new session is bound and showing.
-            waitUntil(camera::isRecording);
+            // A backend says it is recording before its new session is built, but writes nothing
+            // until that session streams to the recorder.
+            waitUntil(() -> file.length() > 0 || !camera.isRecording());
             waitForFreshFrames(camera);
             sampler.waitUntilSteady();
             during = ShownFrames.onScreen(camera);
@@ -198,6 +204,9 @@ public final class SteadyModeSwitchDeviceTest {
             scenario.onActivity(activity -> activity.getCameraView().stopRecording());
             assertTrue("the recording never reported",
                     captured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            // The recording's session is gone once it reports, but until the next one draws, the
+            // screen still shows the recording's last frame.
+            waitForFreshFrames(camera);
             // Back where it was framed, which a slow emulator can take seconds over.
             waitUntil(() -> Arrays.equals(sampler.current(), framed));
             sampler.waitUntilSteady();
@@ -210,6 +219,7 @@ public final class SteadyModeSwitchDeviceTest {
             halfDiagonal = (float) Math.hypot(camera.getWidth(), camera.getHeight()) / 2f;
             change = displacement(framed, recorded, camera.getWidth(), camera.getHeight());
         }
+        boolean animated = animatorsRun();
 
         save(before, "before");
         save(during, "during");
@@ -217,9 +227,9 @@ public final class SteadyModeSwitchDeviceTest {
         Zoom toVideo = Zoom.between(before, during);
         Zoom back = Zoom.between(before, after);
         Log.i(TAG, String.format(Locale.US, "%s %s view %dx%d: to video %s; back %s;"
-                        + " the transform moved the corners %.1f px in %d steps",
+                        + " the transform moved the corners %.1f px in %d steps, animators %s",
                 backend, shape, before.getWidth(), before.getHeight(), toVideo, back, change,
-                steps));
+                steps, animated ? "on" : "off"));
         sampler.report(startedAt, stoppedAt);
 
         // A camera facing a table or a wall sees too little to line two screenshots up by, and
@@ -230,10 +240,34 @@ public final class SteadyModeSwitchDeviceTest {
         } else {
             Log.i(TAG, "The scene is too plain to compare screenshots of");
         }
-        // A change of crop past the hold limit is glided, which leaves at least one transform
-        // between where the preview was and where it went; within it, nothing moves.
-        assertTrue(String.format(Locale.US, "the preview snapped %.1f px", change),
-                change <= HOLD_LIMIT * halfDiagonal || steps >= 2);
+        if (animated) {
+            // A change of crop past the hold limit is glided, which leaves at least one transform
+            // between where the preview was and where it went; within it, nothing moves.
+            assertTrue(String.format(Locale.US, "the preview snapped %.1f px", change),
+                    change <= HOLD_LIMIT * halfDiagonal || steps >= 2);
+        } else {
+            // With animations off, as Gradle's managed devices run, the preview goes straight to
+            // the new crop: one step, or none within the hold limit.
+            assertTrue(String.format(Locale.US,
+                            "the preview moved %.1f px in %d steps with animations off",
+                            change, steps),
+                    steps <= 1);
+        }
+    }
+
+    /**
+     * Whether animators run at all, which a test runner can turn off. The preview glides only
+     * when they do.
+     */
+    private static boolean animatorsRun() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return ValueAnimator.getDurationScale() > 0f;
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            return ValueAnimator.areAnimatorsEnabled();
+        }
+        // Older platforms can't say, and the preview glides there regardless.
+        return true;
     }
 
     /** Waits for a condition the main thread decides, for as long as a slow emulator needs. */
