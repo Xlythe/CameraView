@@ -162,24 +162,35 @@ final class MotionRecorder implements SensorEventListener {
         }
     }
 
+    /** Stops, and hands over what was read, for {@link #write} to put in the recording. */
+    @AnyThread
+    @NonNull
+    List<Reading> takeReadings() {
+        stop();
+        synchronized (mReadings) {
+            List<Reading> readings = new ArrayList<>(mReadings);
+            mReadings.clear();
+            return readings;
+        }
+    }
+
+    /** When the recording started, on the elapsed-realtime clock, in nanoseconds. */
+    @AnyThread
+    long getStartNs() {
+        return mStartNs;
+    }
+
     /**
-     * Stops, and writes what was read into a recording as its motion track.
+     * Writes readings into a recording as its motion track, as {@link #write} does, with a
+     * failure logged: the recording is still whole without it.
      *
      * @return whether a track was written
      */
     @WorkerThread
-    boolean finish(@NonNull File video) {
-        stop();
-        List<Reading> readings;
-        synchronized (mReadings) {
-            readings = new ArrayList<>(mReadings);
-            mReadings.clear();
-        }
-        if (readings.isEmpty()) {
-            return false;
-        }
+    static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
+            long startNs) {
         try {
-            return write(video, readings, mStartNs);
+            return write(video, readings, startNs);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;

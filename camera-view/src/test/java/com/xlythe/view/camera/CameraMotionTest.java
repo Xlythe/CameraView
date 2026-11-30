@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -292,8 +293,10 @@ public class CameraMotionTest {
                 new float[] {0, 9.8f, 0});
 
         File video = copy("androidx_h265_bframes.mp4");
-        assertTrue(recorder.finish(video));
+        List<MotionRecorder.Reading> readings = recorder.takeReadings();
         assertFalse(recorder.isRecording());
+        assertEquals(1_000_000_000L, recorder.getStartNs());
+        assertTrue(MotionRecorder.writeQuietly(video, readings, recorder.getStartNs()));
         assertFalse(shadowOf(sensors).hasListener(recorder));
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
@@ -309,7 +312,11 @@ public class CameraMotionTest {
                 new float[] {1, 1, 1});
         recorder.discard();
         assertFalse(recorder.isRecording());
-        assertFalse(recorder.finish(copy("androidx_sample_av1.mp4")));
+        assertTrue(recorder.takeReadings().isEmpty());
+        // A file that is not a movie keeps no motion, and says so without throwing.
+        assertFalse(MotionRecorder.writeQuietly(copy("chromium_bear-av1.webm"),
+                Collections.singletonList(new MotionRecorder.Reading(
+                        MediaTags.MotionSample.TYPE_GYROSCOPE, 0, new double[] {1, 2, 3})), 0));
     }
 
     @Test
@@ -317,6 +324,6 @@ public class CameraMotionTest {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
         recorder.start(90, false);
         assertFalse(recorder.isRecording());
-        assertFalse(recorder.finish(copy("androidx_h265_bframes.mp4")));
+        assertTrue(recorder.takeReadings().isEmpty());
     }
 }

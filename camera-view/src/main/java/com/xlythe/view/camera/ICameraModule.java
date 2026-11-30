@@ -38,6 +38,8 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -639,12 +641,27 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        mView.showVideoConfirmation(file);
+        List<MotionRecorder.Reading> motion = mMotion == null || file == null
+                ? null : mMotion.takeReadings();
+        if (motion == null || motion.isEmpty()) {
+            mView.showVideoConfirmation(file);
+            return;
+        }
+        // The motion track is written off the thread the recording ended on, and the view
+        // hears of the video once its file is finished.
+        long startNs = mMotion.getStartNs();
+        MOTION_WRITER.execute(() -> {
+            MotionRecorder.writeQuietly(file, motion, startNs);
+            onMainThread(() -> mView.showVideoConfirmation(file));
+        });
     }
 
     /** Records the camera's motion with each video, or null before the first one. */
     @Nullable
     private MotionRecorder mMotion;
+
+    /** Where every module writes a finished recording's motion track, one at a time. */
+    private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
 
     /**
      * Starts recording the gyroscope and accelerometer for a video that is starting now, in the
@@ -698,9 +715,6 @@ public abstract class ICameraModule {
             }
         }
         VideoMetadata.write(file, metadata);
-        if (mMotion != null) {
-            mMotion.finish(file);
-        }
     }
 
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */

@@ -98,10 +98,11 @@ final class CameraMotionTrack {
         }
         ByteBuffer in = ByteBuffer.wrap(sample).order(ByteOrder.LITTLE_ENDIAN);
         in.getShort();
-        int type = in.getShort() & 0xFFFF;
-        if (valueCount(type) < 0 || sample.length < SAMPLE_SIZES[type]) {
+        int raw = in.getShort() & 0xFFFF;
+        if (valueCount(raw) < 0 || sample.length < SAMPLE_SIZES[raw]) {
             return null;
         }
+        int type = typeOf(raw);
         double[] values = new double[VALUE_COUNTS[type]];
         switch (type) {
             case MediaTags.MotionSample.TYPE_EXPOSURE:
@@ -128,6 +129,29 @@ final class CameraMotionTrack {
                 }
         }
         return new MediaTags.MotionSample(type, timeUs, values);
+    }
+
+    /** A type the spec defines, from its number, which is one of them. */
+    @MediaTags.MotionSample.Type
+    private static int typeOf(int number) {
+        switch (number) {
+            case 0:
+                return MediaTags.MotionSample.TYPE_ANGLE_AXIS;
+            case 1:
+                return MediaTags.MotionSample.TYPE_EXPOSURE;
+            case 2:
+                return MediaTags.MotionSample.TYPE_GYROSCOPE;
+            case 3:
+                return MediaTags.MotionSample.TYPE_ACCELEROMETER;
+            case 4:
+                return MediaTags.MotionSample.TYPE_POSITION;
+            case 5:
+                return MediaTags.MotionSample.TYPE_GPS_MINIMAL;
+            case 6:
+                return MediaTags.MotionSample.TYPE_GPS;
+            default:
+                return MediaTags.MotionSample.TYPE_MAGNETIC_FIELD;
+        }
     }
 
     // ---------- Writing ----------
