@@ -80,6 +80,9 @@ public final class ConfirmationDeviceTest {
     /** How well the confirmation has to correlate with the preview to count as the same scene. */
     private static final double SAME_SCENE = 0.6;
 
+    /** How far apart two correlations may be and still count as the same. */
+    private static final double TIE_MARGIN = 0.01;
+
     /** How much better the closer of a picture and its mirror image must correlate to decide. */
     private static final double DECISIVE_MARGIN = 0.15;
 
@@ -334,10 +337,12 @@ public final class ConfirmationDeviceTest {
                 fittedLikeConfirmation, likePreview, mirroredLikePreview, fittedLikePreview);
         Log.i(TAG, label(what) + " " + scores);
 
+        // Where the capture has the view's shape, cropped and fitted are the same picture, and
+        // only noise tells them apart; the margin lets that through.
         assertTrue("the confirmation is not the capture cropped to the view " + scores,
-                cropped > SAME_PIXELS && cropped > fittedLikeConfirmation);
+                cropped > SAME_PIXELS && cropped >= fittedLikeConfirmation - TIE_MARGIN);
         assertTrue("the confirmation does not look like the preview it replaced " + scores,
-                likePreview > SAME_SCENE && likePreview >= fittedLikePreview);
+                likePreview > SAME_SCENE && likePreview >= fittedLikePreview - TIE_MARGIN);
         if (Math.abs(likePreview - mirroredLikePreview) > DECISIVE_MARGIN) {
             assertTrue("the confirmation is the mirror image of its preview " + scores,
                     likePreview > mirroredLikePreview);
