@@ -206,6 +206,21 @@ public class PanoramaSessionTest {
         // Placed in the middle of the full panorama, so it never runs off the edge.
         assertEquals(((int) metadata.getFullPanoWidthPixels() - (int) metadata.getCroppedAreaImageWidthPixels()) / 2,
                 (int) metadata.getCroppedAreaLeftPixels());
+        // Nobody said the camera held its exposure, so the metadata does not claim it.
+        assertEquals(Boolean.FALSE, metadata.getExposureLockUsed());
+    }
+
+    @Test
+    public void aSweepWhoseCameraHeldItsExposure_saysSo() throws IOException {
+        PanoramaSession session = session(false);
+        assertTrue(session.start());
+        session.setExposureLockUsed(true);
+        for (int yaw = 0; yaw <= 60; yaw += 5) {
+            feed(session, yaw, 0f, 0f, false);
+        }
+        session.finish();
+        awaitResult();
+        assertEquals(Boolean.TRUE, MediaTags.open(file).getPanorama().getExposureLockUsed());
     }
 
     @Test
