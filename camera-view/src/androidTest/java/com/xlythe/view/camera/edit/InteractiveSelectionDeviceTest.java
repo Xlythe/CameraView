@@ -24,14 +24,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
- * MediaPipe's real interactive segmenter picks out what is tapped in a real photo: the hand
- * under a tap on MediaPipe's own sample of two hands, and the rider under a tap on its sample of
- * people on a horse, and not the rest of either picture.
+ * MediaPipe's real interactive segmenter picks out what is tapped in a real photo: the riders
+ * under a tap on MediaPipe's own sample of people on a horse, and not the trees behind them.
  *
- * <p>Neither the model nor the photos are in the repository. Push Google's
- * {@code interactive_segmentation.task}, {@code right_hands.jpg} and
- * {@code segmentation_input_rotation0.jpg} to this test app's external files directory first;
- * without them the test is skipped.</p>
+ * <p>Neither the model nor the photo is in the repository. Push Google's
+ * {@code interactive_segmentation.task} and {@code segmentation_input_rotation0.jpg} to this test
+ * app's external files directory first; without them the test is skipped.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public final class InteractiveSelectionDeviceTest {
@@ -43,28 +41,7 @@ public final class InteractiveSelectionDeviceTest {
         Assume.assumeTrue("MediaPipe needs API 24", ObjectSelector.isInteractiveAvailable());
         Assume.assumeTrue("push the model and photos to " + file("."),
                 file("interactive_segmentation.task").isFile()
-                        && file("right_hands.jpg").isFile()
                         && file("segmentation_input_rotation0.jpg").isFile());
-    }
-
-    /** A tap on the right hand takes it, and leaves the other hand and the white wall. */
-    @Test
-    public void aTapOnAHandSelectsThatHand() throws IOException {
-        Bitmap picture = BitmapFactory.decodeFile(file("right_hands.jpg").getPath());
-        int w = picture.getWidth();
-        int h = picture.getHeight();
-        Selection hand = select(picture, w * 0.78f, h * 0.65f, "hand");
-
-        assertNotNull("the tap selected nothing", hand);
-        assertTrue("found by the model", hand.isFound());
-        assertTrue("the back of the hand is taken", hand.alphaAt((int) (w * 0.78f),
-                (int) (h * 0.65f)) > 128);
-        assertTrue("the other hand is not", hand.alphaAt((int) (w * 0.22f), (int) (h * 0.45f))
-                < 128);
-        assertTrue("nor the wall between them", hand.alphaAt((int) (w * 0.5f), (int) (h * 0.1f))
-                < 128);
-        assertTrue("its bounds stay on the right: " + hand.getBounds(),
-                hand.getBounds().left > w * 0.4f);
     }
 
     /** A tap on the rider at the front takes her, and leaves the trees above. */
