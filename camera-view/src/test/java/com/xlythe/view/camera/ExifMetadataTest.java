@@ -141,6 +141,21 @@ public class ExifMetadataTest {
         assertEquals(120.0, saved.getAltitude(0), 0.01);
     }
 
+    /**
+     * The GPS tag version is the four bytes 2, 3, 0 and 0 the GPS directory defines, not the text
+     * of four fractions.
+     */
+    @Test
+    public void theGpsVersionIsWrittenAsFourBytes() throws IOException {
+        Exif exif = new Exif(file);
+        exif.attachLocation(locationAt(10.0));
+        exif.save();
+
+        ExifInterface saved = new ExifInterface(file.getPath());
+        assertArrayEquals(new byte[] {2, 3, 0, 0},
+                saved.getAttributeBytes(ExifInterface.TAG_GPS_VERSION_ID));
+    }
+
     /** Everything else a fix knows, which was being thrown away. */
     @Test
     public void aFixWritesWhatItKnowsBesidesTheCoordinate() throws IOException {
