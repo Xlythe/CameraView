@@ -54,17 +54,16 @@ final class FrameWarp {
         double[] direction = new double[3];
         double[] camera = new double[3];
         double[] toCamera = Rotations.transpose(frame.toWorld);
-        double cx = frame.width / 2.0;
-        double cy = frame.height / 2.0;
+        double[] scratch = new double[2];
         for (int row = 0; row < height; row++) {
             for (int column = 0; column < width; column++) {
                 grid.direction(bounds[0] + column, bounds[2] + row, direction);
-                Rotations.apply(toCamera, direction[0], direction[1], direction[2], camera);
-                if (camera[2] <= 1e-6) {
+                if (!frame.pixel(toCamera, direction[0], direction[1], direction[2], camera,
+                        scratch)) {
                     continue;
                 }
-                double px = cx + frame.focal * camera[0] / camera[2];
-                double py = cy + frame.focal * camera[1] / camera[2];
+                double px = camera[0];
+                double py = camera[1];
                 if (px < 1 || py < 1 || px > frame.width - 1 || py > frame.height - 1) {
                     continue;
                 }
