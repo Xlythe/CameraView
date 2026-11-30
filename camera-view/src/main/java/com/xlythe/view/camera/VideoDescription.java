@@ -35,13 +35,13 @@ public final class VideoDescription {
 
     /**
      * Copies the source's description of its picture into the copy, where the copy lacks it.
-     * The spherical boxes are copied only when the frame kept its geometry, since a crop, a turn
-     * or a mirror leaves them describing a different picture. The HDR boxes are copied only when
+     * The spherical boxes are copied only when the frame kept its geometry, since a crop or a
+     * turn leaves them describing a different picture. The HDR boxes are copied only when
      * the copy is still HDR with the source's own transfer, so a copy tone mapped to standard
      * range is never labelled HDR.
      *
      * @param geometryKept whether the copy's frames show the source's whole frame, the same way
-     *     up and unmirrored, at any size
+     *     up, at any size
      * @return whether anything was copied
      * @throws IOException if either file could not be read, or the copy written
      */

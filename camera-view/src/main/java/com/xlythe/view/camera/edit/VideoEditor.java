@@ -218,13 +218,12 @@ public class VideoEditor {
     }
 
     /**
-     * Whether the edited frames show the whole recorded frame, the same way up and unmirrored,
-     * as a 360° video's projection needs. A change of size alone keeps it.
+     * Whether the edited frames show the whole recorded frame the same way up, as a 360° video's
+     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame.
      */
     @VisibleForTesting
     static boolean keepsGeometry(VideoEdits edits) {
-        return edits.getCrop() == null && edits.getRotationDegrees() == 0
-                && edits.getScaleX() > 0 && edits.getScaleY() > 0;
+        return edits.getCrop() == null && edits.getRotationDegrees() == 0;
     }
 
     /**

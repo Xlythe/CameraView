@@ -263,8 +263,6 @@ public class VideoEditorTest {
                 .setRotationDegrees(90).build()));
         assertFalse(VideoEditor.keepsGeometry(new VideoEdits.Builder()
                 .setCrop(new RectF(0, 0, 0.5f, 1)).build()));
-        assertFalse(VideoEditor.keepsGeometry(new VideoEdits.Builder()
-                .setScale(-1f, 1f).build()));
     }
 
     @Test
