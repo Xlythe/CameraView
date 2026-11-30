@@ -224,6 +224,22 @@ public class CameraXHarnessTest {
         assertEquals(2, failures.get());
         assertFalse(module.isCameraBoundForTesting());
 
+        // The host leaving under a picture past its shutter waits for it too, since CameraX
+        // aborts a capture whose lifecycle stops. Then the camera is suspended, and comes back
+        // with the host.
+        module.open();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        operation = startPicture(module, file, true /* exposed */);
+        host.leave();
+        assertTrue("the camera stays bound for the picture", module.isCameraBoundForTesting());
+        ReflectionHelpers.callInstanceMethod(module, "completePendingImage",
+                ReflectionHelpers.ClassParameter.from(long.class, operation));
+        FakeCameraXHost.idle();
+        assertFalse("and is suspended once it is in", module.isCameraBoundForTesting());
+        assertEquals("the picture was not lost", 2, failures.get());
+        host.comeBack();
+        assertTrue("and binds again with the host", FakeCameraXHost.awaitBind(module));
+
         module.open();
         assertTrue(FakeCameraXHost.awaitBind(module));
     }

@@ -170,6 +170,18 @@ public final class FakeCameraXHost {
         return false;
     }
 
+    /** Takes the host out of sight, as leaving for another app does, without closing the camera. */
+    public void leave() {
+        mController.pause().stop();
+        idle();
+    }
+
+    /** Brings the host back after {@link #leave}. */
+    public void comeBack() {
+        mController.restart().start().resume();
+        idle();
+    }
+
     public void release() {
         mCameraView.release();
         mController.pause().stop().destroy();
