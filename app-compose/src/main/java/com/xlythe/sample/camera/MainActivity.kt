@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.SlowMotionVideo
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -65,6 +67,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -72,6 +75,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -257,7 +261,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@RequiresPermission(Manifest.permission.CAMERA)
+/** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
+private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
+
+@RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
@@ -273,6 +280,13 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // Pictures with the moments around the shutter, where the camera can take them.
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
+    // The frame rate the next recording is taken at for slow motion, where the camera can; 0
+    // records normally.
+    var slowMotionFrameRate by remember { mutableIntStateOf(0) }
+    val slowMotionFrameRates = cameraState.value?.supportedSlowMotionFrameRates.orEmpty()
+    // A lens that cannot keep the rate records at normal speed.
+    val slowMotion = slowMotionFrameRate.takeIf { it in slowMotionFrameRates } ?: 0
+    val recording = cameraState.value?.isRecording == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -344,6 +358,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         else -> PictureFormat.JPEG
                     },
                     motionPhotoEnabled = motionPhoto,
+                    slowMotionFrameRate = slowMotion,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
@@ -351,7 +366,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         lastSaved = uri
                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                     },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" }
+                    onImageCaptureFailed = { uiStatusText = "Capture Failed" },
+                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
+                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
                 )
             }
 
@@ -381,6 +398,19 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     interactionSource = burstInteractions
                 ) {
                     Icon(Icons.Default.BurstMode, contentDescription = "Burst")
+                }
+
+                FilledTonalIconButton(
+                    onClick = {
+                        val controller = cameraController.value ?: return@FilledTonalIconButton
+                        if (recording) controller.stopRecording() else controller.startRecording()
+                    },
+                    enabled = cameraController.value != null
+                ) {
+                    Icon(
+                        if (recording) Icons.Default.Stop else Icons.Default.Videocam,
+                        contentDescription = if (recording) "Stop recording" else "Record"
+                    )
                 }
 
                 Button(
@@ -415,6 +445,23 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = hdr, onCheckedChange = { hdr = it; if (it) raw = false })
                         Text("HDR", color = Color.White)
+                    }
+                }
+                if (slowMotionFrameRates.isNotEmpty()) {
+                    // Read when a recording starts, so it is fixed while one is under way.
+                    TextButton(
+                        onClick = {
+                            val next = slowMotionFrameRates.indexOf(slowMotion) + 1
+                            slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
+                        },
+                        enabled = !recording
+                    ) {
+                        Icon(Icons.Default.SlowMotionVideo, contentDescription = "Recording speed", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
                 if (motionPhotoSupported) {
