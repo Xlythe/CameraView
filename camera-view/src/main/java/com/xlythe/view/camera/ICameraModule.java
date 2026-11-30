@@ -939,6 +939,16 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether the open camera can hold its exposure when {@link #setExposureLocked} asks, which a
+     * sweep's photo sphere metadata records. False when no camera is open.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean canLockExposure() {
+        return false;
+    }
+
+    /**
      * Turns low-light boost off when the torch goes on, on every backend: each needs the
      * auto-exposure mode to itself.
      */
