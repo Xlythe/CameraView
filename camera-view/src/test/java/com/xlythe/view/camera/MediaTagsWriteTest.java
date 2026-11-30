@@ -164,19 +164,37 @@ public class MediaTagsWriteTest {
         assertFalse(tags.isReadOnly());
         assertTrue(tags.setTitle("Sample"));
         assertTrue(tags.setAuthor("Ana Ñúñez"));
-        // On a whole minute: ID3v2.3 keeps no seconds.
-        assertTrue(tags.setCaptureTime(MINUTE));
+        assertTrue(tags.setCaptureTime(TIME));
         tags.save();
 
         byte[] written = read(file);
         long tag = Id3Container.tagSize(written);
         assertTrue(tag > 0);
+        // A new tag is version 2.4, whose TDRC keeps the seconds.
+        assertEquals(4, written[3]);
         assertArrayEquals(original, Arrays.copyOfRange(written, (int) tag, written.length));
         MediaTags after = MediaTags.open(file);
         assertEquals(MediaTags.FORMAT_AAC, after.getFormat());
         assertEquals("Sample", after.getTitle());
         assertEquals("Ana Ñúñez", after.getAuthor());
-        assertEquals(MINUTE, after.getCaptureTime());
+        assertEquals(TIME, after.getCaptureTime());
+    }
+
+    @Test
+    public void anId3v23TagRefusesATimeItWouldCutShort() throws IOException {
+        File file = copy("chromium_id3_test.mp3", ".mp3");
+        byte[] original = read(file);
+        assertEquals(3, original[3]);
+        MediaTags tags = MediaTags.open(file);
+        long was = tags.getCaptureTime();
+        // TIME holds an hour and a minute, so a time with seconds is refused, not cut short.
+        assertFalse(tags.setCaptureTime(TIME));
+        assertEquals(was, tags.getCaptureTime());
+        assertTrue(tags.setCaptureTime(MINUTE));
+        tags.save();
+        byte[] written = read(file);
+        assertEquals(3, written[3]);
+        assertEquals(MINUTE, MediaTags.open(file).getCaptureTime());
     }
 
     // ---------- GIF ----------

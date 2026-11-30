@@ -73,7 +73,9 @@ public class MediaTagsAudioTest {
         assertTrue(tags.setDescription("Notes"));
         assertTrue(tags.setCopyright("2026"));
         assertTrue(tags.setSoftware("Encoder"));
-        assertTrue(tags.setCaptureTime(1_700_000_000_000L));
+        // TYER, TDAT and TIME hold the minute, so a time with seconds is refused.
+        assertFalse(tags.setCaptureTime(1_700_000_000_000L));
+        assertTrue(tags.setCaptureTime(1_700_000_000_000L / 60_000 * 60_000));
         assertTrue(tags.setCoverArt(MediaFixtures.png()));
         assertFalse(tags.setCoverArt(ascii("GIF89a")));
         assertFalse(tags.setOrientation(90, false));
@@ -92,7 +94,6 @@ public class MediaTagsAudioTest {
         assertEquals("Notes", read.getDescription());
         assertEquals("2026", read.getCopyright());
         assertEquals("Encoder", read.getSoftware());
-        // TYER, TDAT and TIME hold the minute.
         assertEquals(1_700_000_000_000L / 60_000 * 60_000, read.getCaptureTime());
         assertArrayEquals(MediaFixtures.png(), read.getCoverArt());
         assertEquals(51.5, read.getLocation().getLatitude(), 1e-6);

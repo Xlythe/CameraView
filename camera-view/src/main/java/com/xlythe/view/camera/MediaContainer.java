@@ -109,6 +109,14 @@ abstract class MediaContainer {
         return -1;
     }
 
+    /**
+     * Whether the format's own form keeps a capture time to its second, which every format
+     * does but ID3v2.3, whose time is only an hour and a minute.
+     */
+    boolean keepsCaptureTime(long millis) {
+        return true;
+    }
+
     /** Stages the capture time, or its removal for -1. */
     void setCaptureTime(long millis) throws IOException {
         throw new UnsupportedOperationException();

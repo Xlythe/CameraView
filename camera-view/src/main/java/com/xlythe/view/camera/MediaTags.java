@@ -950,7 +950,9 @@ public final class MediaTags {
      * It is written in the device's time zone, with the offset where the format keeps one. A
      * format that keeps only the day, as a WAV does, keeps only the day.
      *
-     * @return false, with nothing changed, if the file cannot keep a capture time
+     * @return false, with nothing changed, if the file cannot keep a capture time, or cannot
+     *     keep this one to the second, as an MP3 or AAC whose ID3 tag is version 2.3 or 2.2
+     *     cannot: its time is only an hour and a minute
      */
     @WorkerThread
     public boolean setCaptureTime(long millis) {
@@ -963,6 +965,9 @@ public final class MediaTags {
         }
         try {
             if (mContainer.keeps(MediaContainer.CAPTURE_TIME)) {
+                if (millis >= 0 && !mContainer.keepsCaptureTime(millis)) {
+                    return false;
+                }
                 mContainer.setCaptureTime(millis < 0 ? -1 : millis);
                 for (String[] property : new String[][] {{Xmp.NS_EXIF, "DateTimeOriginal"},
                         {Xmp.NS_PHOTOSHOP, "DateCreated"}, {Xmp.NS_XMP, "CreateDate"}}) {
