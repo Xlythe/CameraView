@@ -78,6 +78,9 @@ public final class ConfirmationDeviceTest {
     /** How closely the confirmation has to match the capture cut to the view's shape. */
     private static final double SAME_PIXELS = 0.9;
 
+    /** How closely a playing recording has to match one of its frames cut to the view's shape. */
+    private static final double SAME_RECORDING = 0.85;
+
     /** How well the confirmation has to correlate with the preview to count as the same scene. */
     private static final double SAME_SCENE = 0.6;
 
@@ -432,8 +435,11 @@ public final class ConfirmationDeviceTest {
 
         // Where the capture has the view's shape, cropped and fitted are the same picture, and
         // only noise tells them apart; the margin lets that through.
+        // A recording is compared playing, at whatever moment it has reached, against one frame
+        // of it, so it matches less closely than a picture does.
+        double samePixels = what.equals("picture") ? SAME_PIXELS : SAME_RECORDING;
         assertTrue("the confirmation is not the capture cropped to the view " + scores,
-                cropped > SAME_PIXELS && cropped >= fittedLikeConfirmation - TIE_MARGIN);
+                cropped > samePixels && cropped >= fittedLikeConfirmation - TIE_MARGIN);
         // A recording can frame more or less than its preview did: a backend records at 16:9
         // where the preview runs at 4:3 when that is the size it has. The confirmation can only
         // be as like the preview as the recording is, so for a recording this is reported, and
