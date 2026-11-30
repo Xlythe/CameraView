@@ -73,8 +73,9 @@ pictureQuality [1 to 100], colorSpace [srgb, displayP3],
 pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureCompensation to
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
-stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], frameRenderer [FrameRenderer, see
-Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can
+stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
+frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
+[CameraTextureProvider]. Not every camera can
 do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
@@ -106,7 +107,7 @@ CameraState reports hasFlash, hasFrontFacingCamera, isUsingFrontFacingCamera, is
 minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
-isLowLightBoostSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
+isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
 isReplacingBackground and isCapturingPanorama.
 
@@ -293,8 +294,8 @@ flash [auto, on, off], lensFacing [back, front], maxVideoDuration [milliseconds]
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
 shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
-stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean] and
-lowLightBoostEnabled [boolean].
+stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean],
+lowLightBoostEnabled [boolean] and motionPhotoEnabled [boolean].
 ```xml
 <com.xlythe.view.camera.CameraView
     xmlns:camera="http://schemas.android.com/apk/res-auto"
@@ -307,7 +308,7 @@ lowLightBoostEnabled [boolean].
     camera:maxVideoSize="10000000" />
 ```
 
-Each attribute has a matching setter. The last seven describe things not every camera can do, so
+Each attribute has a matching setter. The last eight describe things not every camera can do, so
 each also has a companion that reports whether the camera now open supports it, for example
 isDynamicRangeSupported(DynamicRange) or isLowLightBoostSupported(). Ask before relying on one; an
 unsupported request is logged and dropped rather than applied.
@@ -353,6 +354,18 @@ mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() 
   @Override public void onFailure() {}
 });
 ```
+Makes each picture a motion photo: the JPEG carries a short silent clip from about a second and a
+half before the shutter to a second and a half after, which galleries and MediaView play
+```java
+if (mCameraView.isMotionPhotoSupported()) {
+  mCameraView.setMotionPhotoEnabled(true);
+}
+```
+The picture itself is unchanged, and the clip is turned and mirrored as the picture is. A picture
+is reported about a second and a half after its shutter, once its clip is in, and the camera
+keeps a few seconds of video while motion photos are on. Pictures carry no clip while recording
+or streaming, in a picture format other than JPEG, while frames are drawn, or with an extension.
+
 Stops recording
 ```java
 mCameraView.stopRecording();
@@ -715,6 +728,59 @@ What shows depends on what the device decodes:
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
+
+Editing pictures
+-----------------
+PictureEditor writes an edited copy of a picture, leaving the original alone and keeping its
+metadata. Describe the changes with PictureEdits: a perspective, a quarter turn, flips, a
+straightening, a crop, a colour matrix, and a drawing or stickers to lay over it. It can write
+JPEG, PNG, WebP, and HEIF or AVIF where the device has an encoder for them.
+```java
+PictureEditor editor = new PictureEditor(context, uri, output, new PictureEdits.Builder()
+    .setRotationDegrees(90)
+    .setCrop(new RectF(0.1f, 0.1f, 0.9f, 0.9f))
+    .setColorMatrix(ColorMatrix.sepia())
+    .build());
+editor.setOutputFormat(PictureEditor.FORMAT_JPEG);
+editor.setOnPictureEditedListener(listener);
+editor.start();
+```
+A page or a card photographed at an angle is squared up by its four corners, and comes out in
+the proportions it really has. setDocumentCleanup whitens its paper and darkens its text, as a
+scanner would.
+```java
+new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).build();
+```
+
+Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
+straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars,
+and common proportions. FilterStripView offers filters as thumbnails of the picture. DrawingView is
+drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush. OverlayView places
+stickers, animated ones included, and text. EditHistory gives them one undo.
+```java
+EditHistory history = new EditHistory();
+history.attach(mCropView);
+history.attach(mFilterStrip);
+history.attach(mDrawingView);
+history.attach(mOverlayView);
+
+mCropView.setPicture(preview);           // the picture, upright, at about the screen's size
+mCropView.fitDocument();                 // square up a page it found, if it found one
+mOverlayView.addImage(stickerUri, "image/gif", null);
+
+PictureEdits edits = new PictureEdits.Builder(mCropView.getEdits())
+    .setColorMatrix(mFilterStrip.getColorMatrix())
+    .setOverlay(mOverlayView.toBitmap(width, height, 0, mDrawingView.getDrawing()))
+    .build();
+```
+```kotlin
+Crop(picture = preview, onEditsChanged = { edits = it })
+FilterStrip(picture = preview, onFilterSelected = { _, _, matrix -> colors = matrix })
+DrawingSurface(onDrawingChanged = { drawing = it })
+Overlays(canvasWidth = width, canvasHeight = height)
+val file = editPicture(context, uri, output, edits)
+```
+None of the views draws text; each takes its colours from the theme.
 
 VideoEditor
 -----------------
