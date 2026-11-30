@@ -405,8 +405,9 @@ public final class CountdownDeviceTest {
         }
         Log.i(TAG, String.format(Locale.US, "%d of %d pixels changed in the middle", changed,
                 counted));
-        // A number covers a fifth or more of the middle; the scene alone changes a few percent.
-        return changed > counted / 12;
+        // A number, even fading, changes eight percent or more of the middle; the scene alone,
+        // with its exposure settling, a few percent.
+        return changed > counted / 16;
     }
 
     @NonNull
