@@ -376,7 +376,13 @@ public final class PreviewTransition {
 
     /** How long a glide lasts at the system's animator duration scale. */
     private long scaledGlideMillis() {
-        float scale = Build.VERSION.SDK_INT >= 26 ? ValueAnimator.getDurationScale() : 1f;
+        float scale = 1f;
+        if (Build.VERSION.SDK_INT >= 33) {
+            scale = ValueAnimator.getDurationScale();
+        } else if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+            // Before API 33 only whether animations are off can be asked, not how slow they run.
+            scale = 0f;
+        }
         return (long) (mGlideMillis * scale);
     }
 
