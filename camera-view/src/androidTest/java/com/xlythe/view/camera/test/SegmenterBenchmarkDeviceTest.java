@@ -5,6 +5,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -19,6 +20,7 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.google.android.gms.tasks.Tasks;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.ByteBufferExtractor;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.core.Delegate;
@@ -26,6 +28,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.segmentation.Segmentation;
+import com.google.mlkit.vision.segmentation.SegmentationMask;
 import com.google.mlkit.vision.segmentation.Segmenter;
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
 import com.xlythe.view.camera.CameraView;
@@ -41,6 +44,8 @@ import org.junit.rules.TestRule;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -56,8 +61,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * #94. It asserts only that each ran; the numbers are logged under {@value #TAG}.
  *
  * <p>The model is not in the repository. Push it to this test app's external files directory
- * first; without it the test is skipped. The pictures are drawn, not photographed, so the timings
- * say nothing of how good either mask is.</p>
+ * first; without it the test is skipped. The timed pictures are drawn, not photographed, so the
+ * timings say nothing of how good either mask is; the masks are compared on MediaPipe's sample
+ * photo of people, {@code segmentation_input_rotation0.jpg}, pushed beside the model.</p>
  */
 public final class SegmenterBenchmarkDeviceTest {
     /** The log tag the timings are under. */
@@ -148,6 +154,84 @@ public final class SegmenterBenchmarkDeviceTest {
                 + summary(toArray(mediaPipeTimes)) + " over " + mediaPipeTimes.size()
                 + " frames");
         assertTrue(!mlKitTimes.isEmpty() && !mediaPipeTimes.isEmpty());
+    }
+
+    /**
+     * How far the two masks agree on a photo of real people, MediaPipe's own sample of riders on
+     * a horse: each one's share of the photo taken as people, and the intersection over union
+     * of the two at a confidence of a half. Neither is scored against a true outline.
+     */
+    @Test
+    public void bothMasksOnAPhotoOfPeople() throws Exception {
+        File photo = file("segmentation_input_rotation0.jpg");
+        Assume.assumeTrue("push segmentation_input_rotation0.jpg to " + photo, photo.isFile());
+        Bitmap picture = BitmapFactory.decodeFile(photo.getPath());
+        int width = picture.getWidth();
+        int height = picture.getHeight();
+
+        Segmenter mlKit = Segmentation.getClient(new SelfieSegmenterOptions.Builder()
+                .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build());
+        boolean[] fromMlKit;
+        try {
+            SegmentationMask mask =
+                    Tasks.await(mlKit.process(InputImage.fromBitmap(picture, 0)));
+            FloatBuffer values = mask.getBuffer().duplicate().order(ByteOrder.nativeOrder())
+                    .asFloatBuffer();
+            fromMlKit = threshold(values, mask.getWidth(), mask.getHeight(), width, height);
+        } finally {
+            mlKit.close();
+        }
+
+        ImageSegmenter mediaPipe = mediaPipe(Delegate.CPU);
+        boolean[] fromMediaPipe;
+        try {
+            MPImage mask = mediaPipe.segmentForVideo(new BitmapImageBuilder(picture).build(), 1)
+                    .confidenceMasks().get().get(0);
+            FloatBuffer values = ByteBufferExtractor.extract(mask).duplicate()
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            fromMediaPipe = threshold(values, mask.getWidth(), mask.getHeight(), width, height);
+        } finally {
+            mediaPipe.close();
+        }
+
+        int both = 0;
+        int either = 0;
+        int mlKitCount = 0;
+        int mediaPipeCount = 0;
+        for (int i = 0; i < fromMlKit.length; i++) {
+            if (fromMlKit[i]) mlKitCount++;
+            if (fromMediaPipe[i]) mediaPipeCount++;
+            if (fromMlKit[i] && fromMediaPipe[i]) both++;
+            if (fromMlKit[i] || fromMediaPipe[i]) either++;
+        }
+        float iou = either == 0 ? 1f : (float) both / either;
+        Log.i(TAG, String.format(Locale.US, "people photo %dx%d: ML Kit takes %.1f%%, MediaPipe"
+                        + " %.1f%%, intersection over union %.3f", width, height,
+                100f * mlKitCount / fromMlKit.length, 100f * mediaPipeCount / fromMlKit.length,
+                iou));
+        assertTrue("both found someone", mlKitCount > 0 && mediaPipeCount > 0);
+    }
+
+    /** A mask of any size read onto the photo's pixels, nearest sample, at a half. */
+    @NonNull
+    private static boolean[] threshold(@NonNull FloatBuffer values, int maskWidth,
+            int maskHeight, int width, int height) {
+        boolean[] taken = new boolean[width * height];
+        for (int y = 0; y < height; y++) {
+            int my = Math.min(maskHeight - 1, y * maskHeight / height);
+            for (int x = 0; x < width; x++) {
+                int mx = Math.min(maskWidth - 1, x * maskWidth / width);
+                taken[y * width + x] = values.get(my * maskWidth + mx) >= 0.5f;
+            }
+        }
+        return taken;
+    }
+
+    @NonNull
+    private static File file(@NonNull String name) {
+        Context context = ApplicationProvider.getApplicationContext();
+        File directory = context.getExternalFilesDir(null);
+        return new File(directory == null ? context.getFilesDir() : directory, name);
     }
 
     /** Opens the camera, hands its frames to the analyzer for a while, and closes it. */
