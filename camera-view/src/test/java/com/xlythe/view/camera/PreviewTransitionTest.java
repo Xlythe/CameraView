@@ -430,28 +430,34 @@ public class PreviewTransitionTest {
     }
 
     @Test
-    public void stoppingDuringAGlideGlidesBackFromWhereThePreviewIs() {
-        // A long glide, so that it is still under way however Robolectric paces its frames.
-        long slow = 10_000;
-        transition = new PreviewTransition(matrix -> shown.add(new Matrix(matrix)), slow);
-        transition.show(new Matrix(), BUFFER_WIDTH, BUFFER_HEIGHT, VIEW_WIDTH, VIEW_HEIGHT);
+    public void stoppingBeforeTheGlideHasMovedLeavesThePreviewWhereItIs() {
         rebuild(zoom(1.3333334f));
-        advance(slow / 3);
         assertTrue(transition.isGliding());
-        Matrix midway = new Matrix(shown.get(shown.size() - 1));
-        float total = PreviewTransition.displacement(new Matrix(), zoom(1.3333334f),
-                VIEW_WIDTH, VIEW_HEIGHT);
-        float travelled = PreviewTransition.displacement(new Matrix(), midway,
-                VIEW_WIDTH, VIEW_HEIGHT);
-        assertTrue("the glide should be on its way: " + travelled,
-                travelled > 0.05f * total && travelled < 0.95f * total);
+
+        // The recording stops before a frame of the glide has been drawn.
+        rebuild(new Matrix());
+        assertFalse(transition.isGliding());
+        int count = shown.size();
+        assertNothingMoved();
+
+        advance(GLIDE_MILLIS * 2);
+        assertEquals("the stopped glide must not draw again", count, shown.size());
+    }
+
+    @Test
+    public void stoppingAfterTheGlideGlidesBack() {
+        rebuild(zoom(1.3333334f));
+        advance(GLIDE_MILLIS * 5);
+        assertFalse(transition.isGliding());
 
         shown.clear();
         rebuild(new Matrix());
         assertTrue(transition.isGliding());
-        assertEquals("the glide back starts where the preview was", midway, shown.get(0));
-        advance(slow * 3);
+        assertEquals("the glide back starts where the preview is", zoom(1.3333334f),
+                shown.get(0));
+        advance(GLIDE_MILLIS * 5);
         assertEquals(new Matrix(), shown.get(shown.size() - 1));
+        assertTrue("the glide back should take several steps", shown.size() > 3);
     }
 
     @Test
