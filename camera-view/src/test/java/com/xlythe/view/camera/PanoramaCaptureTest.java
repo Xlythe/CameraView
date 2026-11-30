@@ -179,6 +179,8 @@ public class PanoramaCaptureTest {
         assertFalse(cameraView.isCapturingPanorama());
         assertEquals(View.GONE, guide().getVisibility());
         assertFalse("and let go when it ends", module.isExposureLocked());
+        assertEquals("the metadata says the exposure was held", Boolean.TRUE,
+                MediaTags.open(file).getPanorama().getExposureLockUsed());
     }
 
     /**
@@ -324,6 +326,46 @@ public class PanoramaCaptureTest {
         assertEquals(file, recorder.saved);
         assertFalse("let go once it ends", camera.getParameters().getAutoExposureLock());
         assertFalse(camera.getParameters().getAutoWhiteBalanceLock());
+        assertEquals("the metadata says the exposure was held", Boolean.TRUE,
+                MediaTags.open(file).getPanorama().getExposureLockUsed());
+    }
+
+    /** A camera that cannot hold its exposure sweeps as well, and the metadata says it did not. */
+    @Test
+    public void aCameraThatCannotHoldItsExposure_saysSoInTheMetadata() throws Exception {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        info.facing = Camera.CameraInfo.CAMERA_FACING_BACK;
+        info.orientation = 90;
+        ShadowCamera.addCameraInfo(0, info);
+        CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
+        addRotationSensor();
+        cameraView = FakeCamera2.laidOutCameraView(context, 1080, 1920);
+        cameraView.open();
+        idle();
+        assertTrue(cameraView.isOpen());
+        Camera camera = (Camera) field(field(cameraView, CameraView.class, "mCameraModule"),
+                com.xlythe.view.camera.legacy.LegacyCameraModule.class, "mCamera");
+        Camera.Parameters parameters = camera.getParameters();
+        parameters.set("horizontal-view-angle", "60");
+        parameters.set("vertical-view-angle", "46.8");
+        parameters.set("auto-exposure-lock-supported", "false");
+        camera.setParameters(parameters);
+
+        assertTrue(cameraView.startPanorama(file, CameraView.PanoramaMode.PANORAMA, recorder));
+        Camera.Size size = camera.getParameters().getPreviewSize();
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (!hasPainted() && System.currentTimeMillis() < deadline) {
+            holdStill();
+            shadowCamera.invokePreviewCallback(new byte[size.width * size.height * 3 / 2]);
+            Thread.sleep(50);
+            idle();
+        }
+        assertTrue("no frame was painted", hasPainted());
+        cameraView.stopPanorama();
+        awaitResult();
+        assertEquals(file, recorder.saved);
+        assertEquals(Boolean.FALSE, MediaTags.open(file).getPanorama().getExposureLockUsed());
     }
 
     private void openCamera2() {
