@@ -1166,7 +1166,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * <p>A camera that does not list the colour space for JPEG is not asked for it: a lens switch
      * can land on one, and its session stays sRGB while the request stands for the next camera
      * that can. A 10-bit stream is BT.2020, so a session with one leaves its colour space alone,
-     * as the camera2 backend's does.</p>
+     * as the camera2 backend's does, and so does a vendor extension's.</p>
      *
      * @param tenBit whether any output will stream in a 10-bit range
      */
@@ -1181,6 +1181,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         if (tenBit) {
             Log.w(TAG, "An HDR stream is BT.2020, so this session leaves its colour space alone");
+            return null;
+        }
+        if (getExtension() != CameraView.Extension.NONE) {
+            // A vendor extension builds its own session, which says nothing of colour spaces.
+            Log.w(TAG, "An extension's session leaves its colour space alone");
             return null;
         }
         return colorSpace;

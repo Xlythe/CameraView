@@ -660,7 +660,7 @@ public class CameraXHarnessTest {
         ColorSpace displayP3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3);
         assertTrue("the back camera lists Display P3 for JPEG",
                 module.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3));
-        assertNull("and its session is sRGB until asked", awaitSessionColorSpace(0));
+        assertSrgb("and its session is sRGB until asked", awaitSessionColorSpace(0));
 
         int sessions = sessionCount();
         module.setColorSpace(CameraView.ColorSpace.DISPLAY_P3);
@@ -681,7 +681,7 @@ public class CameraXHarnessTest {
         assertTrue("the front camera binds", FakeCameraXHost.awaitBind(module));
         assertFalse("though it lists no Display P3",
                 module.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3));
-        assertNull("so its session is sRGB", awaitSessionColorSpace(sessions));
+        assertSrgb("so its session is sRGB", awaitSessionColorSpace(sessions));
         assertEquals("while the request stands for a camera that can",
                 CameraView.ColorSpace.DISPLAY_P3, module.getColorSpace());
 
@@ -695,7 +695,16 @@ public class CameraXHarnessTest {
         module.setColorSpace(CameraView.ColorSpace.SRGB);
         assertTrue("putting it back rebinds", FakeCameraXHost.awaitBind(module));
         assertEquals(CameraView.ColorSpace.SRGB, module.getColorSpace());
-        assertNull("and the session is sRGB", awaitSessionColorSpace(sessions));
+        assertSrgb("and the session is sRGB", awaitSessionColorSpace(sessions));
+    }
+
+    /**
+     * Whether a session is sRGB: named so, as CameraX names it to a camera that lists colour
+     * spaces, or left unnamed, which is sRGB too.
+     */
+    private static void assertSrgb(String message, @Nullable ColorSpace colorSpace) {
+        assertTrue(message + ", and was " + colorSpace, colorSpace == null
+                || colorSpace.equals(ColorSpace.get(ColorSpace.Named.SRGB)));
     }
 
     /** How many sessions the camera has been asked to build so far. */
