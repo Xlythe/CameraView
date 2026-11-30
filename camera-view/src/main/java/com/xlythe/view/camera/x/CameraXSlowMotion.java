@@ -21,12 +21,14 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.SlowMotion;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.xlythe.view.camera.ICameraModule.DEBUG;
 import static com.xlythe.view.camera.ICameraModule.TAG;
 
 /**
@@ -34,12 +36,17 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  *
  * <p>CameraX binds a slow-motion recording as a {@link HighSpeedVideoSessionConfig} and validates
  * it against its own idea of the camera, which is not always the set the camera publishes. So
- * the choices offered come from the same place the bind is checked against: the qualities
- * {@link Recorder#getHighSpeedVideoCapabilities} reports, and the frame rate ranges
- * {@link CameraInfo#getSupportedFrameRateRanges} reports for a session at each.</p>
+ * the choices offered come from the same place the bind is checked against: the frame rate ranges
+ * {@link CameraInfo#getSupportedFrameRateRanges} reports for a session at each quality
+ * {@link Recorder#getHighSpeedVideoCapabilities} lists, or at each standard quality where it
+ * lists none.</p>
  */
 @RequiresApi(23)
 final class CameraXSlowMotion {
+    /** Every standard quality, largest first, for a camera CameraX lists none for. */
+    private static final List<Quality> STANDARD_QUALITIES =
+            Arrays.asList(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD);
+
     private CameraXSlowMotion() {}
 
     /** One way of recording slow motion: a quality and the frame rate range to hold at it. */
@@ -64,13 +71,15 @@ final class CameraXSlowMotion {
     @NonNull
     static Map<Quality, Set<Range<Integer>>> rangesByQuality(@NonNull CameraInfo cameraInfo) {
         Map<Quality, Set<Range<Integer>>> ranges = new LinkedHashMap<>();
+        List<Quality> qualities;
         try {
-            // Null rather than empty for a camera with no high-speed recording at all.
-            VideoCapabilities capabilities = Recorder.getHighSpeedVideoCapabilities(cameraInfo);
-            if (capabilities == null) {
-                return Collections.emptyMap();
-            }
-            for (Quality quality : capabilities.getSupportedQualities(DynamicRange.SDR)) {
+            qualities = qualities(cameraInfo);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w(TAG, "CameraX could not say what this camera records slow motion at", error);
+            return Collections.emptyMap();
+        }
+        for (Quality quality : qualities) {
+            try {
                 // The use cases are thrown away: the question can only be asked of a whole
                 // session, and a session needs both.
                 Set<Range<Integer>> forQuality = cameraInfo.getSupportedFrameRateRanges(
@@ -78,12 +87,25 @@ final class CameraXSlowMotion {
                 if (!forQuality.isEmpty()) {
                     ranges.put(quality, forQuality);
                 }
+            } catch (IllegalArgumentException | IllegalStateException refused) {
+                // A quality CameraX will not build a session for is one it does not record.
+                if (DEBUG) Log.d(TAG, "CameraX records no slow motion at " + quality, refused);
             }
-        } catch (IllegalArgumentException | IllegalStateException error) {
-            Log.w(TAG, "CameraX could not say what this camera records slow motion at", error);
-            return Collections.emptyMap();
         }
         return ranges;
+    }
+
+    /**
+     * The qualities to ask about: those CameraX lists for high-speed recording, or, where it lists
+     * none, every standard one. CameraX lists them from the device's high-speed encoder profiles,
+     * and a phone can run a high-speed session without publishing those.
+     */
+    @NonNull
+    private static List<Quality> qualities(@NonNull CameraInfo cameraInfo) {
+        VideoCapabilities capabilities = Recorder.getHighSpeedVideoCapabilities(cameraInfo);
+        List<Quality> listed = capabilities == null
+                ? Collections.emptyList() : capabilities.getSupportedQualities(DynamicRange.SDR);
+        return listed.isEmpty() ? STANDARD_QUALITIES : listed;
     }
 
     /** Every frame rate the ranges reach, slowest first. */
@@ -106,18 +128,14 @@ final class CameraXSlowMotion {
             @NonNull Map<Quality, Set<Range<Integer>>> ranges, int frameRate,
             @NonNull CameraView.Quality requested) {
         VideoCapabilities capabilities = Recorder.getHighSpeedVideoCapabilities(cameraInfo);
-        if (capabilities == null) {
-            return null;
-        }
         Map<Size, Quality> bySize = new LinkedHashMap<>();
         for (Map.Entry<Quality, Set<Range<Integer>>> entry : ranges.entrySet()) {
             if (SlowMotion.rangeFor(entry.getValue(), frameRate) == null) {
                 continue;
             }
-            Size size = capabilities.getResolution(entry.getKey(), DynamicRange.SDR);
-            if (size != null) {
-                bySize.put(size, entry.getKey());
-            }
+            Size size = capabilities == null ? null
+                    : capabilities.getResolution(entry.getKey(), DynamicRange.SDR);
+            bySize.put(size != null ? size : nominalSize(entry.getKey()), entry.getKey());
         }
         Size size = SlowMotion.sizeFor(bySize.keySet(), requested);
         if (size == null) {
@@ -126,6 +144,21 @@ final class CameraXSlowMotion {
         Quality quality = bySize.get(size);
         Range<Integer> range = SlowMotion.rangeFor(ranges.get(quality), frameRate);
         return range == null ? null : new Choice(quality, range);
+    }
+
+    /** The size a quality stands for, where CameraX has no resolution to say for it. */
+    @NonNull
+    private static Size nominalSize(@NonNull Quality quality) {
+        if (quality == Quality.UHD) {
+            return new Size(3840, 2160);
+        }
+        if (quality == Quality.FHD) {
+            return new Size(1920, 1080);
+        }
+        if (quality == Quality.HD) {
+            return new Size(1280, 720);
+        }
+        return new Size(720, 480);
     }
 
     /**
