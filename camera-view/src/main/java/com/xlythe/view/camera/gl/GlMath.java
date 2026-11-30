@@ -244,6 +244,18 @@ public final class GlMath {
     }
 
     /**
+     * Where each point of an output reads an image uploaded top row first, as a bitmap or a
+     * segmentation mask is: the right way up, and mirrored left to right or not.
+     *
+     * <p>An upload puts an image's first row at t = 0, which is the bottom of what GL draws, so
+     * an image read with the output's own coordinate comes out upside down.</p>
+     */
+    @NonNull
+    public static float[] topRowFirst(boolean mirrored) {
+        return unitSquareSymmetry(new float[] {mirrored ? -1f : 1f, 0f, 0f, -1f});
+    }
+
+    /**
      * Where each of an output's texture coordinates reads the camera's buffer, as the camera
      * wrote it: the output's own matrix with the SurfaceTexture's flip, crop and camera request
      * taken back off.
@@ -409,6 +421,24 @@ public final class GlMath {
         float y = (t - (1f - intrinsics[3])) / intrinsics[1];
         float x = (s - intrinsics[2] + intrinsics[4] * y) / intrinsics[0];
         return new float[] {x, y, -1f};
+    }
+
+    /**
+     * A turn in degrees as one of the four a renderer takes, for a camera's orientation worked
+     * out as an int. Anything that is not a whole quarter turn is no turn.
+     */
+    @Rotation
+    public static int quarterTurn(int degrees) {
+        switch (((degrees % 360) + 360) % 360) {
+            case 90:
+                return 90;
+            case 180:
+                return 180;
+            case 270:
+                return 270;
+            default:
+                return 0;
+        }
     }
 
     /** Whether a matrix leaves every coordinate where it was, to within rounding. */

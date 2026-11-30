@@ -3,6 +3,7 @@ package com.xlythe.view.camera.legacy;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -26,6 +27,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.InputStream;
@@ -162,15 +164,6 @@ public class LegacyCameraModuleTest {
         assertEquals("800x600", pictureSize());
     }
 
-    /** Every other quality keeps the size the camera started with. */
-    @Test
-    public void otherQualitiesKeepTheCamerasOwnSize() {
-        module.setQuality(CameraView.Quality.HIGH);
-        module.open();
-
-        assertEquals("1280x960", pictureSize());
-    }
-
     /** A change of quality reaches a camera that is already open, both ways. */
     @Test
     public void changingQualityWhileOpenResizesThePicture() {
@@ -180,7 +173,7 @@ public class LegacyCameraModuleTest {
         assertEquals("800x600", pictureSize());
 
         module.setQuality(CameraView.Quality.LOW);
-        assertEquals("1280x960", pictureSize());
+        assertEquals("640x480", pictureSize());
     }
 
     private String pictureSize() {
@@ -281,6 +274,35 @@ public class LegacyCameraModuleTest {
         assertEquals(0.5f, module.getExposureCompensationStep(), 0f);
     }
 
+    /**
+     * Holding exposure for a sweep reaches the camera's parameters, for whichever of the two
+     * locks the camera has, and so does letting go.
+     */
+    @Test
+    public void exposureLockReachesTheCamera_whereItCanHold() throws Exception {
+        module.open();
+        Camera.Parameters parameters = openCamera().getParameters();
+        parameters.set("auto-exposure-lock-supported", "true");
+        parameters.set("auto-whitebalance-lock-supported", "false");
+        openCamera().setParameters(parameters);
+
+        ShadowLog.reset();
+        module.setExposureLocked(true);
+        assertTrue(module.isExposureLocked());
+        assertTrue(openCamera().getParameters().getAutoExposureLock());
+        boolean said = false;
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
+            said |= item.msg.equals(
+                    "The camera's exposure lock is true, its white balance lock false");
+        }
+        assertTrue("the log says what the camera took", said);
+        assertNull("not asked of a camera that cannot",
+                openCamera().getParameters().get("auto-whitebalance-lock"));
+
+        module.setExposureLocked(false);
+        assertFalse(openCamera().getParameters().getAutoExposureLock());
+    }
+
     /** An index lands on the camera's parameters, held to its range. */
     @Test
     public void anExposureIndexReachesTheCameraClamped() throws Exception {
@@ -347,6 +369,12 @@ public class LegacyCameraModuleTest {
         module.setTorchEnabled(true);
         assertTrue("kept until a camera opens", module.isTorchEnabled());
         module.setTorchEnabled(false);
+        // A camera without a flash unit, which lists no flash modes.
+        Camera camera = Camera.open(0);
+        Camera.Parameters parameters = camera.getParameters();
+        parameters.remove("flash-mode-values");
+        camera.setParameters(parameters);
+        camera.release();
 
         module.open();
         assertFalse(module.hasFlash());

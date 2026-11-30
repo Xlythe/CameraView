@@ -6,6 +6,17 @@
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
     <string name="app_name_wear">Wear Companion</string>
+    <string name="app_name_panorama">Panorama Demo</string>
+    <string name="panorama_mode_flat">Panorama</string>
+    <string name="panorama_mode_sphere">Photosphere</string>
+    <string name="panorama_hint_flat">Turn slowly on the spot, keeping the arrows on the line</string>
+    <string name="panorama_hint_sphere">Hold the circle on each dot until it fills, up and down too</string>
+    <string name="panorama_progress">%1$d%% covered</string>
+    <string name="panorama_failed">Nothing was captured</string>
+    <string name="panorama_unsupported">This device cannot report which way it is pointing</string>
+    <string name="panorama_result">%1$d × %2$d</string>
+    <string name="panorama_saved">Saved to the gallery. Tap it to look around.</string>
+    <string name="panorama_image_description">The saved panorama</string>
     <string name="app_name_effect">Effect Demo</string>
     <string name="app_name_ar">AR Demo</string>
     <string name="btn_ar_on">AR</string>
@@ -21,6 +32,8 @@
     <string name="ar_unsupported">AR is not available on this phone</string>
     <string name="ar_stopped">AR stopped</string>
     <string name="ar_off">AR is off</string>
+    <string name="app_name_viewer">Media Demo</string>
+    <string name="app_name_editor">Editor Demo</string>
     <string name="wear_status_idle">Open the companion app on your watch</string>
     <string name="wear_status_opening">Connecting to the watch…</string>
     <string name="wear_status_streaming">Streaming to the watch</string>
@@ -33,9 +46,100 @@
     <string name="btn_request_permissions">Request Permissions</string>
 
     <string name="btn_capture">Capture</string>
+    <string name="btn_burst">Burst</string>
+    <string name="btn_burst_count">Burst (%1$d)</string>
+    <plurals name="burst_saved">
+        <item quantity="one">Burst saved %1$d picture</item>
+        <item quantity="other">Burst saved %1$d pictures</item>
+    </plurals>
     <string name="btn_confirm">Confirm</string>
     <string name="btn_cancel">Cancel</string>
     <string name="btn_resize">Resize</string>
+    <string name="btn_start">Start</string>
+    <string name="btn_done">Done</string>
+    <string name="btn_back">Back</string>
+    <!-- Opens the last picture taken in the viewer -->
+    <string name="btn_view">View</string>
+    <!-- Takes a DNG beside each JPEG -->
+    <string name="raw">RAW</string>
+    <string name="motion_photo">Motion photo</string>
+
+    <!-- The viewer before a file is picked -->
+    <string name="viewer_empty">Take a picture, or open any picture, video or recording</string>
+    <!-- Picks a file to view -->
+    <string name="viewer_open">Open</string>
+    <!-- What the viewer shows, for accessibility services -->
+    <string name="viewer_media_description">The file being viewed</string>
+    <!-- Where the file was captured, as latitude and longitude -->
+    <string name="viewer_location">%1$.5f, %2$.5f</string>
+    <!-- The file is in high dynamic range -->
+    <string name="viewer_hdr">HDR</string>
+    <!-- The file is a motion photo -->
+    <string name="viewer_motion_photo">Motion photo</string>
+    <!-- The file is an animated picture -->
+    <string name="viewer_animated">Animated</string>
+    <!-- The file says nothing about itself -->
+    <string name="viewer_no_metadata">No metadata</string>
+    <!-- Looks around the sphere by turning the phone -->
+    <string name="viewer_gyroscope">Gyro</string>
+    <!-- The picture could not be shown -->
+    <string name="viewer_failed">This device cannot show this file</string>
+    <!-- The editor before a picture is picked -->
+    <string name="editor_empty">Open a picture to edit</string>
+    <!-- What the editor shows, for accessibility services -->
+    <string name="editor_media_description">The picture being edited</string>
+    <!-- Turns the picture a further quarter; shows how far it is turned -->
+    <string name="editor_turn">Turn</string>
+    <string name="editor_turn_degrees">Turn %1$d°</string>
+    <!-- Mirrors the picture left to right -->
+    <string name="editor_flip_horizontal">Flip ↔</string>
+    <!-- Mirrors the picture top to bottom -->
+    <string name="editor_flip_vertical">Flip ↕</string>
+    <!-- Levels the picture by a few degrees -->
+    <string name="editor_straighten">Straighten</string>
+    <!-- Keeps the middle of the picture -->
+    <string name="editor_crop">Crop</string>
+    <!-- Makes the picture black and white -->
+    <string name="editor_filter">B&amp;W</string>
+    <!-- Strokes on the picture erase -->
+    <string name="editor_erase">Erase</string>
+    <!-- Takes back the last stroke or sticker change -->
+    <string name="editor_undo">Undo</string>
+    <!-- Puts back the last stroke or sticker change taken back -->
+    <string name="editor_redo">Redo</string>
+    <!-- Adds a line of text over the picture, or changes the chosen one -->
+    <string name="editor_text">Text</string>
+    <!-- Hint in the box where the text to add is typed -->
+    <string name="editor_text_hint">Words to add</string>
+    <!-- A sticker of a heart, to tap or drag onto the picture -->
+    <string name="editor_sticker_heart">Heart sticker</string>
+    <!-- An animated sticker of a spinning star, to tap or drag onto the picture -->
+    <string name="editor_sticker_star">Spinning star sticker</string>
+    <!-- Where a sticker is dragged to remove it -->
+    <string name="editor_delete_zone">Drag here to remove</string>
+    <!-- Makes the drawing black and white too -->
+    <string name="editor_mark_filtered">B&amp;W ink</string>
+    <!-- Shows the saved picture instead of the one being edited -->
+    <string name="editor_show_result">Result</string>
+    <!-- Writes the edited picture -->
+    <string name="editor_save">Save</string>
+    <!-- Formats to write the edited picture in -->
+    <string name="editor_format_same">Same</string>
+    <string name="editor_format_jpeg">JPEG</string>
+    <string name="editor_format_png">PNG</string>
+    <string name="editor_format_webp">WebP</string>
+    <string name="editor_format_heif">HEIF</string>
+    <string name="editor_format_avif">AVIF</string>
+    <!-- What becomes of a motion photo's clip -->
+    <string name="editor_clip_auto">Clip: auto</string>
+    <string name="editor_clip_keep">Keep clip</string>
+    <string name="editor_clip_drop">Drop clip</string>
+    <!-- Writes a smaller picture -->
+    <string name="editor_small">2 MP</string>
+    <!-- What the edited picture is: its format, size and metadata -->
+    <string name="editor_info">%1$s · %2$d × %3$d · %4$s</string>
+    <!-- The picture could not be edited -->
+    <string name="editor_failed">This picture could not be edited</string>
     <!-- A zoom preset button, such as 0.6x or 2x -->
     <string name="zoom_preset">%1$sx</string>
     <!-- How far exposure compensation shifts the exposure, in stops, such as +0.7 EV -->

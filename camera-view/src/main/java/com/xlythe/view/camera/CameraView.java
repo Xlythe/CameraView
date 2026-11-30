@@ -4,20 +4,24 @@ import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.util.Size;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -31,7 +35,9 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
+import androidx.annotation.FloatRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
@@ -47,6 +53,9 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
+import com.xlythe.view.camera.pano.PanoramaFrame;
+import com.xlythe.view.camera.pano.PanoramaGuideView;
+import com.xlythe.view.camera.pano.PanoramaSession;
 import com.xlythe.view.camera.v2.ArCameraModule;
 import com.xlythe.view.camera.v2.Camera2Module;
 
@@ -159,6 +168,20 @@ public class CameraView extends FrameLayout {
     private static final long FOCUS_TIMEOUT_MILLIS = 3000;
 
     /**
+     * The widest frame a sweep asks for: as much detail as a panorama keeps, and small enough to
+     * convert and paint several times a second. Two ints rather than a Size, since this class
+     * loads below API 21, where Size does not exist.
+     */
+    private static final int PANORAMA_FRAME_WIDTH = 1024;
+
+    /**
+     * The tallest frame a sweep asks for. A cap this shape, 4:3, picks a frame the shape of the
+     * sensor wherever the camera offers one, where a wider cap can pick a 16:9 frame instead, which
+     * is the sensor cropped and sees less across a phone held upright.
+     */
+    private static final int PANORAMA_FRAME_HEIGHT = 768;
+
+    /**
      * How long an animated {@link #setZoomRatio(float, boolean)} takes. About what a phone's own
      * camera app takes on a tap of a zoom button: long enough to see the lenses change, short
      * enough that nobody waits for it.
@@ -211,6 +234,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
     private static final String EXTRA_LOW_LIGHT_BOOST = "low_light_boost";
+    /** Saved-state key for whether pictures are motion photos. */
+    private static final String EXTRA_MOTION_PHOTO = "motion_photo";
     /** Saved-state key for whether the camera's sounds play. */
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
@@ -421,7 +446,9 @@ public class CameraView extends FrameLayout {
         }
 
         @Override
-        public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+        public void onSurfaceTextureUpdated(SurfaceTexture texture) {
+            mCameraModule.onPreviewFrameShown();
+        }
     };
 
     /** The current internal camera lifecycle status. Guarded by this CameraView monitor. */
@@ -510,6 +537,10 @@ public class CameraView extends FrameLayout {
     @Nullable
     private OnCameraStateChangedListener mOnCameraStateChangedListener;
 
+    /** The burst being taken, or null when none is. Only one runs at a time. */
+    @Nullable
+    private Burst mBurst;
+
     private TextureView mCameraView;
     private ImageView mImagePreview;
     private VideoView mVideoPreview;
@@ -531,10 +562,28 @@ public class CameraView extends FrameLayout {
     private boolean mUsingModuleBarcodeScanner;
     /** Whether enterBackgroundReplacement is in force. */
     private boolean mReplacingBackground;
+    /**
+     * The replacer the segmenter's masks go to while {@link #mReplacingBackground}, kept so the
+     * segmenter can be started again when the camera reopens.
+     */
+    @Nullable
+    private BackgroundReplacer mBackgroundReplacer;
 
     /** The caller's own frame analyzer, if one is running. */
     @Nullable
     private FrameStream mFrameStream;
+
+    /** The panorama or photosphere being swept, or null when none is. */
+    @Nullable
+    private PanoramaSession mPanoramaSession;
+
+    /** The frames feeding the sweep on a backend that hands out a surface; null on legacy. */
+    @Nullable
+    private FrameStream mPanoramaFrames;
+
+    /** Draws the sweep's guide over the preview while one runs. */
+    @Nullable
+    private PanoramaGuideView mPanoramaGuide;
 
     /** The caller's face listener, if the camera agreed to report faces. */
     @Nullable
@@ -654,6 +703,7 @@ public class CameraView extends FrameLayout {
             setExposureCompensation(a.getInteger(R.styleable.CameraView_exposureCompensation, getExposureCompensation()));
             setTorchEnabled(a.getBoolean(R.styleable.CameraView_torchEnabled, isTorchEnabled()));
             setLowLightBoostEnabled(a.getBoolean(R.styleable.CameraView_lowLightBoostEnabled, isLowLightBoostEnabled()));
+            setMotionPhotoEnabled(a.getBoolean(R.styleable.CameraView_motionPhotoEnabled, isMotionPhotoEnabled()));
             mFocusReticleEnabled = a.getBoolean(R.styleable.CameraView_focusReticleEnabled, true);
             mFocusReticleColor = a.getColor(
                     R.styleable.CameraView_focusReticleColor, FocusReticle.DEFAULT_FOCUSING_COLOR);
@@ -683,6 +733,10 @@ public class CameraView extends FrameLayout {
         addView(mCameraView = new TextureView(getContext()));
         addView(mImagePreview = new ImageView(getContext()));
         addView(mVideoPreview = new VideoView(getContext()));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
+            mPanoramaGuide.setVisibility(View.GONE);
+        }
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
         mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -720,6 +774,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
+        state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         if (mImagePendingConfirmation != null) {
@@ -759,6 +814,7 @@ public class CameraView extends FrameLayout {
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
+            setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
 
@@ -1294,6 +1350,7 @@ public class CameraView extends FrameLayout {
     protected void onOpen() {
         mCameraModule.loadSounds();
         mCameraModule.open();
+        resumeBackgroundReplacement();
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
     }
@@ -1311,11 +1368,17 @@ public class CameraView extends FrameLayout {
     }
 
     protected void onClose() {
+        // A camera being closed is no reason to lose the half of a room already swept.
+        stopPanorama();
+        stopBurst();
         exitBarcodeScanner();
         stopFrameAnalysis();
         mLocationTracker.stop();
         finishZoomAnimation();
         mCameraModule.close();
+        // After the camera, which was feeding it. A picture whose clip is still being cut keeps
+        // the frames already in.
+        mCameraModule.releaseMotionPhotoRecorder();
         mCameraModule.releaseSounds();
 
         if (!mHasSavedState) {
@@ -1356,13 +1419,167 @@ public class CameraView extends FrameLayout {
      */
     public void takePicture(File file) {
         Log.v(TAG, "Taking a picture");
+        if (mBurst != null) {
+            Log.w(TAG, "Cannot take a picture while a burst is running");
+            if (getOnImageCapturedListener() != null) {
+                getOnImageCapturedListener().onFailure();
+            }
+            return;
+        }
+        boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
         // Freezing the preview to show the picture is right for a still, and wrong in the middle
-        // of a recording: the recording would freeze with it.
-        if (isImageConfirmationEnabled() && !isRecording()) {
+        // of a recording: the recording would freeze with it. A motion photo keeps the camera
+        // running for the second and a half after the shutter that its clip needs, and
+        // freezes when it is shown.
+        if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
             mCameraModule.pause();
         }
 
         mCameraModule.takePicture(file);
+    }
+
+    /**
+     * Takes up to {@code count} pictures in quick succession and files each where the gallery
+     * looks, as {@link #takePicture()} does, calling
+     * {@link OnBurstListener#onBurstImageSaved(Uri)} as each one is filed. The burst ends at
+     * {@code count} pictures or at {@link #stopBurst()}, whichever comes first, and
+     * {@link OnBurstListener#onBurstFinished(int)} then says how many there were.
+     *
+     * <p>Each picture is the one {@link #takePicture()} would take with the same settings: the
+     * same size, quality and format, mirrored as the preview is, with the same Exif, including
+     * where it was taken when the location is known, and drawn through the renderer, filter or
+     * mask when one is drawing. Two things differ: the flash never fires, and no picture clicks.
+     * Where the shutter sound is on, or the device requires it, the burst plays a click looped at
+     * its rate while it runs, and a tone once it ends. Image confirmation does not apply. While something is drawing, each picture is drawn and written
+     * before the next is taken, so the burst is slower.</p>
+     *
+     * <p>A burst that can't start finishes at once with a count of 0. Below API 29, filing needs
+     * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, as it does for {@link #takePicture()}.</p>
+     *
+     * @throws IllegalArgumentException if count is less than 1
+     */
+    @UiThread
+    public void startBurst(int count, @NonNull OnBurstListener listener) {
+        startBurst(captureDirectory(getContext()), count, listener, true /* fileInGallery */);
+    }
+
+    /**
+     * Takes up to {@code count} pictures in quick succession into {@code directory}, calling
+     * {@link OnBurstListener#onBurstImageCaptured(File)} as each one lands. Each file is named for
+     * when the burst started and its place in it. Otherwise this is
+     * {@link #startBurst(int, OnBurstListener)}.
+     *
+     * @throws IllegalArgumentException if count is less than 1
+     */
+    @UiThread
+    public void startBurst(@NonNull File directory, int count, @NonNull OnBurstListener listener) {
+        startBurst(directory, count, listener, false /* fileInGallery */);
+    }
+
+    @UiThread
+    private void startBurst(@NonNull File directory, int count,
+            @NonNull OnBurstListener listener, boolean fileInGallery) {
+        if (count < 1) {
+            throw new IllegalArgumentException("A burst takes at least one picture");
+        }
+        // A burst writes JPEGs. Writing them where DNGs were asked for would leave the caller no
+        // way to tell, so a RAW format refuses the burst instead.
+        PictureFormat format = getPictureFormat();
+        if (mBurst != null || !isOpen() || isRecording() || isImageConfirmationPending()
+                || format == PictureFormat.RAW || format == PictureFormat.RAW_JPEG) {
+            Log.w(TAG, "Cannot start a burst in the camera's current state");
+            listener.onBurstFinished(0);
+            return;
+        }
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            Log.w(TAG, "Could not create " + directory);
+            listener.onBurstFinished(0);
+            return;
+        }
+        Log.v(TAG, "Starting a burst");
+        String name = new SimpleDateFormat(CAPTURE_NAME, Locale.US).format(new Date());
+        BurstDelivery delivery = new BurstDelivery(listener, fileInGallery);
+        Burst burst = new Burst(directory, name, count, delivery);
+        delivery.mBurst = burst;
+        mBurst = burst;
+        mCameraModule.takeBurst(burst);
+    }
+
+    /** Ends a burst before it reaches its count. Pictures already being taken still arrive. */
+    @UiThread
+    public void stopBurst() {
+        if (mBurst != null) {
+            Log.v(TAG, "Stopping a burst");
+            mBurst.end();
+        }
+    }
+
+    /** Hands a burst's pictures to the app, filing each in the gallery first where asked to. */
+    private final class BurstDelivery implements Burst.Callback {
+        /** Hears each picture and the end. */
+        private final OnBurstListener mListener;
+
+        /** Whether pictures are filed in the gallery rather than left where they were written. */
+        private final boolean mFileInGallery;
+
+        /** The burst being delivered, which a picture that cannot be filed ends. */
+        private Burst mBurst;
+
+        /** How many pictures the listener has heard of, which is the count it is given. */
+        private int mDelivered;
+
+        /** How many pictures are still being filed. The end is reported after them. */
+        private int mFiling;
+
+        /** Whether the burst has reported its last picture. */
+        private boolean mBurstFinished;
+
+        BurstDelivery(@NonNull OnBurstListener listener, boolean fileInGallery) {
+            mListener = listener;
+            mFileInGallery = fileInGallery;
+        }
+
+        @Override
+        public void onPictureTaken(@NonNull File file) {
+            if (!mFileInGallery) {
+                mDelivered++;
+                mListener.onBurstImageCaptured(file);
+                return;
+            }
+            mFiling++;
+            MediaStoreSaver.save(getContext(), Collections.singletonList(file),
+                    false /* isVideo */, this::onFiled);
+        }
+
+        /** Hears where a picture was filed, or that it could not be. */
+        @UiThread
+        private void onFiled(@Nullable List<Uri> uris) {
+            mFiling--;
+            if (uris != null) {
+                mDelivered++;
+                mListener.onBurstImageSaved(uris.get(0));
+            } else {
+                // Whatever kept this one out of the gallery keeps the rest out too.
+                mBurst.end();
+            }
+            reportIfDone();
+        }
+
+        @Override
+        public void onBurstFinished() {
+            if (CameraView.this.mBurst == mBurst) {
+                CameraView.this.mBurst = null;
+            }
+            mBurstFinished = true;
+            reportIfDone();
+        }
+
+        private void reportIfDone() {
+            if (mBurstFinished && mFiling == 0) {
+                Log.v(TAG, "Finished a burst of " + mDelivered);
+                mListener.onBurstFinished(mDelivered);
+            }
+        }
     }
 
     /**
@@ -1450,6 +1667,13 @@ public class CameraView extends FrameLayout {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
         Log.v(TAG, "Recording a video");
+        if (mBurst != null) {
+            Log.w(TAG, "Cannot record while a burst is running");
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onFailure();
+            }
+            return;
+        }
         mCameraModule.startRecording(file);
     }
 
@@ -1566,6 +1790,9 @@ public class CameraView extends FrameLayout {
         if (mBarcodeScanner != null || mUsingModuleBarcodeScanner) {
             throw new IllegalStateException("Barcode scanner cannot be started twice");
         }
+        if (mPanoramaSession != null) {
+            throw new IllegalStateException("The camera's frames are going to a panorama");
+        }
 
         if (mReplacingBackground) {
             Log.w(TAG, "Barcodes cannot be scanned while the background is being replaced");
@@ -1608,8 +1835,9 @@ public class CameraView extends FrameLayout {
 
     /**
      * Segments the subject out of each frame and draws it over the replacer's background, in the
-     * preview, the recording and the pictures, until {@link #exitBackgroundReplacement()}. The
-     * replacer becomes the frame renderer, in place of any other.
+     * preview, the recording and the pictures, until {@link #exitBackgroundReplacement()} - across
+     * a lens switch and the camera closing and opening again. The replacer becomes the frame
+     * renderer, in place of any other.
      *
      * <p>To use a segmentation model of your own, set a {@link BackgroundReplacer} with
      * {@link #setFrameRenderer} and hand it masks with {@link BackgroundReplacer#setMask}
@@ -1643,7 +1871,32 @@ public class CameraView extends FrameLayout {
             return false;
         }
         mReplacingBackground = true;
+        mBackgroundReplacer = replacer;
         return true;
+    }
+
+    /**
+     * Starts segmenting again for a background replacement the camera closed under.
+     *
+     * <p>Closing the camera stops the segmenter, while the replacer, being the frame renderer,
+     * outlives the close. So the replacement carries on when the camera opens again, as it says
+     * it does, rather than drawing whatever mask it last had.</p>
+     *
+     * <p>Suppressed because we check the camera permission ourselves, and lint cannot follow
+     * that check. Opening the camera needed it, so this turns away only one revoked since.</p>
+     */
+    @SuppressLint("MissingPermission")
+    private void resumeBackgroundReplacement() {
+        BackgroundReplacer replacer = mBackgroundReplacer;
+        if (!mReplacingBackground || replacer == null) {
+            return;
+        }
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.CAMERA)
+                || !mCameraModule.startSegmentation(replacer::setMask)) {
+            Log.w(TAG, "The segmenter would not start again, so the background is no longer"
+                    + " replaced");
+            exitBackgroundReplacement();
+        }
     }
 
     /** Stops replacing the background, and shows the camera's own frames again. */
@@ -1652,6 +1905,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         mReplacingBackground = false;
+        mBackgroundReplacer = null;
         mCameraModule.stopSegmentation();
         setFrameRenderer(null);
     }
@@ -1661,9 +1915,10 @@ public class CameraView extends FrameLayout {
         return mReplacingBackground;
     }
 
-    /** Whether frame analysis or the barcode scanner is reading frames. */
+    /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
     private boolean isReadingFrames() {
-        return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner;
+        return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
+                || mPanoramaSession != null;
     }
 
     public void exitBarcodeScanner() {
@@ -1710,6 +1965,9 @@ public class CameraView extends FrameLayout {
         }
         if (mFrameStream != null) {
             throw new IllegalStateException("Frame analysis cannot be started twice");
+        }
+        if (mPanoramaSession != null) {
+            throw new IllegalStateException("The camera's frames are going to a panorama");
         }
         if (mReplacingBackground) {
             Log.w(TAG, "Frames cannot be analyzed while the background is being replaced");
@@ -1964,6 +2222,268 @@ public class CameraView extends FrameLayout {
     /** Whether an analyzer is receiving frames. */
     public boolean isAnalyzingFrames() {
         return mFrameStream != null && mFrameStream.isAnalyzing();
+    }
+
+    /**
+     * What a sweep covers.
+     *
+     * @see #startPanorama
+     */
+    public enum PanoramaMode {
+        /** All the way round, at the height the sweep starts at. */
+        PANORAMA,
+        /** Everything, from straight up to straight down. */
+        PHOTOSPHERE
+    }
+
+    /**
+     * Told how a sweep is going and what came of it, on the main thread. A sweep started with
+     * {@link #startPanorama(File, PanoramaMode, PanoramaListener)} arrives at
+     * {@link #onPanoramaCaptured(File)}, and one started with
+     * {@link #startPanorama(PanoramaMode, PanoramaListener)} at {@link #onPanoramaSaved(Uri)}.
+     */
+    public interface PanoramaListener {
+        /** How much of what the sweep covers is done, from 0 to 1. */
+        default void onPanoramaProgress(@FloatRange(from = 0.0, to = 1.0) float progress) {}
+
+        /** The sweep was written to its file, as a JPEG carrying photo sphere metadata. */
+        default void onPanoramaCaptured(@NonNull File file) {}
+
+        /** The sweep was filed in the gallery, as a JPEG carrying photo sphere metadata. */
+        default void onPanoramaSaved(@NonNull Uri uri) {}
+
+        /**
+         * Nothing was saved: the sweep ended before a frame was taken, or could not be written
+         * or filed.
+         */
+        void onPanoramaFailed();
+    }
+
+    /**
+     * Sweeps a panorama or a photosphere, as {@link #startPanorama(File, PanoramaMode,
+     * PanoramaListener)} does, and files it where the gallery looks, under Pictures, reporting
+     * where it went to {@link PanoramaListener#onPanoramaSaved(Uri)}. Below API 29 that needs
+     * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, and without it
+     * {@link PanoramaListener#onPanoramaFailed()} is called instead.
+     */
+    @UiThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean startPanorama(@NonNull PanoramaMode mode, @NonNull PanoramaListener listener) {
+        return startPanorama(newCaptureFile(getContext(), ".jpg"), mode, listener,
+                true /* gallery */);
+    }
+
+    /**
+     * Sweeps a panorama or a photosphere, and saves it to a file.
+     *
+     * <p>CameraView draws the guide over its preview while the sweep runs, with no words in it.
+     * For a panorama it shows the panorama so far in a strip, a line to keep level on and arrows
+     * the way to turn, turning orange when the phone tips or turns too fast. For a photosphere it
+     * puts dots on everything still to take; holding the circle in the middle on a dot until it
+     * fills takes it. The person should turn on the spot rather than walk. A panorama finishes once
+     * it has gone all the way round and a photosphere once every dot is taken, straight up and down
+     * included; either is also saved, with whatever it covered, when {@link #stopPanorama} is
+     * called or the camera closes. Once it ends, its frames are aligned by what they show and
+     * blended into one picture, which takes several seconds before the listener hears of it.</p>
+     *
+     * <p>The file is a JPEG with the Exif any picture has, the device's location included when the
+     * app holds a location permission, and photo sphere XMP metadata, so a gallery or a panorama
+     * viewer shows it as a panorama.</p>
+     *
+     * @return whether the sweep started. False on a device that cannot report its rotation, or a
+     *     camera that does not publish its angle of view, before API 19, and while the background
+     *     is being replaced.
+     * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
+     *     camera's frames are already going to a barcode scanner, a frame analyzer or a recording
+     */
+    @UiThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean startPanorama(@NonNull File file, @NonNull PanoramaMode mode,
+            @NonNull PanoramaListener listener) {
+        return startPanorama(file, mode, listener, false /* gallery */);
+    }
+
+    @UiThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private boolean startPanorama(@NonNull File file, @NonNull PanoramaMode mode,
+            @NonNull PanoramaListener listener, boolean gallery) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) {
+            return false;
+        }
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before sweeping a panorama");
+        }
+        if (mPanoramaSession != null) {
+            throw new IllegalStateException("A panorama cannot be started twice");
+        }
+        if (mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
+                || isRecording()) {
+            throw new IllegalStateException("The camera's frames are already in use");
+        }
+        if (mReplacingBackground) {
+            Log.w(TAG, "A sweep cannot run while the background is being replaced");
+            return false;
+        }
+        PanoramaCallback callback = new PanoramaCallback(listener, gallery);
+        PanoramaSession session = new PanoramaSession(getContext(),
+                mode == PanoramaMode.PHOTOSPHERE, file, getPictureQuality(),
+                getHorizontalFieldOfView(), getVerticalFieldOfView(), callback, mHandler::post);
+        callback.mSession = session;
+        if (!session.start()) {
+            Log.w(TAG, "This device cannot report the rotation or the optics a sweep needs");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 21 && mCameraModule.isFrameAnalysisSupported()) {
+            Size maxSize = new Size(PANORAMA_FRAME_WIDTH, PANORAMA_FRAME_HEIGHT);
+            mPanoramaFrames = new FrameStream(mCameraModule.getCanvas(), this,
+                    new FrameStream.Params().setMaxSize(maxSize), frame -> {
+                        PanoramaFrame panoramaFrame = PanoramaFrame.fromImage(frame.getImage(),
+                                frame.getRotationDegrees(), frame.isMirrored(),
+                                SystemClock.elapsedRealtimeNanos(), System.nanoTime());
+                        if (panoramaFrame != null) {
+                            session.onFrame(panoramaFrame);
+                        }
+                    });
+            mPanoramaFrames.start();
+        } else if (!mCameraModule.setPreviewFrameListener(
+                (nv21, width, height, rotationDegrees, frontFacing) -> session.offerFrame(
+                        PanoramaFrame.fromNv21(nv21, width, height, rotationDegrees,
+                                frontFacing, SystemClock.elapsedRealtimeNanos())))) {
+            session.cancel();
+            Log.w(TAG, "The " + getBackend() + " backend cannot deliver frames to a sweep");
+            return false;
+        }
+        mPanoramaSession = session;
+        if (mPanoramaGuide != null) {
+            mPanoramaGuide.setSession(session);
+            mPanoramaGuide.setVisibility(View.VISIBLE);
+        }
+        return true;
+    }
+
+    /**
+     * Ends a sweep and saves what it covered, however much that is: half a sweep is a panorama
+     * of half a room, and its metadata says which half. The listener hears when it is written.
+     */
+    @UiThread
+    public void stopPanorama() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && mPanoramaSession != null) {
+            mPanoramaSession.finish();
+        }
+    }
+
+    /** Ends a sweep and saves nothing. The listener is not called again. */
+    @UiThread
+    public void cancelPanorama() {
+        PanoramaSession session = mPanoramaSession;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT || session == null) {
+            return;
+        }
+        session.cancel();
+        stopPanoramaFrames();
+        endPanorama(session);
+    }
+
+    /** Whether a sweep is running or being saved. */
+    public boolean isCapturingPanorama() {
+        return mPanoramaSession != null;
+    }
+
+    @RequiresApi(19)
+    private void stopPanoramaFrames() {
+        if (mPanoramaFrames != null) {
+            mPanoramaFrames.close();
+            mPanoramaFrames = null;
+        }
+        mCameraModule.setPreviewFrameListener(null);
+        mCameraModule.setExposureLocked(false);
+    }
+
+    @RequiresApi(19)
+    private void endPanorama(@NonNull PanoramaSession session) {
+        if (mPanoramaSession != session) {
+            return;
+        }
+        mPanoramaSession = null;
+        if (mPanoramaGuide != null) {
+            mPanoramaGuide.setSession(null);
+            mPanoramaGuide.setVisibility(View.GONE);
+        }
+    }
+
+    /** Connects a sweep to the frames it is fed and the listener it reports to. */
+    @RequiresApi(19)
+    private final class PanoramaCallback implements PanoramaSession.Callback {
+        /** The app's listener. */
+        private final PanoramaListener mListener;
+
+        /** Whether the picture is filed in the gallery rather than left in the app's file. */
+        private final boolean mGallery;
+
+        /** The sweep this reports for, set once it is built. */
+        @Nullable
+        PanoramaSession mSession;
+
+        PanoramaCallback(@NonNull PanoramaListener listener, boolean gallery) {
+            mListener = listener;
+            mGallery = gallery;
+        }
+
+        @Override
+        public void onProgress(float progress) {
+            if (mSession != null && mSession == mPanoramaSession) {
+                mListener.onPanoramaProgress(progress);
+            }
+        }
+
+        @Override
+        public void onBegun() {
+            if (mSession != null && mSession == mPanoramaSession) {
+                // Every frame from here on is exposed and coloured as this one.
+                mCameraModule.setExposureLocked(true);
+            }
+        }
+
+        @Override
+        public void onFinishing() {
+            if (mSession != null && mSession == mPanoramaSession) {
+                stopPanoramaFrames();
+            }
+        }
+
+        @Override
+        public void onSaved(@NonNull File file) {
+            if (mSession != null) {
+                endPanorama(mSession);
+            }
+            if (!mGallery) {
+                mListener.onPanoramaCaptured(file);
+                return;
+            }
+            List<File> files = Collections.singletonList(file);
+            MediaStoreSaver.save(getContext(), files, false /* isVideo */, uris -> {
+                if (uris != null) {
+                    mListener.onPanoramaSaved(uris.get(0));
+                } else {
+                    mListener.onPanoramaFailed();
+                }
+            });
+        }
+
+        @Override
+        public void onFailed() {
+            if (mSession != null) {
+                endPanorama(mSession);
+            }
+            mListener.onPanoramaFailed();
+        }
+
+        @AnyThread
+        @Nullable
+        @Override
+        public Location getLocation() {
+            return mCameraModule.getLocation();
+        }
     }
 
     /**
@@ -2286,7 +2806,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Plays the platform's camera sounds: a click as a picture is taken, and a tone as a
-     * recording starts and stops. On by default, as in the platform's own camera app.
+     * recording starts and stops. A burst plays its own: a click looped while it runs, and a tone
+     * once it ends. On by default, as in the platform's own camera app.
      *
      * <p>Some countries require these sounds, and there they play whatever this is set to.</p>
      */
@@ -2403,6 +2924,49 @@ public class CameraView extends FrameLayout {
      */
     public boolean isStabilizationSupported() {
         return mCameraModule.isStabilizationSupported();
+    }
+
+    /**
+     * Makes each picture a motion photo: the picture, with the moments around it as a short silent
+     * clip, from about a second and a half before the shutter to a second and a half after, in one
+     * JPEG that
+     * galleries play. {@link com.xlythe.view.camera.viewer.MediaView} plays the clip while the
+     * picture is held.
+     *
+     * <p>The picture is taken as it would be otherwise, at the same size and with the same Exif,
+     * and the clip is turned and mirrored the way the picture is. Because the clip starts before
+     * the shutter, the camera keeps a few seconds of video while this is on, which costs some
+     * battery, and a picture is reported about a second and a half after its shutter, once its
+     * clip is in. A
+     * clip holds only what the camera saw since it opened.</p>
+     *
+     * <p>It takes a camera that can take motion photos ({@link #isMotionPhotoSupported()}). A
+     * request made before the camera opens is kept, and so is one across a lens switch. Pictures
+     * are taken without a clip while recording or streaming, in a {@link PictureFormat} other than
+     * JPEG, while frames are drawn by a {@link FrameRenderer}, a filter or a replaced background,
+     * and with an {@link Extension}.</p>
+     *
+     * <p>Changing it reconfigures the camera, which can interrupt the preview for a moment. During
+     * a recording the change waits until the recording ends.</p>
+     */
+    public void setMotionPhotoEnabled(boolean enabled) {
+        runOnMainThread(() -> mCameraModule.setMotionPhotoEnabled(enabled));
+    }
+
+    /**
+     * Returns whether motion photos are turned on. It reports the request, so it can be true on a
+     * camera that cannot take them. See {@link #setMotionPhotoEnabled}.
+     */
+    public boolean isMotionPhotoEnabled() {
+        return mCameraModule.isMotionPhotoEnabled();
+    }
+
+    /**
+     * Returns whether the active camera can take motion photos. Cameras on one device can differ,
+     * so read it once the camera has opened, and again after a lens switch.
+     */
+    public boolean isMotionPhotoSupported() {
+        return mCameraModule.isMotionPhotoSupported();
     }
 
     /**
@@ -2621,7 +3185,10 @@ public class CameraView extends FrameLayout {
             return super.onTouchEvent(event);
         }
 
-        mScaleDetector.onTouchEvent(event);
+        // A sweep is placed with the angle of view it started at, so the zoom stays put.
+        if (mPanoramaSession == null) {
+            mScaleDetector.onTouchEvent(event);
+        }
         if (event.getPointerCount() == 2 && isPinchToZoomEnabled() && isZoomSupported()) {
             return true;
         }
@@ -2927,6 +3494,26 @@ public class CameraView extends FrameLayout {
          * loses either is filed as neither.
          */
         void onFailure();
+    }
+
+    /**
+     * Hears the pictures of a burst as they land, on the main thread. A burst started with
+     * {@link CameraView#startBurst(File, int, OnBurstListener)} reports each picture to
+     * {@link #onBurstImageCaptured(File)}, and one started with
+     * {@link CameraView#startBurst(int, OnBurstListener)} to {@link #onBurstImageSaved(Uri)}.
+     */
+    public interface OnBurstListener {
+        /** A picture has been written into the directory the burst was given. */
+        @UiThread
+        default void onBurstImageCaptured(@NonNull File file) {}
+
+        /** A picture has been filed in the gallery. */
+        @UiThread
+        default void onBurstImageSaved(@NonNull Uri uri) {}
+
+        /** The burst is over, and count pictures arrived. Nothing more arrives after this. */
+        @UiThread
+        void onBurstFinished(int count);
     }
 
     /**
