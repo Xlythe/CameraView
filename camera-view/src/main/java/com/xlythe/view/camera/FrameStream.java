@@ -309,7 +309,7 @@ public final class FrameStream implements Closeable {
                 }
                 // A frame in the newest reader means the camera writes there now, and no longer
                 // into the readers before it.
-                readers.closeRetired();
+                readers.closeRetiredOnFrameFrom(frames.reader);
                 try {
                     mAnalyzer.onFrame(new Frame(image, frames.configuration.orientation,
                             frames.configuration.flipped));
@@ -406,6 +406,18 @@ public final class FrameStream implements Closeable {
                 throw new IllegalStateException("The frame stream has ended");
             }
             return current;
+        }
+
+        /**
+         * Closes the readers the backend has moved on from, once a frame has come from the
+         * current one. The backend may have moved on since this frame's reader was picked, and
+         * closing that reader now would close the frame before it is analyzed.
+         */
+        @AnyThread
+        synchronized void closeRetiredOnFrameFrom(@NonNull ImageReader reader) {
+            if (mCurrent != null && mCurrent.reader == reader) {
+                closeRetired();
+            }
         }
 
         /** Closes the readers the backend has moved on from. */
