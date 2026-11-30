@@ -103,6 +103,13 @@ final class SubjectTracking {
     /** Whether a subject is followed, or waits on a frame to be picked. Main thread only. */
     private boolean mTracking;
 
+    /**
+     * Whether the app has been told where a subject is since the last loss it heard of, and so
+     * is owed one. A tap that never finds anything to follow has shown the app nothing to take
+     * down. Main thread only.
+     */
+    private boolean mReported;
+
     /** The generation the tracker's subject belongs to. Frame thread only. */
     private int mTrackerGeneration;
 
@@ -158,13 +165,9 @@ final class SubjectTracking {
         return true;
     }
 
-    /**
-     * Stops following the subject and gives focus back to the camera.
-     *
-     * @param reportLost whether to tell the app, which it needs whenever the stop was not its own
-     */
+    /** Stops following the subject, gives focus back to the camera, and tells the app if owed. */
     @MainThread
-    void stop(boolean reportLost) {
+    void stop() {
         if (!mTracking) {
             return;
         }
@@ -173,8 +176,10 @@ final class SubjectTracking {
         mPendingRequest.set(null);
         mMainHandler.removeCallbacks(mFrameTimeout);
         mModule.setSubjectArea(null);
+        boolean owed = mReported;
+        mReported = false;
         CameraView.SubjectTrackingListener listener = mView.getSubjectTrackingListener();
-        if (reportLost && listener != null) {
+        if (owed && listener != null) {
             listener.onSubjectLost();
         }
     }
@@ -182,7 +187,7 @@ final class SubjectTracking {
     /** Stops tracking, telling the app, and stops the frames it was reading. */
     @MainThread
     void release() {
-        stop(true /* reportLost */);
+        stop();
         if (!mFramesRunning) {
             return;
         }
@@ -355,6 +360,7 @@ final class SubjectTracking {
         }
         CameraView.SubjectTrackingListener listener = mView.getSubjectTrackingListener();
         if (listener != null) {
+            mReported = true;
             listener.onSubjectTracked(onView);
         }
     }
@@ -362,7 +368,7 @@ final class SubjectTracking {
     @MainThread
     private void onLost(int generation) {
         if (generation == mGeneration) {
-            stop(true /* reportLost */);
+            stop();
         }
     }
 
@@ -375,7 +381,7 @@ final class SubjectTracking {
         if (generation != mGeneration) {
             return;
         }
-        stop(true /* reportLost */);
+        stop();
         mView.focusAt(x, y);
     }
 

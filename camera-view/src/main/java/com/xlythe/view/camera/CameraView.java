@@ -1681,7 +1681,7 @@ public class CameraView extends FrameLayout {
         }
         // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
         // recording ends tracking on all of them alike.
-        mSubjectTracking.stop(true /* reportLost */);
+        mSubjectTracking.stop();
         mCameraModule.startRecording(file);
     }
 
@@ -2631,10 +2631,11 @@ public class CameraView extends FrameLayout {
         void onSubjectTracked(@NonNull RectF bounds);
 
         /**
-         * Called on the main thread once the subject is gone: it left the frame, the camera
-         * closed or changed lens, a recording started, or frame analysis, the barcode scanner, a
-         * sweep or a replaced background took the frames. Focus goes back to the camera's own
-         * choice until the next tap.
+         * Called on the main thread once a subject {@link #onSubjectTracked} reported is gone:
+         * it left the frame, a tap on nothing to follow replaced it, the camera closed or changed
+         * lens, a recording started, or frame analysis, the barcode scanner, a sweep or a
+         * replaced background took the frames. Focus goes back to the camera's own choice until
+         * the next tap. A tap that never found anything to follow is not reported.
          */
         void onSubjectLost();
     }

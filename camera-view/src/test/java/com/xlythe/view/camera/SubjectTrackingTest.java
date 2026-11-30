@@ -167,9 +167,32 @@ public class SubjectTrackingTest {
         deliverUntil(scene, () -> !focused.isEmpty());
 
         assertTrue(tracked.isEmpty());
+        assertEquals("nothing was shown, so nothing is lost", 0, lost);
         assertEquals(1, focused.size());
         assertEquals(VIEW_WIDTH / 2f, focused.get(0).centerX(), 2f);
         assertEquals(VIEW_HEIGHT / 2f, focused.get(0).centerY(), 2f);
+    }
+
+    /** A tap on nothing that replaces a followed subject takes that subject's box away. */
+    @Test
+    public void aTapOnNothingLosesTheSubjectItReplaces() throws Exception {
+        openWithAreas("auto,continuous-picture", "auto");
+        listen();
+        Scene scene = new Scene(frameWidth, frameHeight);
+        scene.subjectX = frameWidth * 0.3f;
+        scene.subjectY = frameHeight * 0.3f;
+        float[] subject = onView(scene.subjectX, scene.subjectY);
+        tap(subject[0], subject[1]);
+        deliver(scene);
+        assertEquals(1, tracked.size());
+
+        // The far corner of the frame is flat background.
+        float[] flat = onView(frameWidth * 0.85f, frameHeight * 0.85f);
+        tap(flat[0], flat[1]);
+        deliverUntil(scene, () -> lost > 0);
+
+        assertEquals(1, lost);
+        assertFalse(subjectTracking().isTracking());
     }
 
     /** Without a listener a tap is the usual single focus, and no frames are read. */
