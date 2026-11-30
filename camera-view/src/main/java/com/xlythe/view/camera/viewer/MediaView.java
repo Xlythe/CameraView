@@ -88,7 +88,7 @@ import java.util.concurrent.TimeUnit;
  * <p>HDR pictures and videos show in HDR on a display that can, with the window in HDR colour
  * mode while they do; it goes back once nothing in the window shows HDR. Whether something is
  * HDR is the file's to say and the display's to show. A video whose frames are HLG or PQ is drawn
- * in HDR, but a 360&deg; one is drawn tone-mapped to standard range.</p>
+ * in HDR, a 360&deg; one included where the device can draw it so; see {@link PhotosphereView}.</p>
  *
  * <h2>What each release shows</h2>
  * <ul>
@@ -593,18 +593,25 @@ public class MediaView extends FrameLayout {
         setContent(sphere);
         float[] eye = detection.eye;
         final int generation = mGeneration;
-        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], surface -> {
-            if (generation != mGeneration) {
-                surface.release();
-                return;
-            }
-            if (mPlayer != null) {
-                mPlayer.setSurface(surface);
-                surface.release();
-                return;
-            }
-            preparePlayer(location, -1, -1, surface, true);
-        });
+        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], detection.transfer,
+                surface -> {
+                    if (generation != mGeneration) {
+                        surface.release();
+                        return;
+                    }
+                    MediaPlayer player = mPlayer;
+                    if (player != null && mPlayerPrepared) {
+                        // A new surface for a prepared player, as after the view came back: it
+                        // carries on from where it was.
+                        player.setSurface(surface);
+                        surface.release();
+                        return;
+                    }
+                    // A player still being prepared may hold a surface that has already gone,
+                    // as when the sphere moves onto the HDR surface just after it starts, so it
+                    // is prepared again with this one.
+                    preparePlayer(location, -1, -1, surface, true);
+                });
     }
 
     @MainThread
