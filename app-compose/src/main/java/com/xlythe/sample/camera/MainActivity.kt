@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
 /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
 private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 
-@RequiresPermission(Manifest.permission.CAMERA)
+@RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
