@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
@@ -373,13 +374,25 @@ public abstract class ICameraModule {
                         detached.countDown();
                     }
                 });
-                try {
-                    if (!detached.await(SURFACE_DETACH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                        Log.w(TAG, "Timed out detaching custom camera surface");
+                // The caller closes the surface once this returns, so it waits out an interrupt
+                // too: a stream stopping interrupts its own thread, and returning early let the
+                // camera fill a surface that had been closed. The interrupt is kept for after.
+                long deadline = SystemClock.elapsedRealtime()
+                        + TimeUnit.SECONDS.toMillis(SURFACE_DETACH_TIMEOUT_SECONDS);
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        long left = deadline - SystemClock.elapsedRealtime();
+                        if (left <= 0 || !detached.await(left, TimeUnit.MILLISECONDS)) {
+                            Log.w(TAG, "Timed out detaching custom camera surface");
+                        }
+                        break;
+                    } catch (InterruptedException error) {
+                        interrupted = true;
                     }
-                } catch (InterruptedException error) {
+                }
+                if (interrupted) {
                     Thread.currentThread().interrupt();
-                    Log.w(TAG, "Interrupted while detaching custom camera surface", error);
                 }
             }
         };
