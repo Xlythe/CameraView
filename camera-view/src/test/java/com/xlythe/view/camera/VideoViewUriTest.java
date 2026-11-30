@@ -30,6 +30,8 @@ import org.robolectric.shadows.ShadowMediaPlayer;
 import org.robolectric.shadows.util.DataSource;
 
 import java.io.File;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * VideoView playing a uri, such as the one a recording filed by startRecording() is reported by.
@@ -107,6 +109,39 @@ public class VideoViewUriTest {
 
         assertEquals(file, videoView.getFile());
         assertNotEquals(uriSource, Shadows.shadowOf(videoView.getMediaPlayer()).getDataSource());
+    }
+
+    /**
+     * A call made while the player is still preparing, such as asking for its duration, comes
+     * back as an error event. It does not fail the video, which goes on to be prepared.
+     */
+    @Test
+    public void aCallInTheWrongStateDoesNotFailTheVideo() throws InterruptedException {
+        ShadowMediaPlayer.setMediaInfoProvider(
+                dataSource -> new ShadowMediaPlayer.MediaInfo(5_000 /* duration */, 1_000 /* delay */));
+        AtomicBoolean prepared = new AtomicBoolean();
+        AtomicBoolean failed = new AtomicBoolean();
+        videoView.setPrepareListener(new VideoView.PrepareListener() {
+            @Override
+            public void onPrepared() {
+                prepared.set(true);
+            }
+
+            @Override
+            public void onPrepareFailed() {
+                failed.set(true);
+            }
+        });
+        videoView.setUri(URI);
+        MediaPlayer player = awaitPlayerFor(uriSource);
+        assertFalse(videoView.isPrepared());
+
+        Shadows.shadowOf(player).invokeErrorListener(-38 /* INVALID_OPERATION */, 0);
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(2));
+
+        assertFalse("the video failed", failed.get());
+        assertTrue(prepared.get());
+        assertTrue(videoView.isPrepared());
     }
 
     /** Runs the main looper until the player holds the source, since metadata is read off it. */
