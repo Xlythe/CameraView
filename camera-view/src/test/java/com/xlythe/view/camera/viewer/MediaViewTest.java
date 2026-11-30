@@ -54,6 +54,7 @@ import org.robolectric.shadows.util.DataSource;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -246,6 +247,29 @@ public class MediaViewTest {
     public void aMissingFileFails() {
         show(new File("/nowhere/to/be/found.jpg"));
         assertTrue(mRecorder.failed);
+        assertEquals(MediaView.UNKNOWN, mView.getMediaType());
+        assertNull(mView.getContentView());
+        assertTrue(mView.hasFailed());
+    }
+
+    /**
+     * A JPEG XL, which no release of Android decodes, fails and shows the error placeholder,
+     * even where the platform's decoders here would make something of its bytes.
+     */
+    @Test
+    public void aJpegXlFails() throws IOException {
+        ByteArrayOutputStream jxl = new ByteArrayOutputStream();
+        try (InputStream in = MediaViewTest.class.getResourceAsStream(
+                "/media/libjxl_sunset_logo.jxl")) {
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                jxl.write(buffer, 0, read);
+            }
+        }
+        show(file(jxl.toByteArray(), ".jxl"));
+        assertTrue(mRecorder.failed);
+        assertEquals(-1, mRecorder.loaded);
         assertEquals(MediaView.UNKNOWN, mView.getMediaType());
         assertNull(mView.getContentView());
         assertTrue(mView.hasFailed());
