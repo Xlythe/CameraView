@@ -1,24 +1,32 @@
 package com.xlythe.view.camera.v2;
 
+import android.hardware.camera2.DngCreator;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.view.Surface;
 
+import com.xlythe.view.camera.RawCapturePairer;
+
+import java.io.IOException;
+import java.io.OutputStream;
+
 import androidx.annotation.AnyThread;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 /**
  * An {@link ImageReader} that stays open until every frame it handed out has been closed.
  *
  * <p>Closing an ImageReader frees the buffers behind the frames it handed out, whether or not
- * anything is still reading them. A session rebuild or a camera closing closes its readers while
- * a picture taken a moment earlier may still be on its way to disk, and reading a freed buffer
- * takes the process down rather than throwing. So {@link #close} only stops new frames, and the
- * reader is released by whichever comes last: the close, or the last frame being closed.</p>
+ * anything is still reading them. A session rebuild closes its readers while a picture taken a
+ * moment earlier may still be on its way to disk, and DngCreator reading a freed buffer takes the
+ * process down rather than throwing. So {@link #close} only stops new frames, and the reader is
+ * released by whichever comes last: the close, or the last frame being closed.</p>
  */
+@RequiresApi(21)
 final class SafeCloseImageReader {
     /** Told when a frame is ready to acquire. */
     interface OnImageAvailableListener {
@@ -103,7 +111,7 @@ final class SafeCloseImageReader {
      * <p>Closed on whatever thread finished with it, which for a picture is the one that wrote it
      * to disk.</p>
      */
-    final class Frame {
+    final class Frame implements RawCapturePairer.Frame {
         /** The frame itself, valid until {@link #close}. */
         private final Image mImage;
 
@@ -121,8 +129,20 @@ final class SafeCloseImageReader {
             return mImage;
         }
 
+        @Override
+        public long getTimestamp() {
+            return mImage.getTimestamp();
+        }
+
+        @Override
+        public void writeTo(@NonNull DngCreator creator, @NonNull OutputStream output)
+                throws IOException {
+            creator.writeImage(output, mImage);
+        }
+
         @AnyThread
-        void close() {
+        @Override
+        public void close() {
             synchronized (SafeCloseImageReader.this) {
                 if (mClosed) {
                     return;

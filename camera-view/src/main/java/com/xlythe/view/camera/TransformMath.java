@@ -6,6 +6,7 @@ import android.graphics.RectF;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 
 /**
@@ -180,6 +181,7 @@ public final class TransformMath {
     }
 
     /** Swaps a size's dimensions for the quarter turns that transpose them. */
+    @RequiresApi(21)
     @NonNull
     public static Size rotateSize(@NonNull Size size, int rotationDegrees) {
         int rotation = within360(rotationDegrees);
@@ -202,6 +204,26 @@ public final class TransformMath {
     public static Matrix centerCrop(
             @NonNull RectF crop, int rotationDegrees, boolean mirrored,
             int viewWidth, int viewHeight) {
+        return center(crop, rotationDegrees, mirrored, viewWidth, viewHeight, true);
+    }
+
+    /**
+     * Maps a region of a buffer into a view the way {@link #centerCrop} does, except that it is
+     * scaled by the smaller of the two axis ratios, so all of it shows and the view is
+     * letterboxed instead.
+     *
+     * @return the mapping, or an identity matrix when the crop or the view is empty
+     */
+    @NonNull
+    public static Matrix centerInside(
+            @NonNull RectF crop, int rotationDegrees, boolean mirrored,
+            int viewWidth, int viewHeight) {
+        return center(crop, rotationDegrees, mirrored, viewWidth, viewHeight, false);
+    }
+
+    @NonNull
+    private static Matrix center(@NonNull RectF crop, int rotationDegrees, boolean mirrored,
+            int viewWidth, int viewHeight, boolean cover) {
         Matrix bufferToView = new Matrix();
         if (crop.isEmpty() || viewWidth <= 0 || viewHeight <= 0) {
             return bufferToView;
@@ -219,7 +241,9 @@ public final class TransformMath {
         bufferToView.mapRect(oriented);
         bufferToView.postTranslate(-oriented.left, -oriented.top);
 
-        float scale = Math.max(viewWidth / oriented.width(), viewHeight / oriented.height());
+        float scaleX = viewWidth / oriented.width();
+        float scaleY = viewHeight / oriented.height();
+        float scale = cover ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
         bufferToView.postScale(scale, scale);
         bufferToView.postTranslate(
                 (viewWidth - oriented.width() * scale) / 2f,
@@ -239,17 +263,16 @@ public final class TransformMath {
      */
     @NonNull
     public static Matrix asTextureTransform(
-            @NonNull Matrix bufferToView, @NonNull Size bufferSize,
+            @NonNull Matrix bufferToView, int bufferWidth, int bufferHeight,
             int viewWidth, int viewHeight) {
         Matrix identity = new Matrix();
-        if (bufferSize.getWidth() <= 0 || bufferSize.getHeight() <= 0
-                || viewWidth <= 0 || viewHeight <= 0) {
+        if (bufferWidth <= 0 || bufferHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
             return identity;
         }
 
         Matrix defaultBufferToView = new Matrix();
         defaultBufferToView.setRectToRect(
-                new RectF(0f, 0f, bufferSize.getWidth(), bufferSize.getHeight()),
+                new RectF(0f, 0f, bufferWidth, bufferHeight),
                 new RectF(0f, 0f, viewWidth, viewHeight),
                 Matrix.ScaleToFit.FILL);
         Matrix viewToBuffer = new Matrix();

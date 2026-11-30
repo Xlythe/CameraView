@@ -4,14 +4,30 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
 import org.junit.Assume;
+import org.junit.AssumptionViolatedException;
+import org.junit.rules.TestRule;
+import org.junit.runners.model.Statement;
 import com.xlythe.view.camera.CameraView;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -23,6 +39,25 @@ import com.xlythe.view.camera.CameraView;
  * tests timing out thirty seconds at a time and blaming the backend.</p>
  */
 public final class DeviceState {
+    /** The fake camera HAL in emulator images older than API 29. */
+    private static final String CAMERA_HAL_TAG = "EmulatedCamera_FakeCamera3";
+    /**
+     * What that HAL logs when it has stopped completing capture requests: its readout falling
+     * behind, or a picture asked for while the last one's JPEG has not come back from its
+     * compressor in five seconds, which also fails the camera device.
+     */
+    private static final String[] CAMERA_HAL_STALLS = {
+            "waitForReadout: Timed out waiting for in-flight queue to shrink",
+            "processCaptureRequest: Timeout waiting for JPEG compression to complete!",
+    };
+    /** Room in the log for two tests' worth of camera logging, which is what is searched. */
+    private static final String LOG_BUFFER_SIZE = "16M";
+
+    /** When the test before the running one started, in epoch milliseconds, or 0 before any. */
+    private static long sPreviousTestStartedAt;
+    /** Whether the log buffer has been enlarged yet in this process. */
+    private static boolean sLogBufferEnlarged;
+
     private DeviceState() {}
 
     /**
@@ -52,10 +87,16 @@ public final class DeviceState {
         Assume.assumeTrue("no camera on this device",
                 context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY));
 
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        KeyguardManager keyguard = ContextCompat.getSystemService(context, KeyguardManager.class);
         Assume.assumeFalse("this device is locked with a PIN, pattern or password, so no window"
                         + " can become visible and no camera can open - unlock it and run again",
-                keyguard != null && keyguard.isDeviceSecure() && keyguard.isKeyguardLocked());
+                keyguard != null && isSecure(keyguard) && keyguard.isKeyguardLocked());
+    }
+
+    /** Whether a PIN, pattern or password locks the device; before API 23, a locked SIM too. */
+    private static boolean isSecure(@NonNull KeyguardManager keyguard) {
+        return Build.VERSION.SDK_INT >= 23
+                ? keyguard.isDeviceSecure() : keyguard.isKeyguardSecure();
     }
 
     /**
@@ -92,11 +133,169 @@ public final class DeviceState {
         Assume.assumeTrue("this emulator dies filling YUV_420_888 buffers", canFillYuvBuffers());
     }
 
+    /**
+     * Whether a backend can record or stream here.
+     *
+     * <p>The old camera API records and streams from YUV_420_888 buffers it has the camera fill,
+     * so on an emulator that cannot fill them a recording takes the emulator down: the graphics
+     * allocator logs its experimental path and adb loses the device, along with every test still
+     * to run. The other two backends hand the camera an encoder's surface and record here.</p>
+     */
+    public static boolean canRecord(@NonNull CameraView.Backend backend) {
+        return backend != CameraView.Backend.LEGACY || canFillYuvBuffers();
+    }
+
+    /** Skips a test that records or streams, when {@link #canRecord} says the backend cannot. */
+    public static void assumeTheBackendCanRecord(@NonNull CameraView.Backend backend) {
+        Assume.assumeTrue("this emulator dies when the old camera API fills YUV_420_888 buffers"
+                + " to record or stream", canRecord(backend));
+    }
+
+    /**
+     * Skips a test that failed because the emulator's camera HAL stalled.
+     *
+     * <p>The fake camera HAL in emulator images older than API 29 stops completing capture requests
+     * at random on a slow host: it logs one of {@link #CAMERA_HAL_STALLS}, fails the camera
+     * device, and cameraserver then takes seconds to close it. Whichever test had the camera fails,
+     * and so can the next one, whose open collides with that close. A failing test is skipped only
+     * when the HAL logged that stall while it or the test before it ran; every other failure still
+     * fails, and on a phone or a newer emulator the rule does nothing.</p>
+     */
+    @NonNull
+    public static TestRule skipWhenTheEmulatorCameraHalStalls() {
+        return (base, description) -> new Statement() {
+            @Override
+            public void evaluate() throws Throwable {
+                long startedAt = System.currentTimeMillis();
+                long since = sPreviousTestStartedAt == 0 ? startedAt : sPreviousTestStartedAt;
+                sPreviousTestStartedAt = startedAt;
+                if (!hasTheStallingCameraHal()) {
+                    base.evaluate();
+                    return;
+                }
+                enlargeTheLogBuffer();
+                try {
+                    base.evaluate();
+                } catch (AssumptionViolatedException skipped) {
+                    throw skipped;
+                } catch (Throwable failure) {
+                    String stall = theCameraHalStallSince(since);
+                    if (stall != null) {
+                        throw new AssumptionViolatedException("this emulator's camera HAL stopped"
+                                + " completing capture requests: " + stall, failure);
+                    }
+                    throw failure;
+                }
+            }
+        };
+    }
+
+    /** Whether this is an emulator whose camera HAL is the one that stalls. */
+    private static boolean hasTheStallingCameraHal() {
+        return isEmulator() && Build.VERSION.SDK_INT < 29;
+    }
+
+    private static void enlargeTheLogBuffer() throws IOException {
+        if (!sLogBufferEnlarged) {
+            shell("logcat -G " + LOG_BUFFER_SIZE);
+            sLogBufferEnlarged = true;
+        }
+    }
+
+    /** What the camera HAL logged of a stall at or after the given epoch time, or null. */
+    @Nullable
+    private static String theCameraHalStallSince(long sinceMillis) throws IOException {
+        // Epoch stamps arrived with Android 7.0. Before it, logcat turns that format down and
+        // prints nothing, so the time format is read instead.
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        for (String line : shell("logcat -d -v " + format + " -s " + CAMERA_HAL_TAG + ":E")
+                .split("\n")) {
+            String stall = stallIn(line);
+            if (stall == null) {
+                continue;
+            }
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                return stall;
+            }
+        }
+        return null;
+    }
+
+    /** When an epoch-format line was logged, or null for a line logcat wrapped. */
+    @Nullable
+    private static Long epochMillisOf(@NonNull String line) {
+        try {
+            // It starts with the seconds since 1970, to the millisecond.
+            double seconds = Double.parseDouble(line.trim().split("\\s+", 2)[0]);
+            return (long) (seconds * 1000);
+        } catch (NumberFormatException notAStamp) {
+            return null;
+        }
+    }
+
+    /**
+     * When a time-format line was logged, or null for a line logcat wrapped. It starts with the
+     * month, day and local time to the millisecond, but no year: this year, unless that puts it
+     * in the future, as it would a line from late December read in January.
+     */
+    @Nullable
+    private static Long timeMillisOf(@NonNull String line) {
+        String[] parts = line.trim().split("\\s+", 3);
+        if (parts.length < 2) {
+            return null;
+        }
+        Calendar now = Calendar.getInstance();
+        SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+        try {
+            Date logged = stamp.parse(now.get(Calendar.YEAR) + "-" + parts[0] + " " + parts[1]);
+            if (logged == null) {
+                return null;
+            }
+            Calendar at = Calendar.getInstance();
+            at.setTime(logged);
+            if (at.after(now)) {
+                at.add(Calendar.YEAR, -1);
+            }
+            return at.getTimeInMillis();
+        } catch (ParseException notAStamp) {
+            return null;
+        }
+    }
+
+    /** Which of {@link #CAMERA_HAL_STALLS} a log line reports, or null. */
+    @Nullable
+    private static String stallIn(@NonNull String line) {
+        for (String stall : CAMERA_HAL_STALLS) {
+            if (line.contains(stall)) {
+                return stall;
+            }
+        }
+        return null;
+    }
+
+    /** Runs a command as the shell user, which may read and size the log, and returns its output. */
+    @NonNull
+    private static String shell(@NonNull String command) throws IOException {
+        ParcelFileDescriptor output = InstrumentationRegistry.getInstrumentation()
+                .getUiAutomation().executeShellCommand(command);
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(output), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line).append('\n');
+            }
+        }
+        return text.toString();
+    }
+
     /** What to tell someone whose camera never opened, which is usually about the screen. */
     static String whyTheCameraMightNotOpen() {
         Context context = ApplicationProvider.getApplicationContext();
-        PowerManager power = context.getSystemService(PowerManager.class);
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        PowerManager power = ContextCompat.getSystemService(context, PowerManager.class);
+        KeyguardManager keyguard = ContextCompat.getSystemService(context, KeyguardManager.class);
         return "(screen interactive: " + (power != null && power.isInteractive())
                 + ", keyguard locked: " + (keyguard != null && keyguard.isKeyguardLocked()) + ")";
     }

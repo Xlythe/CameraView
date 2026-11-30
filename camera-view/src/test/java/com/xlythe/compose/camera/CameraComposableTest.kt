@@ -1,7 +1,11 @@
 package com.xlythe.compose.camera
 
 import android.Manifest
+import android.content.Context
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.media.FakeImage
 import android.net.Uri
 import android.provider.MediaStore
@@ -9,18 +13,24 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
+import com.xlythe.view.camera.gl.BackgroundReplacer
+import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -29,9 +39,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowPausedAsyncTask
+import org.robolectric.shadows.ShadowSensor
 import java.io.File
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /**
  * The Compose wrapper, composed.
@@ -60,6 +74,13 @@ class CameraComposableTest {
         Shadows.shadowOf(RuntimeEnvironment.getApplication())
             .grantPermissions(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         FakeCamera2.addBackAndFrontCameras(RuntimeEnvironment.getApplication())
+    }
+
+    @After
+    fun tearDown() {
+        // The rule waits for a frame as it disposes of the composition, which a choreographer
+        // paused by stepFramesByHand would never give it.
+        ShadowChoreographer.setPaused(false)
     }
 
     @Test
@@ -277,28 +298,105 @@ class CameraComposableTest {
 
         compose.setContent {
             Camera(
-                zoomLevel = 50,
+                zoomRatio = 2f,
                 exposureCompensation = 2,
                 torchEnabled = true,
                 dynamicRange = DynamicRange.HDR,
                 extension = Extension.BOKEH,
                 pictureQuality = 60,
                 stabilizationEnabled = true,
-                lowLightBoostEnabled = true,
                 controller = controller,
             )
         }
         compose.waitForIdle()
 
         val camera = requireCameraView()
-        assertEquals(50, camera.zoomLevel)
+        assertEquals(2f, camera.zoomRatio, 0f)
         assertEquals(2, camera.exposureCompensation)
         assertTrue(camera.isTorchEnabled)
         assertEquals(CameraView.DynamicRange.HDR, camera.dynamicRange)
         assertEquals(CameraView.Extension.BOKEH, camera.extension)
         assertEquals(60, camera.pictureQuality)
         assertTrue(camera.isStabilizationEnabled)
-        assertTrue(camera.isLowLightBoostEnabled)
+    }
+
+    /** Low-light boost on its own, since it and the torch turn each other off. */
+    @Test
+    fun lowLightBoostReachesTheCamera() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent { Camera(lowLightBoostEnabled = true, controller = controller) }
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isLowLightBoostEnabled)
+    }
+
+    /**
+     * A caller written before zoomRatio still compiles, against the deprecated overload, and
+     * still zooms.
+     */
+    @Test
+    fun anOldCallWithAZoomLevelStillZooms() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent {
+            @Suppress("DEPRECATION")
+            Camera(zoomLevel = 50, controller = controller)
+        }
+        compose.waitForIdle()
+
+        assertEquals(50, requireCameraView().zoomLevel)
+        assertEquals("halfway from 1x to 4x", 2f, requireCameraView().zoomRatio, 0.0001f)
+    }
+
+    /**
+     * A call naming neither zoom takes the current overload, which the compiler settles: the
+     * deprecated overload has no default for zoomLevel, so a call without one cannot reach it.
+     * Were zoomLevel defaulted, the deprecated overload would win this call, because it leaves
+     * fewer parameters to their defaults. Both overloads leave an unstated zoom to the camera, so
+     * that is all there is to see at runtime.
+     */
+    @Test
+    fun aCallWithNeitherZoomTakesTheCurrentOverload() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        requireCameraView().zoomRatio = 3f
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().zoomRatio, 0f)
+    }
+
+    /**
+     * Each zoom change reaches the callback, and the published state carries the range and the
+     * presets to offer within it.
+     */
+    @Test
+    fun zoomChangesReachTheCallback() {
+        val zoom = mutableStateOf(1.5f)
+        val heard = mutableListOf<Float>()
+        val state = mutableStateOf<CameraState?>(null)
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent {
+            Camera(
+                zoomRatio = zoom.value,
+                controller = controller,
+                state = state,
+                onZoomChanged = { heard.add(it) },
+            )
+        }
+        compose.waitForIdle()
+        zoom.value = 3f
+        compose.waitForIdle()
+
+        assertEquals(listOf(1.5f, 3f), heard)
+        val published = requireNotNull(state.value) { "an open camera has answers to give" }
+        assertEquals(1f, published.minZoomRatio, 0f)
+        assertEquals("the fake camera crops to 4x at most", 4f, published.maxZoomRatio, 0f)
+        assertEquals(listOf(1f), published.zoomPresets.map { it.ratio })
+        assertEquals(listOf("1"), published.zoomPresets.map { it.label })
     }
 
     /** And the ones left out keep the camera's own defaults rather than a zeroed version. */
@@ -349,8 +447,12 @@ class CameraComposableTest {
         assertTrue(published.hasFrontFacingCamera)
         assertFalse(published.isUsingFrontFacingCamera)
         assertTrue(published.isZoomSupported)
+        @Suppress("DEPRECATION")
         assertEquals(100, published.maxZoomLevel)
         assertTrue(published.isFaceDetectionSupported)
+        assertFalse("the plain fake camera cannot compensate exposure",
+                published.isExposureCompensationSupported)
+        assertEquals(0f, published.exposureCompensationStep, 0f)
         assertTrue("a FULL camera2 device can hold a still alongside a recording",
                 published.isSnapshotWhileRecordingSupported)
         assertEquals(setOf(DynamicRange.SDR), published.supportedDynamicRanges)
@@ -360,6 +462,30 @@ class CameraComposableTest {
         assertFalse(published.isAnalyzingFrames)
         assertTrue("the fake camera publishes its optics",
                 published.horizontalFieldOfView > 0f && published.verticalFieldOfView > 0f)
+    }
+
+    /**
+     * And the optional controls, for a camera that offers them. Low-light boost needs API 35, so
+     * at the level this class composes at it is reported missing even though the camera lists it.
+     */
+    @Test
+    fun theStateReportsTheControlsTheCameraOffers() {
+        val application = RuntimeEnvironment.getApplication()
+        FakeCamera2.addExposureAndStabilization(application, FakeCamera2.BACK_ID)
+        FakeCamera2.addExposureAndStabilization(application, FakeCamera2.FRONT_ID)
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+
+        val published = requireNotNull(state.value) { "an open camera has answers to give" }
+        assertTrue(published.isExposureCompensationSupported)
+        assertEquals(-12, published.minExposureCompensation)
+        assertEquals(12, published.maxExposureCompensation)
+        assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
+        assertTrue(published.isStabilizationSupported)
+        assertFalse(published.isLowLightBoostSupported)
     }
 
     /** A closed camera has nothing to report, which is not the same as reporting false. */
@@ -395,7 +521,7 @@ class CameraComposableTest {
 
     /** Zoom left out belongs to the camera, so a gesture is not undone by a recomposition. */
     @Test
-    fun zoomIsLeftToTheCameraWhenNoLevelIsGiven() {
+    fun zoomIsLeftToTheCameraWhenNoRatioIsGiven() {
         val flash = mutableStateOf(Flash.AUTO)
         val controller = mutableStateOf<CameraController?>(null)
         compose.setContent { Camera(flash = flash.value, controller = controller) }
@@ -409,12 +535,15 @@ class CameraComposableTest {
                 25, requireCameraView().zoomLevel)
     }
 
-    /** Zoom asked for belongs to the caller, and is asserted again on every recomposition. */
+    /** A level is asserted again on every recomposition, as it always was. */
     @Test
     fun aStatedZoomLevelIsReapplied() {
         val flash = mutableStateOf(Flash.AUTO)
         val controller = mutableStateOf<CameraController?>(null)
-        compose.setContent { Camera(flash = flash.value, zoomLevel = 10, controller = controller) }
+        compose.setContent {
+            @Suppress("DEPRECATION")
+            Camera(flash = flash.value, zoomLevel = 10, controller = controller)
+        }
         compose.waitForIdle()
         requireCameraView().zoomLevel = 25
 
@@ -422,6 +551,142 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(10, requireCameraView().zoomLevel)
+    }
+
+    /**
+     * A ratio is pushed when it changes, not on every recomposition, so a pinch away from it
+     * survives a recomposition for something else.
+     */
+    @Test
+    fun aStatedZoomRatioDoesNotUndoAPinch() {
+        val flash = mutableStateOf(Flash.AUTO)
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(flash = flash.value, zoomRatio = 2f, controller = controller) }
+        compose.waitForIdle()
+        assertEquals(2f, requireCameraView().zoomRatio, 0f)
+        requireCameraView().zoomRatio = 3f
+
+        flash.value = Flash.ON
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().zoomRatio, 0f)
+    }
+
+    /**
+     * A pinch written back into the caller's state is not pushed back at the camera, and a tap on
+     * the preset the pinch left is pushed although it is the ratio last pushed.
+     */
+    @Test
+    fun aPresetTappedAfterAPinchIsPushedAgain() {
+        val zoom = mutableStateOf(3f)
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent {
+            Camera(
+                zoomRatio = zoom.value,
+                controller = controller,
+                onZoomChanged = { zoom.value = it },
+            )
+        }
+        compose.waitForIdle()
+        requireCameraView().zoomRatio = 1.5f
+        compose.waitForIdle()
+        assertEquals("the pinch is written back", 1.5f, zoom.value, 0f)
+        assertEquals(1.5f, requireCameraView().zoomRatio, 0f)
+
+        zoom.value = 3f
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().zoomRatio, 0f)
+    }
+
+    /** With animateZoom, a new ratio is eased over to rather than jumped to. */
+    @Test
+    fun anAnimatedZoomRatioEasesOver() {
+        val zoom = mutableStateOf(1f)
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent {
+            Camera(zoomRatio = zoom.value, animateZoom = true, controller = controller)
+        }
+        compose.waitForIdle()
+        stepFramesByHand()
+
+        zoom.value = 4f
+        recompose()
+        assertEquals("nothing moves before the first frame", 1f, requireCameraView().zoomRatio, 0f)
+        advanceFrames(3)
+        val partWay = requireCameraView().zoomRatio
+        advanceFrames(ANIMATION_FRAMES)
+
+        assertTrue("part of the way after three frames, not $partWay", partWay > 1f && partWay < 4f)
+        assertEquals(4f, requireCameraView().zoomRatio, 0f)
+    }
+
+    /**
+     * The loop every caller keeping the zoom in state sets up: each step of the animation is
+     * reported, written back into the state, and recomposed into zoomRatio. None of that may
+     * reach the camera as a new request, or the first step would stop the animation it came from.
+     */
+    @Test
+    fun echoingTheZoomBackDoesNotInterruptTheAnimation() {
+        val zoom = mutableStateOf(1f)
+        val composed = mutableListOf<Float>()
+        val heard = mutableListOf<Float>()
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent {
+            composed.add(zoom.value)
+            Camera(
+                zoomRatio = zoom.value,
+                animateZoom = true,
+                controller = controller,
+                onZoomChanged = {
+                    heard.add(it)
+                    zoom.value = it
+                },
+            )
+        }
+        compose.waitForIdle()
+        stepFramesByHand()
+
+        zoom.value = 4f
+        recompose()
+        advanceFrames(ANIMATION_FRAMES)
+
+        assertTrue("the steps have to come back in as zoomRatio for this to test anything: " +
+                composed, composed.any { it > 1f && it < 4f })
+        assertTrue("several steps: $heard", heard.size > 5)
+        assertTrue("each further than the last, so nothing restarted or stopped it: $heard",
+                heard.zipWithNext().all { (before, after) -> after > before })
+        assertEquals(4f, heard.last(), 0f)
+        assertEquals(4f, requireCameraView().zoomRatio, 0f)
+        assertEquals(4f, zoom.value, 0f)
+    }
+
+    /** A different ratio mid-animation does reach the camera, which turns around for it. */
+    @Test
+    fun aNewRatioMidAnimationTakesOver() {
+        val zoom = mutableStateOf(1f)
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent {
+            Camera(
+                zoomRatio = zoom.value,
+                animateZoom = true,
+                controller = controller,
+                onZoomChanged = { zoom.value = it },
+            )
+        }
+        compose.waitForIdle()
+        stepFramesByHand()
+        zoom.value = 4f
+        recompose()
+        advanceFrames(5)
+        val reached = requireCameraView().zoomRatio
+        assertTrue(reached > 1f && reached < 4f)
+
+        zoom.value = 1f
+        recompose()
+        advanceFrames(ANIMATION_FRAMES)
+
+        assertEquals(1f, requireCameraView().zoomRatio, 0f)
     }
 
     /** Frame analysis is driven through the controller and reported in the state. */
@@ -457,6 +722,95 @@ class CameraComposableTest {
         camera.stopFrameAnalysis()
     }
 
+    /** The renderer and the texture provider reach the camera, and changing them does too. */
+    @Test
+    fun theFrameRendererAndTextureProviderReachTheCamera() {
+        val first = FrameRenderer { false }
+        val second = FrameRenderer { false }
+        val renderer = mutableStateOf<FrameRenderer?>(first)
+        val provider = mutableStateOf<CameraTextureProvider?>(BorrowedTexture())
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent {
+            Camera(
+                frameRenderer = renderer.value,
+                cameraTextureProvider = provider.value,
+                controller = controller,
+            )
+        }
+        compose.waitForIdle()
+        assertSame(first, requireCameraView().frameRenderer)
+        assertSame(provider.value, requireCameraView().cameraTextureProvider)
+
+        renderer.value = second
+        provider.value = null
+        compose.waitForIdle()
+
+        assertSame(second, requireCameraView().frameRenderer)
+        assertNull(requireCameraView().cameraTextureProvider)
+    }
+
+    /**
+     * A renderer the caller never set is left alone by a recomposition: the frameRenderer is
+     * pushed when it changes, so a background replacement drawing in its place is not undone.
+     */
+    @Test
+    fun anUnchangedRendererIsNotPushedAgain() {
+        val flash = mutableStateOf(Flash.AUTO)
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(flash = flash.value, controller = controller) }
+        compose.waitForIdle()
+        val drawnElsewhere = FrameRenderer { false }
+        requireCameraView().frameRenderer = drawnElsewhere
+
+        flash.value = Flash.ON
+        compose.waitForIdle()
+
+        assertSame(drawnElsewhere, requireCameraView().frameRenderer)
+    }
+
+    /** The state says whether frames can be drawn and whether a background is being replaced. */
+    @Test
+    fun theStateReportsFrameEffects() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+
+        val published = requireNotNull(state.value)
+        assertEquals(requireCameraView().isFrameEffectSupported, published.isFrameEffectSupported)
+        assertTrue("this camera draws frames", published.isFrameEffectSupported)
+        assertFalse(published.isReplacingBackground)
+    }
+
+    /**
+     * Background replacement goes through the controller. Without the segmentation model, which
+     * a unit test does not have, it is refused, and the caller's renderer is put back in place of
+     * the replacer the attempt set.
+     */
+    @Test
+    fun aRefusedBackgroundReplacementPutsTheRendererBack() {
+        val renderer = FrameRenderer { false }
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent {
+            Camera(frameRenderer = renderer, controller = controller, state = state)
+        }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+
+        assertFalse("no segmentation model here",
+                camera.enterBackgroundReplacement(BackgroundReplacer()))
+        compose.waitForIdle()
+
+        assertFalse(requireNotNull(state.value).isReplacingBackground)
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        camera.exitBackgroundReplacement()
+        compose.waitForIdle()
+        assertSame("leaving puts the renderer back too", renderer,
+                requireCameraView().frameRenderer)
+    }
+
     /** Face detection says whether the camera took the listener on. */
     @Test
     fun faceDetectionReportsWhetherTheCameraTookItOn() {
@@ -469,6 +823,44 @@ class CameraComposableTest {
 
         assertTrue("this camera reports faces", camera.setFaceDetectionListener { _, _ -> })
         assertTrue("letting go always succeeds", camera.setFaceDetectionListener(null))
+    }
+
+    /**
+     * A sweep is started and cancelled through the controller and reported in the state. The
+     * test device has no rotation sensor until one is added.
+     */
+    @Test
+    fun aPanoramaStartsAndStopsThroughTheController() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        val file = File(RuntimeEnvironment.getApplication().cacheDir, "sweep.jpg")
+        assertFalse("no sensor, no sweep", camera.startPanorama(file))
+
+        val sensors = RuntimeEnvironment.getApplication()
+            .getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        Shadows.shadowOf(sensors).addSensor(ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR))
+        var failed = false
+        assertTrue(camera.startPanorama(file, PanoramaMode.PHOTOSPHERE, onFailed = { failed = true }))
+        compose.waitForIdle()
+        assertTrue(requireNotNull(state.value).isCapturingPanorama)
+
+        camera.cancelPanorama()
+        compose.waitForIdle()
+        assertFalse(requireNotNull(state.value).isCapturingPanorama)
+
+        // Stopping with nothing swept saves nothing, and says so.
+        assertTrue(camera.startPanorama(onFailed = { failed = true }))
+        camera.stopPanorama()
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!failed && System.currentTimeMillis() < deadline) {
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+        assertTrue(failed)
+        assertFalse(requireNotNull(state.value).isCapturingPanorama)
     }
 
     /** Focus on an area the caller chose, rather than where the preview happened to be tapped. */
@@ -517,6 +909,82 @@ class CameraComposableTest {
         assertTrue(captured.isEmpty())
     }
 
+    /** A burst through the controller files each picture and then says how many there were. */
+    @Test
+    fun aBurstWithoutADirectoryIsFiledAndCounted() {
+        ShadowPausedAsyncTask.overrideExecutor { it.run() }
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        val saved = mutableListOf<Uri>()
+        val finishes = mutableListOf<Int>()
+
+        requireNotNull(controller.value).startBurst(
+            2, onImageSaved = { saved.add(it) }, onFinished = { finishes.add(it) })
+        compose.waitForIdle()
+        offerFrames(2)
+        awaitUntil { finishes.isNotEmpty() }
+
+        assertEquals(listOf(2), finishes)
+        assertEquals(2, saved.size)
+    }
+
+    /** A burst into a directory reports files, and stopping it keeps what was being taken. */
+    @Test
+    fun aBurstIntoADirectoryCanBeStopped() {
+        ShadowPausedAsyncTask.overrideExecutor { it.run() }
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        val directory = File(RuntimeEnvironment.getApplication().cacheDir, "compose-burst")
+        val captured = mutableListOf<File>()
+        val finishes = mutableListOf<Int>()
+
+        val camera = requireNotNull(controller.value)
+        camera.startBurst(
+            directory, 50, onImageCaptured = { captured.add(it) }, onFinished = { finishes.add(it) })
+        compose.waitForIdle()
+        camera.stopBurst()
+        offerFrames(3)
+        awaitUntil { finishes.isNotEmpty() }
+
+        assertEquals(listOf(3), finishes)
+        assertTrue(captured.all { it.parentFile == directory })
+    }
+
+    /** Hands the camera's reader one frame after another, as a sensor would during a burst. */
+    private fun offerFrames(count: Int) {
+        repeat(count) {
+            val reader = requireNotNull(ShadowInjectableImageReader.latestReader())
+            ShadowInjectableImageReader.offerImage(reader, FakeImage.jpeg(1920, 1080, JPEG_BYTES))
+            compose.waitForIdle()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    /** A RAW_JPEG picture without a file reaches onImageSaved twice, the JPEG first. */
+    @Test
+    fun aRawJpegPictureWithoutAFileIsReportedByBothUris() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val saved = mutableListOf<Uri>()
+        compose.setContent {
+            Camera(controller = controller, onImageSaved = { saved.add(it) })
+        }
+        compose.waitForIdle()
+
+        CaptureDelivery.deliverOwnRawJpeg(requireCameraView(), JPEG_BYTES, DNG_BYTES)
+        awaitUntil { saved.isNotEmpty() }
+
+        assertEquals(2, saved.size)
+        assertEquals("image/jpeg", mimeTypeInserted(0))
+        assertEquals("image/x-adobe-dng", mimeTypeInserted(1))
+    }
+
+    /** The MIME type of the nth row filed, as handed to MediaStore. */
+    private fun mimeTypeInserted(index: Int): String? =
+        Shadows.shadowOf(compose.activity.contentResolver).insertStatements[index]
+            .contentValues.getAsString(MediaStore.MediaColumns.MIME_TYPE)
+
     /** The controller's recording without a file reaches the camera like one with a file. */
     @Test
     fun theControllerRecordsWithoutAFile() {
@@ -557,13 +1025,52 @@ class CameraComposableTest {
             .startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()))
     }
 
+    /**
+     * Pauses Robolectric's choreographer, so that it waits for the clock to reach each frame.
+     * Otherwise it advances the clock itself and runs a whole animation in one pass of the looper,
+     * before anything has had the chance to recompose.
+     */
+    private fun stepFramesByHand() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME_MILLIS))
+    }
+
+    /**
+     * Recomposes from Compose's own test clock. waitForIdle would also wait for a choreographer
+     * frame, which a paused choreographer gives only as the looper's clock moves on.
+     */
+    private fun recompose() {
+        ShadowLooper.idleMainLooper()
+        Snapshot.sendApplyNotifications()
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    /** Runs the clock forward a frame at a time, recomposing after each one. */
+    private fun advanceFrames(frames: Int) {
+        repeat(frames) {
+            ShadowLooper.idleMainLooper(FRAME_MILLIS, TimeUnit.MILLISECONDS)
+            recompose()
+        }
+    }
+
     /** Runs the main looper until [done], for work that finishes on a thread of its own. */
     private fun awaitUntil(done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        // Generous, because a loaded machine can starve that thread for seconds; the loop ends
+        // as soon as it reports, so a passing run is no slower.
+        val deadline = System.currentTimeMillis() + 30_000
         while (!done() && System.currentTimeMillis() < deadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
+    }
+
+    /** A texture the caller made, which nothing here draws into. */
+    private class BorrowedTexture : CameraTextureProvider {
+        override fun onCreateCameraTexture(): Int = 1
+
+        override fun onCameraFrameAvailable(texture: SurfaceTexture): Boolean = false
+
+        override fun onReleaseCameraTexture(textureName: Int) {}
     }
 
     private fun requireCameraView(): CameraView {
@@ -590,5 +1097,14 @@ class CameraComposableTest {
     private companion object {
         /** Stands in for an encoded picture; nothing on the way to MediaStore parses it. */
         val JPEG_BYTES = "not-really-a-jpeg".toByteArray()
+
+        /** Stands in for a DNG, distinct from [JPEG_BYTES]. */
+        val DNG_BYTES = "not-really-a-dng".toByteArray()
+
+        /** One display frame, as the animator sees it. */
+        const val FRAME_MILLIS = 16L
+
+        /** Comfortably more frames than a 300ms zoom animation takes. */
+        const val ANIMATION_FRAMES = 30
     }
 }

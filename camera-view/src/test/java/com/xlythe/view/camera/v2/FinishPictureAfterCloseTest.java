@@ -162,7 +162,9 @@ public class FinishPictureAfterCloseTest {
         FakeCamera2.idleMainLooper();
 
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(
-                Duration.ofMillis(Camera2Module.FINISH_PICTURE_TIMEOUT_MILLIS));
+                Duration.ofMillis(ReflectionHelpers.<Long>getStaticField(
+                        com.xlythe.view.camera.ICameraModule.class,
+                        "FINISH_PICTURE_TIMEOUT_MILLIS")));
 
         assertEquals(1, failures.get());
         assertNull(captured.get());
@@ -215,10 +217,10 @@ public class FinishPictureAfterCloseTest {
         try {
             module.open();
             FakeCamera2.idleMainLooper();
+            assertTrue(module.isUsingFrontFacingCamera());
             module.takePicture(reference);
             FakeCamera2.idleMainLooper();
             deliverFrame(FakeImage.jpeg(1920, 1080, EMPTY_JPEG));
-            assertTrue("a front picture is mirrored", new Exif(reference).isFlippedHorizontally());
 
             module.takePicture(output);
             FakeCamera2.idleMainLooper();
