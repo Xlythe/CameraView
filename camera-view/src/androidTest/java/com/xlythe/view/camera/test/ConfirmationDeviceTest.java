@@ -80,6 +80,9 @@ public final class ConfirmationDeviceTest {
     /** How well the confirmation has to correlate with the preview to count as the same scene. */
     private static final double SAME_SCENE = 0.6;
 
+    /** The spread of brightness, as a standard deviation out of 255, below which a scene is plain. */
+    private static final double PLAIN_SCENE = 6;
+
     /** How far apart two correlations may be and still count as the same. */
     private static final double TIE_MARGIN = 0.01;
 
@@ -401,6 +404,9 @@ public final class ConfirmationDeviceTest {
         int height = confirmation.getHeight();
         float[] shown = grid(confirmation);
         float[] before = grid(preview);
+        // A phone facing a blank wall or a desk gives a scene with nothing to line up.
+        Assume.assumeTrue("the scene is too plain to compare (" + spread(before) + ")",
+                spread(before) > PLAIN_SCENE);
         double cropped = ShownFrames.correlation(shown,
                 grid(ShownFrames.centredTo(capture, width, height)));
         double fittedLikeConfirmation = ShownFrames.correlation(shown,
@@ -543,6 +549,20 @@ public final class ConfirmationDeviceTest {
         canvas.drawBitmap(frame, null, new RectF(left, top, left + shownWidth, top + shownHeight),
                 null);
         return fitted;
+    }
+
+    /** The standard deviation of a grid of brightness. */
+    private static double spread(@NonNull float[] grid) {
+        double mean = 0;
+        for (float value : grid) {
+            mean += value;
+        }
+        mean /= grid.length;
+        double variance = 0;
+        for (float value : grid) {
+            variance += (value - mean) * (value - mean);
+        }
+        return Math.sqrt(variance / grid.length);
     }
 
     @NonNull
