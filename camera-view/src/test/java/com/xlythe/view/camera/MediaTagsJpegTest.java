@@ -541,6 +541,58 @@ public class MediaTagsJpegTest {
         assertEquals(MediaTags.GAIN_MAP_NONE, MediaTags.read(jpeg()).getGainMap());
     }
 
+    /**
+     * A changed packet goes ahead of the MPF segment that locates the gain map, and the gain map
+     * is still found where MPF says, counted from MPF itself.
+     */
+    @Test
+    public void aChangedPacketKeepsTheGainMapFound() throws IOException {
+        String hdrgm = xmp("xmlns:hdrgm=\"" + Xmp.NS_HDR_GAIN_MAP + "\"", "hdrgm:Version=\"1.0\"");
+        File file = file(MediaTagsFixtures.gainMapJpeg(hdrgm, null, false), ".jpg");
+        MediaTags tags = MediaTags.open(file);
+        assertTrue(tags.setXmp(Xmp.NS_DC, "source", "a longer packet than before it was edited"));
+        tags.save();
+
+        MediaTags read = MediaTags.open(file);
+        assertEquals(MediaTags.GAIN_MAP_ULTRA_HDR, read.getGainMap());
+        assertEquals("a longer packet than before it was edited",
+                read.getXmp(Xmp.NS_DC, "source"));
+    }
+
+    /**
+     * A packet that comes after MPF is left alone: MPF counts the gain map's place from itself,
+     * so a packet growing or moving behind it would lose the gain map. Every gain map picture in
+     * the media corpus puts its packet ahead of MPF; this layout is one no corpus file has.
+     */
+    @Test
+    public void aPacketBehindTheGainMapLocatorIsNotRewritten() throws IOException {
+        String hdrgm = xmp("xmlns:hdrgm=\"" + Xmp.NS_HDR_GAIN_MAP + "\"", "hdrgm:Version=\"1.0\"");
+        byte[] packet = xmpSegment(hdrgm);
+        byte[] gainMap = jpeg();
+        int mpfLength = segment(JpegContainer.APP2, JpegContainer.MPF_IDENTIFIER,
+                MediaTagsFixtures.mpf(0, false)).length;
+        int primaryLength = jpeg(new byte[mpfLength], packet).length;
+        int mpfTiff = 2 + 4 + JpegContainer.MPF_IDENTIFIER.length;
+        byte[] mpf = segment(JpegContainer.APP2, JpegContainer.MPF_IDENTIFIER,
+                MediaTagsFixtures.mpf(primaryLength - mpfTiff, false));
+        byte[] original = concat(jpeg(mpf, packet), gainMap);
+        File file = file(original, ".jpg");
+        assertEquals("the layout is a working gain map picture",
+                MediaTags.GAIN_MAP_ULTRA_HDR, MediaTags.open(file).getGainMap());
+
+        MediaTags tags = MediaTags.open(file);
+        assertTrue(tags.setXmp(Xmp.NS_DC, "source", "edited"));
+        try {
+            tags.save();
+            throw new AssertionError("a packet behind MPF was rewritten");
+        } catch (IOException expected) {
+            // Refused, rather than writing a picture whose gain map is lost.
+        }
+
+        assertArrayEquals(original, read(file));
+        assertEquals(MediaTags.GAIN_MAP_ULTRA_HDR, MediaTags.open(file).getGainMap());
+    }
+
     @Test
     public void readsMpfOffsetsInEitherByteOrder() {
         assertEquals(Arrays.asList(0L, 1234L), JpegContainer.mpfOffsets(
