@@ -2438,16 +2438,10 @@ public class Camera2Module extends ICameraModule {
             // would silently produce sRGB anyway.
             return false;
         }
-        ColorSpace.Named named = namedColorSpace(colorSpace);
-        if (named == null) {
-            return false;
-        }
         try {
-            ColorSpaceProfiles profiles =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera())
-                            .get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES);
-            return profiles != null
-                    && profiles.getSupportedColorSpaces(ImageFormat.JPEG).contains(named);
+            return listsColorSpace(mCameraManager.getCameraCharacteristics(getActiveCamera())
+                            .get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                    colorSpace, ImageFormat.JPEG);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its colour space profiles", error);
             return false;
@@ -2466,15 +2460,33 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * Whether a camera's colour space profiles list a colour space for an image format.
+     *
+     * <p>Public for the CameraX backend, which reads the same profiles through the camera
+     * underneath it, so that both backends agree on what a camera can record.</p>
+     *
+     * @param profiles the camera's REQUEST_AVAILABLE_COLOR_SPACE_PROFILES, or null for a camera
+     *     that reports none
+     */
+    @RequiresApi(34)
+    public static boolean listsColorSpace(@Nullable ColorSpaceProfiles profiles,
+            @NonNull CameraView.ColorSpace colorSpace, int format) {
+        ColorSpace.Named named = namedColorSpace(colorSpace);
+        return named != null && profiles != null
+                && profiles.getSupportedColorSpaces(format).contains(named);
+    }
+
+    /**
      * The platform's name for a colour space, or null for one it does not have.
      *
      * <p>Only callable once the platform is known to be new enough: the return type itself only
      * exists from API 26, so a caller that has not checked risks failing to load rather than
-     * getting a null.</p>
+     * getting a null. Public for the CameraX backend, which names the same colour space to its
+     * session.</p>
      */
     @RequiresApi(34)
     @Nullable
-    private static ColorSpace.Named namedColorSpace(CameraView.ColorSpace colorSpace) {
+    public static ColorSpace.Named namedColorSpace(CameraView.ColorSpace colorSpace) {
         switch (colorSpace) {
             case DISPLAY_P3:
                 return ColorSpace.Named.DISPLAY_P3;
@@ -2673,11 +2685,9 @@ public class Camera2Module extends ICameraModule {
         if (colorSpace == CameraView.ColorSpace.SRGB) {
             return true;
         }
-        ColorSpace.Named named = namedColorSpace(colorSpace);
-        ColorSpaceProfiles profiles =
-                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES);
-        return named != null && profiles != null
-                && profiles.getSupportedColorSpaces(ImageFormat.JPEG_R).contains(named);
+        return listsColorSpace(
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                colorSpace, ImageFormat.JPEG_R);
     }
 
     /**
