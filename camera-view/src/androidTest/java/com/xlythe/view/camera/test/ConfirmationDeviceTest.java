@@ -243,6 +243,85 @@ public final class ConfirmationDeviceTest {
     }
 
     /**
+     * A motion photo awaiting confirmation shows as one: cropped as its preview was, and playing
+     * its clip while it is held, as a gallery does.
+     */
+    @Test
+    public void aMotionPhotoPlaysItsClipWhileHeld() throws Exception {
+        File file = File.createTempFile("confirm", ".jpg",
+                ApplicationProvider.getApplicationContext().getCacheDir());
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario, false);
+            AtomicBoolean supported = new AtomicBoolean();
+            scenario.onActivity(activity -> {
+                activity.getCameraView().setMotionPhotoEnabled(true);
+                supported.set(activity.getCameraView().isMotionPhotoSupported());
+            });
+            Assume.assumeTrue("this camera takes no motion photos", supported.get());
+            // Long enough for the camera to have kept a clip to go with the picture.
+            Thread.sleep(SETTLE_MILLIS + 2_000);
+
+            CountDownLatch confirming = new CountDownLatch(1);
+            CountDownLatch shown = new CountDownLatch(1);
+            AtomicBoolean failed = new AtomicBoolean();
+            scenario.onActivity(activity -> activity.getCameraView().setOnImageCapturedListener(
+                    new CameraView.OnImageCapturedListener() {
+                        @Override public void onImageConfirmation() {
+                            listenForLoad(confirmationOf(activity.getCameraView()), shown,
+                                    failed);
+                            confirming.countDown();
+                        }
+
+                        @Override public void onFailure() {
+                            failed.set(true);
+                            confirming.countDown();
+                        }
+                    }));
+            scenario.onActivity(activity -> activity.getCameraView().takePicture(file));
+            assertTrue("the picture was never offered for confirmation",
+                    confirming.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertTrue("the motion photo failed", !failed.get());
+            assertTrue("the confirmation never showed the motion photo",
+                    shown.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            Thread.sleep(DRAWN_MILLIS);
+
+            AtomicInteger type = new AtomicInteger();
+            scenario.onActivity(activity -> type.set(
+                    confirmationOf(activity.getCameraView()).getMediaType()));
+            assertEquals("the confirmation does not show a motion photo", MediaView.MOTION_PHOTO,
+                    type.get());
+            ShownFrames.save(ShownFrames.onScreen(camera), label("motion-still"));
+
+            // Held, as a long press holds it: the clip plays over the still.
+            scenario.onActivity(activity ->
+                    confirmationOf(activity.getCameraView()).performLongClick());
+            AtomicBoolean playing = new AtomicBoolean();
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (!playing.get() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100);
+                scenario.onActivity(activity -> playing.set(
+                        confirmationOf(activity.getCameraView()).isPlaying()));
+            }
+            assertTrue("holding the motion photo did not play its clip", playing.get());
+            Thread.sleep(300);
+            ShownFrames.save(ShownFrames.onScreen(camera), label("motion-held"));
+
+            // Let go, and the still shows again.
+            scenario.onActivity(activity -> {
+                MediaView confirmation = confirmationOf(activity.getCameraView());
+                long now = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent up = android.view.MotionEvent.obtain(now, now,
+                        android.view.MotionEvent.ACTION_UP, 10, 10, 0);
+                confirmation.dispatchTouchEvent(up);
+                up.recycle();
+                assertTrue("the clip plays on once let go", !confirmation.isPlaying());
+                activity.getCameraView().rejectPicture();
+            });
+        }
+    }
+
+    /**
      * A recording awaiting confirmation plays, cropped to the view as its preview was, and
      * mirrored from the front camera exactly as the preview was.
      */
