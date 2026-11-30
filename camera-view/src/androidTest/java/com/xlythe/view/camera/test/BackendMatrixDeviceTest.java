@@ -549,13 +549,14 @@ public final class BackendMatrixDeviceTest {
                     0, mirroredFrames.get());
             int backRotation = rotation.get();
 
-            camera.toggleCamera();
+            // On the main thread, as an app switches lenses.
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(camera::toggleCamera);
             awaitCount(mirroredFrames, 2, "mirrored frames after switching to the front lens");
             int frontRotation = rotation.get();
             Log.i(TAG, backend + " frame rotation: back " + backRotation + ", front "
                     + frontRotation);
 
-            camera.toggleCamera();
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(camera::toggleCamera);
             // Past the switch, so every frame counted after is the back lens's.
             sleep(1_500);
             int mirroredBefore = mirroredFrames.get();
