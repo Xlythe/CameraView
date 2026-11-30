@@ -185,6 +185,14 @@ data class CameraState(
 
 interface CameraController {
     /**
+     * What the camera can do and what it is doing, or null while it is closed, read as state so
+     * a composable reading it recomposes when it changes. The controller [rememberCameraController]
+     * makes publishes it while a [Camera] shows it; one written before this existed has none.
+     */
+    val state: CameraState?
+        get() = null
+
+    /**
      * Takes a picture and files it where the gallery looks, reporting it to [Camera]'s
      * onImageSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onImageCaptureFailed is called instead.
@@ -773,6 +781,126 @@ private fun Extension.toCameraView() = when (this) {
 }
 
 /**
+ * A Composable that displays a preview of the camera, asked what to do by hoisted [settings] and
+ * worked through a hoisted [controller].
+ *
+ * **Important:** This composable requires [Manifest.permission.CAMERA] to be granted *before* it
+ * is included in the composition. The underlying view will not be opened or functional otherwise.
+ *
+ * Every request the camera takes is a property of [settings], which the caller reads and changes
+ * as state and which survive a rotation and process death. The camera writes back what it changes
+ * itself: a pinch sets [CameraSettings.zoomRatio], and [CameraController.toggleCamera] sets
+ * [CameraSettings.lensFacing]. What the camera can do in answer is [CameraController.state].
+ *
+ * ```
+ * val settings = rememberCameraSettings()
+ * val controller = rememberCameraController()
+ * Camera(settings = settings, controller = controller, modifier = Modifier.fillMaxSize())
+ * Button(onClick = { controller.takePicture() }, enabled = controller.state != null) { ... }
+ * ```
+ *
+ * @param settings What the camera is asked to do. See [rememberCameraSettings].
+ * @param controller Takes pictures and recordings, and says what the camera can do. See
+ *  [rememberCameraController]. Another implementation works the camera only through [settings].
+ * @param modifier Modifier for layout.
+ * @param frameRenderer Draws every frame on its way to the preview, the recording and the
+ *  pictures, or null for the camera's own frames. Objects like this one are not saved, so they are
+ *  parameters rather than settings.
+ * @param cameraTextureProvider Creates the texture the camera writes its frames into, or null for
+ *  the library's own.
+ * @param onShutter Called as a picture is exposed, before it is saved.
+ * @param onImageCaptured Receives a picture from [CameraController.takePicture] given a file.
+ * @param onImageSaved Receives where a picture from [CameraController.takePicture] without a file
+ *  was filed.
+ * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
+ * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
+ *  file was filed.
+ */
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    settings: CameraSettings = rememberCameraSettings(),
+    controller: CameraController = rememberCameraController(),
+    modifier: Modifier = Modifier,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+) {
+    val zoomSync = remember { ZoomSync() }
+    val hoisted = controller as? HoistedCameraController
+    // A controller from elsewhere, such as a test's fake, is not bound to anything; the camera
+    // still runs from the settings.
+    val unbound = remember { mutableStateOf<CameraController?>(null) }
+    val unpublished = remember { mutableStateOf<CameraState?>(null) }
+    val bound = hoisted?.bound ?: unbound
+    val published = hoisted?.published ?: unpublished
+    DisposableEffect(hoisted, settings) {
+        hoisted?.settings = settings
+        onDispose {
+            if (hoisted?.settings === settings) {
+                hoisted.settings = null
+            }
+        }
+    }
+    CameraImpl(
+        modifier = modifier,
+        quality = settings.quality,
+        flash = settings.flash,
+        lensFacing = settings.lensFacing,
+        pinchToZoom = settings.pinchToZoom,
+        maxVideoDuration = settings.maxVideoDuration,
+        maxVideoSize = settings.maxVideoSize,
+        imageConfirmationEnabled = settings.imageConfirmationEnabled,
+        videoConfirmationEnabled = settings.videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = settings.matchPreviewAspectRatioEnabled,
+        applyZoom = { view -> zoomSync.update(view, settings.zoomRatio, settings.animateZoom) },
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        exposureCompensation = settings.exposureCompensation,
+        torchEnabled = settings.torchEnabled,
+        colorSpace = settings.colorSpace,
+        pictureFormat = settings.pictureFormat,
+        dynamicRange = settings.dynamicRange,
+        extension = settings.extension,
+        pictureQuality = settings.pictureQuality,
+        stabilizationEnabled = settings.stabilizationEnabled,
+        lowLightBoostEnabled = settings.lowLightBoostEnabled,
+        motionPhotoEnabled = settings.motionPhotoEnabled,
+        shutterSoundEnabled = settings.shutterSoundEnabled,
+        shutterSound = settings.shutterSound,
+        controller = bound,
+        state = published,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onZoomChanged = { ratio ->
+            // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
+            // ratio as the view's own and does not push it back.
+            zoomSync.onReported(ratio)
+            settings.zoomRatio = ratio
+        },
+    )
+}
+
+/**
  * A Composable that displays a preview of the camera.
  *
  * **Important:** This composable requires [Manifest.permission.CAMERA] to be granted *before* it
@@ -855,6 +983,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param onZoomChanged Called with the zoom ratio whenever it changes, a pinch included, which is
  *  what keeps buttons for [CameraState.zoomPresets] in step with the gesture.
  */
+@Deprecated("The controller and the camera's answers come out through MutableState handed in, " +
+    "and the settings are not saved. Hoist them: Camera(settings = rememberCameraSettings(), " +
+    "controller = rememberCameraController()), with each setting a property of CameraSettings and " +
+    "the answers in CameraController.state.")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(

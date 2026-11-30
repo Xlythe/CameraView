@@ -85,8 +85,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
 import com.xlythe.compose.camera.Camera
-import com.xlythe.compose.camera.CameraController
-import com.xlythe.compose.camera.CameraState
+import com.xlythe.compose.camera.rememberCameraController
+import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.Permissions
@@ -231,14 +231,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
-    val cameraState = remember { mutableStateOf<CameraState?>(null) }
+    // Hoisted and saved, so the lens, zoom, RAW and motion photo survive a rotation.
+    val settings = rememberCameraSettings()
+    val cameraController = rememberCameraController()
+    val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
-    var raw by remember { mutableStateOf(false) }
-    val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
+    val rawSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
     // Pictures with the moments around the shutter, where the camera can take them.
-    var motionPhoto by remember { mutableStateOf(false) }
-    val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
+    val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -257,7 +257,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val burstInteractions = remember { MutableInteractionSource() }
     val burstPressed by burstInteractions.collectIsPressedAsState()
     LaunchedEffect(burstPressed) {
-        val controller = cameraController.value ?: return@LaunchedEffect
+        val controller = cameraController
         if (!burstPressed) {
             controller.stopBurst()
             return@LaunchedEffect
@@ -302,11 +302,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     .clip(RoundedCornerShape(24.dp))
             ) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
+                    settings = settings,
                     controller = cameraController,
-                    pictureFormat = if (raw && rawSupported) PictureFormat.RAW_JPEG else PictureFormat.JPEG,
-                    motionPhotoEnabled = motionPhoto,
-                    state = cameraState,
+                    modifier = Modifier.fillMaxSize(),
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
                         uiStatusText = "Saved: $uri"
@@ -324,7 +322,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 Button(
-                    onClick = { cameraController.value?.toggleCamera() },
+                    onClick = { cameraController.toggleCamera() },
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -339,7 +337,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 // Held rather than tapped, so it reports presses instead of clicks.
                 FilledTonalIconButton(
                     onClick = {},
-                    enabled = cameraController.value != null,
+                    enabled = cameraState != null,
                     interactionSource = burstInteractions
                 ) {
                     Icon(Icons.Default.BurstMode, contentDescription = "Burst")
@@ -348,9 +346,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 Button(
                     onClick = {
                         uiStatusText = "Capturing..."
-                        cameraController.value?.takePicture()
+                        cameraController.takePicture()
                     },
-                    enabled = cameraController.value != null,
+                    enabled = cameraState != null,
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -369,14 +367,21 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             ) {
                 if (rawSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = raw, onCheckedChange = { raw = it })
+                        Checkbox(
+                            checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
+                            onCheckedChange = {
+                                settings.pictureFormat =
+                                    if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                            })
                         Text("RAW", color = Color.White)
                     }
                 }
                 if (motionPhotoSupported) {
-                    IconToggleButton(checked = motionPhoto, onCheckedChange = { motionPhoto = it }) {
+                    IconToggleButton(
+                        checked = settings.motionPhotoEnabled,
+                        onCheckedChange = { settings.motionPhotoEnabled = it }) {
                         Icon(
-                            if (motionPhoto) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
+                            if (settings.motionPhotoEnabled) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
                             contentDescription = "Motion photo",
                             tint = Color.White
                         )
@@ -406,7 +411,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 @Composable
 fun StreamDemoScreen() {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     val videoController = remember { mutableStateOf<VideoController?>(null) }
     var videoStream by remember { mutableStateOf<com.xlythe.view.camera.VideoStream?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -428,10 +433,10 @@ fun StreamDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
+                    modifier = Modifier.fillMaxSize(),
                     onCameraOpened = {
-                        videoStream = cameraController.value?.stream()
+                        videoStream = cameraController.stream()
                     }
                 )
             }
@@ -465,7 +470,7 @@ fun StreamDemoScreen() {
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun ResizingDemoScreen() {
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     var isResized by remember { mutableStateOf(false) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -493,8 +498,8 @@ fun ResizingDemoScreen() {
                     .clip(RoundedCornerShape(cornerRadius))
             ) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
-                    controller = cameraController
+                    controller = cameraController,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -524,8 +529,8 @@ fun ResizingDemoScreen() {
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun PanoramaDemoScreen() {
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
-    val cameraState = remember { mutableStateOf<CameraState?>(null) }
+    val cameraController = rememberCameraController()
+    val cameraState = cameraController.state
     var hasRequiredPermissions by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(PanoramaMode.PANORAMA) }
     var status by remember { mutableStateOf("Turn on the spot; for a photosphere, hold the circle on each dot") }
@@ -536,7 +541,7 @@ fun PanoramaDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(Permissions.REQUIRED_PERMISSIONS) }
 
-    val sweeping = cameraState.value?.isCapturingPanorama == true
+    val sweeping = cameraState?.isCapturingPanorama == true
     // Aiming straight up lays the phone face down, which turns the screen off on a phone that
     // watches for it, and with it the camera.
     val view = LocalView.current
@@ -562,9 +567,8 @@ fun PanoramaDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
-                    state = cameraState
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -587,7 +591,7 @@ fun PanoramaDemoScreen() {
 
                 Button(
                     onClick = {
-                        val controller = cameraController.value ?: return@Button
+                        val controller = cameraController
                         if (sweeping) {
                             controller.stopPanorama()
                             return@Button
@@ -601,7 +605,7 @@ fun PanoramaDemoScreen() {
                             status = "This device cannot report which way it is pointing"
                         }
                     },
-                    enabled = cameraState.value != null,
+                    enabled = cameraState != null,
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -622,7 +626,7 @@ fun PanoramaDemoScreen() {
 @Composable
 fun QrCodeDemoScreen() {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     var detectedBarcodes by remember { mutableStateOf<List<Barcode>>(emptyList()) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -633,15 +637,19 @@ fun QrCodeDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
 
-    LaunchedEffect(cameraController.value) {
-        cameraController.value?.enterBarcodeScanner(
-            listener = { barcodes -> detectedBarcodes = barcodes },
-            com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
-        )
+    // The scanner reads the camera's frames, so it starts once the camera is open.
+    val cameraOpen = cameraController.state != null
+    LaunchedEffect(cameraOpen) {
+        if (cameraOpen) {
+            cameraController.enterBarcodeScanner(
+                listener = { barcodes -> detectedBarcodes = barcodes },
+                com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
+            )
+        }
     }
 
     DisposableEffect(Unit) {
-        onDispose { cameraController.value?.exitBarcodeScanner() }
+        onDispose { cameraController.exitBarcodeScanner() }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -662,8 +670,8 @@ fun QrCodeDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
-                    controller = cameraController
+                    controller = cameraController,
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 if (detectedBarcodes.isNotEmpty()) {
