@@ -284,6 +284,22 @@ public final class CameraXModuleTest {
     }
 
     /**
+     * Kept frames are used for a picture only where the camera reprocesses them into its format:
+     * the API 37 emulator keeps frames and writes Ultra HDR, but fails the camera when asked to
+     * turn the one into the other.
+     */
+    @Test
+    public void keptFramesAreReprocessedOnlyIntoWhatTheCameraLists() {
+        assertTrue(CameraXModule.reprocessesInto(
+                new int[] {ImageFormat.JPEG, ImageFormat.YUV_420_888}, ImageFormat.JPEG));
+        assertFalse("a kept frame reprocessed into JPEG and YUV is not one into JPEG_R",
+                CameraXModule.reprocessesInto(new int[] {ImageFormat.JPEG, ImageFormat.YUV_420_888},
+                        ImageFormat.JPEG_R));
+        assertFalse("a camera that cannot say keeps nothing for it",
+                CameraXModule.reprocessesInto(null, ImageFormat.JPEG));
+    }
+
+    /**
      * A capture whose Exif has no room for the camera's own tags keeps the picture and the rest
      * of its metadata, rather than passing the save's complaint on.
      */
