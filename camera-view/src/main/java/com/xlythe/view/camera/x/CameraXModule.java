@@ -51,6 +51,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo;
 import androidx.camera.camera2.interop.Camera2Interop;
 import androidx.camera.camera2.interop.CaptureRequestOptions;
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
+import androidx.camera.camera2.interop.SessionConfigCamera2Configurator;
 import androidx.camera.core.CameraEffect;
 import androidx.camera.core.CameraInfo;
 import androidx.camera.core.ExperimentalZeroShutterLag;
@@ -147,6 +148,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Executor;
 
+import kotlin.Unit;
+
 /** A CameraView backend implemented with CameraX. */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class CameraXModule extends ICameraModule implements LifecycleOwner {
@@ -231,6 +234,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
+    /**
+     * The SessionConfig the bound use cases went in through, or null when they were bound as a
+     * list. CameraX lets use cases go only the way they were bound: unbinding them one by one
+     * from a SessionConfig does nothing, and the next bind is refused.
+     */
+    @Nullable private SessionConfig mBoundSessionConfig;
     /** Plain Activity containing CameraView when it does not expose a LifecycleOwner. */
     @Nullable private Activity mHostActivity;
     /** Last started/stopped state reported by the plain Activity host. */
@@ -437,6 +446,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private float mSnapshotExposureStep;
     /** Snapshot of low-light boost availability guarded by mSnapshotLock. */
     private boolean mSnapshotLowLightBoostSupported;
+    /** Snapshot of whether the bound camera writes Display P3 pictures guarded by mSnapshotLock. */
+    private boolean mSnapshotDisplayP3Supported;
     /** Snapshot of supported vendor extensions guarded by mSnapshotLock. */
     private Set<CameraView.Extension> mSnapshotExtensions = Collections.singleton(CameraView.Extension.NONE);
 
@@ -494,6 +505,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int maxExposure = 0;
         float exposureStep = 0f;
         boolean lowLightBoostSupported = false;
+        boolean displayP3Supported = false;
         if (cameraInfo != null) {
             // Each of these asks the camera a separate question, and a camera that cannot answer
             // one throws rather than declining: Recorder.getVideoCapabilities, for instance,
@@ -533,6 +545,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             lowLightBoostSupported = query(cameraInfo, "low-light boost",
                     CameraInfo::isLowLightBoostSupported, false);
+            displayP3Supported = query(cameraInfo, "colour spaces", info -> listsColorSpace(
+                    info, CameraView.ColorSpace.DISPLAY_P3, ImageFormat.JPEG), false);
         }
         synchronized (mSnapshotLock) {
             mSnapshotFrontFacing = mFrontFacing;
@@ -552,6 +566,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotMaxExposure = maxExposure;
             mSnapshotExposureStep = exposureStep;
             mSnapshotLowLightBoostSupported = lowLightBoostSupported;
+            mSnapshotDisplayP3Supported = displayP3Supported;
             mSnapshotExtensions = Collections.unmodifiableSet(EnumSet.copyOf(supportedExtensions));
         }
     }
@@ -1133,6 +1148,82 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }
+    }
+
+    /**
+     * Whether the bound camera writes pictures in a colour space, which is what the camera2
+     * backend asks of its camera: the colour space listed for JPEG, from API 34, when a session
+     * can first be told about one.
+     */
+    @AnyThread
+    @Override public boolean isColorSpaceSupported(CameraView.ColorSpace colorSpace) {
+        if (colorSpace == CameraView.ColorSpace.SRGB) return true;
+        if (colorSpace != CameraView.ColorSpace.DISPLAY_P3 || Build.VERSION.SDK_INT < 34) {
+            return false;
+        }
+        synchronized (mSnapshotLock) {
+            return mSnapshotDisplayP3Supported;
+        }
+    }
+
+    @Override public void setColorSpace(CameraView.ColorSpace colorSpace) {
+        CameraView.ColorSpace before = getColorSpace();
+        super.setColorSpace(colorSpace);
+        if (getColorSpace() != before) {
+            // The colour space belongs to the session, so it takes hold on the next bind.
+            rebindConfiguration();
+        }
+    }
+
+    /**
+     * Whether a camera's colour space profiles list a colour space for an image format, read as
+     * the camera2 backend reads them.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static boolean listsColorSpace(@NonNull CameraInfo cameraInfo,
+            @NonNull CameraView.ColorSpace colorSpace, int format) {
+        if (Build.VERSION.SDK_INT < 34) return false;
+        try {
+            return Camera2Module.listsColorSpace(
+                    Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                            CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                    colorSpace, format);
+        } catch (RuntimeException | LinkageError error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its colour space profiles", error);
+            return false;
+        }
+    }
+
+    /**
+     * The colour space to name to the camera's session, or null to leave the session as it is,
+     * which is sRGB.
+     *
+     * <p>A camera that does not list the colour space for JPEG is not asked for it: a lens switch
+     * can land on one, and its session stays sRGB while the request stands for the next camera
+     * that can. A 10-bit stream is BT.2020, so a session with one leaves its colour space alone,
+     * as the camera2 backend's does, and so does a vendor extension's.</p>
+     *
+     * @param tenBit whether any output will stream in a 10-bit range
+     */
+    @MainThread
+    @Nullable private CameraView.ColorSpace sessionColorSpace(@NonNull CameraInfo cameraInfo,
+            boolean tenBit) {
+        CameraView.ColorSpace colorSpace = getColorSpace();
+        if (colorSpace == CameraView.ColorSpace.SRGB) return null;
+        if (!listsColorSpace(cameraInfo, colorSpace, ImageFormat.JPEG)) {
+            Log.w(TAG, "This camera cannot record in " + colorSpace + ", so its session is sRGB");
+            return null;
+        }
+        if (tenBit) {
+            Log.w(TAG, "An HDR stream is BT.2020, so this session leaves its colour space alone");
+            return null;
+        }
+        if (getExtension() != CameraView.Extension.NONE) {
+            // A vendor extension builds its own session, which says nothing of colour spaces.
+            Log.w(TAG, "An extension's session leaves its colour space alone");
+            return null;
+        }
+        return colorSpace;
     }
 
     @Override public void setExtension(CameraView.Extension extension) {
@@ -2576,6 +2667,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Log.w(TAG, "CameraX could not preflight the requested streaming combination");
                 }
             }
+            boolean tenBit = hdrPreviewRange != null || (mVideoCapture != null
+                    && selectedDynamicRange(cameraInfo).getEncoding() != DynamicRange.ENCODING_SDR);
+            CameraView.ColorSpace colorSpace = sessionColorSpace(cameraInfo, tenBit);
             unbindCurrentUseCases();
             CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
             if (imageAnalysis != null && analyzer != null) {
@@ -2587,7 +2681,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             CameraEffect effect = reconcileFrameEffect(drawing);
             Camera camera;
             try {
-                camera = bindAtomically(selector, requested, effect);
+                camera = bindAtomically(selector, requested, effect, colorSpace);
             } catch (IllegalArgumentException | IllegalStateException refused) {
                 if (motionPreview == null) throw refused;
                 // Nothing promises a third stream beside a still, and pictures matter more than
@@ -2596,10 +2690,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         + " so pictures are taken without clips", refused);
                 mMotionPhotoRefusals.add(mFrontFacing);
                 requested.remove(motionPreview);
-                camera = bindAtomically(selector, requested, effect);
+                camera = bindAtomically(selector, requested, effect, colorSpace);
             }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
-                provider.unbind(requested.toArray(new UseCase[0]));
+                if (mBoundSessionConfig != null) {
+                    provider.unbind(mBoundSessionConfig);
+                    mBoundSessionConfig = null;
+                } else {
+                    provider.unbind(requested.toArray(new UseCase[0]));
+                }
                 return false;
             }
             mPreview = displayPreview;
@@ -2635,8 +2734,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /**
+     * @param colorSpace the colour space to name to the session, or null to leave it as it is
+     */
+    @MainThread
     @NonNull private Camera bindAtomically(@NonNull CameraSelector selector,
-            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect) {
+            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @Nullable CameraView.ColorSpace colorSpace) {
+        mBoundSessionConfig = null;
+        if (colorSpace != null && Build.VERSION.SDK_INT >= 34) {
+            return bindWithColorSpace(selector, useCases, effect, colorSpace);
+        }
         int width = getWidth();
         int height = getHeight();
         boolean hasViewPort = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0;
@@ -2650,6 +2758,32 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         for (UseCase useCase : useCases) group.addUseCase(useCase);
         if (effect != null) group.addEffect(effect);
         return mCameraProvider.bindToLifecycle(this, selector, group.build());
+    }
+
+    /**
+     * Binds through a SessionConfig, which is the one way to name a colour space to CameraX's
+     * session. Every other bind stays on the use case list it has always used.
+     */
+    @RequiresApi(34)
+    @MainThread
+    @NonNull private Camera bindWithColorSpace(@NonNull CameraSelector selector,
+            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @NonNull CameraView.ColorSpace colorSpace) {
+        SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
+        int width = getWidth();
+        int height = getHeight();
+        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+            builder.setViewPort(createViewPort(width, height));
+        }
+        if (effect != null) builder.addEffect(effect);
+        builder.setInterop(new SessionConfigCamera2Configurator(interop -> {
+            interop.setColorSpace(Camera2Module.namedColorSpace(colorSpace));
+            return Unit.INSTANCE;
+        }));
+        SessionConfig sessionConfig = builder.build();
+        Camera camera = mCameraProvider.bindToLifecycle(this, selector, sessionConfig);
+        mBoundSessionConfig = sessionConfig;
+        return camera;
     }
 
     @Override public boolean isFrameEffectSupported() {
@@ -3257,7 +3391,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
             return super.isPictureFormatSupported(format);
         }
-        return camera != null && !isDrawingFrames() && writesUltraHdr(camera.getCameraInfo());
+        // In the colour space asked for, as on the camera2 backend: the gain map is the camera's
+        // own, so one that lists no Display P3 for JPEG_R cannot write a wide-gamut Ultra HDR.
+        return camera != null && !isDrawingFrames() && writesUltraHdr(camera.getCameraInfo())
+                && (getColorSpace() == CameraView.ColorSpace.SRGB || listsColorSpace(
+                        camera.getCameraInfo(), getColorSpace(), ImageFormat.JPEG_R));
     }
 
     @Override protected boolean isDrawingFrames() {
@@ -3419,13 +3557,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void unbindCurrentUseCases() {
-        if (mCameraProvider != null && !mBoundUseCases.isEmpty()) {
+        if (mCameraProvider != null && mBoundSessionConfig != null) {
+            try {
+                mCameraProvider.unbind(mBoundSessionConfig);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to unbind the CameraX session", error);
+            }
+        } else if (mCameraProvider != null && !mBoundUseCases.isEmpty()) {
             try {
                 mCameraProvider.unbind(mBoundUseCases.toArray(new UseCase[0]));
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to unbind CameraX use cases", error);
             }
         }
+        mBoundSessionConfig = null;
         mBoundUseCases.clear();
         mBoundStreamPreviews.clear();
         mRawPairer.clear();
@@ -3870,6 +4015,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(() -> {
             if (!mSurfaceProviders.remove(surfaceProvider)) return;
             Preview streamPreview = mBoundStreamPreviews.remove(surfaceProvider);
+            if (streamPreview != null && mBoundSessionConfig != null) {
+                // A session bound as a whole lets go of none of its use cases on its own, so it
+                // is bound again without the stream.
+                reconcileUseCases(false);
+                return;
+            }
             if (streamPreview != null && mCameraProvider != null) {
                 try {
                     mCameraProvider.unbind(streamPreview);
