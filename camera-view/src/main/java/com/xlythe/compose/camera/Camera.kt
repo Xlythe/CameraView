@@ -252,7 +252,7 @@ interface CameraController {
      * there is no camera on screen to stream from.
      */
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
-    fun stream(params: VideoStream.Params): VideoStream?
+    fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
     fun confirmPicture()
     fun confirmVideo()
