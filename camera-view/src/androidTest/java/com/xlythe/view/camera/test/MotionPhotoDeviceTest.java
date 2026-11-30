@@ -78,6 +78,15 @@ public final class MotionPhotoDeviceTest {
     /** Long enough for the encoder to hold a full pre-roll, and exposure to settle. */
     private static final long PRE_ROLL_WAIT_MILLIS = 3_000;
 
+    /**
+     * How long a pre-roll is waited for in all. The camera can pause its frames on a slow
+     * emulator, and the pre-roll starts again after each pause.
+     */
+    private static final long PRE_ROLL_DEADLINE_MILLIS = 20_000;
+
+    /** What the library logs when the frames pause long enough to start the pre-roll again. */
+    private static final String PAUSE_LINE = "Motion photo frames paused for";
+
     /** The least of the clip that has to come before the still, given a 1.5 s pre-roll. */
     private static final long MIN_BEFORE_US = 1_000_000;
 
@@ -487,7 +496,11 @@ public final class MotionPhotoDeviceTest {
                 Assume.assumeTrue(backend + " cannot take motion photos with the " + lensFacing
                         + " camera here", supported.get());
             }
+            long waitingSince = System.currentTimeMillis();
             SystemClock.sleep(PRE_ROLL_WAIT_MILLIS);
+            if (motion) {
+                awaitAnUnbrokenPreRoll(waitingSince);
+            }
             File file = File.createTempFile("motion", ".jpg",
                     ApplicationProvider.getApplicationContext().getCacheDir());
             CountDownLatch captured = new CountDownLatch(1);
@@ -515,6 +528,26 @@ public final class MotionPhotoDeviceTest {
             assertFalse("the picture failed", failed.get());
             assertTrue("the picture is empty", file.length() > 0);
             return file;
+        }
+
+        /**
+         * Waits until the frames have run for a whole pre-roll since they last paused. On CI's
+         * emulator the frames that feed the clip pause for more than half a second at times,
+         * which starts the pre-roll again, so a fixed wait can leave less than a second of it.
+         */
+        private void awaitAnUnbrokenPreRoll(long waitingSince) throws IOException {
+            long deadline = waitingSince + PRE_ROLL_DEADLINE_MILLIS;
+            while (true) {
+                long pausedAt = DeviceState.lastLibraryLogSince(PAUSE_LINE, waitingSince);
+                long now = System.currentTimeMillis();
+                if (pausedAt == 0 || now - pausedAt >= PRE_ROLL_WAIT_MILLIS) {
+                    return;
+                }
+                Assume.assumeTrue("the frames feeding the clip kept pausing for "
+                        + PRE_ROLL_DEADLINE_MILLIS + " ms, so there was never a whole pre-roll",
+                        now < deadline);
+                SystemClock.sleep(100);
+            }
         }
 
         @NonNull

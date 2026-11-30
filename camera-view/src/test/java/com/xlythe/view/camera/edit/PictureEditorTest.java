@@ -619,11 +619,14 @@ public class PictureEditorTest {
         PictureEditor editor = new PictureEditor(context, Uri.fromFile(source), output,
                 new PictureEdits.Builder().setColorMatrix(ColorMatrix.sepia()).build());
         Listener listener = new Listener();
+        listener.counted = folder.getRoot();
         editor.setOnPictureEditedListener(listener);
         editor.start();
         listener.await();
         assertTrue(listener.failed);
         assertFalse(output.exists());
+        // By the time the failure is reported, which is when an app would look.
+        assertEquals("nothing is left behind", 1, listener.filesWhenReported);
         assertEquals("nothing is left behind", 1, folder.getRoot().listFiles().length);
     }
 
@@ -830,17 +833,29 @@ public class PictureEditorTest {
         @Nullable File edited;
         boolean failed;
         boolean called;
+        /** A folder whose files are counted as the result is reported, or null for none. */
+        @Nullable File counted;
+        /** How many files {@link #counted} held as the result was reported. */
+        int filesWhenReported = -1;
 
         @Override
         public void onPictureEdited(@NonNull File file) {
             edited = file;
             called = true;
+            count();
         }
 
         @Override
         public void onFailure() {
             failed = true;
             called = true;
+            count();
+        }
+
+        private void count() {
+            if (counted != null) {
+                filesWhenReported = counted.listFiles().length;
+            }
         }
 
         void await() {

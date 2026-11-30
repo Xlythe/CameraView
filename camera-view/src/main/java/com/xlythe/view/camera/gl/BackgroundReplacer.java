@@ -196,6 +196,8 @@ public final class BackgroundReplacer implements FrameRenderer {
     private int mBackgroundHeight;
     /** Whether the mask last uploaded was made from a mirrored frame, and is read mirrored. */
     private boolean mMaskMirrored;
+    /** Whether the mask last uploaded is cropped to the frame's shape rather than stretched. */
+    private boolean mMaskCentred;
     /** The quad's positions and texture coordinates, or null while the renderer is stopped. */
     @Nullable private FloatBuffer mVertices;
     /** Whether the program failed to build, after which frames go through unchanged. */
@@ -387,8 +389,10 @@ public final class BackgroundReplacer implements FrameRenderer {
         GLES20.glUniform1i(mBackgroundHandle, 2);
 
         GLES20.glUniformMatrix4fv(mTextureMatrixHandle, 1, false, frame.getTextureMatrix(), 0);
-        GLES20.glUniformMatrix4fv(mMaskMatrixHandle, 1, false,
-                GlMath.topRowFirst(mMaskMirrored), 0);
+        GLES20.glUniformMatrix4fv(mMaskMatrixHandle, 1, false, mMaskCentred
+                ? croppedToFrame(GlMath.topRowFirst(mMaskMirrored), frame.getWidth(),
+                        frame.getHeight(), mMaskWidth, mMaskHeight)
+                : GlMath.topRowFirst(mMaskMirrored), 0);
         // Never mirrored: a background shows the way it was given, whichever lens is in use.
         GLES20.glUniformMatrix4fv(mBackgroundMatrixHandle, 1, false,
                 backgroundMatrix(frame.getWidth(), frame.getHeight(), mBackgroundWidth,
@@ -564,6 +568,7 @@ public final class BackgroundReplacer implements FrameRenderer {
         mMaskWidth = mask.getWidth();
         mMaskHeight = mask.getHeight();
         mMaskMirrored = mask.isMirrored();
+        mMaskCentred = mask.isCentred();
     }
 
     /** Uploads the newest background image, if one arrived since the last frame. */
@@ -589,7 +594,18 @@ public final class BackgroundReplacer implements FrameRenderer {
     @NonNull
     static float[] backgroundMatrix(int frameWidth, int frameHeight, int imageWidth,
             int imageHeight) {
-        float[] matrix = GlMath.topRowFirst(false);
+        return croppedToFrame(GlMath.topRowFirst(false), frameWidth, frameHeight, imageWidth,
+                imageHeight);
+    }
+
+    /**
+     * The matrix, reading an image cropped about its centre to the frame's shape rather than
+     * stretched over it. Mirroring commutes with the crop, which is about the same centre.
+     */
+    @VisibleForTesting
+    @NonNull
+    static float[] croppedToFrame(@NonNull float[] matrix, int frameWidth, int frameHeight,
+            int imageWidth, int imageHeight) {
         if (frameWidth <= 0 || frameHeight <= 0 || imageWidth <= 0 || imageHeight <= 0) {
             return matrix;
         }

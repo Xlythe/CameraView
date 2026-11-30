@@ -89,6 +89,9 @@ public final class HdrStreams {
     /** The window held in HDR colour mode, or null while none is. */
     @Nullable
     private Window mHdrWindow;
+    /** Told when the window goes into HDR colour mode for the streams, or comes out. */
+    @Nullable
+    private Runnable mShowingListener;
     /**
      * Whether the view's window is translucent or floating by its theme, read when the view
      * attaches, since reading a theme each frame would cost too much.
@@ -170,6 +173,15 @@ public final class HdrStreams {
     }
 
     /**
+     * Hears when {@link #isShowing()} changes: a fade or a translucent window came or went, or
+     * the streams did. For a stream that can be drawn either way, such as one drawn through GL.
+     */
+    @MainThread
+    public void setOnShowingChangedListener(@Nullable Runnable listener) {
+        mShowingListener = listener;
+    }
+
+    /**
      * Holds the window in HDR while a stream plays and HDR changes nothing else, and lets go of it
      * while the view is faded or the window translucent.
      */
@@ -186,6 +198,7 @@ public final class HdrStreams {
             if (window != null) {
                 HdrColorMode.acquire(window);
                 mHdrWindow = window;
+                notifyShowingChanged();
             }
         } else if (!wanted) {
             releaseWindow();
@@ -207,6 +220,15 @@ public final class HdrStreams {
         }
         mHdrWindow = null;
         HdrColorMode.release(window);
+        notifyShowingChanged();
+    }
+
+    @MainThread
+    private void notifyShowingChanged() {
+        Runnable listener = mShowingListener;
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     /**
