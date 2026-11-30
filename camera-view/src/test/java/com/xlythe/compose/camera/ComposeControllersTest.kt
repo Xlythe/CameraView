@@ -3,6 +3,7 @@ package com.xlythe.compose.camera
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import com.xlythe.view.camera.Barcode
@@ -140,6 +141,11 @@ class ComposeControllersTest {
             override fun setFaceDetectionListener(
                 listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
             ): Boolean = false
+
+            override fun setSubjectTrackingListener(
+                onTracked: ((bounds: RectF) -> Unit)?,
+                onLost: () -> Unit
+            ) {}
 
             override fun startPanorama(
                 mode: PanoramaMode,

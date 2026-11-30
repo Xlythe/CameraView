@@ -178,6 +178,12 @@ camera cannot report faces, in which case the listener is never called.
 ```kotlin
 cameraController.setFaceDetectionListener { faces, faceToView -> ... }
 ```
+Makes a tap on the preview follow what it lands on, reporting where it is in the preview's
+coordinates on each frame and once it is lost, or focus once again when given null. See Following a
+subject below.
+```kotlin
+cameraController.setSubjectTrackingListener(onTracked = { bounds -> ... }, onLost = { ... })
+```
 Sweeps a panorama or a photosphere, with the guide drawn over the preview, until everything is
 covered or stopPanorama is called, and files it in the gallery. Given a file, it is written there
 and reported to onCaptured instead. See Panoramas below.
@@ -432,6 +438,29 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 });
 ```
 See FocusReticleView in the sample app for one of these drawn.
+
+Following a subject
+-----------------
+With setSubjectTrackingListener set, a tap follows what it lands on instead of focusing once: the
+camera keeps its focus and exposure on the subject as it or the camera moves, and the listener
+hears where it is in the view's coordinates on each frame, until it leaves the frame or another tap
+picks a new one. A tap on something with nothing to follow, such as a blank wall, focuses there
+once. CameraView draws no box; see SubjectBox in the sample app for one. It reads the camera's
+frames, so it gives way to frame analysis, the barcode scanner, a panorama and a replaced
+background, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
+isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap focuses
+once and the listener is not called.
+```java
+mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+  @Override public void onSubjectTracked(RectF bounds) {
+    box.show(bounds);
+  }
+
+  @Override public void onSubjectLost() {
+    box.hide();
+  }
+});
+```
 
 Faces
 -----------------

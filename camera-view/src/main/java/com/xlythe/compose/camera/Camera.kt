@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.DisplayListener
 import android.net.Uri
@@ -180,7 +181,9 @@ data class CameraState(
     /** Whether [CameraController.enterBackgroundReplacement] is in force. */
     val isReplacingBackground: Boolean = false,
     /** Whether a panorama or photosphere is being swept or saved. */
-    val isCapturingPanorama: Boolean = false
+    val isCapturingPanorama: Boolean = false,
+    /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
+    val isSubjectTrackingSupported: Boolean = false
 )
 
 interface CameraController {
@@ -295,6 +298,20 @@ interface CameraController {
     fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean
+
+    /**
+     * Makes a tap on the preview follow what it lands on, keeping focus and exposure on it, or
+     * focus once again when [onTracked] is null.
+     *
+     * [onTracked] hears where the subject is, in the preview's coordinates, each time it is found
+     * in a new frame, and [onLost] once it is gone. Nothing is drawn over the preview, so an app
+     * that wants a box draws its own. [CameraState.isSubjectTrackingSupported] says in advance
+     * whether a tap can follow anything on this camera.
+     */
+    fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit = {}
+    )
 
     /**
      * Sweeps a panorama or a photosphere, with the guide drawn over the preview, and files it
@@ -566,6 +583,26 @@ private class CameraControllerImpl(
         return view.setFaceDetectionListener { faces, faceToView -> listener(faces, faceToView) }
     }
 
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for setSubjectTrackingListener")
+            return
+        }
+        if (onTracked == null) {
+            view.setSubjectTrackingListener(null)
+            return
+        }
+        view.setSubjectTrackingListener(object : CameraView.SubjectTrackingListener {
+            override fun onSubjectTracked(bounds: RectF) = onTracked(bounds)
+
+            override fun onSubjectLost() = onLost()
+        })
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun startPanorama(
         mode: PanoramaMode,
@@ -719,7 +756,8 @@ private fun CameraView.readCameraState(): CameraState {
         isAnalyzingFrames = isAnalyzingFrames,
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
-        isCapturingPanorama = isCapturingPanorama
+        isCapturingPanorama = isCapturingPanorama,
+        isSubjectTrackingSupported = isSubjectTrackingSupported
     )
 }
 

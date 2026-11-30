@@ -3,6 +3,7 @@ package com.xlythe.sample.camera;
 import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.content.Context;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
@@ -121,6 +122,19 @@ public class MainFragment extends CameraFragment {
         // Heard for a pinch as well as for a tap on a preset, so the highlight follows the zoom
         // however it got there.
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
+        // A tap follows what it lands on, as a phone's camera app does, with a box around it.
+        SubjectBox subjectBox = view.findViewById(R.id.subject_box);
+        mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull RectF bounds) {
+                subjectBox.show(bounds);
+            }
+
+            @Override
+            public void onSubjectLost() {
+                subjectBox.hide();
+            }
+        });
         mExposureSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {

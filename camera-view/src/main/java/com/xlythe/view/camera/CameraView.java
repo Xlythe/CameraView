@@ -572,6 +572,16 @@ public class CameraView extends FrameLayout {
     @Nullable
     private FaceDetectionListener mFaceDetectionListener;
 
+    /**
+     * The caller's subject listener. While one is set, a tap follows a subject rather than
+     * focusing once.
+     */
+    @Nullable
+    private SubjectTrackingListener mSubjectTrackingListener;
+
+    /** Follows the subject a tap picked, for {@link #mSubjectTrackingListener}. */
+    private SubjectTracking mSubjectTracking;
+
     // When true, avoid adding/removing views. While usually harmless (although it can cause state
     // loss), it's especially important since calling removeView(TextureView) after
     // onSaveInstanceState() will trigger a NPE on Android N.
@@ -662,6 +672,7 @@ public class CameraView extends FrameLayout {
             chosen.recycle();
         }
         mCameraModule = createModule(backend);
+        mSubjectTracking = new SubjectTracking(this, mCameraModule);
 
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.CameraView);
@@ -897,6 +908,9 @@ public class CameraView extends FrameLayout {
                 return;
             }
             setStatus(Status.OPEN);
+            if (mSubjectTrackingListener != null) {
+                mSubjectTracking.prepare();
+            }
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraOpened();
             }
@@ -1354,6 +1368,7 @@ public class CameraView extends FrameLayout {
         stopBurst();
         exitBarcodeScanner();
         stopFrameAnalysis();
+        mSubjectTracking.release();
         mLocationTracker.stop();
         finishZoomAnimation();
         mCameraModule.close();
@@ -1655,6 +1670,9 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
+        // recording ends tracking on all of them alike.
+        mSubjectTracking.stop(true /* reportLost */);
         mCameraModule.startRecording(file);
     }
 
@@ -1780,6 +1798,8 @@ public class CameraView extends FrameLayout {
             return false;
         }
 
+        // The scanner takes the frames tracking was reading.
+        mSubjectTracking.release();
         mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(listener, format, formats);
         if (mUsingModuleBarcodeScanner) {
             return true;
@@ -1836,6 +1856,8 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "This backend draws no effects, so there is nothing to composite with");
             return false;
         }
+        // The segmenter takes the frames tracking was reading.
+        mSubjectTracking.release();
         setFrameRenderer(replacer);
         if (!mCameraModule.startSegmentation(replacer::setMask)) {
             setFrameRenderer(null);
@@ -1887,7 +1909,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
-    private boolean isReadingFrames() {
+    boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
                 || mPanoramaSession != null;
     }
@@ -1948,6 +1970,8 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
+        // The app's analyzer takes the frames tracking was reading.
+        mSubjectTracking.release();
         mFrameStream = new FrameStream(mCameraModule.getCanvas(), this, params, analyzer);
         mFrameStream.start();
         return true;
@@ -2088,6 +2112,8 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "A sweep cannot run while the background is being replaced");
             return false;
         }
+        // The sweep takes the frames tracking was reading.
+        mSubjectTracking.release();
         PanoramaCallback callback = new PanoramaCallback(listener, gallery);
         PanoramaSession session = new PanoramaSession(getContext(),
                 mode == PanoramaMode.PHOTOSPHERE, file, getPictureQuality(),
@@ -2437,6 +2463,9 @@ public class CameraView extends FrameLayout {
      */
     public void toggleCamera() {
         cancelZoomAnimation();
+        // A subject seen through one lens is not in the other's frames, and the frames are sized
+        // for the old lens, so both go; the next tap starts them again.
+        mSubjectTracking.release();
         mCameraModule.toggleCamera();
     }
 
@@ -2449,6 +2478,7 @@ public class CameraView extends FrameLayout {
         }
 
         cancelZoomAnimation();
+        mSubjectTracking.release();
         mCameraModule.setLensFacing(lensFacing);
     }
 
@@ -2566,6 +2596,82 @@ public class CameraView extends FrameLayout {
 
     public boolean isFocusReticleEnabled() {
         return mFocusReticleEnabled;
+    }
+
+    /**
+     * Follows a subject picked by a tap on the preview, as a camera app's tap-to-track does.
+     *
+     * <p>This library draws nothing over the preview, so an app that wants a box around the
+     * subject draws its own from here.</p>
+     *
+     * @see #setSubjectTrackingListener
+     */
+    public interface SubjectTrackingListener {
+        /**
+         * Called on the main thread each time the subject is found in a new frame.
+         *
+         * @param bounds where the subject is, in this view's coordinates
+         */
+        void onSubjectTracked(@NonNull RectF bounds);
+
+        /**
+         * Called on the main thread once the subject is gone: it left the frame, the camera
+         * closed or changed lens, a recording started, or frame analysis, the barcode scanner, a
+         * sweep or a replaced background took the frames. Focus goes back to the camera's own
+         * choice until the next tap.
+         */
+        void onSubjectLost();
+    }
+
+    /**
+     * Makes a tap on the preview follow what it lands on, or focus once again when given null.
+     *
+     * <p>The camera then keeps its focus and exposure on the subject as it or the camera moves,
+     * until the subject is lost or another tap picks a new one. A tap on something with nothing
+     * to follow, such as a blank wall, focuses there once. A camera that cannot track keeps
+     * focusing once per tap, and the listener is not called.</p>
+     *
+     * <p>Following a subject reads the camera's frames, so it gives way to
+     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama and a replaced
+     * background, and does not start while any of them runs.</p>
+     *
+     * @see #isSubjectTrackingSupported
+     */
+    @UiThread
+    public void setSubjectTrackingListener(@Nullable SubjectTrackingListener listener) {
+        mSubjectTrackingListener = listener;
+        if (listener == null) {
+            mSubjectTracking.release();
+        } else if (isOpen()) {
+            mSubjectTracking.prepare();
+        }
+    }
+
+    /**
+     * Whether this camera can follow a subject.
+     *
+     * <p>Worth asking before offering tap-to-track: it needs a camera whose frames can be read
+     * and that can be told where to focus or meter, which most external cameras cannot.</p>
+     */
+    @UiThread
+    public boolean isSubjectTrackingSupported() {
+        return mCameraModule.isSubjectTrackingSupported();
+    }
+
+    /** The listener set by {@link #setSubjectTrackingListener}, for the tracker to report to. */
+    @Nullable
+    SubjectTrackingListener getSubjectTrackingListener() {
+        return mSubjectTrackingListener;
+    }
+
+    /** Focuses once on a point on this view, as a tap does when it is not following a subject. */
+    @UiThread
+    void focusAt(float x, float y) {
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (area(focusArea) != 0 && area(meteringArea) != 0) {
+            focus(focusArea, meteringArea);
+        }
     }
 
     /**
@@ -2980,12 +3086,9 @@ public class CameraView extends FrameLayout {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
-                    } else {
-                        Rect focusArea = meteringArea(event.getX(), event.getY(), 1f);
-                        Rect meteringArea = meteringArea(event.getX(), event.getY(), 1.5f);
-                        if (area(focusArea) != 0 && area(meteringArea) != 0) {
-                            focus(focusArea, meteringArea);
-                        }
+                    } else if (mSubjectTrackingListener == null || isRecording()
+                            || !mSubjectTracking.start(event.getX(), event.getY())) {
+                        focusAt(event.getX(), event.getY());
                     }
                 }
                 break;
