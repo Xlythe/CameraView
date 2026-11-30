@@ -267,15 +267,26 @@ public class TextSelectionView extends View {
         if (selection == null || !selection.hasSelection()) {
             return;
         }
-        for (int i = selection.getStart(); i <= selection.getEnd(); i++) {
-            float[] corners = selection.slot(i).piece.corners();
-            mPath.reset();
-            mPath.moveTo(corners[0], corners[1]);
-            for (int c = 2; c < 8; c += 2) {
-                mPath.lineTo(corners[c], corners[c + 1]);
+        // One run per line, from its first selected word's left edge to its last's right edge,
+        // so the spaces between words are highlighted too, as a text view highlights them.
+        int index = selection.getStart();
+        while (index <= selection.getEnd()) {
+            TextSelection.Slot first = selection.slot(index);
+            int last = index;
+            while (last + 1 <= selection.getEnd() && selection.slot(last + 1).block == first.block
+                    && selection.slot(last + 1).line == first.line) {
+                last++;
             }
+            float[] start = first.piece.corners();
+            float[] end = selection.slot(last).piece.corners();
+            mPath.reset();
+            mPath.moveTo(start[0], start[1]);
+            mPath.lineTo(end[2], end[3]);
+            mPath.lineTo(end[4], end[5]);
+            mPath.lineTo(start[6], start[7]);
             mPath.close();
             canvas.drawPath(mPath, mHighlightPaint);
+            index = last + 1;
         }
         drawHandle(canvas, mStartHandle, startHandlePoint(selection), true);
         drawHandle(canvas, mEndHandle, endHandlePoint(selection), false);
