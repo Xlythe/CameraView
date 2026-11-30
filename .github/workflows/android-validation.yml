@@ -115,9 +115,14 @@ jobs:
           -Pcameraview.jxl=true -Pcameraview.libjxl.dir="$HOME/libjxl"
           :camera-view-jxl:lintRelease
           :camera-view-jxl:assembleRelease
-      - name: Report the size of each ABI's library
-        run: >-
-          unzip -l camera-view-jxl/build/outputs/aar/camera-view-jxl-release.aar 'jni/*' | tee -a "$GITHUB_STEP_SUMMARY"
+          :camera-view-jxl:generatePomFileForReleasePublication
+      # The size each ABI adds to an app, and the licence notices the AAR carries for them.
+      - name: Report each ABI's library and the licence notices
+        run: |
+          aar=camera-view-jxl/build/outputs/aar/camera-view-jxl-release.aar
+          unzip -l "$aar" 'jni/*' | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
+          unzip -l "$RUNNER_TEMP/classes.jar" 'META-INF/camera-view-jxl/*' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the add-on's device tests
         run: >-
           gradle --no-daemon --stacktrace
@@ -134,6 +139,7 @@ jobs:
             camera-view-jxl/build/reports/**
             camera-view-jxl/build/outputs/androidTest-results/**
             camera-view-jxl/build/outputs/aar/*.aar
+            camera-view-jxl/build/publications/release/pom-default.xml
 
   managed-device:
     needs: verify
