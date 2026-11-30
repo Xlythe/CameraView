@@ -1352,6 +1352,21 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /** Whether the open camera can hold its exposure, as its parameters say. */
+    @MainThread
+    @Override
+    public boolean canLockExposure() {
+        if (mCamera == null) {
+            return false;
+        }
+        try {
+            return mCamera.getParameters().isAutoExposureLockSupported();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera can hold its exposure", e);
+            return false;
+        }
+    }
+
     /**
      * Writes the exposure lock into a camera's parameters, for whichever of auto-exposure and
      * auto white balance it can hold.

@@ -519,6 +519,20 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
+A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
+then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
+setIntensity takes it from none to full.
+```java
+ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
+Look look = new Look.Builder()
+    .setToneCurve(ToneCurve.fade(0.3f))
+    .setLut(lut)
+    .setVignette(0.4f, 0.5f)
+    .setGrain(0.5f, 0.002f)
+    .build();
+mCameraView.setFrameRenderer(new LookFilter(look));
+```
+
 A renderer draws the picture the right way up as it is shown. Whatever it draws at the top is at
 the top of the preview, the recording and the picture, and left stays left, from either camera
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
@@ -536,6 +550,12 @@ mCameraView.exitBackgroundReplacement();
 ```
 To use a segmentation model of your own, set a BackgroundReplacer with setFrameRenderer and hand
 it each SegmentationMask with setMask.
+
+setBackgroundLook keeps the camera's own background and draws it through a Look instead: grey
+behind a subject in colour, or darkened behind a clean one.
+```java
+replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
@@ -692,8 +712,8 @@ Viewing any media
 MediaView shows whatever a file turns out to be, worked out from its contents: a picture to zoom
 into, a panorama to pan along, a photo sphere to look around, a video, a motion photo whose clip
 plays while it is held, a 360° video, a recording, or an animated picture. A tap plays and pauses;
-a thin line along the bottom shows how far it has played. HDR pictures and videos show in HDR
-where the screen can, except a 360° video, which is drawn in standard range.
+a thin line along the bottom shows how far it has played. HDR pictures and videos, 360° videos
+included, show in HDR where the screen can.
 ```java
 mMediaView.setUri(uri);                  // or setFile(file)
 mMediaView.setMediaListener(new MediaListener() {
@@ -722,7 +742,7 @@ What shows depends on what the device decodes:
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
-| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos are tone-mapped |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
@@ -731,8 +751,9 @@ Editing pictures
 -----------------
 PictureEditor writes an edited copy of a picture, leaving the original alone and keeping its
 metadata. Describe the changes with PictureEdits: a perspective, a quarter turn, flips, a
-straightening, a crop, a colour matrix, and a drawing or stickers to lay over it. It can write
-JPEG, PNG, WebP, and HEIF or AVIF where the device has an encoder for them.
+straightening, a crop, a colour matrix, a Look, and a drawing or stickers to lay over it. A Look
+comes out as LookFilter showed it live. It can write JPEG, PNG, WebP, and HEIF or AVIF where the
+device has an encoder for them.
 ```java
 PictureEditor editor = new PictureEditor(context, uri, output, new PictureEdits.Builder()
     .setRotationDegrees(90)
@@ -802,6 +823,33 @@ The listener is called on the main thread, with onVideoEdited(File) or onFailure
 abandoned while it runs, and reports nothing when it is.
 ```java
 editor.cancel();
+```
+It also joins recordings, fading each into the next or cutting, plays them faster or slower with
+voices kept at their pitch, and mixes music under the recorded sound. Stickers and text from an
+OverlayView are drawn over the video, each for its own time, and move by keyframes: where an item
+is, how large, how turned and how opaque at a moment, eased between.
+```java
+Overlay caption = new Overlay.Builder(mOverlayView.getOverlays().get(0))
+    .setTimeRangeMillis(1000, 4000)
+    .setKeyframes(Arrays.asList(
+        new Keyframe.Builder(0).setCenter(100, 900).setOpacity(0).build(),
+        new Keyframe.Builder(500).setCenter(540, 900).setOpacity(1)
+            .setEasing(Keyframe.EASING_OUT).build()))
+    .build();
+
+new VideoEdits.Builder()
+    .addClip(secondRecording, 0, VideoEdits.UNSET_TIME_MS)
+    .setCrossfadeMs(500)
+    .setSpeed(1.5f)
+    .setBackgroundMusic(music, 0.3f)
+    .setOverlays(Collections.singletonList(caption), width, height)
+    .build();
+```
+A still from a video is the frame on screen at a moment, at full resolution, with the video's
+metadata, edited as a picture.
+```java
+new PictureEditor(context, videoUri, positionMillis, output, new PictureEdits.Builder().build())
+    .start();
 ```
 
 License
