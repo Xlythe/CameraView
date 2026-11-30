@@ -19,6 +19,8 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
 
+import java.util.function.BooleanSupplier;
+
 /**
  * Stands CameraX up against Robolectric's camera2 shadows.
  *
@@ -39,6 +41,11 @@ import org.robolectric.shadows.ShadowPackageManager;
  * </ul>
  */
 public final class FakeCameraXHost {
+    /** How long {@link #await} waits for its condition before giving up. */
+    private static final long AWAIT_TIMEOUT_MILLIS = 10_000;
+    /** How long {@link #await} yields to CameraX's threads between looks. */
+    private static final long AWAIT_POLL_MILLIS = 20;
+
     private static boolean sConfigured;
 
     private final ActivityController<Activity> mController;
@@ -155,19 +162,36 @@ public final class FakeCameraXHost {
      * @return whether a camera was bound
      */
     public static boolean awaitBind(CameraXModule module) {
-        for (int attempt = 0; attempt < 100; attempt++) {
+        return await(module::isCameraBoundForTesting);
+    }
+
+    /**
+     * Idles until the condition holds, or gives up, as {@link #awaitBind} does.
+     *
+     * <p>It returns as soon as the condition holds, so the deadline costs a passing test nothing.
+     * The deadline is long because those threads compete with everything else on the machine: a
+     * bind took over two seconds under a loaded build.</p>
+     *
+     * @return whether the condition held in time
+     */
+    public static boolean await(BooleanSupplier condition) {
+        // The wall clock, because Robolectric's SystemClock stands still while the looper waits.
+        long deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MILLIS;
+        while (true) {
             idle();
-            if (module.isCameraBoundForTesting()) {
+            if (condition.getAsBoolean()) {
                 return true;
             }
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
+            }
             try {
-                Thread.sleep(20);
+                Thread.sleep(AWAIT_POLL_MILLIS);
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 return false;
             }
         }
-        return false;
     }
 
     public void release() {
