@@ -362,20 +362,48 @@ public final class CameraXModuleTest {
 
     /**
      * A still beside analysis that keeps no frames is held to the sizes kept frames would hold it
-     * to. On the API 37 emulator HIGH's bound puts 1280x720 first, and CameraX holds a still
-     * taken from kept frames to 1856x1392: unheld, a picture beside the segmenter is 576x1280,
-     * against 836x1856 apart from it.
+     * to, so it comes out the size it would apart from the analysis: on a camera that reprocesses
+     * kept frames at 1440x1080, which HIGH's bound allows, it takes that rather than the 1280x720
+     * the bound would put first.
      */
     @Test
     public void aStillBesideAnalysisIsHeldToTheSizesKeptFramesAllow() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
                 CameraView.Quality.HIGH, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
-                Collections.singletonList(new Size(1856, 1392)));
+                Collections.singletonList(new Size(1440, 1080)));
 
         assertEquals(new Size(1920, 1080), selector.getResolutionStrategy().getBoundSize());
-        assertEquals(Collections.singletonList(new Size(1856, 1392)),
+        assertEquals(Collections.singletonList(new Size(1440, 1080)),
                 selector.getResolutionFilter().filter(Arrays.asList(new Size(1280, 720),
-                        new Size(1856, 1392), new Size(1024, 768), new Size(640, 480)), 90));
+                        new Size(1440, 1080), new Size(1024, 768), new Size(640, 480)), 90));
+    }
+
+    /**
+     * Below MAX a still is taken from kept frames only where they are reprocessed at a size within
+     * its quality's bound, since CameraX takes it at that size whatever its selector asks. On the
+     * API 37 emulator they are 1856x1392 alone, which is beyond every bound but MAX's: a LOW
+     * picture taken from them came out at that size, where Camera2 holds LOW to 640x480.
+     */
+    @Test
+    public void keptFramesAreUsedOnlyWhereTheyFitTheBound() {
+        List<Size> emulator = Collections.singletonList(new Size(1856, 1392));
+        assertFalse(CameraXModule.keptFramesFit(CameraView.Quality.LOW, emulator));
+        assertFalse(CameraXModule.keptFramesFit(CameraView.Quality.MEDIUM, emulator));
+        assertFalse("1392 rows is more than HIGH's 1080",
+                CameraXModule.keptFramesFit(CameraView.Quality.HIGH, emulator));
+        assertTrue("MAX has no bound", CameraXModule.keptFramesFit(CameraView.Quality.MAX,
+                emulator));
+
+        List<Size> phone = Arrays.asList(new Size(4000, 3000), new Size(1920, 1080),
+                new Size(640, 480));
+        assertTrue(CameraXModule.keptFramesFit(CameraView.Quality.LOW, phone));
+        assertTrue(CameraXModule.keptFramesFit(CameraView.Quality.HIGH, phone));
+        assertTrue("a camera that cannot say keeps frames as before",
+                CameraXModule.keptFramesFit(CameraView.Quality.LOW, Collections.emptyList()));
+
+        assertTrue("a portrait size is held to the bound turned",
+                CameraXModule.fits(new Size(480, 640), new Size(640, 480)));
+        assertFalse(CameraXModule.fits(new Size(720, 480), new Size(640, 480)));
     }
 
     /** A MAX still held to some sizes still takes the largest of them first. */
