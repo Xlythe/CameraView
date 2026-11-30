@@ -36,10 +36,13 @@ import org.robolectric.Shadows;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A whole sweep, from frames and rotation to a file on disk, without a camera.
@@ -152,6 +155,52 @@ public class PanoramaSessionTest {
     }
 
     @Test
+    public void photosphere_finishedAboveTheFloor_fillsItIn_andSaysWhatTheFramesPainted()
+            throws IOException {
+        PanoramaSession session = session(true);
+        assertTrue(session.start());
+        feed(session, 0f, 0f, 0f, false);
+        // Every target but those on the floor, as when a sweep is ended over a tripod.
+        int aims = 0;
+        while (aims < 600) {
+            GuideState state = session.getGuideState();
+            int target = -1;
+            for (int t = 0; t < state.targetPitches.length && target < 0; t++) {
+                if (!state.targetsDone[t] && state.targetPitches[t] > -50f) {
+                    target = t;
+                }
+            }
+            if (target < 0) {
+                break;
+            }
+            feed(session, state.targetYaws[target], state.targetPitches[target], 0f, false);
+            aims++;
+        }
+        assertTrue("the guide never ran out of targets", aims < 600);
+        assertTrue(session.isRunning());
+        session.finish();
+        awaitResult();
+
+        BitmapFactory.Options bounds = decodeBounds(file);
+        MediaTags.Panorama metadata = MediaTags.open(file).getPanorama();
+        assertNotNull(metadata);
+        int fullHeight = metadata.getFullPanoHeightPixels();
+        int top = metadata.getCroppedAreaTopPixels();
+        // The picture reaches all the way down, the hole under the camera filled in...
+        assertEquals(fullHeight, top + bounds.outHeight);
+        assertEquals(bounds.outHeight, (int) metadata.getCroppedAreaImageHeightPixels());
+        // ...and says which part the frames painted: all the way round, down to the floor.
+        assertNotNull(metadata.getLargestValidInteriorRectHeight());
+        assertEquals(0, (int) metadata.getLargestValidInteriorRectLeft());
+        assertEquals(bounds.outWidth, (int) metadata.getLargestValidInteriorRectWidth());
+        int paintedBottom = metadata.getLargestValidInteriorRectTop()
+                + metadata.getLargestValidInteriorRectHeight();
+        assertTrue(paintedBottom < bounds.outHeight);
+        float lowest = 90f - 180f * (top + paintedBottom) / fullHeight;
+        assertTrue("painted down to " + lowest + " degrees", lowest < -50f && lowest > -88f);
+    }
+
+    @Test
     public void panorama_finishesAllTheWayRound_andSavesABand() throws IOException {
         addSensor(Sensor.TYPE_ROTATION_VECTOR);
         sensor = new RotationSensor(context);
@@ -203,6 +252,21 @@ public class PanoramaSessionTest {
         // Placed in the middle of the full panorama, so it never runs off the edge.
         assertEquals(((int) metadata.getFullPanoWidthPixels() - (int) metadata.getCroppedAreaImageWidthPixels()) / 2,
                 (int) metadata.getCroppedAreaLeftPixels());
+        // Nobody said the camera held its exposure, so the metadata does not claim it.
+        assertEquals(Boolean.FALSE, metadata.getExposureLockUsed());
+    }
+
+    @Test
+    public void aSweepWhoseCameraHeldItsExposure_saysSo() throws IOException {
+        PanoramaSession session = session(false);
+        assertTrue(session.start());
+        session.setExposureLockUsed(true);
+        for (int yaw = 0; yaw <= 60; yaw += 5) {
+            feed(session, yaw, 0f, 0f, false);
+        }
+        session.finish();
+        awaitResult();
+        assertEquals(Boolean.TRUE, MediaTags.open(file).getPanorama().getExposureLockUsed());
     }
 
     @Test
@@ -273,7 +337,7 @@ public class PanoramaSessionTest {
         session.cancel();
         // A frame after the end is ignored.
         feed(session, 20f, 0f, 0f, false);
-        drainFor(200);
+        awaitWorker(session);
         assertNull(recorder.saved);
         assertFalse(recorder.failed);
         assertFalse(file.exists());
@@ -286,7 +350,8 @@ public class PanoramaSessionTest {
         feed(session, 0f, 0f, 0f, false);
         session.finish();
         session.cancel();
-        drainFor(2000);
+        // However long the write takes: a fixed wait ran out under load, with the file still there.
+        awaitWorker(session);
         assertNull(recorder.saved);
         assertFalse(recorder.failed);
         assertFalse(file.exists());
@@ -557,12 +622,32 @@ public class PanoramaSessionTest {
         assertTrue("the sweep never reported back", recorder.saved != null || recorder.failed);
     }
 
-    private void drainFor(long millis) {
-        long deadline = System.currentTimeMillis() + millis;
-        while (System.currentTimeMillis() < deadline) {
-            drain();
-            Thread.yield();
+    /**
+     * Waits for the session's worker to finish everything it was given, then runs what it handed
+     * back to the main thread, which is where a cancelled picture is removed. The worker is shut
+     * down by the end of a sweep, so it terminates once its last task is done.
+     */
+    private void awaitWorker(@NonNull PanoramaSession session) {
+        ExecutorService worker;
+        try {
+            Field field = PanoramaSession.class.getDeclaredField("mWorker");
+            field.setAccessible(true);
+            worker = (ExecutorService) field.get(session);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
         }
+        long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        try {
+            while (!worker.awaitTermination(10, TimeUnit.MILLISECONDS)
+                    && System.currentTimeMillis() < deadline) {
+                drain();
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
+        assertTrue("the session's worker never finished", worker.isTerminated());
+        drain();
     }
 
     private static BitmapFactory.Options decodeBounds(File file) {

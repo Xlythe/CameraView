@@ -88,6 +88,7 @@
         <attr name="audioPlaceholder" format="reference" />
         <!-- What shows in place of a file that cannot be shown; @null for nothing. -->
         <attr name="errorPlaceholder" format="reference" />
+        <!-- Ignored: HDR shows wherever the media and the display are HDR. -->
         <attr name="hdrEnabled" format="boolean" />
         <attr name="gyroscopeEnabled" format="boolean" />
     </declare-styleable>

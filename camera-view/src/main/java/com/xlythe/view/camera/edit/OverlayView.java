@@ -174,6 +174,11 @@ public class OverlayView extends View {
     private boolean mGestureCommitted;
     /** Whether the dragged item is over the delete zone. */
     private boolean mOverDeleteZone;
+    /**
+     * The name of the item a long press is dragging out, or null. Dropped back on this view, it
+     * moves rather than being added again.
+     */
+    @Nullable private String mDraggingOut;
     /** Spots taps and long presses. */
     private final GestureDetector mGestures;
 
@@ -296,8 +301,7 @@ public class OverlayView extends View {
                 if (overlay.getKind() == Overlay.KIND_IMAGE) {
                     load(overlay, false);
                 } else if (overlay.getText() != null) {
-                    mContents.put(overlay.getId(), OverlayContent.text(overlay.getText(),
-                            overlay.getTextColor(), overlay.getHeight() * 0.8f));
+                    mContents.put(overlay.getId(), OverlayContent.text(overlay));
                 }
             }
         }
@@ -487,6 +491,9 @@ public class OverlayView extends View {
                 }
                 case DragEvent.ACTION_DROP:
                     return onDrop(event);
+                case DragEvent.ACTION_DRAG_ENDED:
+                    mDraggingOut = null;
+                    return true;
                 default:
                     return true;
             }
@@ -494,6 +501,20 @@ public class OverlayView extends View {
     }
 
     private boolean onDrop(@NonNull DragEvent event) {
+        String dragged = mDraggingOut;
+        mDraggingOut = null;
+        if (dragged != null && find(dragged) != null) {
+            // An item dragged out by a long press and dropped back here moves, as one step.
+            float[] point = {event.getX(), event.getY()};
+            mViewToCanvas.mapPoints(point);
+            List<Overlay> items = new ArrayList<>(mHistory.current());
+            int index = indexOf(items, dragged);
+            items.set(index, new Overlay.Builder(items.get(index))
+                    .setCenter(point[0], point[1]).build());
+            commit(items);
+            select(dragged);
+            return true;
+        }
         Uri uri = event.getLocalState() instanceof Uri ? (Uri) event.getLocalState() : null;
         String mime = null;
         ClipData clip = event.getClipData();
@@ -666,8 +687,8 @@ public class OverlayView extends View {
 
     /**
      * Draws every item that has decoded, in order, at a moment. On screen every item shows on
-     * one clock; in a picture of a moment of a video, only the items shown then, each animated
-     * from when it starts showing.
+     * one clock, where it was placed; in a picture of a moment of a video, only the items shown
+     * then, each animated from when it starts showing and moved by its keyframes.
      */
     private void drawItems(@NonNull Canvas canvas, long timeMillis, boolean screen) {
         for (Overlay overlay : mHistory.current()) {
@@ -675,12 +696,15 @@ public class OverlayView extends View {
             if (content == null || (!screen && !overlay.isShownAt(timeMillis))) {
                 continue;
             }
+            Overlay pose = screen ? overlay : overlay.at(timeMillis);
             int saved = canvas.save();
-            canvas.concat(overlay.matrix());
+            canvas.concat(pose.matrix());
+            float alpha = 255 * pose.getOpacity();
             if (screen && mOverDeleteZone && overlay.getId().equals(mSelected)) {
-                mBitmapPaint.setAlpha(128);
+                alpha /= 2;
             }
-            content.draw(canvas, overlay,
+            mBitmapPaint.setAlpha(Math.round(alpha));
+            content.draw(canvas, pose,
                     screen ? timeMillis : timeMillis - overlay.getStartMillis(), mBitmapPaint);
             mBitmapPaint.setAlpha(255);
             canvas.restoreToCount(saved);
@@ -774,6 +798,8 @@ public class OverlayView extends View {
         float y = event.getY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
+                // A drag out that never reported its end is over by the next touch.
+                mDraggingOut = null;
                 Overlay selected = mSelected == null ? null : find(mSelected);
                 int handle = selected == null || !mHandlesShown ? -1 : handleAt(selected, x, y);
                 if (handle >= 0) {
@@ -949,7 +975,9 @@ public class OverlayView extends View {
             return;
         }
         String mime = hit.getMimeType() == null ? "image/*" : hit.getMimeType();
-        startDrag(this, hit.getUri(), mime);
+        if (startDrag(this, hit.getUri(), mime)) {
+            mDraggingOut = hit.getId();
+        }
     }
 
     /** Which handle of an item a touch reaches, or -1. */

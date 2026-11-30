@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import android.media.Image;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -60,6 +61,14 @@ public final class CameraXSegmentationAnalyzer implements CameraXFrameAnalyzer {
                         .build()));
     }
 
+    /** Frames no larger than the model can use: see {@link SegmentationAnalyzer#MAX_FRAME_SIDE}. */
+    @MainThread
+    @NonNull
+    @Override
+    public Size getMaxSize() {
+        return SegmentationAnalyzer.maxFrameSize();
+    }
+
     /** Runs frames through the given segmenter, which a test supplies in ML Kit's place. */
     @VisibleForTesting
     CameraXSegmentationAnalyzer(@NonNull CameraView.SegmentationListener listener,
@@ -89,14 +98,15 @@ public final class CameraXSegmentationAnalyzer implements CameraXFrameAnalyzer {
         // Read as the frame arrives, since a lens switch can tell this analyzer about the next
         // camera while the model is still working on a frame from the last.
         boolean mirrored = mMirrored;
+        long timestampNanos = imageProxy.getImageInfo().getTimestamp();
         InputImage image = InputImage.fromMediaImage(
                 mediaImage, imageProxy.getImageInfo().getRotationDegrees());
         try {
             mSegmenter.process(image)
                     .addOnSuccessListener(mCallbackExecutor, mask -> {
                         if (mClosed.get()) return;
-                        mListener.onSegmentation(new SegmentationMask(
-                                mask.getBuffer(), mask.getWidth(), mask.getHeight(), mirrored));
+                        mListener.onSegmentation(new SegmentationMask(mask.getBuffer(),
+                                mask.getWidth(), mask.getHeight(), mirrored, timestampNanos));
                     })
                     .addOnFailureListener(mCallbackExecutor,
                             error -> Log.w(TAG, "CameraX segmentation failed", error))
