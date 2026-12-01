@@ -103,9 +103,9 @@ public class JxlDeviceTest {
     private static final int[] PICTURE = {5472, 3648};
 
     /**
-     * Where the full-size JPEG XL CFA DNG is, under the app's external files, for the timings:
+     * Where the full-size JPEG XL CFA DNG is, under the app's own files, for the timings:
      * raw.pixls.us's uncut file with its 5568x3708 CFA raw in lossless JPEG XL, which the run
-     * script pushes there (proof/dng-jxl/scripts/make_full_cfa_jxl.py makes it; it is too large
+     * script copies there (proof/dng-jxl/scripts/make_full_cfa_jxl.py makes it; it is too large
      * to be a fixture).
      */
     private static final String FULL_CFA = "jxl-develop-input/full-cfa.dng";
@@ -537,8 +537,8 @@ public class JxlDeviceTest {
 
     /**
      * The fixture's CFA raw, Malvar-He-Cutler demosaiced by real libjxl's decode and the native
-     * recipe: kept losslessly, at sample sizes 1 and 2 and with an odd crop, for the host's numpy
-     * reference to check pixel by pixel. Compared here with the same scene's 2048x1365 linear raw,
+     * recipe: kept losslessly, at sample sizes 1 and 2, with an odd crop and uncropped, for the
+     * host's numpy reference to check pixel by pixel. Compared here with the same scene's 2048x1365 linear raw,
      * which Lightroom demosaiced and the Stage A recipe develops, closely; and with Lightroom's
      * JPEG preview, loosely, since Lightroom adds its look.
      */
@@ -572,6 +572,22 @@ public class JxlDeviceTest {
         Bitmap shifted = LinearRawProbe.developCfa(file("cfa-odd.dng", odd), 1);
         assertEquals(488, shifted.getWidth());
         writePng(shifted, new File(folder, "cfa-odd.png"));
+        // Its DefaultCrop made the whole active area, so demosaicing reaches past its edges and
+        // reflects there.
+        byte[] whole = asset(CFA_DNG);
+        origin = u32(whole, entry(whole, CFA_IFD, 50719) + 8);
+        int size = u32(whole, entry(whole, CFA_IFD, 50720) + 8);
+        for (int i = 0; i < 2; i++) {
+            put32(whole, origin + 8 * i, 0);
+            put32(whole, size + 8 * i, 512);
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "cfa-whole.dng"))) {
+            out.write(whole);
+        }
+        Bitmap uncropped = LinearRawProbe.developCfa(file("cfa-whole.dng", whole), 1);
+        assertEquals(512, uncropped.getWidth());
+        assertEquals(512, uncropped.getHeight());
+        writePng(uncropped, new File(folder, "cfa-whole.png"));
 
         // The same scene in the 2048x1365 linear raw, developed by the same colour pipeline, in
         // 61-pixel blocks of ours. The host's reference differs by 0.70, 0.28 and 0.62 levels.
@@ -640,7 +656,7 @@ public class JxlDeviceTest {
      */
     @Test
     public void aFullSizeCfaRawDevelops() throws IOException {
-        File dng = new File(mContext.getExternalFilesDir(null), FULL_CFA);
+        File dng = new File(mContext.getFilesDir(), FULL_CFA);
         Assume.assumeTrue("No " + dng, dng.isFile());
         File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
         assertTrue(folder.isDirectory() || folder.mkdirs());
