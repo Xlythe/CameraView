@@ -1,6 +1,6 @@
 # Test media
 
-Real-world files the metadata tests read, each unchanged from its source. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
+Real-world files the metadata tests read, each unchanged from its source but for `rawpixls_canon_eos7dmk2_jxl_crop.dng`, a cut-down copy of a larger file. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
 
 | File | Source | Licence | Authors |
 |---|---|---|---|
@@ -95,3 +95,10 @@ Real-world files the metadata tests read, each unchanged from its source. Every 
 | `androidx_bear_vorbis_with_large_metadata.ogg` | https://raw.githubusercontent.com/androidx/media/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/test_data/src/test/assets/media/ogg/bear_vorbis_with_large_metadata.ogg | Apache-2.0 | The Android Open Source Project (androidx/media test data) |
 | `wavinfo_adm_test_bwf.wav` | https://raw.githubusercontent.com/iluvcapra/wavinfo/d7612f2fdfb8c01dea8e13385651528f1853a875/tests/test_files/adm/test_bwf.wav | MIT (wavinfo repo licence; recorder test files) | Jamie Hardt (iluvcapra/wavinfo) |
 | `chromium_colour_header_only.webm` | https://chromium.googlesource.com/chromium/src/+/7fada60b3bf162c09d03470e4093524204ad7b53/media/test/data/colour.webm | BSD-3-Clause (Chromium; media/test/data) | The Chromium Authors |
+| `libjxl_sunset_logo.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/sunset_logo/input.jxl | BSD-3-Clause (libjxl/conformance); the picture itself CC0, per the test case's `source` | the JPEG XL Project Authors; picture by Jon Sneyers |
+| `libjxl_bench_oriented_brg.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/bench_oriented_brg/input.jxl | BSD-3-Clause (libjxl/conformance) | the JPEG XL Project Authors |
+| `libjxl_alpha_premultiplied.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/alpha_premultiplied/input.jxl | BSD-3-Clause (libjxl/conformance) | the JPEG XL Project Authors |
+| `libjxl_1x1_exif_xmp.jxl` | https://raw.githubusercontent.com/libjxl/testdata/73695d303670c90e4d506ea89d9901b081385089/jxl/jpeg_reconstruction/1x1_exif_xmp.jxl | CC BY 4.0 (libjxl/testdata) | the JPEG XL Project Authors |
+| `libjxl_square-extended-size-container.jxl` | https://raw.githubusercontent.com/libjxl/testdata/73695d303670c90e4d506ea89d9901b081385089/jxl/boxes/square-extended-size-container.jxl | CC BY 4.0 (libjxl/testdata) | the JPEG XL Project Authors |
+| `libjxl_pq_gradient.jxl` | https://raw.githubusercontent.com/libjxl/testdata/73695d303670c90e4d506ea89d9901b081385089/jxl/pq_gradient.jxl | CC BY 4.0 (libjxl/testdata) | the JPEG XL Project Authors |
+| `rawpixls_canon_eos7dmk2_jxl_crop.dng` | https://raw.pixls.us/getfile.php/7023/nice/Canon%20-%20EOS%207D%20Mark%20II%20-%2016bit%20(3:2).dng (sha256 090e01f9a7a860b2f2f0ead770b8a9ba3b17ea98dc1997835c6bda2fc0a2ae54, 38,265,824 bytes): a Canon EOS 7D Mark II raw saved by Lightroom Classic 13.0.1 as a DNG 1.7 with Denoise, its enhanced linear raw and three reduced-resolution linear raws in JPEG XL. Cut to 1,196,293 bytes: every IFD, tag and byte before the raw's first tile kept as it is (header, metadata, thumbnail, JPEG preview, the three JPEG XL reduced-resolution images); the 5568x3708 CFA raw cut to its 2x2 tiles at rows 7-8, columns 10-11 (512x512, ActiveArea and DefaultCropSize made to fit), the 5496x3670 enhanced raw to its tile at row 2, column 4 (688x736). NewRawImageDigest no longer matches. | CC0 1.0 (raw.pixls.us) | uploaded to raw.pixls.us on 2023-11-23; the site names no author |

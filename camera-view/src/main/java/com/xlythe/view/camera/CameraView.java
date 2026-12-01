@@ -6,11 +6,13 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
@@ -23,6 +25,7 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Size;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
@@ -38,6 +41,7 @@ import android.widget.ImageView;
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
@@ -46,6 +50,7 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -235,6 +240,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_LOW_LIGHT_BOOST = "low_light_boost";
     /** Saved-state key for whether pictures are motion photos. */
     private static final String EXTRA_MOTION_PHOTO = "motion_photo";
+    /** Saved-state key for the slow-motion frame rate. */
+    private static final String EXTRA_SLOW_MOTION_FRAME_RATE = "slow_motion_frame_rate";
     /** Saved-state key for whether the camera's sounds play. */
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
@@ -431,7 +438,12 @@ public class CameraView extends FrameLayout {
         }
 
         @Override
-        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
+        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+            // TextureView has just reset the texture's buffers to the view's own size, which it
+            // does on every size change. The camera's stream is not the view's size, so it gets
+            // its own size back before a session can be configured from the reset one.
+            applyPreviewBufferSize(texture);
+        }
 
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -451,9 +463,26 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            mCameraModule.onPreviewFrameShown();
+            mCameraModule.dispatchPreviewFrameShown();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
+                    && mPanoramaSession != null) {
+                // The new frame is latched once this one is drawn, so its timestamp is read at
+                // the start of the next, before the guide draws again.
+                postOnAnimation(() -> {
+                    PanoramaSession session = mPanoramaSession;
+                    if (session != null) {
+                        session.onPreviewFrame(texture.getTimestamp());
+                    }
+                });
+            }
         }
     };
+
+    /**
+     * The size the camera streams the preview at, which TextureView's resets are undone to, or
+     * null while no camera stream has asked for one.
+     */
+    @Nullable private PreviewBuffer mPreviewBuffer;
 
     /** The current internal camera lifecycle status. Guarded by this CameraView monitor. */
     private Status mStatus = Status.CLOSED;
@@ -494,6 +523,21 @@ public class CameraView extends FrameLayout {
     @ColorInt
     private int mFocusReticleLockedColor = FocusReticle.DEFAULT_LOCKED_COLOR;
 
+    // For hardware and keyboard keys
+    /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
+    private boolean mVolumeKeysEnabled;
+    /** What holding a shutter key or the stylus button does. */
+    @NonNull
+    private KeyHoldAction mKeyHoldAction = KeyHoldAction.RECORD;
+    /** What the hold now under way started, so letting go ends that, or null for none. */
+    @Nullable
+    private KeyHoldAction mKeyHoldInProgress;
+    /** Turns shutter key and stylus button presses into pictures and holds. */
+    private final ShutterKeys mShutterKeys = new ShutterKeys(
+            mHandler, ViewConfiguration.getLongPressTimeout(), new ShutterKeyActions());
+    /** Whether the stylus's primary button was down at the last pointer event. */
+    private boolean mStylusButtonDown;
+
     // For pinch-to-zoom
     private PinchToZoomGestureDetector mScaleDetector;
     private boolean mIsPinchToZoomEnabled = true;
@@ -519,6 +563,9 @@ public class CameraView extends FrameLayout {
 
     /** Follows the device's location while the camera is open, for the backend to tag captures. */
     private final LocationTracker mLocationTracker = new LocationTracker(getContext());
+
+    /** Follows the ambient sensors while the camera is open, for the backend to record. */
+    private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
@@ -725,6 +772,9 @@ public class CameraView extends FrameLayout {
 
         mScaleDetector = new PinchToZoomGestureDetector(context);
         ensurePreviewViews();
+        // Focusable, so that a keyboard, a remote or a D-pad can reach the shutter keys. Not in
+        // touch mode, where it would take focus from the app's own fields.
+        setFocusable(true);
     }
 
     @Override
@@ -749,6 +799,9 @@ public class CameraView extends FrameLayout {
         mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
         mImagePreview.setVisibility(View.GONE);
         mVideoPreview.setVisibility(View.GONE);
+        // The confirmation's playback is the view's to run, so its keys stay with the shutter.
+        mVideoPreview.setFocusable(false);
+        mVideoPreview.setPlaybackSessionEnabled(false);
         mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
     }
 
@@ -780,6 +833,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
+        state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         if (mImagePendingConfirmation != null) {
@@ -820,6 +874,7 @@ public class CameraView extends FrameLayout {
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
+            setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
 
@@ -968,12 +1023,28 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * How far the device's screen is turned from its natural orientation, which is how far the
+     * camera's frames are turned back to stand upright.
+     *
+     * <p>That is the device's own screen even when this view is on another display, such as a TV
+     * a {@link android.app.Presentation} shows the preview on. The camera is in the device, so
+     * how the device is held decides which way is up in its frames; the other display's rotation,
+     * usually 0 whichever way the device is held, says nothing about that.</p>
+     *
      * @return One of 0, 90, 180, 270.
      */
     protected int getDisplayRotation() {
         Display display;
         if (Build.VERSION.SDK_INT >= 17) {
             display = getDisplay();
+            if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                Display device = ((DisplayManager) getContext()
+                        .getSystemService(Context.DISPLAY_SERVICE))
+                        .getDisplay(Display.DEFAULT_DISPLAY);
+                if (device != null) {
+                    display = device;
+                }
+            }
         } else {
             display = ((WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
         }
@@ -1016,6 +1087,65 @@ public class CameraView extends FrameLayout {
     @UiThread
     public SurfaceTexture getSurfaceTexture() {
         return mCameraView.getSurfaceTexture();
+    }
+
+    /**
+     * Sizes the preview's buffers for the camera stream that writes into them, and keeps that
+     * size when the view is resized.
+     *
+     * <p>TextureView resets its SurfaceTexture's buffers to the view's own size on every size
+     * change. A camera reads that size while it configures a session: from a reset texture it
+     * streams at whatever supported size is nearest the view, not the size it chose, and on
+     * Android 17 a reset that lands while the session is being created leaves the camera
+     * framework with no record of the preview output, so the session's first request fails and
+     * the camera closes. Each reset is undone from {@code onSurfaceTextureSizeChanged}.</p>
+     *
+     * @param owner the stream writing at this size, which alone can let it go again
+     */
+    @UiThread
+    void setPreviewBufferSize(@NonNull Object owner, @NonNull SurfaceTexture texture,
+            int width, int height) {
+        mPreviewBuffer = new PreviewBuffer(owner, width, height);
+        applyPreviewBufferSize(texture);
+    }
+
+    /**
+     * Stops keeping the preview's buffers at the size {@code owner} asked for, once it no longer
+     * writes into them. A size asked for since by another stream is kept.
+     */
+    @UiThread
+    void clearPreviewBufferSize(@NonNull Object owner) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        if (buffer != null && buffer.mOwner == owner) {
+            mPreviewBuffer = null;
+        }
+    }
+
+    /** Gives the texture's buffers the camera stream's size, if a stream has asked for one. */
+    @UiThread
+    private void applyPreviewBufferSize(@NonNull SurfaceTexture texture) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        // Below API 15 a texture's buffer size can't be set, and the old camera API, the only
+        // backend there, sizes its stream from its parameters regardless.
+        if (buffer != null && Build.VERSION.SDK_INT >= 15) {
+            texture.setDefaultBufferSize(buffer.mWidth, buffer.mHeight);
+        }
+    }
+
+    /** A size a camera stream writes the preview at, and the stream that asked for it. */
+    private static final class PreviewBuffer {
+        /** The stream writing at this size, compared by identity. */
+        @NonNull final Object mOwner;
+        /** The width of the buffers the stream writes. */
+        final int mWidth;
+        /** The height of the buffers the stream writes. */
+        final int mHeight;
+
+        PreviewBuffer(@NonNull Object owner, int width, int height) {
+            mOwner = owner;
+            mWidth = width;
+            mHeight = height;
+        }
     }
 
     @UiThread
@@ -1358,6 +1488,12 @@ public class CameraView extends FrameLayout {
         return mLocationTracker;
     }
 
+    /** Read by {@link ICameraModule#getAmbientConditions}, for a capture to record. */
+    @NonNull
+    AmbientSensors getAmbientSensors() {
+        return mAmbientSensors;
+    }
+
     protected void onOpen() {
         mCameraModule.loadSounds();
         mCameraModule.open();
@@ -1369,6 +1505,7 @@ public class CameraView extends FrameLayout {
         }
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
+        mAmbientSensors.start();
     }
 
     /**
@@ -1380,16 +1517,21 @@ public class CameraView extends FrameLayout {
         super.onWindowFocusChanged(hasWindowFocus);
         if (hasWindowFocus) {
             mLocationTracker.refresh();
+        } else {
+            // The release of a key held now goes to whatever took the focus.
+            mShutterKeys.cancel();
         }
     }
 
     protected void onClose() {
+        mShutterKeys.cancel();
         // A camera being closed is no reason to lose the half of a room already swept.
         stopPanorama();
         stopBurst();
         exitBarcodeScanner();
         stopFrameAnalysis();
         mLocationTracker.stop();
+        mAmbientSensors.stop();
         finishZoomAnimation();
         mCameraModule.close();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
@@ -1689,6 +1831,15 @@ public class CameraView extends FrameLayout {
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
+        recordTo(file);
+    }
+
+    /**
+     * Records a video into the file. The microphone is the caller's to check: the public methods
+     * require it of their callers, and a held key checks it itself, since nothing above a key
+     * press can be asked to hold it.
+     */
+    private void recordTo(File file) {
         Log.v(TAG, "Recording a video");
         if (mBurst != null) {
             Log.w(TAG, "Cannot record while a burst is running");
@@ -2535,6 +2686,40 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Records in slow motion: how many frames a second the camera takes, one of
+     * {@link #getSupportedSlowMotionFrameRates()}, or 0, the default, to record normally.
+     *
+     * <p>The recording plays back at 30 frames a second, so one taken at 120 plays four times
+     * slower than it happened and one taken at 240 eight times. It has no sound, since sound
+     * slowed that far is noise. A maximum duration is the length of the video, not the time it
+     * took to record.</p>
+     *
+     * <p>Read when a recording starts, so a change waits for the next one. A recording started at
+     * a rate the active camera does not take, or while a {@link FrameRenderer} or a
+     * {@link CameraTextureProvider} is set, reports a failure. While a slow-motion recording
+     * runs, {@link #takePicture} reports a failure and the recording continues.</p>
+     */
+    public void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        mCameraModule.setSlowMotionFrameRate(framesPerSecond);
+    }
+
+    /** Returns how many frames a second the next recording is taken at, or 0 for normally. */
+    @IntRange(from = 0)
+    public int getSlowMotionFrameRate() {
+        return mCameraModule.getSlowMotionFrameRate();
+    }
+
+    /**
+     * Returns the frame rates the active camera records slow motion at, slowest first, or an
+     * empty list for a camera that cannot. Cameras on one device can differ, so read it once the
+     * camera has opened, and again after a lens switch.
+     */
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return mCameraModule.getSupportedSlowMotionFrameRates();
+    }
+
+    /**
      * Whether this camera can report the faces it is tracking.
      *
      * <p>Almost every camera can: it needs faces to decide what to focus and expose for, so the
@@ -3105,12 +3290,264 @@ public class CameraView extends FrameLayout {
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
+        mShutterKeys.cancel();
         // The window outlives the view, and should not stay in HDR on its behalf.
         mHdrStreams.reset();
     }
 
     @Override
+    protected void onFocusChanged(boolean gainFocus, int direction,
+            @Nullable Rect previouslyFocusedRect) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+        if (!gainFocus) {
+            mShutterKeys.cancel();
+        }
+    }
+
+    /**
+     * Turns hardware and keyboard keys into the shutter, as a phone's own camera app does:
+     *
+     * <ul>
+     *   <li>The camera key ({@link KeyEvent#KEYCODE_CAMERA}), Space and Enter, and a headset's
+     *   button ({@link KeyEvent#KEYCODE_HEADSETHOOK}, {@link KeyEvent#KEYCODE_MEDIA_PLAY_PAUSE}),
+     *   which is what a Bluetooth selfie remote sends besides volume up.</li>
+     *   <li>The volume keys, once {@link #setVolumeKeysEnabled} turns them on.</li>
+     *   <li>A camera's half-pressed shutter ({@link KeyEvent#KEYCODE_FOCUS}) focuses on the
+     *   middle of the preview.</li>
+     * </ul>
+     *
+     * <p>A key pressed and let go takes a picture, as {@link #takePicture()} does. Held, it does
+     * what {@link #setKeyHoldAction} says until it is let go. Keys reach the view while it has
+     * focus; an activity that wants them everywhere passes them on from its own
+     * {@code onKeyDown} and {@code onKeyUp}.</p>
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_FOCUS) {
+            if (event.getRepeatCount() == 0) {
+                focusOnCenter();
+            }
+            return true;
+        }
+        if (!isShutterKey(keyCode)) {
+            return super.onKeyDown(keyCode, event);
+        }
+        // A key held repeats its down; only the first counts.
+        if (event.getRepeatCount() == 0) {
+            mShutterKeys.press(keyCode);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_FOCUS) {
+            return true;
+        }
+        if (!isShutterKey(keyCode)) {
+            return super.onKeyUp(keyCode, event);
+        }
+        if (event.isCanceled()) {
+            mShutterKeys.cancel();
+        } else {
+            mShutterKeys.release(keyCode);
+        }
+        return true;
+    }
+
+    /**
+     * Whether a key works the shutter now. None does while a capture waits for confirmation, so
+     * the app can give the keys to its own confirm and reject.
+     */
+    private boolean isShutterKey(int keyCode) {
+        if (isImageConfirmationPending() || isVideoConfirmationPending()) {
+            return false;
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_CAMERA:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                return true;
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                return mVolumeKeysEnabled;
+            default:
+                return false;
+        }
+    }
+
+    /** Focuses and meters on the middle of the preview, as a half-pressed shutter does. */
+    private void focusOnCenter() {
+        float x = getWidth() / 2f;
+        float y = getHeight() / 2f;
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (area(focusArea) != 0 && area(meteringArea) != 0) {
+            focus(focusArea, meteringArea);
+        }
+    }
+
+    /**
+     * Lets the volume keys work the shutter, as they do in Pixel and Samsung cameras and for a
+     * Bluetooth selfie remote, which sends volume up. Off by default, because it takes the keys
+     * from the system's volume control while the view has them.
+     */
+    public void setVolumeKeysEnabled(boolean enabled) {
+        mVolumeKeysEnabled = enabled;
+    }
+
+    /** Whether the volume keys work the shutter. See {@link #setVolumeKeysEnabled}. */
+    public boolean isVolumeKeysEnabled() {
+        return mVolumeKeysEnabled;
+    }
+
+    /**
+     * Chooses what holding a shutter key, or the stylus's button, does: {@link KeyHoldAction#RECORD}
+     * by default, as on Pixel cameras, or {@link KeyHoldAction#BURST}, as on Samsung's.
+     */
+    public void setKeyHoldAction(@NonNull KeyHoldAction action) {
+        mKeyHoldAction = action;
+    }
+
+    /** What holding a shutter key does. See {@link #setKeyHoldAction}. */
+    @NonNull
+    public KeyHoldAction getKeyHoldAction() {
+        return mKeyHoldAction;
+    }
+
+    /** What a shutter key does once it has been held past the long-press timeout. */
+    public enum KeyHoldAction {
+        /** Nothing more: the picture is taken when the key is let go, however long it was held. */
+        NONE,
+        /**
+         * Records, as {@link #startRecording()} does, until the key is let go. Without
+         * {@link Manifest.permission#RECORD_AUDIO} the hold takes a picture instead.
+         */
+        RECORD,
+        /**
+         * Takes a burst, filed in the gallery as {@link #startBurst(int, OnBurstListener)} files
+         * one, until the key is let go. Each picture reaches
+         * {@link OnImageCapturedListener#onImageSaved(Uri)}.
+         */
+        BURST
+    }
+
+    /** The most pictures a burst held on a key takes, as many as Samsung's camera app allows. */
+    @VisibleForTesting
+    static final int MAX_KEY_BURST = 100;
+
+    /** What shutter key presses come to. */
+    private final class ShutterKeyActions implements ShutterKeys.Actions {
+        @Override
+        public void onShutter() {
+            takePicture();
+        }
+
+        @Override
+        public boolean onHoldStarted() {
+            if (!isOpen() || isRecording() || mBurst != null) {
+                return false;
+            }
+            switch (mKeyHoldAction) {
+                case RECORD:
+                    if (ContextCompat.checkSelfPermission(getContext(),
+                            Manifest.permission.RECORD_AUDIO)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        return false;
+                    }
+                    mKeyHoldInProgress = KeyHoldAction.RECORD;
+                    recordTo(newCaptureFile(getContext(), ".mp4"));
+                    return true;
+                case BURST:
+                    mKeyHoldInProgress = KeyHoldAction.BURST;
+                    startBurst(MAX_KEY_BURST, new OnBurstListener() {
+                        @Override
+                        public void onBurstImageSaved(@NonNull Uri uri) {
+                            OnImageCapturedListener listener = getOnImageCapturedListener();
+                            if (listener != null) {
+                                listener.onImageSaved(uri);
+                            }
+                        }
+
+                        @Override
+                        public void onBurstFinished(int count) {}
+                    });
+                    return true;
+                case NONE:
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public void onHoldEnded() {
+            KeyHoldAction held = mKeyHoldInProgress;
+            mKeyHoldInProgress = null;
+            if (held == KeyHoldAction.RECORD && isRecording()) {
+                stopRecording();
+            } else if (held == KeyHoldAction.BURST) {
+                stopBurst();
+            }
+        }
+    }
+
+    /**
+     * Hears the stylus's primary button pressed while the pen hovers, which arrives as a hover
+     * rather than at {@link #onTouchEvent}, and passes it to the shutter.
+     */
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
+        return super.onHoverEvent(event);
+    }
+
+    /** As {@link #onHoverEvent}, for the button actions a pen sends while it hovers. */
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    /**
+     * Presses or lets go of the shutter as the stylus's primary button goes down or up, whether
+     * the pen hovers or touches. Read from the button state rather than the button actions, which
+     * some pens skip while touching.
+     *
+     * @return whether the event was the button's
+     */
+    private boolean onStylusButton(MotionEvent event) {
+        if (Build.VERSION.SDK_INT < 23) {
+            return false;
+        }
+        boolean down = (event.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0;
+        if (down == mStylusButtonDown) {
+            return false;
+        }
+        mStylusButtonDown = down;
+        if (down) {
+            mShutterKeys.press(STYLUS_BUTTON);
+        } else {
+            mShutterKeys.release(STYLUS_BUTTON);
+        }
+        return true;
+    }
+
+    /** Names the stylus's button to {@link #mShutterKeys}, apart from every key code. */
+    private static final Object STYLUS_BUTTON = new Object();
+
+    @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
         // Disable pinch-to-zoom while a preview is visible.
         if (mImagePendingConfirmation != null
                 || mVideoPendingConfirmation != null

@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.gl.ColorMatrix;
 import com.xlythe.view.camera.gl.FaceMask;
+import com.xlythe.view.camera.gl.Look;
 
 import java.util.Arrays;
 
@@ -27,9 +28,11 @@ import java.util.Arrays;
  * four corners of the picture become the corners of a rectangle of the proportions the thing
  * really has.</p>
  *
- * <p>The colour matrix applies to the picture alone unless {@link #isOverlayFiltered()}, and
- * the overlay is drawn over the picture before any of the geometry, so a drawing on it stays
- * where it was drawn when the picture is turned or cropped.</p>
+ * <p>The colour matrix, then the look, apply to the picture alone unless
+ * {@link #isOverlayFiltered()}, and the overlay is drawn over the picture before any of the
+ * geometry, so a drawing on it stays where it was drawn when the picture is turned or cropped.
+ * The look's vignette and grain are laid over the edited picture, centred on what the crop
+ * keeps.</p>
  *
  * <p>A face mask is painted onto the faces in the picture before the geometry too, and beneath
  * the overlay, with the colour matrix applied to it as it is to the faces.</p>
@@ -58,6 +61,8 @@ public final class PictureEdits {
     @Nullable private final float[] mPerspective;
     /** Whether the picture is cleaned up as a scanned page: paper whitened, ink darkened. */
     private final boolean mDocumentCleanup;
+    /** The look the picture is finished with, after the colour matrix, or null for none. */
+    @Nullable private final Look mLook;
     /** What is painted onto each face in the picture, or null for nothing. */
     @Nullable private final FaceMask mFaceMask;
 
@@ -72,6 +77,7 @@ public final class PictureEdits {
         mOverlayFiltered = builder.mOverlayFiltered;
         mPerspective = builder.mPerspective == null ? null : builder.mPerspective.clone();
         mDocumentCleanup = builder.mDocumentCleanup;
+        mLook = builder.mLook;
         mFaceMask = builder.mFaceMask;
     }
 
@@ -132,13 +138,6 @@ public final class PictureEdits {
         return mOverlayFiltered;
     }
 
-    /** What is painted onto each face in the picture, or null for nothing. */
-    @AnyThread
-    @Nullable
-    public FaceMask getFaceMask() {
-        return mFaceMask;
-    }
-
     /**
      * The four corners of the upright picture that become the edited picture's corners, as
      * fractions of it: top left, top right, bottom right then bottom left, each x then y. Null
@@ -156,6 +155,20 @@ public final class PictureEdits {
         return mDocumentCleanup;
     }
 
+    /** The look the picture is finished with, after the colour matrix, or null for none. */
+    @AnyThread
+    @Nullable
+    public Look getLook() {
+        return mLook;
+    }
+
+    /** What is painted onto each face in the picture, or null for nothing. */
+    @AnyThread
+    @Nullable
+    public FaceMask getFaceMask() {
+        return mFaceMask;
+    }
+
     /** Whether nothing changes at all. */
     @AnyThread
     boolean isEmpty() {
@@ -170,7 +183,7 @@ public final class PictureEdits {
     @AnyThread
     boolean changesOnlyOrientation() {
         return keepsFraming() && mColorMatrix == null && mOverlay == null && !mDocumentCleanup
-                && mFaceMask == null;
+                && mLook == null && mFaceMask == null;
     }
 
     /**
@@ -198,6 +211,7 @@ public final class PictureEdits {
                 && mOverlayFiltered == edits.mOverlayFiltered
                 && Arrays.equals(mPerspective, edits.mPerspective)
                 && mDocumentCleanup == edits.mDocumentCleanup
+                && (mLook == null ? edits.mLook == null : mLook.equals(edits.mLook))
                 && mFaceMask == edits.mFaceMask;
     }
 
@@ -206,7 +220,7 @@ public final class PictureEdits {
         return Arrays.hashCode(new Object[] {mRotationDegrees, mFlippedHorizontally,
                 mFlippedVertically, mStraightenDegrees, mCrop, Arrays.hashCode(mColorMatrix),
                 mOverlay, mOverlayFiltered, Arrays.hashCode(mPerspective), mDocumentCleanup,
-                mFaceMask});
+                mLook, mFaceMask});
     }
 
     @NonNull
@@ -216,8 +230,8 @@ public final class PictureEdits {
                 + ", flipV=" + mFlippedVertically + ", straighten=" + mStraightenDegrees
                 + ", crop=" + mCrop + ", filtered=" + (mColorMatrix != null) + ", overlay="
                 + (mOverlay != null) + ", perspective=" + Arrays.toString(mPerspective)
-                + ", documentCleanup=" + mDocumentCleanup + ", faceMask=" + (mFaceMask != null)
-                + "}";
+                + ", documentCleanup=" + mDocumentCleanup + ", look=" + mLook + ", faceMask="
+                + (mFaceMask != null) + "}";
     }
 
     /** Builds the changes. Nothing changes until something is set. */
@@ -242,6 +256,8 @@ public final class PictureEdits {
         @Nullable private float[] mPerspective;
         /** Whether the picture is cleaned up as a scanned page. */
         private boolean mDocumentCleanup;
+        /** The look, or null. */
+        @Nullable private Look mLook;
         /** The face mask, or null. */
         @Nullable private FaceMask mFaceMask;
 
@@ -260,6 +276,7 @@ public final class PictureEdits {
             mOverlayFiltered = edits.mOverlayFiltered;
             mPerspective = edits.mPerspective == null ? null : edits.mPerspective.clone();
             mDocumentCleanup = edits.mDocumentCleanup;
+            mLook = edits.mLook;
             mFaceMask = edits.mFaceMask;
         }
 
@@ -395,6 +412,17 @@ public final class PictureEdits {
         @NonNull
         public Builder setDocumentCleanup(boolean cleanup) {
             mDocumentCleanup = cleanup;
+            return this;
+        }
+
+        /**
+         * Finishes the picture with a look, after the colour matrix, as {@link
+         * com.xlythe.view.camera.gl.LookFilter} draws it live, or with none for null. It applies
+         * to the overlay too only if {@link #setOverlayFiltered} says the colour matrix does.
+         */
+        @NonNull
+        public Builder setLook(@Nullable Look look) {
+            mLook = look;
             return this;
         }
 
