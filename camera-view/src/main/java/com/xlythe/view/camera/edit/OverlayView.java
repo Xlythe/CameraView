@@ -36,6 +36,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.view.ViewCompat;
 
 import com.xlythe.view.camera.ui.Haptics;
 import com.xlythe.view.camera.ui.LightLine;
@@ -917,7 +918,7 @@ public class OverlayView extends View {
             drawSelection(canvas, selected);
         }
         if (popping() && isShown()) {
-            postInvalidateOnAnimation();
+            ViewCompat.postInvalidateOnAnimation(this);
         }
         // With a time set, the library's own animations follow it rather than the clock.
         long wait = isTimed() ? -1 : untilNextFrame(now);
