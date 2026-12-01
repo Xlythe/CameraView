@@ -212,22 +212,25 @@ public class MotionSyncTest {
     }
 
     /**
-     * A picture of a smooth texture, shifted by a fraction of a pixel: x to the right and y
-     * down, as its content moves.
+     * A picture of a texture with detail at every scale, as a scene has, shifted by a fraction
+     * of a pixel: x to the right and y down, as its content moves.
      */
     private static float[] texture(int size, double dx, double dy) {
         float[] picture = new float[size * size];
         Random random = new Random(7);
-        double[][] waves = new double[12][];
+        double[][] waves = new double[300][];
         for (int i = 0; i < waves.length; i++) {
-            waves[i] = new double[] {random.nextDouble() * 0.4 - 0.2,
-                    random.nextDouble() * 0.4 - 0.2, random.nextDouble() * 2 * Math.PI};
+            double u = random.nextDouble() * 2 - 1;
+            double v = random.nextDouble() * 2 - 1;
+            waves[i] = new double[] {u, v, random.nextDouble() * 2 * Math.PI,
+                    4 / (1 + 4 * Math.hypot(u, v))};
         }
         for (int y = 0; y < size; y++) {
             for (int x = 0; x < size; x++) {
                 double value = 128;
                 for (double[] wave : waves) {
-                    value += 8 * Math.sin(wave[0] * (x - dx) + wave[1] * (y - dy) + wave[2]);
+                    value += wave[3] * Math.sin(wave[0] * (x - dx) + wave[1] * (y - dy)
+                            + wave[2]);
                 }
                 picture[y * size + x] = (float) value;
             }
