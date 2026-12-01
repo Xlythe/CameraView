@@ -72,9 +72,9 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can
-do all of these, so CameraState below says which this one supports.
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], frameRenderer [FrameRenderer,
+see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera
+can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -107,7 +107,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground and isCapturingPanorama.
+isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -425,6 +425,24 @@ if (mCameraView.isSnapshotWhileRecordingSupported()) {
 }
 ```
 
+Slow motion
+-----------------
+Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
+second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
+reports, which are none on many cameras and on front cameras. The rate is read when a recording
+starts, and pictures are refused while a slow-motion recording runs.
+```java
+List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
+if (!rates.isEmpty()) {
+  mCameraView.setSlowMotionFrameRate(rates.get(rates.size() - 1));
+  mCameraView.startRecording();
+}
+```
+```kotlin
+Camera(controller = cameraController, state = cameraState,
+    slowMotionFrameRate = cameraState.value?.supportedSlowMotionFrameRates?.lastOrNull() ?: 0)
+```
+
 Focus
 -----------------
 Tapping the preview focuses the camera there. CameraView draws nothing for it, because an app with
@@ -630,11 +648,39 @@ A stream runs until you close it, and closing the camera does not close it. When
 the background the video stops, since another app may want the camera, but the audio keeps
 running, so a call carries on.
 
+When the stream goes to another device, ask that device what it can play and pass the answer
+along, and the audio is compressed into the best format the two share. Without it the audio is
+sent uncompressed, which every version of the library plays, so two devices on different versions
+still understand each other.
+```java
+// On the device that will play the stream. Send these bytes however your app asks the other
+// device to start streaming.
+byte[] capabilities = VideoStream.getPlaybackCapabilities();
+
+// On the device with the camera.
+VideoStream stream = mCameraView.stream(new VideoStream.Params.Builder()
+    .setPlaybackCapabilities(capabilities)
+    .setEchoCancellationEnabled(true)
+    .setNoiseSuppressionEnabled(true)
+    .setAutomaticGainControlEnabled(true)
+    .build());
+```
+A lossy stream lowers its bit rate when whoever reads it falls behind and raises it again,
+gradually, once they catch up. Below about 150kbps it sends fewer frames, and then smaller ones,
+rather than blurrier ones. If your link confirms what arrived, report it and the stream notices a
+slowdown sooner.
+```java
+stream.reportVideoReceived(totalBytesReceived);
+```
+In Compose, pass the same parameters to `cameraController.stream(params)`.
+
 
 Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
-more to do. MediaTags reads and writes it afterwards, the same way for pictures, videos and sound:
+more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
+of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
+pictures, videos and sound:
 JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
 and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
 ```java
@@ -642,7 +688,7 @@ MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
 tags.setAuthor("A. Photographer");
 tags.setLocation(null);                   // removes it
-tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).build());
+tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).setIlluminance(320).build());
 tags.save();
 ```
 Each setter returns false when the file cannot keep that field. A field the format has no place
