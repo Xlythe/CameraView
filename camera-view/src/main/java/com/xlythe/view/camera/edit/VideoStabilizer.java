@@ -68,18 +68,25 @@ final class VideoStabilizer {
      *     it reaches the warp: 0, or the file's own turn where the decoder stands it upright
      * @param width the width of the picture as it arrives, in pixels
      * @param height the height of the picture as it arrives, in pixels
+     * @param offsetUs how much later on the movie's clock the gyroscope's readings belong, as
+     *     {@link MotionSync} finds it
+     * @param lensRatio the picture's focal length over the one the file names, as
+     *     {@link MotionSync} measures it, or 1
      */
     @NonNull
     static double[][] homographies(@NonNull RecordedMotion motion, int arrivalTurn, int width,
-            int height) {
+            int height, long offsetUs, double lensRatio) {
         double[][] rates = new double[motion.getGyroscope().length][];
         for (int i = 0; i < rates.length; i++) {
             rates[i] = arrivalRates(motion.getGyroscope()[i], arrivalTurn, motion.isFront());
         }
+        long[] exposures = exposureTimesUs(motion.getFrameTimesUs());
+        for (int i = 0; i < exposures.length; i++) {
+            exposures[i] -= offsetUs;
+        }
         double[][] real = orientationsAt(motion.getGyroscopeTimesUs(), integrate(
-                motion.getGyroscopeTimesUs(), rates, motion.getTimeScale()),
-                exposureTimesUs(motion.getFrameTimesUs()));
-        double focal = focalLengthPixels(motion.getFocalLength35mm(), width, height);
+                motion.getGyroscopeTimesUs(), rates, motion.getTimeScale()), exposures);
+        double focal = focalLengthPixels(motion.getFocalLength35mm(), width, height) * lensRatio;
         double zoom = 1 / (1 - 2 * MARGIN);
         double[][] steady = steadyPath(motion.getFrameTimesUs(), real, motion.getTimeScale(),
                 focal, zoom, width, height);
