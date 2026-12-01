@@ -42,6 +42,7 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntRange;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
@@ -2854,6 +2855,7 @@ public class CameraView extends FrameLayout {
      * they show on a bright scene too. The {@code gridColor} and {@code gridLineWidth} attributes
      * change them.</p>
      */
+    @MainThread
     public void setGridEnabled(boolean enabled) {
         mGridEnabled = enabled;
         if (mGrid != null) {
@@ -2861,6 +2863,7 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    @MainThread
     public boolean isGridEnabled() {
         return mGridEnabled;
     }
@@ -2885,6 +2888,7 @@ public class CameraView extends FrameLayout {
      * {@code levelColor}, {@code levelActivatedColor} and {@code levelGuideColor} attributes
      * change them.</p>
      */
+    @MainThread
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;
         if (mLevel != null) {
@@ -2892,6 +2896,7 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    @MainThread
     public boolean isLevelEnabled() {
         return mLevelEnabled;
     }
