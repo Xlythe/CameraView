@@ -120,6 +120,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
@@ -280,6 +281,81 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mVideoStarted;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
+    /** The largest still a camera streaming beside another is promised: s1440p. */
+    private static final Size CONCURRENT_STILL_SIZE = new Size(1920, 1440);
+    /**
+     * Whether another CameraView streams a camera beside this one's. CameraX then binds both in
+     * one call, each with its preview and one output, at the sizes cameras streaming together
+     * are promised.
+     */
+    private boolean mBesideOthers;
+    /**
+     * Whether this view asked to bind again while the view beside it recorded, and waits for that
+     * recording to end: binding together unbinds both cameras, which would end it.
+     */
+    private boolean mBindHeld;
+    /** Whether a bind that waits was asked for by a caller to whom a failure is reported. */
+    private boolean mBindHeldReportsFailure;
+
+    /** How this module takes part in the process-wide record of open cameras. */
+    private final OpenCameras.Holder mHolder = new OpenCameras.Holder() {
+        @Override
+        public void onCompanyChanged(boolean hasCompany) {
+            mBesideOthers = hasCompany;
+            if (!hasCompany) {
+                // CameraX unbinds nothing less than everything while two cameras are bound
+                // together. The view that left has done so, unless it went without a word.
+                ConcurrentBinding.dissolve(mCameraProvider);
+            }
+            // Bound again with use cases sized for company, or for none: alone, as the only
+            // camera; with company, still alone until the newcomer binds the two together.
+            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(false);
+        }
+
+        @Override
+        public boolean canShare() {
+            // A recording keeps the sizes it started with until it ends.
+            return mBesideOthers || mVideoCapture == null;
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            return CameraXModule.this.holdsCamera();
+        }
+    };
+
+    /** How this module's camera is bound beside another view's. */
+    private final ConcurrentBinding.Member mMember = new ConcurrentBinding.Member() {
+        @NonNull
+        @Override
+        public LifecycleOwner lifecycleOwner() {
+            return CameraXModule.this;
+        }
+
+        @Override
+        public void onRebound(@NonNull Camera camera) {
+            adoptReboundCamera(camera);
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            // Bound together only while it streams beside another; a camera the newest open
+            // took, or one that went, is out.
+            return CameraXModule.this.holdsCamera() && OpenCameras.hasCompany(mHolder);
+        }
+
+        @Override
+        public boolean isRecording() {
+            return mVideoCapture != null;
+        }
+
+        @Override
+        public void onBindAllowed() {
+            // Posted, because it is told from inside another view's bind.
+            mMainHandler.post(CameraXModule.this::bindHeld);
+        }
+    };
+
     /**
      * The resolution of the preview whose transform was last put on screen. Unlike
      * {@link #mPreviewResolution} it outlives an unbind, so a rebind can be measured from it.
@@ -872,6 +948,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
         mState = State.ERROR;
+        // A view streaming beside this one goes back to streaming alone. Bound together, both
+        // were unbound, so this one binds afresh if it is opened again.
+        if (ConcurrentBinding.isMember(mMember)) unbindCurrentUseCases();
+        letCameraGo();
         onCameraError(new IllegalStateException(
                 "CameraX critical camera error " + error.getCode(), error.getCause()));
     }
@@ -886,6 +966,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         synchronized (mSnapshotLock) {
             return mSnapshotFrontFacing;
         }
+    }
+
+    /**
+     * False even where the device streams both cameras together: two views preview side by side
+     * here, but only one records at a time, since binding the second recording unbinds both
+     * cameras and ends the first.
+     */
+    @MainThread
+    @Override public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
     }
 
     @SuppressLint("MissingPermission")
@@ -1251,6 +1341,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             boolean tenBit) {
         CameraView.ColorSpace colorSpace = getColorSpace();
         if (colorSpace == CameraView.ColorSpace.SRGB) return null;
+        if (mBesideOthers) {
+            // Cameras bound together go through one bind of use cases, which names no colour
+            // space.
+            Log.w(TAG, "Beside another camera, this session leaves its colour space alone");
+            return null;
+        }
         if (!listsColorSpace(cameraInfo, colorSpace, ImageFormat.JPEG)) {
             Log.w(TAG, "This camera cannot record in " + colorSpace + ", so its session is sRGB");
             return null;
@@ -1697,6 +1793,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void releaseBarcodeAnalysisResources() {
+        // Analysis stays bound through a recording, which cannot be rebound until it ends, so
+        // its frames stop here rather than reaching an executor that is shut down.
+        ImageAnalysis analysis = mImageAnalysis;
+        if (analysis != null) analysis.clearAnalyzer();
         CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
         mFrameAnalyzer = null;
         if (analyzer != null) analyzer.close();
@@ -2348,16 +2448,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     : notOpenError("The camera is not open to record"));
             return;
         }
+        if (isHeldByRecordingBeside()) {
+            // A recording needs a bind of its own, and binding again unbinds both cameras bound
+            // together, which would end the recording beside this one.
+            String reason = "Cannot start recording while the camera beside this one records";
+            Log.w(TAG, reason);
+            onVideoFailed(new CameraError.Cancelled(reason));
+            return;
+        }
         CameraXSlowMotion.Choice slowMotion = null;
         int slowMotionFrameRate = getSlowMotionFrameRate();
         if (slowMotionFrameRate > 0) {
             // Refused rather than recorded at the normal rate, as on Camera2. A slow-motion
             // session carries no effect, so frames being drawn refuse it too.
             boolean drawing = getFrameRenderer() != null || getCameraTextureProvider() != null;
-            slowMotion = drawing ? null : slowMotionFor(slowMotionFrameRate);
+            // Nor does a camera bound beside another view's, which shares one bind with it.
+            slowMotion = drawing || mBesideOthers ? null : slowMotionFor(slowMotionFrameRate);
             if (slowMotion == null) {
                 String reason = "This camera cannot record slow motion at " + slowMotionFrameRate
-                        + " frames a second" + (drawing ? " while frames are drawn" : "");
+                        + " frames a second" + (drawing ? " while frames are drawn"
+                        : mBesideOthers ? " beside another camera" : "");
                 Log.w(TAG, reason);
                 onVideoFailed(new CameraError.UnsupportedFeature(reason));
                 return;
@@ -2376,8 +2486,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setTargetRotation(getTargetRotation()).build();
             mSlowMotion = slowMotion;
         } else {
-            recorder = new Recorder.Builder()
-                    .setQualitySelector(createQualitySelector()).build();
+            // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
+            // combinations promise.
+            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
+                    ? QualitySelector.from(Quality.FHD,
+                            FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                    : createQualitySelector()).build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
@@ -2748,6 +2862,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return false;
         }
         if (mVideoRecording != null) return true;
+        // Before anything is let go, so a view that waits keeps streaming what it has.
+        if (isHeldByRecordingBeside()) return holdBind(reportFailure);
+        mBindHeld = false;
+        mBindHeldReportsFailure = false;
         fallBackToALensThereIs(provider);
         long generation = ++mGeneration;
         mState = State.BINDING;
@@ -2755,6 +2873,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
+            claimCamera(provider, cameraInfo);
+            if (isHeldByRecordingBeside()) {
+                // A first bind beside a view already recording, which has nothing to let go.
+                return holdBind(reportFailure);
+            }
             mSensorOrientation = cameraInfo.getSensorRotationDegrees();
             CameraXSlowMotion.Choice slowMotion = mSlowMotion;
             VideoCapture<Recorder> videoCapture = mVideoCapture;
@@ -2771,8 +2894,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
             // A still output is wanted alongside a recording, not instead of it: that is the
             // combination a camera app's video-snapshot button uses. Analysis is bound beside the
-            // still, which every camera can hold with a preview, and gives way to a recording.
-            boolean analyzing = mVideoCapture == null && mFrameAnalyzer != null;
+            // still, which every camera can hold with a preview, and beside a recording too, since
+            // a replaced background is drawn into the recording from the masks it makes.
+            boolean analyzing = mFrameAnalyzer != null;
             ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing,
                     mVideoCapture != null);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
@@ -2787,6 +2911,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Preview motionPreview = imageCapture != null && mVideoCapture == null && !drawing
                     && streamPreviews.isEmpty() ? createMotionPreview(generation) : null;
             if (motionPreview != null) requested.add(motionPreview);
+            if (mBesideOthers) {
+                // Beside another camera there is room for the preview and one output: the
+                // recording while there is one, the still otherwise.
+                requested.clear();
+                requested.add(displayPreview);
+                if (mVideoCapture != null) {
+                    requested.add(mVideoCapture);
+                    imageCapture = null;
+                } else {
+                    requested.add(imageCapture);
+                }
+                imageAnalysis = null;
+                motionPreview = null;
+                streamPreviews.clear();
+            }
 
             // An HDR viewfinder is worth less than any of the outputs, so where the camera cannot
             // stream one beside them it is the part that gives way: the preview is left
@@ -2805,7 +2944,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // A preview, a still and analysis are guaranteed together, but not beside a stream
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
             // with it, so the still is the part that gives way, as it does to a recording.
-            if (imageAnalysis != null && !streamPreviews.isEmpty()
+            if (imageAnalysis != null && !streamPreviews.isEmpty() && !mBesideOthers
                     && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
                 Log.d(TAG, "This camera cannot take a picture while it analyzes a stream");
                 requested.remove(imageCapture);
@@ -2815,11 +2954,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Not every camera can hold a preview, a recording and a still at once. Asked for one
             // that cannot, the bind fails and the recording is lost with it, so the still is the
             // part that gives way.
-            if (mVideoCapture != null && imageCapture != null
+            if (mVideoCapture != null && imageCapture != null && !mBesideOthers
                     && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
                 Log.d(TAG, "This camera cannot take a picture while recording");
                 requested.remove(imageCapture);
                 imageCapture = null;
+            }
+            // Without the still, a camera that still cannot hold a recording beside the analysis
+            // records without it, as recordings did before the analysis could stay.
+            if (mVideoCapture != null && imageAnalysis != null
+                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+                Log.d(TAG, "This camera cannot analyze frames while recording");
+                requested.remove(imageAnalysis);
+                imageAnalysis = null;
             }
             mSnapshotWhileRecording = mVideoCapture != null
                     ? imageCapture != null
@@ -2856,20 +3003,31 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             try {
                 camera = bindAtomically(selector, requested, effect, colorSpace);
             } catch (IllegalArgumentException | IllegalStateException refused) {
-                if (motionPreview == null) throw refused;
-                // Nothing promises a third stream beside a still, and pictures matter more than
-                // their clips.
-                Log.w(TAG, "The camera will not feed a motion photo beside its preview and still,"
-                        + " so pictures are taken without clips", refused);
-                mMotionPhotoRefusals.add(mFrontFacing);
-                requested.remove(motionPreview);
+                if (mVideoCapture != null && imageAnalysis != null) {
+                    // The preflight can pass a set the bind then refuses, and a refused bind loses
+                    // the recording, which matters more than the analysis beside it.
+                    Log.w(TAG, "The camera will not analyze frames beside a recording", refused);
+                    requested.remove(imageAnalysis);
+                    imageAnalysis = null;
+                } else if (motionPreview != null) {
+                    // Nothing promises a third stream beside a still, and pictures matter more
+                    // than their clips.
+                    Log.w(TAG, "The camera will not feed a motion photo beside its preview and"
+                            + " still, so pictures are taken without clips", refused);
+                    mMotionPhotoRefusals.add(mFrontFacing);
+                    requested.remove(motionPreview);
+                } else {
+                    throw refused;
+                }
                 camera = bindAtomically(selector, requested, effect, colorSpace);
             }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
                 if (mBoundSessionConfig != null) {
                     provider.unbind(mBoundSessionConfig);
                     mBoundSessionConfig = null;
-                } else {
+                } else if (!ConcurrentBinding.isMember(mMember)) {
+                    // Bound beside another view, the next bind unbinds everything anyway, and
+                    // CameraX refuses to unbind less.
                     provider.unbind(requested.toArray(new UseCase[0]));
                 }
                 return false;
@@ -2898,13 +3056,134 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
             return true;
-        } catch (CameraInfoUnavailableException | IllegalArgumentException | IllegalStateException error) {
+        } catch (CameraInfoUnavailableException | IllegalArgumentException | IllegalStateException
+                | UnsupportedOperationException error) {
             unbindCurrentUseCases();
             mState = State.ERROR;
             Log.e(TAG, "Unable to bind CameraX use cases", error);
+            if (mBesideOthers || OpenCameras.hasCompany(mHolder)) {
+                // A concurrent bind that failed unbound the other view too; letting this camera
+                // go leaves that one alone, and it binds again by itself.
+                letCameraGo();
+            }
             if (reportFailure) onCameraError(error);
             return false;
         }
+    }
+
+    /**
+     * Records this view's camera in the process-wide record, which says whether it binds beside
+     * another view's, within the concurrent sizes, or as it always has.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void claimCamera(@NonNull ProcessCameraProvider provider,
+            @NonNull CameraInfo cameraInfo) {
+        String cameraId;
+        try {
+            cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Camera cannot say which it is, so it opens as it always has", error);
+            return;
+        }
+        mBesideOthers = OpenCameras.claim(mHolder, cameraId, concurrentCameraIds(provider))
+                == OpenCameras.BESIDE;
+        if (!mBesideOthers) {
+            ConcurrentBinding.forget(mMember);
+            // CameraX binds no camera alone while cameras are bound together.
+            ConcurrentBinding.releaseLeftovers(provider);
+        }
+    }
+
+    /**
+     * Whether a recording runs on a camera bound together with this one, or about to be, so that
+     * this one cannot bind again until it ends.
+     */
+    @MainThread
+    private boolean isHeldByRecordingBeside() {
+        return (mBesideOthers || ConcurrentBinding.isMember(mMember))
+                && ConcurrentBinding.isRecordingBeside(mMember);
+    }
+
+    /**
+     * Puts off a bind until the recording beside this camera ends, since binding together
+     * unbinds both cameras. Like a bind asked for during this view's own recording, it counts as
+     * done and happens once the recording ends.
+     */
+    @MainThread
+    private boolean holdBind(boolean reportFailure) {
+        Log.d(TAG, "Binding once the recording beside this camera ends");
+        mBindHeld = true;
+        mBindHeldReportsFailure |= reportFailure;
+        ConcurrentBinding.await(mMember);
+        return true;
+    }
+
+    /** Binds what was put off while the view beside this one recorded. */
+    @MainThread
+    private void bindHeld() {
+        if (!mBindHeld) return;
+        boolean reportFailure = mBindHeldReportsFailure;
+        if (mOpenRequested && mVideoRecording == null && !mPaused) {
+            reconcileUseCases(reportFailure);
+        }
+    }
+
+    /** The sets of cameras CameraX can bind together, by camera2 id. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @NonNull
+    private static List<List<String>> concurrentCameraIds(@NonNull ProcessCameraProvider provider) {
+        List<List<String>> sets = new ArrayList<>();
+        try {
+            for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
+                List<String> ids = new ArrayList<>();
+                for (CameraInfo info : infos) {
+                    ids.add(Camera2CameraInfo.from(info).getCameraId());
+                }
+                sets.add(ids);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", error);
+        }
+        return sets;
+    }
+
+    /** Takes the camera another view's concurrent bind made for this one. */
+    @MainThread
+    private void adoptReboundCamera(@NonNull Camera camera) {
+        mActiveCamera = camera;
+        updateFrameEffectOrientation();
+        observeCameraState(camera);
+        publishSnapshot();
+        mConfirmedZoomRatio = 1f;
+        applyZoomOnMainThread();
+    }
+
+    /**
+     * Whether this view still has its camera, or is binding it: asked to be open, on screen in a
+     * started host, and not failed. A view taken off screen, stopped or failed has let its
+     * camera go, whether or not anyone closed it.
+     */
+    @MainThread
+    private boolean holdsCamera() {
+        return mOpenRequested && !mDestroyed && isHostActive() && mState != State.ERROR;
+    }
+
+    /** Takes this view's camera off the process-wide record. */
+    @MainThread
+    private void letCameraGo() {
+        ProcessCameraProvider provider = mCameraProvider;
+        if (provider != null && ConcurrentBinding.isMember(mMember)) {
+            try {
+                ConcurrentBinding.leave(provider, mMember);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to unbind the cameras bound together", error);
+            }
+        }
+        ConcurrentBinding.forget(mMember);
+        mBesideOthers = false;
+        mBindHeld = false;
+        mBindHeldReportsFailure = false;
+        OpenCameras.release(mHolder);
     }
 
     /**
@@ -3025,16 +3304,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         boolean hasViewPort = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0;
+        UseCaseGroup.Builder group = new UseCaseGroup.Builder();
+        if (hasViewPort) group.setViewPort(createViewPort(width, height));
+        for (UseCase useCase : useCases) group.addUseCase(useCase);
+        if (effect != null) group.addEffect(effect);
+        UseCaseGroup built = group.build();
+        if (mBesideOthers) {
+            return ConcurrentBinding.bind(mCameraProvider, mMember, selector, built);
+        }
         if (!hasViewPort && effect == null) {
             return mCameraProvider.bindToLifecycle(this, selector, useCases.toArray(new UseCase[0]));
         }
         // An effect only reaches the camera through a UseCaseGroup, so a bind that carries one
         // goes this way whether or not there is a view port to set.
-        UseCaseGroup.Builder group = new UseCaseGroup.Builder();
-        if (hasViewPort) group.setViewPort(createViewPort(width, height));
-        for (UseCase useCase : useCases) group.addUseCase(useCase);
-        if (effect != null) group.addEffect(effect);
-        return mCameraProvider.bindToLifecycle(this, selector, group.build());
+        return mCameraProvider.bindToLifecycle(this, selector, built);
     }
 
     /**
@@ -3588,6 +3871,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private ImageCapture createImageCapture(@NonNull CameraInfo cameraInfo,
             boolean drawing, boolean analyzing, boolean besideRecording) {
+        if (mBesideOthers) {
+            return createConcurrentImageCapture();
+        }
         CameraView.PictureFormat format =
                 boundPictureFormat(getPictureFormat(), drawing || analyzing, besideRecording);
         int captureMode = getCaptureMode(cameraInfo, format, analyzing);
@@ -3616,6 +3902,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             applyRawCaptureCallback(builder);
         }
         return builder.build();
+    }
+
+    /**
+     * The still a camera streaming beside another takes: a JPEG no larger than s1440p, the most
+     * the concurrent stream combinations promise beside a preview, taken without kept frames,
+     * which would need a stream of their own.
+     */
+    @NonNull private ImageCapture createConcurrentImageCapture() {
+        return new ImageCapture.Builder()
+                .setResolutionSelector(new ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(getAspectRatioStrategy())
+                        .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                        .build())
+                .setTargetRotation(getTargetRotation())
+                .setFlashMode(getFlashMode())
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(getPictureQuality())
+                .build();
     }
 
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
@@ -3885,7 +4190,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to unbind the CameraX session", error);
             }
-        } else if (mCameraProvider != null && !mBoundUseCases.isEmpty()) {
+        } else if (mCameraProvider != null && !mBoundUseCases.isEmpty()
+                && !ConcurrentBinding.isMember(mMember)) {
+            // Bound beside another view, nothing less than everything can be unbound, which the
+            // next bind or letting the camera go does.
             try {
                 mCameraProvider.unbind(mBoundUseCases.toArray(new UseCase[0]));
             } catch (RuntimeException error) {
@@ -3912,6 +4220,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     private void releaseAllUseCases() {
         unbindCurrentUseCases();
+        letCameraGo();
         mVideoCapture = null;
         mSlowMotion = null;
         mVideoRecording = null;

@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -155,21 +156,23 @@ public final class VideoMetadataDeviceTest {
             assertNotNull(camera);
             DeviceState.turnTheFlashOff(camera);
             try {
-                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                    @Override public void onVideoConfirmation() {}
+                onMain(() -> {
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
 
-                    @Override public void onVideoCaptured(File saved) {
-                        recorded.set(saved);
-                        finished.countDown();
-                    }
+                        @Override public void onVideoCaptured(File saved) {
+                            recorded.set(saved);
+                            finished.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        finished.countDown();
-                    }
+                        @Override public void onFailure() {
+                            finished.countDown();
+                        }
+                    });
+                    camera.startRecording(file);
                 });
-                camera.startRecording(file);
                 Thread.sleep(5_000);
-                camera.stopRecording();
+                onMain(camera::stopRecording);
                 assertTrue("the recording never reported on " + backend,
                         finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             } finally {

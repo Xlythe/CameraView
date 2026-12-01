@@ -15,6 +15,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -177,5 +178,8 @@ class ComposeControllersTest {
         val recording = runBlocking { controller.recordVideo(File("unused.mp4")) }
         assertTrue((picture as CaptureResult.Failure).error is CameraError.UnsupportedFeature)
         assertTrue((recording as CaptureResult.Failure).error is CameraError.UnsupportedFeature)
+
+        // A controller written before the query existed promises no second camera.
+        assertFalse(controller.canStreamWith(LensFacing.FRONT))
     }
 }

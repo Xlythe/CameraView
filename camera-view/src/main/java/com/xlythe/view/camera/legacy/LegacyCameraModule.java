@@ -31,6 +31,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
@@ -157,6 +158,25 @@ public class LegacyCameraModule extends ICameraModule {
     /** Tries the open again while the camera is busy, on the main thread the open runs on. */
     private final BusyCameraRetry mBusyRetry = new BusyCameraRetry(mHandler);
 
+    /**
+     * How this module takes part in the process-wide record of open cameras. The old API streams
+     * one camera at a time, so it never shares one and never opens beside another.
+     */
+    private final OpenCameras.Holder mHolder = new OpenCameras.Holder() {
+        @Override
+        public void onCompanyChanged(boolean hasCompany) {}
+
+        @Override
+        public boolean canShare() {
+            return false;
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            return mCamera != null || mBusyRetry.isPending();
+        }
+    };
+
     public LegacyCameraModule(CameraView view) {
         super(view);
     }
@@ -175,6 +195,9 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     private void openCamera() {
         int cameraId = getActiveCamera();
+        // The old API streams one camera at a time, so this is never beside another: the camera
+        // service decides, and a busy camera is tried again, as ever.
+        OpenCameras.claim(mHolder, String.valueOf(cameraId), Collections.emptySet());
         try {
             mCamera = Camera.open(cameraId);
         } catch (RuntimeException e) {
@@ -184,6 +207,7 @@ public class LegacyCameraModule extends ICameraModule {
             }
             Log.e(TAG, "Failed to open camera", e);
             mBusyRetry.cancel();
+            OpenCameras.release(mHolder);
             // Still refused once the retries run out, a camera that might be busy is held by an
             // app that is keeping it.
             onCameraError(mightBeBusy(cameraId)
@@ -243,6 +267,7 @@ public class LegacyCameraModule extends ICameraModule {
             mCamera = null;
             mPreviewSize = null;
             clearPreviewBufferSize(this);
+            OpenCameras.release(mHolder);
             onCameraError(e);
         }
     }
@@ -559,6 +584,7 @@ public class LegacyCameraModule extends ICameraModule {
     public void close() {
         Log.d(TAG, "onClose() activeCamera="+getActiveCamera());
         mBusyRetry.cancel();
+        OpenCameras.release(mHolder);
         mOnPreviewFrame = null;
         mHandler.removeCallbacks(mPreviewFrameTimeout);
         if (mBurst != null) {

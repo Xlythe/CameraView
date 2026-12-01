@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -76,19 +77,21 @@ public final class CameraDeviceCaptureTest {
         AtomicReference<File> captured = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
             });
-            camera.takePicture(file);
             // Awaited here rather than after, because leaving the action closes the camera - and
             // a capture in flight when its reader is abandoned is a capture that fails.
             assertTrue("the capture never reported",
@@ -107,23 +110,25 @@ public final class CameraDeviceCaptureTest {
         AtomicReference<File> recorded = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                @Override public void onVideoConfirmation() {}
+            onMain(() -> {
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
 
-                @Override public void onVideoCaptured(File saved) {
-                    recorded.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onVideoCaptured(File saved) {
+                        recorded.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.startRecording(file);
             });
-            camera.startRecording(file);
             // Seconds, not milliseconds: a real recording is seconds long, and an encoder behind
             // a software-rendered surface needs that long to produce anything at all.
             sleep(5_000);
-            camera.stopRecording();
+            onMain(camera::stopRecording);
             assertTrue("the recording never reported",
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
@@ -150,27 +155,33 @@ public final class CameraDeviceCaptureTest {
         AtomicReference<File> saved = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File file) {
-                    saved.set(file);
-                    captured.countDown();
-                }
+                    @Override public void onImageCaptured(File file) {
+                        saved.set(file);
+                        captured.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    captured.countDown();
+                    @Override public void onFailure() {
+                        captured.countDown();
+                    }
+                });
+                camera.startRecording(video);
+            });
+            sleep(1_500);
+            onMain(() -> {
+                supported.set(camera.isSnapshotWhileRecordingSupported());
+                if (supported.get()) {
+                    camera.takePicture(picture);
                 }
             });
-            camera.startRecording(video);
-            sleep(1_500);
-            supported.set(camera.isSnapshotWhileRecordingSupported());
             if (supported.get()) {
-                camera.takePicture(picture);
                 assertTrue("the snapshot never reported",
                         captured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             }
-            camera.stopRecording();
+            onMain(camera::stopRecording);
         });
 
         Assume.assumeTrue("this camera cannot take a picture while recording", supported.get());
@@ -187,13 +198,13 @@ public final class CameraDeviceCaptureTest {
         AtomicReference<Size> size = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.startFrameAnalysis(frame -> {
+            onMain(() -> camera.startFrameAnalysis(frame -> {
                 size.set(new Size(frame.getWidth(), frame.getHeight()));
                 transform.set(frame.getFrameToViewTransform());
                 analyzed.countDown();
-            }, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+            }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
             sleep(4_000);
-            camera.stopFrameAnalysis();
+            onMain(camera::stopFrameAnalysis);
         });
 
         assertTrue("the analyzer never saw three frames",
@@ -212,18 +223,22 @@ public final class CameraDeviceCaptureTest {
         CountDownLatch reported = new CountDownLatch(1);
 
         withOpenCamera(camera -> {
-            supported.set(camera.isFaceDetectionSupported());
+            onMain(() -> {
+                supported.set(camera.isFaceDetectionSupported());
+                if (supported.get()) {
+                    camera.setFaceDetectionListener((faces, faceToView) -> {
+                        reports.incrementAndGet();
+                        reported.countDown();
+                    });
+                }
+            });
             if (!supported.get()) {
                 return;
             }
-            camera.setFaceDetectionListener((faces, faceToView) -> {
-                reports.incrementAndGet();
-                reported.countDown();
-            });
             // What is waited on is a report, not a face: an empty one counts, because the camera
             // saying "no faces" is the camera reporting.
             reported.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            camera.setFaceDetectionListener(null);
+            onMain(() -> camera.setFaceDetectionListener(null));
         });
 
         Assume.assumeTrue("this camera cannot report faces", supported.get());
@@ -242,13 +257,13 @@ public final class CameraDeviceCaptureTest {
         AtomicInteger bytes = new AtomicInteger();
 
         withOpenCamera(camera -> {
-            VideoStream video = camera.stream(new VideoStream.Params.Builder()
+            VideoStream video = onMain(() -> camera.stream(new VideoStream.Params.Builder()
                     .setAudioEnabled(false)
                     .setMaxSize(new Size(640, 480))
                     .setBitRate(1_000_000)
                     .setIFrameInterval(1)
                     .setIsLossy(true)
-                    .build());
+                    .build()));
             stream.set(video);
             Thread reader = new Thread(() -> {
                 byte[] chunk = new byte[8192];
@@ -281,19 +296,23 @@ public final class CameraDeviceCaptureTest {
         AtomicReference<CameraView.Flash> flash = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setZoomLevel(camera.getMaxZoomLevel() / 2);
+            onMain(() -> camera.setZoomLevel(camera.getMaxZoomLevel() / 2));
             sleep(500);
-            zoom.set(camera.getZoomLevel());
+            onMain(() -> {
+                zoom.set(camera.getZoomLevel());
 
-            // Away from the OFF the harness set, so a setter that did nothing would show.
-            // Choosing a mode lights nothing on its own; only a capture does, and this test
-            // takes no picture.
-            camera.setFlash(CameraView.Flash.ON);
+                // Away from the OFF the harness set, so a setter that did nothing would show.
+                // Choosing a mode lights nothing on its own; only a capture does, and this test
+                // takes no picture.
+                camera.setFlash(CameraView.Flash.ON);
+            });
             sleep(200);
-            flash.set(camera.getFlash());
-            camera.setFlash(CameraView.Flash.OFF);
+            onMain(() -> {
+                flash.set(camera.getFlash());
+                camera.setFlash(CameraView.Flash.OFF);
 
-            camera.focus(new Rect(-100, -100, 100, 100), new Rect(-200, -200, 200, 200));
+                camera.focus(new Rect(-100, -100, 100, 100), new Rect(-200, -200, 200, 200));
+            });
             sleep(500);
         });
 
@@ -309,13 +328,17 @@ public final class CameraDeviceCaptureTest {
         AtomicBoolean switched = new AtomicBoolean();
 
         withOpenCamera(camera -> {
-            hasFront.set(camera.hasFrontFacingCamera());
+            onMain(() -> {
+                hasFront.set(camera.hasFrontFacingCamera());
+                if (hasFront.get()) {
+                    camera.toggleCamera();
+                }
+            });
             if (!hasFront.get()) {
                 return;
             }
-            camera.toggleCamera();
             sleep(3_000);
-            switched.set(camera.isUsingFrontFacingCamera());
+            switched.set(onMain(camera::isUsingFrontFacingCamera));
         });
 
         Assume.assumeTrue("this device has only one camera", hasFront.get());

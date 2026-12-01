@@ -920,6 +920,16 @@ public abstract class ICameraModule {
 
     public abstract boolean hasFrontFacingCamera();
 
+    /**
+     * Whether a second view on the other lens can open beside this one, with both previewing and
+     * each able to record or stream at the same time. False here: the old camera API streams one
+     * camera at a time.
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
+
     public abstract boolean isUsingFrontFacingCamera();
 
     public abstract void focus(Rect focus, Rect metering);
