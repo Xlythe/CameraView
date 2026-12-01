@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
+import android.opengl.GLES30;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -137,6 +138,11 @@ public final class FrameRenderThread {
          * a recording is tagged once - or null to follow {@link #setShownOrientation}.
          */
         @Nullable private final Shown mShown;
+        /**
+         * Whether this output is an HLG window, shown the HLG frames as they are drawn rather
+         * than tone-mapped. False for an SDR output, and once EGL has refused the HLG window.
+         */
+        private boolean mHlg;
         /** The EGL surface wrapping {@link #mSurface}, made on the first frame, or null. */
         @Nullable private EGLSurface mEglSurface;
         /** Set once this output has failed, so a broken surface is not retried every frame. */
@@ -156,7 +162,7 @@ public final class FrameRenderThread {
 
         private Output(@NonNull Surface surface, @NonNull Size size, @NonNull Size frameSize,
                 @NonNull GlMath.ScaleType scaleType, @NonNull TextureTransform transform,
-                boolean encoder, @Nullable Shown shown) {
+                boolean encoder, @Nullable Shown shown, boolean hlg) {
             mSurface = surface;
             mSize = size;
             mFrameSize = frameSize;
@@ -164,6 +170,7 @@ public final class FrameRenderThread {
             mTransform = transform;
             mEncoder = encoder;
             mShown = shown;
+            mHlg = hlg;
         }
     }
 
@@ -238,6 +245,8 @@ public final class FrameRenderThread {
     @Nullable private Texture2dProgram mHlgFrameProgram;
     /** Whether the thread came up able to draw an HLG stream. */
     private volatile boolean mHdrInputReady;
+    /** Whether the thread came up able to draw that stream onto an HLG window as well. */
+    private volatile boolean mHlgOutputReady;
     /**
      * The 2D texture the current preview frame was converted into, or 0 when the frame is SDR.
      * Render thread only.
@@ -334,6 +343,14 @@ public final class FrameRenderThread {
      */
     public boolean isHdrInputReady() {
         return mHdrInputReady;
+    }
+
+    /**
+     * Whether the thread came up able to show an HLG stream on an HLG window, as well as to
+     * draw it: EGL makes 10-bit windows in BT.2020 HLG here.
+     */
+    public boolean canDrawHlgOutput() {
+        return mHlgOutputReady;
     }
 
     /**
@@ -751,7 +768,25 @@ public final class FrameRenderThread {
     public void addOutput(@NonNull Object key, @NonNull Surface surface, @NonNull Size size,
             @NonNull Size frameSize, @NonNull GlMath.ScaleType scaleType,
             @NonNull TextureTransform transform) {
-        putOutput(key, new Output(surface, size, frameSize, scaleType, transform, false, null));
+        addOutput(key, surface, size, frameSize, scaleType, transform, HdrEglSurface.NONE);
+    }
+
+    /**
+     * {@link #addOutput}, in a colour space: {@link HdrEglSurface#HLG} for a window shown in HDR,
+     * which is shown the HLG frames as they are drawn where {@link #canDrawHlgOutput} says it can
+     * be, and is tone-mapped otherwise, as an SDR output is. An HLG window is shown only HLG
+     * frames, so it is for a camera streaming HLG into this thread.
+     *
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
+     */
+    public void addOutput(@NonNull Object key, @NonNull Surface surface, @NonNull Size size,
+            @NonNull Size frameSize, @NonNull GlMath.ScaleType scaleType,
+            @NonNull TextureTransform transform, @HdrEglSurface.ColorSpace int colorSpace) {
+        if (colorSpace == HdrEglSurface.PQ) {
+            throw new IllegalArgumentException("An output is SDR or HLG");
+        }
+        putOutput(key, new Output(surface, size, frameSize, scaleType, transform, false, null,
+                colorSpace == HdrEglSurface.HLG && mHlgOutputReady));
     }
 
     /**
@@ -770,7 +805,7 @@ public final class FrameRenderThread {
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored) {
         putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
-                true, new Shown(rotationDegrees, mirrored)));
+                true, new Shown(rotationDegrees, mirrored), false));
     }
 
     private void putOutput(@NonNull Object key, @NonNull Output output) {
@@ -903,6 +938,7 @@ public final class FrameRenderThread {
                 mFrame.setProgram2d(mHlgFrameProgram);
             }
             mHdrInputReady = true;
+            mHlgOutputReady = egl.canDrawHlgWindows();
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to build the HDR input, so HDR is not drawn", error);
             releaseHdrInput();
@@ -981,11 +1017,25 @@ public final class FrameRenderThread {
         }
         try {
             if (output.mEglSurface == null) {
-                output.mEglSurface = egl.createWindowSurface(output.mSurface);
+                output.mEglSurface = createSurface(egl, output);
+            }
+            FrameRenderer renderer = mRenderer;
+            if (output.mHlg) {
+                if (mHlgFrameTexture == 0) {
+                    // An SDR frame, which an HLG window would show too bright: one still queued
+                    // from before the camera streamed HLG. The window keeps the frame before.
+                    return;
+                }
+                // Drawn in the context everything else is, and only shown in the HLG one.
+                egl.makeCurrent();
+                output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
+                drawHlg(output, renderer, frame, timestampNanos);
+                egl.setPresentationTime(output.mEglSurface, timestampNanos);
+                egl.swapBuffers(output.mEglSurface);
+                return;
             }
             egl.makeCurrent(output.mEglSurface);
             output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
-            FrameRenderer renderer = mRenderer;
             if (mHlgFrameTexture != 0) {
                 drawHlg(output, renderer, frame, timestampNanos);
             } else if (renderer == null
@@ -1139,9 +1189,56 @@ public final class FrameRenderThread {
         // Whatever the renderer left switched on would otherwise clip or blend the turn.
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
         GLES20.glDisable(GLES20.GL_BLEND);
+        if (output.mHlg) {
+            showOnHlgWindow(output, canvas.getTexture(), asShown);
+            return;
+        }
         GLES20.glClearColor(0f, 0f, 0f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         toneMap.draw(canvas.getTexture(), asShown,
+                new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
+    }
+
+    /**
+     * The EGL surface for an output: an HLG window for one that asked to be, unless EGL refuses
+     * it, in which case the output is tone-mapped like any other.
+     */
+    @NonNull
+    private static EGLSurface createSurface(@NonNull EglCore egl, @NonNull Output output) {
+        if (output.mHlg) {
+            try {
+                return egl.createHlgWindowSurface(output.mSurface);
+            } catch (IllegalStateException error) {
+                Log.w(TAG, "No HLG window here, so this output is tone-mapped", error);
+                output.mHlg = false;
+            }
+        }
+        return egl.createWindowSurface(output.mSurface);
+    }
+
+    /**
+     * Shows a 10-bit HLG canvas, drawn in the main context, on an HLG window, which only the HLG
+     * context draws into. The canvas is waited for there, because a context sees another's
+     * drawing only once it has finished.
+     */
+    private void showOnHlgWindow(@NonNull Output output, int canvasTexture,
+            @NonNull float[] asShown) {
+        EglCore egl = mEgl;
+        Texture2dProgram program = mCanvasProgram;
+        EGLSurface surface = output.mEglSurface;
+        if (egl == null || program == null || surface == null) {
+            return;
+        }
+        long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        GLES20.glFlush();
+        egl.makeCurrentHlg(surface);
+        if (fence != 0) {
+            GLES30.glWaitSync(fence, 0, GLES30.GL_TIMEOUT_IGNORED);
+            GLES30.glDeleteSync(fence);
+        }
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        program.draw(canvasTexture, asShown,
                 new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
     }
 
@@ -1237,6 +1334,7 @@ public final class FrameRenderThread {
     /** Gives back what draws an HLG stream. */
     private void releaseHdrInput() {
         mHdrInputReady = false;
+        mHlgOutputReady = false;
         mHlgFrameTexture = 0;
         if (mHdrInput != null && Build.VERSION.SDK_INT >= 34) {
             mHdrInput.release();
