@@ -5,10 +5,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
@@ -285,6 +287,33 @@ class CameraSettingsTest {
 
         assertNull(controller.state)
         assertEquals("a burst that cannot start finishes with none", 0, finished)
+    }
+
+    /** The controller answers for the camera showing it, and promises nothing before one does. */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerSaysWhichLensCanStreamBesideIt() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            lateinit var controller: CameraController
+            val shown = mutableStateOf(false)
+            compose.setContent {
+                controller = rememberCameraController()
+                if (shown.value) Camera(controller = controller)
+            }
+            compose.waitForIdle()
+            assertFalse(controller.canStreamWith(LensFacing.FRONT))
+
+            shown.value = true
+            compose.waitForIdle()
+
+            assertTrue(controller.canStreamWith(LensFacing.FRONT))
+            assertFalse(controller.canStreamWith(LensFacing.BACK))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
     }
 
     /** A controller from elsewhere, such as a test's fake, still shows a camera run by settings. */
