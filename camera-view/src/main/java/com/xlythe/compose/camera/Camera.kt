@@ -1338,6 +1338,29 @@ private class ZoomSync {
  * an unrelated recomposition nor a new renderer may undo it; once it ends, [restore] puts the
  * latest renderer back.
  */
+/**
+ * Pushes [Camera]'s pictureFormat with no photo mode on where it has to be. A mode writes JPEGs,
+ * so a new format is refused while one is on: it is set with the mode off, and the photoMode set
+ * after it puts the mode back. Only a format the caller has just changed to, so one the camera
+ * cannot write is not asked for again on every recomposition, turning the mode off and on.
+ */
+private class PictureFormatSync {
+    /** The pictureFormat [Camera] was last given, or null before the first update. */
+    private var last: PictureFormat? = null
+
+    /** Pushes the format, with the mode off first if it is new and a mode is on. */
+    fun update(view: CameraView, format: PictureFormat) {
+        val changed = format != last
+        last = format
+        val wanted = format.toCameraView()
+        if (changed && view.pictureFormat != wanted
+            && view.photoMode != CameraView.PhotoMode.NONE) {
+            view.photoMode = CameraView.PhotoMode.NONE
+        }
+        view.pictureFormat = wanted
+    }
+}
+
 private class FrameEffectSync {
     /** The frameRenderer [Camera] was last given, which the view starts out matching as null. */
     private var renderer: FrameRenderer? = null
@@ -1514,6 +1537,7 @@ private fun CameraImpl(
     }
 
     val frameEffects = remember { FrameEffectSync() }
+    val pictureFormats = remember { PictureFormatSync() }
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
@@ -1623,13 +1647,7 @@ private fun CameraImpl(
         view.exposureCompensation = exposureCompensation
         view.isTorchEnabled = torchEnabled
         view.colorSpace = colorSpace.toCameraView()
-        val format = pictureFormat.toCameraView()
-        if (view.pictureFormat != format && view.photoMode != CameraView.PhotoMode.NONE) {
-            // A photo mode writes JPEGs, so a new format is set with no mode on, and the mode
-            // goes back on after it.
-            view.photoMode = CameraView.PhotoMode.NONE
-        }
-        view.pictureFormat = format
+        pictureFormats.update(view, pictureFormat)
         view.dynamicRange = dynamicRange.toCameraView()
         view.photoMode = photoMode.toCameraView()
         view.pictureQuality = pictureQuality
