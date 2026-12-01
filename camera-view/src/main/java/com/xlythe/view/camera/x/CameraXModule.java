@@ -3629,11 +3629,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    @Override public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
-        if (format != CameraView.PictureFormat.JPEG && isPhotoModeOn()) {
-            // A photo mode writes the JPEG its processing makes, or the library draws.
-            return false;
-        }
+    @AnyThread
+    @Override protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         Camera camera = mActiveCamera;
         if (writesRaw(format)) {
             // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
@@ -3641,7 +3638,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     && writesRaw(camera.getCameraInfo(), format);
         }
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
-            return super.isPictureFormatSupported(format);
+            return super.writesPictureFormat(format);
         }
         // In the colour space asked for, as on the camera2 backend: the gain map is the camera's
         // own, so one that lists no Display P3 for JPEG_R cannot write a wide-gamut Ultra HDR.

@@ -614,7 +614,7 @@ public class CameraXHarnessTest {
     /**
      * While a photo mode is on the still is a JPEG with the flash off, and the camera's own mode
      * is named to CameraX as its extension. The view is not open, so the library's blur does not
-     * start, and nothing here needs GL.
+     * start, and nothing here needs GL. The library's night is on as the camera's would be.
      */
     private static void exercisePhotoMode(CameraXModule module) throws Exception {
         assertEquals(ExtensionMode.BOKEH,
@@ -633,6 +633,16 @@ public class CameraXHarnessTest {
         assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
         assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
         assertTrue(module.isPictureFormatSupported(CameraView.PictureFormat.JPEG));
+
+        // The fake camera has no modes of its own, so each is the library's, on any lens.
+        for (int photoMode = CameraView.PhotoMode.NONE; photoMode <= CameraView.PhotoMode.AUTO;
+                photoMode++) {
+            assertTrue("mode " + photoMode, module.isPhotoModeSupported(photoMode));
+        }
+        module.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        assertTrue("the library's night rebinds too", FakeCameraXHost.awaitBind(module));
+        assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
 
         module.setPhotoMode(CameraView.PhotoMode.NONE);
         assertTrue(FakeCameraXHost.awaitBind(module));

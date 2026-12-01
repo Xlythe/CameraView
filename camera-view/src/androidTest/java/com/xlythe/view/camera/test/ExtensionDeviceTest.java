@@ -26,6 +26,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
@@ -50,25 +51,33 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Every photo mode a camera offers, on every backend, on a real camera.
+ * Every photo mode, on every backend, on a real camera: through the phone maker's own processing
+ * where the camera has it, and through the library's where it does not.
  *
- * <p>A mode is the phone maker's own processing - a night mode stacking frames, a portrait blur -
- * and only the device can say which it has. The emulator has none, so there this proves the
- * library's own background blur and the refusals; the point of the rest is a phone.</p>
+ * <p>Only the device can say which modes the camera has. The emulator has none, so there this
+ * proves the library's: night, HDR and auto merging a burst, face retouch, and background blur,
+ * live or on each picture, and the refusals. On a phone with modes of its own, it proves those
+ * run through the camera rather than the library.</p>
  *
- * <p>Each picture is copied to the app's external files, under {@code extensions/}, so that what
- * a mode did to it can be looked at rather than only measured.</p>
+ * <p>Pictures are measured and deleted. With the instrumentation argument
+ * {@code keepPictures=true} each is also copied to the app's external files, under
+ * {@code extensions/}, so that what a mode did can be looked at; that is for an emulator's
+ * scene only.</p>
  */
 @RunWith(Parameterized.class)
 public final class ExtensionDeviceTest {
@@ -90,6 +99,15 @@ public final class ExtensionDeviceTest {
             CameraView.PhotoMode.AUTO,
     };
 
+    /** Every photo mode, NONE first, as {@link CameraView#getSupportedPhotoModes} lists them. */
+    private static final List<Integer> ALL_PHOTO_MODES = Arrays.asList(
+            CameraView.PhotoMode.NONE,
+            CameraView.PhotoMode.BACKGROUND_BLUR,
+            CameraView.PhotoMode.HDR,
+            CameraView.PhotoMode.NIGHT,
+            CameraView.PhotoMode.FACE_RETOUCH,
+            CameraView.PhotoMode.AUTO);
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(
@@ -110,9 +128,15 @@ public final class ExtensionDeviceTest {
     @Nullable
     private ActivityScenario<CameraTestActivity> scenario;
 
-    /** The picture {@link #takeAndDescribePicture} last kept. */
+    /** The picture {@link #takeAndDescribePicture} last took. */
     @Nullable
     private File lastPicture;
+
+    /** Every picture taken, deleted after each test. */
+    private final List<File> pictures = new ArrayList<>();
+
+    /** How many shutters the last picture had. */
+    private final AtomicInteger shutters = new AtomicInteger();
 
     public ExtensionDeviceTest(CameraView.Backend backend) {
         this.backend = backend;
@@ -128,14 +152,21 @@ public final class ExtensionDeviceTest {
     public void restoreTheDefaults() {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
         PhotoModeTesting.forceBlurFallback(false);
+        for (File picture : pictures) {
+            if (picture.exists() && !picture.delete()) {
+                Log.w(TAG, "Failed to delete " + picture);
+            }
+        }
+        pictures.clear();
     }
 
     /**
-     * Each backend offers what the camera has: the old API nothing, and the others the phone
-     * maker's modes, with background blur offered wherever frames can be drawn.
+     * Every backend offers every mode on every lens: the camera's own where it has them, and the
+     * library's otherwise. On the camera2 backend, the modes it runs through the camera are
+     * exactly those the platform lists with a preview and a still.
      */
     @Test
-    public void offersWhatTheCameraHas() throws Exception {
+    public void offersEveryModeTheCamerasOwnWhereItHasThem() throws Exception {
         withOpenCamera(camera -> {
             // The first question reaches the phone maker's extension service, on this thread.
             long asked = SystemClock.elapsedRealtime();
@@ -144,52 +175,95 @@ public final class ExtensionDeviceTest {
                     + (SystemClock.elapsedRealtime() - asked) + " ms");
             for (CameraView.LensFacing lens : lenses(camera)) {
                 useLens(lens);
-                Set<String> offered = names(offered(camera));
-                Log.i(TAG, backend + " " + lens + " offers " + offered);
-                assertTrue(camera.isPhotoModeSupported(CameraView.PhotoMode.NONE));
-                if (backend == CameraView.Backend.LEGACY) {
-                    assertEquals(names(new int[] {CameraView.PhotoMode.NONE}), offered);
-                    continue;
+                List<Integer> supported = camera.getSupportedPhotoModes();
+                Log.i(TAG, backend + " " + lens + " offers " + names(supported));
+                assertEquals("every mode, on every backend and lens", ALL_PHOTO_MODES,
+                        supported);
+                Set<String> own = new TreeSet<>();
+                own.add(name(CameraView.PhotoMode.NONE));
+                for (int photoMode : PHOTO_MODES) {
+                    camera.setPhotoMode(photoMode);
+                    if (PhotoModeTesting.ownPhotoMode(camera) == photoMode) {
+                        own.add(name(photoMode));
+                    }
                 }
-                assertEquals("background blur is offered wherever frames can be drawn",
-                        camera.isFrameEffectSupported(),
-                        camera.isPhotoModeSupported(CameraView.PhotoMode.BACKGROUND_BLUR));
-                if (backend == CameraView.Backend.CAMERA2) {
+                camera.setPhotoMode(CameraView.PhotoMode.NONE);
+                Log.i(TAG, backend + " " + lens + " runs " + own + " through the camera");
+                if (backend == CameraView.Backend.LEGACY) {
+                    assertEquals("the old API has no modes of its own",
+                            names(Collections.singletonList(CameraView.PhotoMode.NONE)), own);
+                } else if (backend == CameraView.Backend.CAMERA2) {
                     String cameraId = cameraIdFor(lens);
                     logWhatThePlatformSays(cameraId);
-                    Set<String> expected = platformOffers(cameraId);
-                    if (camera.isFrameEffectSupported()) {
-                        expected.add(name(CameraView.PhotoMode.BACKGROUND_BLUR));
-                    }
-                    assertEquals("the platform's list for camera " + cameraId, expected, offered);
+                    assertEquals("the platform's list for camera " + cameraId,
+                            platformOffers(cameraId), own);
                 }
             }
         });
     }
 
     /**
-     * A picture comes back through every mode each lens offers, and through none, so the two can
-     * be compared. While a mode is on the zoom is held to the mode's own range.
+     * A picture comes back through every mode on each lens, and through none, so the two can be
+     * compared: each with one shutter, as a JPEG, tagged with its scene. A mode the library
+     * processes is tagged as processed, and changes the picture as it should: night brightens a
+     * dim scene, HDR lifts its shadows, and background blur with no one in the frame softens it.
+     * While a mode is on the zoom is held to the mode's own range.
      */
     @Test
     public void everyPhotoModeTakesAPicture() throws Exception {
         withOpenCamera(camera -> {
             for (CameraView.LensFacing lens : lenses(camera)) {
                 useLens(lens);
-                takeAndDescribePicture(camera, lens, CameraView.PhotoMode.NONE, "");
+                double plainDetail = takeAndDescribePicture(camera, lens,
+                        CameraView.PhotoMode.NONE, "");
+                File plain = lastPicture;
+                double plainMean = meanLuma(plain);
+                double plainShadows = shadowLuma(plain);
                 for (int photoMode : PHOTO_MODES) {
-                    if (!camera.isPhotoModeSupported(photoMode)) {
-                        continue;
-                    }
                     camera.setPhotoMode(photoMode);
                     sleep(SETTLE_MILLIS);
                     assertEquals(photoMode, camera.getPhotoMode());
-                    Log.i(TAG, String.format(Locale.US, "%s %s %s zooms %.2f to %.2f",
-                            backend, lens, name(photoMode), camera.getMinZoomRatio(),
-                            camera.getMaxZoomRatio()));
+                    int own = PhotoModeTesting.ownPhotoMode(camera);
+                    int processed = PhotoModeTesting.processedPhotoMode(camera);
+                    boolean live = PhotoModeTesting.isBlurringLive(camera);
+                    String how = own == photoMode ? "the camera's own"
+                            : processed == photoMode ? "the library's, on the picture"
+                            : live ? "the library's, live" : "nothing";
+                    Log.i(TAG, String.format(Locale.US, "%s %s %s runs through %s, zooms %.2f"
+                                    + " to %.2f", backend, lens, name(photoMode), how,
+                            camera.getMinZoomRatio(), camera.getMaxZoomRatio()));
+                    assertTrue(name(photoMode) + " runs through something",
+                            own == photoMode || processed == photoMode || live);
                     assertFalse("pictures are JPEGs while a mode is on",
                             camera.isPictureFormatSupported(CameraView.PictureFormat.RAW));
-                    takeAndDescribePicture(camera, lens, photoMode, "");
+                    double detail = takeAndDescribePicture(camera, lens, photoMode, "");
+                    assertEquals("one shutter, however many frames", 1, shutters.get());
+                    ExifInterface exif = new ExifInterface(lastPicture.getAbsolutePath());
+                    String scene = exif.getAttribute(ExifInterface.TAG_SCENE_CAPTURE_TYPE);
+                    if (photoMode == CameraView.PhotoMode.NIGHT) {
+                        assertEquals("a night scene", "3", scene);
+                    } else if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR) {
+                        assertEquals("a blurred background is a portrait", "2", scene);
+                    }
+                    if (processed != photoMode) {
+                        continue;
+                    }
+                    assertEquals("processed after it was taken", "1",
+                            exif.getAttribute(ExifInterface.TAG_CUSTOM_RENDERED));
+                    double mean = meanLuma(lastPicture);
+                    double shadows = shadowLuma(lastPicture);
+                    Log.i(TAG, String.format(Locale.US, "%s %s %s against none: mean %.1f to"
+                                    + " %.1f, shadows %.1f to %.1f, detail %.1f to %.1f",
+                            backend, lens, name(photoMode), plainMean, mean, plainShadows,
+                            shadows, plainDetail, detail));
+                    if (photoMode == CameraView.PhotoMode.NIGHT && plainMean < 90) {
+                        assertTrue("night brightens a dim scene", mean > plainMean + 5);
+                    } else if (photoMode == CameraView.PhotoMode.HDR && plainShadows < 60) {
+                        assertTrue("HDR lifts the shadows", shadows > plainShadows);
+                    } else if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR) {
+                        assertTrue("with no one in the frame, all of it is blurred",
+                                detail < plainDetail);
+                    }
                 }
                 camera.setPhotoMode(CameraView.PhotoMode.NONE);
                 sleep(SETTLE_MILLIS);
@@ -361,6 +435,17 @@ public final class ExtensionDeviceTest {
                     camera.enterBackgroundReplacement(new BackgroundReplacer()));
             assertThrows("a stream with " + name(photoMode) + " on has to be refused",
                     IllegalStateException.class, camera::stream);
+            AtomicInteger burst = new AtomicInteger(-1);
+            camera.startBurst(temporaryFolder(), 3, new CameraView.OnBurstListener() {
+                @Override public void onBurstFinished(int count) {
+                    burst.set(count);
+                }
+            });
+            assertEquals("a burst with " + name(photoMode) + " on finishes with nothing", 0,
+                    burst.get());
+            assertFalse("a sweep with " + name(photoMode) + " on has to be refused",
+                    camera.startPanorama(temporaryFile(".jpg"), CameraView.PanoramaMode.PANORAMA,
+                            () -> {}));
 
             // And with it off again, the camera analyzes, and the mode cannot start beside it.
             camera.setPhotoMode(CameraView.PhotoMode.NONE);
@@ -386,8 +471,13 @@ public final class ExtensionDeviceTest {
         File file = temporaryFile(".jpg");
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
+        shutters.set(0);
         camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
             @Override public void onImageConfirmation() {}
+
+            @Override public void onShutter() {
+                shutters.incrementAndGet();
+            }
 
             @Override public void onImageCaptured(File saved) {
                 captured.set(saved);
@@ -408,7 +498,10 @@ public final class ExtensionDeviceTest {
         assertNotNull("the " + what + " capture failed", captured.get());
         assertTrue(captured.get().length() > 0);
 
-        File kept = keep(captured.get(), backend + "-" + lens + "-" + name(photoMode) + suffix);
+        File kept = captured.get();
+        if (keepsPictures()) {
+            kept = keep(kept, backend + "-" + lens + "-" + name(photoMode) + suffix);
+        }
         lastPicture = kept;
         ExifInterface exif = new ExifInterface(kept.getAbsolutePath());
         double detail = quarterDetail(kept)[4];
@@ -558,19 +651,6 @@ public final class ExtensionDeviceTest {
                 : new CameraView.LensFacing[] {CameraView.LensFacing.BACK};
     }
 
-    /** The photo modes the camera currently says it offers, NONE included. */
-    private static int[] offered(CameraView camera) {
-        int[] all = new int[PHOTO_MODES.length + 1];
-        int count = 0;
-        all[count++] = CameraView.PhotoMode.NONE;
-        for (int photoMode : PHOTO_MODES) {
-            if (camera.isPhotoModeSupported(photoMode)) {
-                all[count++] = photoMode;
-            }
-        }
-        return Arrays.copyOf(all, count);
-    }
-
     /** Any photo mode the camera offers, or NONE. */
     private static int anyPhotoMode(CameraView camera) {
         for (int photoMode : PHOTO_MODES) {
@@ -697,7 +777,7 @@ public final class ExtensionDeviceTest {
         }
     }
 
-    private static Set<String> names(int[] photoModes) {
+    private static Set<String> names(List<Integer> photoModes) {
         Set<String> names = new TreeSet<>();
         for (int photoMode : photoModes) {
             names.add(name(photoMode));
@@ -708,6 +788,19 @@ public final class ExtensionDeviceTest {
     private static CameraManager cameraManager() {
         Context context = ApplicationProvider.getApplicationContext();
         return context.getSystemService(CameraManager.class);
+    }
+
+    /** The brightness below which the darkest tenth of a reduced copy lies, 0 to 255. */
+    private static double shadowLuma(File file) {
+        Bitmap bitmap = decodeReduced(file);
+        int[] pixels = pixels(bitmap);
+        bitmap.recycle();
+        int[] lumas = new int[pixels.length];
+        for (int i = 0; i < pixels.length; i++) {
+            lumas[i] = luma(pixels[i]);
+        }
+        Arrays.sort(lumas);
+        return lumas[lumas.length / 10];
     }
 
     /** The picture's average brightness, 0 to 255, from a reduced copy. */
@@ -762,6 +855,14 @@ public final class ExtensionDeviceTest {
     private static int luma(int pixel) {
         return (299 * ((pixel >> 16) & 0xff) + 587 * ((pixel >> 8) & 0xff) + 114 * (pixel & 0xff))
                 / 1000;
+    }
+
+    /**
+     * Whether pictures are copied where they can be pulled off the device, which the
+     * instrumentation argument {@code keepPictures=true} asks for: on an emulator's scene only.
+     */
+    private static boolean keepsPictures() {
+        return "true".equals(InstrumentationRegistry.getArguments().getString("keepPictures"));
     }
 
     /** Copies a picture where it can be pulled off the device once the run is over. */
@@ -835,11 +936,22 @@ public final class ExtensionDeviceTest {
         }
     }
 
-    private static File temporaryFile(String extension) throws Exception {
+    private File temporaryFile(String extension) throws Exception {
         File file = File.createTempFile("extension", extension,
                 ApplicationProvider.getApplicationContext().getCacheDir());
-        file.deleteOnExit();
+        pictures.add(file);
         return file;
+    }
+
+    /** A folder for a burst's pictures, which the burst refused here leaves empty. */
+    private File temporaryFolder() throws Exception {
+        File folder = new File(ApplicationProvider.getApplicationContext().getCacheDir(),
+                "extension-burst");
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            throw new IOException("cannot create " + folder);
+        }
+        pictures.add(folder);
+        return folder;
     }
 
     private static void sleep(long millis) {

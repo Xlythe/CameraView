@@ -482,10 +482,11 @@ class CameraComposableTest {
         assertTrue("a FULL camera2 device can hold a still alongside a recording",
                 published.isSnapshotWhileRecordingSupported)
         assertEquals(setOf(DynamicRange.SDR), published.supportedDynamicRanges)
-        assertEquals("background blur is the library's own where the camera has none",
-                setOf(PhotoMode.NONE, PhotoMode.BACKGROUND_BLUR), published.supportedPhotoModes)
+        assertEquals("every mode, the library's where the camera has none",
+                PhotoMode.entries.toSet(), published.supportedPhotoModes)
         @Suppress("DEPRECATION")
-        assertEquals(setOf(Extension.NONE, Extension.BOKEH), published.supportedExtensions)
+        assertEquals("the extensions are the camera's own, which it has none of",
+                setOf(Extension.NONE), published.supportedExtensions)
         assertEquals(setOf(PictureFormat.JPEG), published.supportedPictureFormats)
         assertFalse(published.isRecording)
         assertFalse(published.isAnalyzingFrames)

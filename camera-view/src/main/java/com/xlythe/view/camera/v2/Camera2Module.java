@@ -2748,19 +2748,16 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    @AnyThread
     @Override
-    public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
-        if (format != CameraView.PictureFormat.JPEG && isPhotoModeOn()) {
-            // A photo mode writes the JPEG its processing makes, or the library draws.
-            return false;
-        }
+    protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         if (format == CameraView.PictureFormat.RAW
                 || format == CameraView.PictureFormat.RAW_JPEG) {
             // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
             return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
         }
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
-            return super.isPictureFormatSupported(format);
+            return super.writesPictureFormat(format);
         }
         if (Build.VERSION.SDK_INT < 34 || isDrawingFrames()) {
             return false;

@@ -122,25 +122,40 @@ public class Camera2PhotoModeTest {
         }
     }
 
-    /** A camera offers the modes it lists, named, and asks the extension service once. */
+    /**
+     * A camera runs the modes it lists through its own processing, named, and the extension
+     * service is asked once. The rest are the library's.
+     */
     @Test
-    public void aCameraOffersTheModesItLists() throws Exception {
-        assertTrue(module.isPhotoModeSupported(CameraView.PhotoMode.NONE));
-        assertTrue(module.isPhotoModeSupported(CameraView.PhotoMode.NIGHT));
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.HDR));
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.AUTO));
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.FACE_RETOUCH));
+    @SuppressWarnings("deprecation")
+    public void aCameraRunsTheModesItLists() throws Exception {
+        assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
+        assertTrue(module.isExtensionSupported(CameraView.Extension.NIGHT));
+        assertTrue(module.isExtensionSupported(CameraView.Extension.BOKEH));
+        assertFalse(module.isExtensionSupported(CameraView.Extension.HDR));
+        assertFalse(module.isExtensionSupported(CameraView.Extension.AUTO));
+        assertFalse(module.isExtensionSupported(CameraView.Extension.FACE_RETOUCH));
+        for (int mode = CameraView.PhotoMode.NONE; mode <= CameraView.PhotoMode.AUTO; mode++) {
+            assertTrue("mode " + mode, module.isPhotoModeSupported(mode));
+        }
         assertEquals("asked once, however often it is asked about",
                 1, ShadowCameraExtensionCharacteristics.getQueries());
     }
 
-    /** A mode that lists no size for a preview or a still could not run, so is not offered. */
+    /**
+     * A mode that lists no size for a preview or a still could not run, so the camera's own is
+     * not used, and the library's takes its place.
+     */
     @Test
-    public void aModeWithoutSizesIsNotOffered() throws Exception {
+    @SuppressWarnings("deprecation")
+    public void aModeWithoutSizesIsNotTheCameras() throws Exception {
         ShadowCameraExtensionCharacteristics.setSizelessExtension(
                 FakeCamera2.BACK_ID, CameraExtensionCharacteristics.EXTENSION_HDR);
 
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.HDR));
+        assertFalse(module.isExtensionSupported(CameraView.Extension.HDR));
+        module.setPhotoMode(CameraView.PhotoMode.HDR);
+        open();
+        assertTrue("an ordinary session, for the library's", activeSession() instanceof PictureSession);
     }
 
     /** The mode runs in a session of its own, over a preview and a still and nothing else. */
@@ -347,8 +362,12 @@ public class Camera2PhotoModeTest {
         assertTrue("a refusal after the close lets the outputs go", night.areOutputsReleased());
     }
 
-    /** A lens without the mode takes ordinary pictures, and the lens with it runs it again. */
+    /**
+     * A lens without the camera's own mode has the library's in an ordinary session, and the
+     * lens with it runs its own again.
+     */
     @Test
+    @SuppressWarnings("deprecation")
     public void theModeFollowsTheLens() throws Exception {
         module.setPhotoMode(CameraView.PhotoMode.NIGHT);
         open();
@@ -356,9 +375,10 @@ public class Camera2PhotoModeTest {
 
         module.setLensFacing(CameraView.LensFacing.FRONT);
         FakeCamera2.idleMainLooper();
-        assertTrue(activeSession() instanceof PictureSession);
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.NIGHT));
-        assertEquals("kept for the next lens that has it",
+        assertTrue("an ordinary session, for the library's night",
+                activeSession() instanceof PictureSession);
+        assertFalse(module.isExtensionSupported(CameraView.Extension.NIGHT));
+        assertEquals("kept for the next lens that has its own",
                 CameraView.PhotoMode.NIGHT, module.getPhotoMode());
 
         module.setLensFacing(CameraView.LensFacing.BACK);
@@ -371,6 +391,7 @@ public class Camera2PhotoModeTest {
      * camera carries on in an ordinary session rather than failing.
      */
     @Test
+    @SuppressWarnings("deprecation")
     public void aModeThatWillNotConfigureIsForgotten() throws Exception {
         ShadowExtensionCameraDevice.setRefusing(true);
         module.setPhotoMode(CameraView.PhotoMode.NIGHT);
@@ -379,7 +400,7 @@ public class Camera2PhotoModeTest {
         assertEquals(1, ShadowExtensionCameraDevice.getConfigurations().size());
         assertTrue(activeSession() instanceof PictureSession);
         assertTrue("the camera is still usable", module.isCameraReady());
-        assertFalse(module.isPhotoModeSupported(CameraView.PhotoMode.NIGHT));
+        assertFalse(module.isExtensionSupported(CameraView.Extension.NIGHT));
     }
 
     /** While a mode is on the flash never fires: the picture's Exif says it was suppressed. */
@@ -400,15 +421,34 @@ public class Camera2PhotoModeTest {
         assertEquals("3", exif.getAttribute(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
     }
 
-    /** A mode the camera does not have is kept, and the camera takes ordinary pictures. */
+    /**
+     * A mode the camera does not have is the library's: an ordinary session, with everything a
+     * mode holds back held back.
+     */
     @Test
-    public void aModeTheCameraLacksDoesNothing() throws Exception {
+    public void aModeTheCameraLacksIsTheLibrarys() throws Exception {
         module.setPhotoMode(CameraView.PhotoMode.HDR);
         open();
 
         assertEquals(CameraView.PhotoMode.HDR, module.getPhotoMode());
         assertTrue(activeSession() instanceof PictureSession);
         assertTrue(ShadowExtensionCameraDevice.getConfigurations().isEmpty());
+        assertTrue(module.isInPhotoMode());
+        assertEquals(CameraView.Flash.OFF, module.getEffectiveFlash());
+    }
+
+    /**
+     * One asked for through the deprecated extension calls runs only through the camera's own
+     * processing, so a camera without it takes ordinary pictures, as it always has.
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    public void anExtensionTheCameraLacksDoesNothing() throws Exception {
+        module.setExtension(CameraView.Extension.HDR);
+        open();
+
+        assertEquals(CameraView.PhotoMode.HDR, module.getPhotoMode());
+        assertTrue(activeSession() instanceof PictureSession);
         assertFalse(module.isInPhotoMode());
         assertEquals(CameraView.Flash.AUTO, module.getEffectiveFlash());
     }

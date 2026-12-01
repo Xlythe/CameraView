@@ -116,7 +116,10 @@ public class PhotoModeTest {
         assertThrows(IllegalArgumentException.class, () -> cameraView.setPhotoMode(-1));
     }
 
-    /** The deprecated extensions name the photo modes, BOKEH being background blur. */
+    /**
+     * The deprecated extensions name the photo modes, BOKEH being background blur, and are
+     * supported where the camera runs them itself.
+     */
     @Test
     @SuppressWarnings("deprecation")
     public void theDeprecatedExtensionsAreThePhotoModes() {
@@ -126,9 +129,12 @@ public class PhotoModeTest {
 
         cameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
         assertEquals(CameraView.Extension.NIGHT, cameraView.getExtension());
+        // The back lens blurs on its own and has nothing else; the library has every mode.
         for (CameraView.Extension extension : CameraView.Extension.values()) {
-            assertEquals(cameraView.isPhotoModeSupported(extension.photoMode),
+            assertEquals(extension == CameraView.Extension.NONE
+                            || extension == CameraView.Extension.BOKEH,
                     cameraView.isExtensionSupported(extension));
+            assertTrue(cameraView.isPhotoModeSupported(extension.photoMode));
         }
         assertFalse(cameraView.isExtensionSupported(null));
         assertThrows(NullPointerException.class, () -> cameraView.setExtension(null));
@@ -162,9 +168,10 @@ public class PhotoModeTest {
      * scanning and replacement are refused, a stream throws, and pictures are JPEGs.
      */
     @Test
+    @SuppressWarnings("deprecation")
     public void aModeRefusesEverythingButPictures() {
         open();
-        cameraView.setPhotoMode(CameraView.PhotoMode.NIGHT); // not on this camera, so not on
+        cameraView.setExtension(CameraView.Extension.NIGHT); // not this camera's own, so not on
         assertFalse(module().isPhotoModeOn());
         cameraView.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
         idle();
@@ -344,9 +351,12 @@ public class PhotoModeTest {
         assertTrue(ShadowExtensionCameraDevice.getConfigurations().isEmpty());
     }
 
-    /** The old camera API draws no frames, so it offers no mode at all, not even the blur. */
+    /**
+     * The old camera API draws no frames, so it has no live blur, but it takes every mode through
+     * the library's processing of its pictures: background blur too, where the app has ML Kit.
+     */
     @Test
-    public void theOldCameraApiOffersNoMode() {
+    public void theOldCameraApiTakesTheLibrarysModes() {
         android.hardware.Camera.CameraInfo info = new android.hardware.Camera.CameraInfo();
         info.facing = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK;
         info.orientation = 90;
@@ -354,14 +364,19 @@ public class PhotoModeTest {
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
         try {
             CameraView legacy = new CameraView(context);
-            assertTrue(legacy.isPhotoModeSupported(CameraView.PhotoMode.NONE));
-            for (int mode = CameraView.PhotoMode.BACKGROUND_BLUR; mode <= CameraView.PhotoMode.AUTO;
+            assertFalse(legacy.isFrameEffectSupported());
+            for (int mode = CameraView.PhotoMode.NONE; mode <= CameraView.PhotoMode.AUTO;
                     mode++) {
-                assertFalse(legacy.isPhotoModeSupported(mode));
+                assertTrue("mode " + mode, legacy.isPhotoModeSupported(mode));
             }
             legacy.setPhotoMode(CameraView.PhotoMode.NIGHT);
-            assertEquals("kept, as on any camera without it",
-                    CameraView.PhotoMode.NIGHT, legacy.getPhotoMode());
+            ICameraModule module = ReflectionHelpers.getField(legacy, "mCameraModule");
+            assertTrue(module.isPhotoModeOn());
+            assertTrue("night is a burst the library merges", module.capturesBurst());
+            legacy.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+            assertEquals("the blur is the library's, on each picture",
+                    CameraView.PhotoMode.BACKGROUND_BLUR, module.getProcessedPhotoMode());
+            assertFalse(module.capturesBurst());
         } finally {
             CameraView.setDefaultBackend(CameraView.Backend.AUTO);
         }

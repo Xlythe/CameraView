@@ -103,20 +103,18 @@ enum class KeyHoldAction {
 }
 
 /**
- * The phone maker's own processing for a picture. See [Camera]'s photoMode and
+ * A way of taking pictures, such as a night mode, through the phone maker's own processing where
+ * the camera has it and the library's where it does not. See [Camera]'s photoMode and
  * [CameraState.supportedPhotoModes].
  */
 enum class PhotoMode {
     /** The camera's ordinary pictures. */
     NONE,
-    /**
-     * Keeps the subject sharp and blurs what is behind them. Offered on a camera without a blur
-     * of its own too, where the library blurs the background itself.
-     */
+    /** Keeps the subject sharp and blurs what is behind them, as a portrait mode does. */
     BACKGROUND_BLUR,
-    /** Combines several exposures, so a scene's bright and dark parts both keep detail. */
+    /** Combines several frames, so a scene's bright and dark parts both keep detail. */
     HDR,
-    /** Combines several exposures of a dark scene into one brighter, less noisy picture. */
+    /** Combines several frames of a dark scene into one brighter, less noisy picture. */
     NIGHT,
     /** Smooths skin and evens out the faces in the picture. */
     FACE_RETOUCH,
@@ -193,8 +191,8 @@ data class CameraState(
     @Deprecated("Read supportedPhotoModes.", ReplaceWith("supportedPhotoModes"))
     val supportedExtensions: Set<@Suppress("DEPRECATION") Extension> = emptySet(),
     /**
-     * The photo modes [Camera]'s photoMode can take on this camera. Always holds [PhotoMode.NONE].
-     * A mode the camera lacks is kept and does nothing until a camera that has it opens.
+     * The photo modes [Camera]'s photoMode can take on this camera, through its own processing
+     * or the library's. Always holds [PhotoMode.NONE].
      */
     val supportedPhotoModes: Set<PhotoMode> = emptySet(),
     val isStabilizationSupported: Boolean = false,
@@ -817,7 +815,7 @@ private fun CameraView.readCameraState(): CameraState {
             isDynamicRangeSupported(it.toCameraView())
         },
         supportedExtensions = supported(Extension.entries) {
-            isPhotoModeSupported(it.toPhotoMode().toCameraView())
+            isExtensionSupported(it.toCameraView())
         },
         supportedPhotoModes = supported(PhotoMode.entries) {
             isPhotoModeSupported(it.toCameraView())
@@ -893,6 +891,16 @@ private fun Extension.toPhotoMode() = when (this) {
     Extension.AUTO -> PhotoMode.AUTO
 }
 
+@Suppress("DEPRECATION")
+private fun Extension.toCameraView() = when (this) {
+    Extension.NONE -> CameraView.Extension.NONE
+    Extension.BOKEH -> CameraView.Extension.BOKEH
+    Extension.HDR -> CameraView.Extension.HDR
+    Extension.NIGHT -> CameraView.Extension.NIGHT
+    Extension.FACE_RETOUCH -> CameraView.Extension.FACE_RETOUCH
+    Extension.AUTO -> CameraView.Extension.AUTO
+}
+
 private fun PanoramaMode.toCameraView() = when (this) {
     PanoramaMode.PANORAMA -> CameraView.PanoramaMode.PANORAMA
     PanoramaMode.PHOTOSPHERE -> CameraView.PanoramaMode.PHOTOSPHERE
@@ -950,13 +958,15 @@ private fun KeyHoldAction.toCameraView() = when (this) {
  * @param colorSpace The range of colours pictures are recorded in.
  * @param pictureFormat The file a picture is written as.
  * @param dynamicRange The dynamic range videos are recorded in.
- * @param photoMode One of the phone maker's own photo modes, such as their night mode, on a
- *  camera that lists it in [CameraState.supportedPhotoModes]. While one is on, the camera shows a
- *  preview and takes pictures and does nothing else: a recording fails, frame analysis, barcode
- *  scanning and background replacement are refused, a stream throws, the flash never fires,
- *  the torch, low-light boost and stabilization stay off, [frameRenderer] and
- *  [cameraTextureProvider] are kept but not called, and pictures are JPEGs. A mode set while
- *  one of those is running is refused. A mode can take a second or more to capture.
+ * @param photoMode A photo mode, such as night, on a camera that lists it in
+ *  [CameraState.supportedPhotoModes]: through the phone maker's own processing where the camera
+ *  has it, and the library's where it does not, as CameraView.setPhotoMode describes. While one
+ *  is on, the camera shows a preview and takes pictures and does nothing else: a recording fails,
+ *  frame analysis, barcode scanning, background replacement and sweeps are refused, a stream
+ *  throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
+ *  stabilization stay off, [frameRenderer] and [cameraTextureProvider] are kept but not called,
+ *  and pictures are JPEGs. A mode set while one of those is running is refused. A mode can take
+ *  a second or more to capture.
  * @param pictureQuality How hard a still capture is compressed, from 1 to 100.
  * @param stabilizationEnabled Steadies the preview and recorded video against hand shake, on a
  *  camera with [CameraState.isStabilizationSupported]. A change reconfigures the camera, and one
@@ -1612,7 +1622,13 @@ private fun CameraImpl(
         view.exposureCompensation = exposureCompensation
         view.isTorchEnabled = torchEnabled
         view.colorSpace = colorSpace.toCameraView()
-        view.pictureFormat = pictureFormat.toCameraView()
+        val format = pictureFormat.toCameraView()
+        if (view.pictureFormat != format && view.photoMode != CameraView.PhotoMode.NONE) {
+            // A photo mode writes JPEGs, so a new format is set with no mode on, and the mode
+            // goes back on after it.
+            view.photoMode = CameraView.PhotoMode.NONE
+        }
+        view.pictureFormat = format
         view.dynamicRange = dynamicRange.toCameraView()
         view.photoMode = photoMode.toCameraView()
         view.pictureQuality = pictureQuality
