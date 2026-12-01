@@ -629,7 +629,9 @@ running, so a call carries on.
 Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
-more to do. MediaTags reads and writes it afterwards, the same way for pictures, videos and sound:
+more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
+of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
+pictures, videos and sound:
 JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
 and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
 ```java
@@ -637,7 +639,7 @@ MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
 tags.setAuthor("A. Photographer");
 tags.setLocation(null);                   // removes it
-tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).build());
+tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).setIlluminance(320).build());
 tags.save();
 ```
 Each setter returns false when the file cannot keep that field. A field the format has no place
