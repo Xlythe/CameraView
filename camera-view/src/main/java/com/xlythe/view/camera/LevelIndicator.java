@@ -40,7 +40,7 @@ import java.lang.annotation.RetentionPolicy;
  * <p><b>Upright,</b> in portrait or landscape: a thin ring, open at either side where two short
  * fixed marks run along the screen's horizontal. A longer line along the real horizon turns with
  * the phone and crosses the ring. Within a degree of level the line settles onto the marks and
- * eases from white into the theme's {@code colorControlActivated}, and the phone ticks once.</p>
+ * eases from white into amber, and the phone ticks once.</p>
  *
  * <p>Inside the ring a ladder of dashes, three above the middle and three below, is the scale for
  * pitch, 10 degrees to the outermost. The dash nearest the camera's pitch lights in the guide
@@ -202,9 +202,14 @@ final class LevelIndicator extends View implements SensorEventListener {
     @ColorInt
     static final int DEFAULT_COLOR = Color.WHITE;
 
-    /** The level's colour once aligned when the theme has no colorControlActivated: amber. */
+    /**
+     * The level's colour once aligned, unless the layout says: amber, not the theme's accent.
+     * Aligned is a status, and an accent can't carry it: a green one is lost beside the green
+     * guide, a red one reads as an error, a blue one as information. Amber is also what the
+     * phones' own camera levels light.
+     */
     @ColorInt
-    static final int FALLBACK_LEVEL_COLOR = 0xFFF7CD47;
+    static final int DEFAULT_LEVEL_COLOR = 0xFFF7CD47;
 
     /** The colour of the dash nearest the camera's pitch, unless the layout says: lime green. */
     @ColorInt
@@ -420,10 +425,7 @@ final class LevelIndicator extends View implements SensorEventListener {
         mLinePaint.setStyle(Paint.Style.STROKE);
         mLinePaint.setStrokeCap(Paint.Cap.ROUND);
         mLinePaint.setStrokeJoin(Paint.Join.ROUND);
-        // A theme's accent may be translucent; over a scene the lit level should be solid.
-        setColors(DEFAULT_COLOR, 0xFF000000 | PreviewGrid.themeColor(context,
-                android.R.attr.colorControlActivated, PreviewGrid.themeColor(context,
-                        android.R.attr.colorAccent, FALLBACK_LEVEL_COLOR)));
+        setColors(DEFAULT_COLOR, DEFAULT_LEVEL_COLOR);
         mSensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         mSensor = chooseSensor(mSensorManager);
         mSmoothed = mSensor != null && mSensor.getType() != Sensor.TYPE_ROTATION_VECTOR;

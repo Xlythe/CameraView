@@ -852,7 +852,7 @@ private fun Extension.toCameraView() = when (this) {
  * @param levelEnabled Shows a level over the preview: a ring with a line along the horizon and a
  *  pitch ladder while the phone is held nearly upright, in portrait or landscape, and the ring
  *  with a dot marking straight down while it points at the floor or the ceiling. Within a degree
- *  of level, or of pointing level, each part lights up in the theme's colorControlActivated.
+ *  of level, or of pointing level, each part lights up amber.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.

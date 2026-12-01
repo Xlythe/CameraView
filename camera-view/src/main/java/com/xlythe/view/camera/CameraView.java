@@ -2705,9 +2705,11 @@ public class CameraView extends FrameLayout {
      * it drops into a small target in the middle and lights up, with the same tick. At other
      * angles it fades away. It reads the phone's motion sensors only while it can be seen.</p>
      *
-     * <p>The lines are white, lit in the theme's {@code colorControlActivated}, made opaque,
-     * once aligned, and the guide is green; the {@code levelColor}, {@code levelActivatedColor}
-     * and {@code levelGuideColor} attributes change them.</p>
+     * <p>The lines are white, lit amber once aligned, and the guide is green. Amber rather
+     * than the theme's accent, because aligned is a status an accent can't carry: a green one
+     * is lost beside the guide, a red one reads as an error, a blue one as information. The
+     * {@code levelColor}, {@code levelActivatedColor} and {@code levelGuideColor} attributes
+     * change them.</p>
      */
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;

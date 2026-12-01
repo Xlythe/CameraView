@@ -61,8 +61,9 @@
         <!-- The level's colour; white when unset. -->
         <attr name="levelColor" format="color" />
         <!-- The level's colour once aligned: its horizon line once level, and the middle of its
-             pitch ladder once the camera points level; the theme's colorControlActivated, made
-             opaque, when unset. -->
+             pitch ladder once the camera points level. Amber when unset, not the theme's accent:
+             aligned is a status, and an accent can clash with the green guide or read as an
+             error or as information. -->
         <attr name="levelActivatedColor" format="color" />
         <!-- The colour of the pitch ladder's dash nearest the camera's pitch, while it isn't
              level; green when unset. -->

@@ -17,6 +17,7 @@ import android.hardware.SensorManager;
 import android.os.Looper;
 import android.os.Parcelable;
 import android.util.SparseArray;
+import android.view.ContextThemeWrapper;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -738,18 +739,26 @@ public class GridAndLevelTest {
     }
 
     /**
-     * Unless the layout says, it is white until level, then the theme's colorControlActivated
-     * made opaque: a translucent accent would turn muddy over a scene.
+     * Unless the layout says, it is white until aligned, then amber whatever the theme's accent,
+     * with a lime guide; the layout's colours still win.
      */
     @Test
-    public void itIsWhiteUntilLevelThenTheOpaqueAccent() {
-        LevelIndicator level = new LevelIndicator(context);
-        assertEquals(Color.WHITE, level.getColor());
-        int accent = PreviewGrid.themeColor(context, android.R.attr.colorControlActivated,
-                PreviewGrid.themeColor(context, android.R.attr.colorAccent,
-                        LevelIndicator.FALLBACK_LEVEL_COLOR));
-        assertEquals(0xFF000000 | accent, level.getLevelColor());
-        assertEquals(LevelIndicator.DEFAULT_GUIDE_COLOR, level.getGuideColor());
+    public void itIsWhiteThenAmberWhateverTheTheme() {
+        for (int theme : new int[] {android.R.style.Theme_Material,
+                android.R.style.Theme_Material_Light, android.R.style.Theme_DeviceDefault}) {
+            Context themed = new ContextThemeWrapper(context, theme);
+            LevelIndicator level = new LevelIndicator(themed);
+            assertEquals(Color.WHITE, level.getColor());
+            assertEquals("theme " + theme, 0xFFF7CD47, level.getLevelColor());
+            assertEquals(0xFFBCFD5A, level.getGuideColor());
+
+            CameraView camera = new CameraView(themed, Robolectric.buildAttributeSet()
+                    .addAttribute(R.attr.levelActivatedColor, "#ff0000ff")
+                    .addAttribute(R.attr.levelGuideColor, "#ffff00ff")
+                    .build());
+            assertEquals(Color.BLUE, child(camera, LevelIndicator.class).getLevelColor());
+            assertEquals(Color.MAGENTA, child(camera, LevelIndicator.class).getGuideColor());
+        }
     }
 
     /** Under the line is a soft dark shadow, fading pixel by pixel rather than in a step. */
