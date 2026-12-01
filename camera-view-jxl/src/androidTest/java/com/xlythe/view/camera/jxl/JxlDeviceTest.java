@@ -62,6 +62,11 @@ public class JxlDeviceTest {
     private static final String EXTENDED = "media/libjxl_square-extended-size-container.jxl";
     /** A bare codestream, 1088x64, HDR with the PQ transfer. */
     private static final String PQ = "media/libjxl_pq_gradient.jxl";
+    /**
+     * A Lightroom DNG 1.7, cut down: a lossless-JPEG raw, a JPEG XL enhanced linear raw, a JPEG
+     * preview and three reduced-resolution JPEG XL linear raws in tiles.
+     */
+    private static final String DNG = "media/rawpixls_canon_eos7dmk2_jxl_crop.dng";
 
     /** Where screenshots go, to be pulled from the device. */
     private static final String SCREENSHOTS = "jxl-screenshots";
@@ -333,6 +338,16 @@ public class JxlDeviceTest {
         assertEquals(MediaView.PANORAMA, show(copy(PQ), "mediaview-pq.png"));
     }
 
+    /**
+     * A DNG laid out as ProRAW is, its raw image and previews in JPEG XL, shows its largest
+     * preview: 24 tiles of Lightroom's own JPEG XL, decoded by libjxl and laid together.
+     */
+    @Test
+    public void mediaViewShowsAJpegXlDngsPreview() throws Exception {
+        assertEquals(MediaView.PICTURE, show(file("proraw-shaped.dng", proRawShaped()),
+                "mediaview-jxl-dng.png"));
+    }
+
     /** Shows a file in MediaView, keeps a screenshot, and says what it was shown as. */
     private int show(File file, String screenshot) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
@@ -501,6 +516,36 @@ public class JxlDeviceTest {
             }
         }
         return null;
+    }
+
+    /**
+     * The unit tests' Lightroom DNG laid out as ProRAW is (see the unit tests' JxlDngFiles): its
+     * JPEG XL linear raw is the main image, its CFA raw a reduced-resolution one, its
+     * reduced-resolution JPEG XL images rendered RGB previews, and its JPEG preview no longer
+     * marked JPEG. Each change is one value in an IFD entry.
+     */
+    private static byte[] proRawShaped() throws IOException {
+        byte[] file = asset(DNG);
+        // {IFD offset, tag, value}: NewSubFileType 254, Compression 259, Photometric 262.
+        int[][] changes = {{159978, 254, 1}, {163076, 254, 0}, {163652, 259, 1},
+                {164056, 262, 2}, {164774, 262, 2}, {165316, 262, 2}};
+        for (int[] change : changes) {
+            int count = (file[change[0]] & 0xFF) | (file[change[0] + 1] & 0xFF) << 8;
+            boolean found = false;
+            for (int i = 0; i < count && !found; i++) {
+                int entry = change[0] + 2 + 12 * i;
+                int tag = (file[entry] & 0xFF) | (file[entry + 1] & 0xFF) << 8;
+                if (tag == change[1]) {
+                    int size = file[entry + 2] == 3 ? 2 : 4;
+                    for (int b = 0; b < size; b++) {
+                        file[entry + 8 + b] = (byte) (change[2] >> (8 * b));
+                    }
+                    found = true;
+                }
+            }
+            assertTrue("tag " + change[1], found);
+        }
+        return file;
     }
 
     /**

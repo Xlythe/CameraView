@@ -6,6 +6,7 @@ import android.graphics.RectF;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.TransformMath;
 
@@ -150,6 +151,31 @@ final class CameraXMath {
         return TransformMath.asTextureTransform(
                 TransformMath.centerCrop(crop, rotationDegrees, mirrored, viewWidth, viewHeight),
                 bufferSize.getWidth(), bufferSize.getHeight(), viewWidth, viewHeight);
+    }
+
+    /**
+     * Where a crop of one buffer falls in another buffer of the same camera, through the sensor
+     * both are taken from.
+     *
+     * @return the crop in the other buffer's coordinates, or null when either buffer cannot say
+     *     where it sits on the sensor
+     */
+    @Nullable
+    static Rect cropInAnotherBuffer(@NonNull Rect crop, @NonNull Matrix fromSensorToBuffer,
+            @NonNull Matrix toSensorToBuffer) {
+        Matrix fromBufferToSensor = new Matrix();
+        if (fromSensorToBuffer.isIdentity() || toSensorToBuffer.isIdentity()
+                || !fromSensorToBuffer.invert(fromBufferToSensor)) {
+            // An identity says nothing about where the buffer sits, and taking it at its word
+            // would line the two buffers up by their corners.
+            return null;
+        }
+        RectF mapped = new RectF(crop);
+        fromBufferToSensor.mapRect(mapped);
+        toSensorToBuffer.mapRect(mapped);
+        Rect rounded = new Rect();
+        mapped.round(rounded);
+        return rounded.isEmpty() ? null : rounded;
     }
 
     private static int clamp(int value, int minimum, int maximum) {
