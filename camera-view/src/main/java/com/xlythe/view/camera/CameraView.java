@@ -2833,8 +2833,9 @@ public class CameraView extends FrameLayout {
      * took to record.</p>
      *
      * <p>Read when a recording starts, so a change waits for the next one. A recording started at
-     * a rate the active camera does not take, or while a {@link FrameRenderer} or a
-     * {@link CameraTextureProvider} is set, reports a failure. While a slow-motion recording
+     * a rate the active camera does not take, while a {@link FrameRenderer} or a
+     * {@link CameraTextureProvider} is set, or while another CameraView streams beside this one,
+     * reports a failure. While a slow-motion recording
      * runs, {@link #takePicture} reports a failure and the recording continues.</p>
      */
     @MainThread
@@ -2967,6 +2968,25 @@ public class CameraView extends FrameLayout {
     @MainThread
     public LensFacing getLensFacing() {
         return mCameraModule.isUsingFrontFacingCamera() ? LensFacing.FRONT : LensFacing.BACK;
+    }
+
+    /**
+     * Whether a second CameraView on the {@code other} lens can open beside this one, with both
+     * showing their previews and each able to record or stream at the same time.
+     *
+     * <p>Ask before showing the second view. Where this is false, the second view may fail to
+     * open, or may take this view's camera. It is also false where both could preview but only
+     * one could record at a time, and for this view's own lens or one the device lacks. It can be
+     * asked before either view opens, and is cheap enough to ask while laying out.</p>
+     *
+     * <p>While both are open, each streams at the sizes the device promises two cameras at once:
+     * a preview of at most 720p, and pictures and recordings of at most 1440p. Open the second
+     * view before this one starts recording; a recording that began alone keeps its own sizes,
+     * and the second view then opens without this promise.</p>
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull LensFacing other) {
+        return mCameraModule.canStreamWith(other);
     }
 
     /**

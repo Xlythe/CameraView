@@ -270,6 +270,17 @@ interface CameraController {
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
+
+    /**
+     * Whether a second [Camera] on the [other] lens can open beside this one, with both showing
+     * their previews and each able to record or stream at the same time. Ask before showing the
+     * second one: where this is false, it may not open, or may take this one's camera.
+     *
+     * False where both could preview but only one could record at a time, and for this camera's
+     * own lens or one the device lacks. While both are open, each streams at most a 720p preview
+     * and 1440p pictures and recordings. Open the second before this one starts recording.
+     */
+    fun canStreamWith(other: LensFacing): Boolean = false
     fun confirmPicture()
     fun confirmVideo()
 
@@ -520,6 +531,10 @@ private class CameraControllerImpl(
         }
         view.toggleCamera()
         onCameraStateChanged()
+    }
+
+    override fun canStreamWith(other: LensFacing): Boolean {
+        return getView()?.canStreamWith(other.toCameraView()) ?: false
     }
 
     override fun confirmPicture() {
