@@ -33,7 +33,9 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
 import com.xlythe.view.camera.stream.VideoRecorder;
+import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -604,5 +606,34 @@ public final class CameraXModuleTest {
         assertTrue(burst.isEnded());
         assertNull(burst.nextFile());
         assertFalse("a picture that failed is not left behind", file.exists());
+    }
+
+    /**
+     * Two views preview side by side here, but only one records at a time, so the other lens is
+     * not promised even where the device streams both cameras together.
+     */
+    @Test
+    @Config(sdk = 37, shadows = ShadowConcurrentCameraManager.class)
+    public void theOtherLensIsNotPromisedWhileOnlyOneViewRecordsAtATime() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA_X);
+        FakeCameraXHost host;
+        try {
+            host = new FakeCameraXHost();
+        } finally {
+            CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+        }
+        try {
+            CameraView view = host.getCameraView();
+            assertEquals(CameraView.Backend.CAMERA_X, view.getBackend());
+
+            assertFalse(view.canStreamWith(CameraView.LensFacing.FRONT));
+            assertFalse(view.canStreamWith(CameraView.LensFacing.BACK));
+        } finally {
+            host.release();
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset();
+        }
     }
 }

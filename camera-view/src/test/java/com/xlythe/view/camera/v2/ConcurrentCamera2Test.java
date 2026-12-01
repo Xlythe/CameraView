@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
@@ -26,6 +28,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCameraManager;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
@@ -241,6 +245,77 @@ public class ConcurrentCamera2Test {
         if (!output.delete()) {
             output.deleteOnExit();
         }
+    }
+
+    @Test
+    public void itPromisesTheOtherLensWhereTheDeviceStreamsBothTogether() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+
+        // Neither camera is open yet.
+        assertTrue(back.canStreamWith(CameraView.LensFacing.FRONT));
+        assertTrue(front.canStreamWith(CameraView.LensFacing.BACK));
+        assertTrue(backView.canStreamWith(CameraView.LensFacing.FRONT));
+    }
+
+    @Test
+    public void whereItPromisesTheOtherLensBothOpenBesideEachOtherAndRecord() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        assertTrue(back.canStreamWith(CameraView.LensFacing.FRONT));
+        File backOutput = new File(context.getCacheDir(), "concurrent-back.mp4");
+        File frontOutput = new File(context.getCacheDir(), "concurrent-front.mp4");
+        back.open();
+        FakeCamera2.idleMainLooper();
+        front.open();
+        FakeCamera2.idleMainLooper();
+        assertTrue(back.isBesideOtherCameras());
+        assertTrue(front.isBesideOtherCameras());
+        assertTrue("the answer stands once both are open",
+                back.canStreamWith(CameraView.LensFacing.FRONT));
+
+        back.startRecording(backOutput);
+        front.startRecording(frontOutput);
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(back.isRecording());
+        assertTrue(front.isRecording());
+        assertTrue(back.isBesideOtherCameras());
+        assertTrue(front.isBesideOtherCameras());
+        back.stopRecording();
+        front.stopRecording();
+        FakeCamera2.idleMainLooper();
+        for (File output : new File[] {backOutput, frontOutput}) {
+            if (!output.delete()) {
+                output.deleteOnExit();
+            }
+        }
+    }
+
+    @Test
+    public void itPromisesNothingWhereTheDeviceListsNoSetWithBoth() {
+        assertFalse(back.canStreamWith(CameraView.LensFacing.FRONT));
+        assertFalse(front.canStreamWith(CameraView.LensFacing.BACK));
+    }
+
+    @Test
+    public void itPromisesNothingForItsOwnLens() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+
+        assertFalse(back.canStreamWith(CameraView.LensFacing.BACK));
+        assertFalse(front.canStreamWith(CameraView.LensFacing.FRONT));
+    }
+
+    @Test
+    public void itPromisesNothingForALensTheDeviceLacks() {
+        // Two back cameras that stream together, and no front one.
+        ShadowCameraManager cameras = Shadow.extract(context.getSystemService(CameraManager.class));
+        cameras.removeCamera(FakeCamera2.FRONT_ID);
+        FakeCamera2.addCamera(context, "2", CameraMetadata.LENS_FACING_BACK, 90);
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(FakeCamera2.BACK_ID, "2");
+
+        assertFalse(back.canStreamWith(CameraView.LensFacing.FRONT));
     }
 
     /** The view's lifecycle status, which has no public accessor. */

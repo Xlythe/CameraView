@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.legacy;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -15,6 +16,8 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowBusyCamera;
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
+import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.After;
 import org.junit.Before;
@@ -116,6 +119,22 @@ public class LegacyConcurrentCameraTest {
         idle();
         assertTrue(frontView.isOpen());
         assertEquals(1, OpenCameras.countHolders());
+    }
+
+    /** One camera at a time, so the other lens is never promised, whatever the device lists. */
+    @Test
+    @Config(sdk = 37, shadows = ShadowConcurrentCameraManager.class)
+    public void theOtherLensIsNeverPromised() {
+        FakeCamera2.addBackAndFrontCameras(RuntimeEnvironment.getApplication());
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+                FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID);
+        try {
+            assertFalse(backView.canStreamWith(CameraView.LensFacing.FRONT));
+            assertFalse(frontView.canStreamWith(CameraView.LensFacing.BACK));
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset();
+        }
     }
 
     /** The view's lifecycle status, which has no public accessor. */

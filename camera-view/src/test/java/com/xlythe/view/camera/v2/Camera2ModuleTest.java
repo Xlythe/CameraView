@@ -218,4 +218,14 @@ public class Camera2ModuleTest {
         assertNull(Camera2Module.largestOf(new Size[0]));
         assertNull(Camera2Module.largestOf(null));
     }
+
+    /** The platform lists no cameras as streaming together before API 30. */
+    @Test
+    @Config(sdk = 29)
+    public void belowAndroid11NoOtherLensIsPromised() {
+        FakeCamera2.addBackAndFrontCameras(context);
+
+        assertFalse(module.canStreamWith(CameraView.LensFacing.FRONT));
+        module.close();
+    }
 }

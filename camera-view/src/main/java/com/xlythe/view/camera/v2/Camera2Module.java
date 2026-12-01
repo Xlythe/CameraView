@@ -1568,6 +1568,42 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * True where one of the device's concurrent sets holds this view's camera and the one a view
+     * set to {@code other} would open. Both then stream and record at the concurrent sizes, which
+     * is what the record of open cameras arranges once the second view opens.
+     */
+    @MainThread
+    @Override
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return false;
+        }
+        try {
+            boolean front = other == CameraView.LensFacing.FRONT;
+            if (front == isUsingFrontFacingCamera()) {
+                return false;
+            }
+            String mine = getActiveCamera();
+            // The camera setLensFacing() would pick, so the answer is about the camera that
+            // second view really opens.
+            String theirs = preferredCamera(getAvailableCameraIds(), front
+                    ? CameraCharacteristics.LENS_FACING_FRONT
+                    : CameraCharacteristics.LENS_FACING_BACK);
+            if (theirs == null || theirs.equals(mine)) {
+                return false;
+            }
+            for (Collection<String> set : concurrentCameraIds()) {
+                if (set.contains(mine) && set.contains(theirs)) {
+                    return true;
+                }
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", e);
+        }
+        return false;
+    }
+
+    /**
      * Whether another CameraView streams a camera beside this one, which holds the sessions to
      * the sizes promised to cameras streaming together.
      */

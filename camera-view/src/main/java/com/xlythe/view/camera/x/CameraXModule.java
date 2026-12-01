@@ -943,6 +943,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /**
+     * False even where the device streams both cameras together: two views preview side by side
+     * here, but only one records at a time, since binding the second recording unbinds both
+     * cameras and ends the first.
+     */
+    @MainThread
+    @Override public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
+
     @SuppressLint("MissingPermission")
     @Override public void toggleCamera() {
         runOnMainThread(() -> {
