@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -14,6 +15,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.ICameraModule;
 
@@ -42,6 +44,12 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>This is the driver. It is as thin as a thing that owns a thread can be, and every decision it
  * makes is in {@link GlMath}, because nothing here can run without a GPU.</p>
+ *
+ * <p>An HLG camera stream is drawn too, where {@link #setHdrInputAllowed} asked for it before
+ * {@link #start} and the GPU can: the frame is converted to HLG R'G'B' ({@link HdrInput}), an
+ * {@link HdrFrameRenderer} draws it into a 10-bit canvas, and each output shows that canvas
+ * tone-mapped to SDR ({@link HdrToneMap}). Any other renderer, and the still input, are drawn as
+ * before.</p>
  */
 @RequiresApi(21)
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -138,6 +146,8 @@ public final class FrameRenderThread {
          * shown. Made on the first frame that needs it.
          */
         @Nullable private ShownCanvas mCanvas;
+        /** Where an HLG frame is drawn for this output, in 10 bits, before it is tone-mapped. */
+        @Nullable private ShownCanvas mHdrCanvas;
         /**
          * Set once this output could not be drawn through a canvas, which then has the renderer
          * draw into it directly - turned, but drawn - rather than not at all.
@@ -215,6 +225,25 @@ public final class FrameRenderThread {
     /** What turns a {@link ShownCanvas} onto its output. Made with the context. */
     @Nullable private Texture2dProgram mCanvasProgram;
 
+    /**
+     * Whether an HLG camera stream may be drawn, which brings the context up in OpenGL ES 3.0.
+     * Set before {@link #start}, and only for the library's own renderers.
+     */
+    private volatile boolean mHdrInputAllowed;
+    /** Converts an HLG frame, or null where HLG is not drawn. Render thread only. */
+    @Nullable private HdrInput mHdrInput;
+    /** Shows a 10-bit HLG canvas on an SDR output. Made with {@link #mHdrInput}. */
+    @Nullable private Texture2dProgram mToneMapProgram;
+    /** Draws an HLG frame for {@link GlFrame#drawCameraFrame}. Made with {@link #mHdrInput}. */
+    @Nullable private Texture2dProgram mHlgFrameProgram;
+    /** Whether the thread came up able to draw an HLG stream. */
+    private volatile boolean mHdrInputReady;
+    /**
+     * The 2D texture the current preview frame was converted into, or 0 when the frame is SDR.
+     * Render thread only.
+     */
+    private int mHlgFrameTexture;
+
     /** The render thread, or null while stopped. */
     @Nullable private HandlerThread mThread;
     /** Posts to the render thread, or null while stopped. */
@@ -246,6 +275,8 @@ public final class FrameRenderThread {
     @Nullable private Surface mStillSurface;
     /** The external texture behind {@link #mStillTexture}, or 0. */
     private int mStillTextureName;
+    /** The size of the buffers {@link #mStillTexture} is given, or null. */
+    @Nullable private Size mStillInputSize;
 
     /** What to do with the next frame to land on the still input, or null for nothing. */
     @Nullable private Still mPendingStill;
@@ -278,6 +309,31 @@ public final class FrameRenderThread {
     /** What draws each frame, or null to draw the camera frame and nothing else. */
     public void setFrameRenderer(@Nullable FrameRenderer renderer) {
         mRenderer = renderer;
+    }
+
+    /**
+     * Whether an HLG camera stream may be drawn, which a backend asks for only for an
+     * {@link HdrFrameRenderer} on Android 14 and up. Must be set before {@link #start}, because
+     * the context is made for it then.
+     */
+    public void setHdrInputAllowed(boolean allowed) {
+        if (mRunning) {
+            throw new IllegalStateException("The context is made when the renderer starts");
+        }
+        mHdrInputAllowed = allowed;
+    }
+
+    /** Whether {@link #setHdrInputAllowed} asked for an HLG stream to be drawable. */
+    public boolean isHdrInputAllowed() {
+        return mHdrInputAllowed;
+    }
+
+    /**
+     * Whether the thread came up able to draw an HLG camera stream: an OpenGL ES 3.0 context and a
+     * GPU that samples raw Y'CbCr. Only then is the camera to stream HLG into it.
+     */
+    public boolean isHdrInputReady() {
+        return mHdrInputReady;
     }
 
     /**
@@ -404,6 +460,7 @@ public final class FrameRenderThread {
         SurfaceTexture texture = new SurfaceTexture(mStillTextureName);
         texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
         texture.setOnFrameAvailableListener(this::onStillAvailable, mHandler);
+        mStillInputSize = size;
         mStillTexture = texture;
         mStillSurface = new Surface(texture);
         return mStillSurface;
@@ -578,12 +635,17 @@ public final class FrameRenderThread {
             GLES20.glViewport(0, 0, still.mSize.getWidth(), still.mSize.getHeight());
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-            frame.set(mStillTextureName, mTextureMatrix, still.mSize.getWidth(),
-                    still.mSize.getHeight(), timestampNanos,
-                    GlMath.viewport(still.mScaleType, still.mSize, still.mSize));
+            int[] viewport = GlMath.viewport(still.mScaleType, still.mSize, still.mSize);
             FrameRenderer renderer = mRenderer;
-            if (renderer == null || !renderer.onDrawFrame(frame)) {
-                frame.drawCameraFrame();
+            int hlgStill = Build.VERSION.SDK_INT >= 34 ? convertHlgStill() : 0;
+            if (hlgStill != 0 && Build.VERSION.SDK_INT >= 34) {
+                drawHlgStill(still, hlgStill, renderer, frame, timestampNanos, viewport);
+            } else {
+                frame.set(mStillTextureName, mTextureMatrix, still.mSize.getWidth(),
+                        still.mSize.getHeight(), timestampNanos, viewport);
+                if (renderer == null || !renderer.onDrawFrame(frame)) {
+                    frame.drawCameraFrame();
+                }
             }
             egl.setPresentationTime(eglSurface, timestampNanos);
             egl.swapBuffers(eglSurface);
@@ -594,6 +656,67 @@ public final class FrameRenderThread {
             // Told after the surface is released, so a caller that reads the result cannot race
             // the GL driver still holding it.
             still.mOnDrawn.run();
+        }
+    }
+
+    /**
+     * Converts the still in the still input, if it is HLG, returning the 2D texture it is now
+     * in, or 0 for a still in any other colour space.
+     *
+     * <p>A still is asked for in 8 bits, but a camera may write the same HLG into it as into the
+     * preview beside it, and say so in its dataspace: the Galaxy S25 Ultra does for every stream
+     * whose format it chooses itself. Drawn as it is, that still would be brighter than the
+     * preview it was taken from.</p>
+     */
+    @RequiresApi(34)
+    private int convertHlgStill() {
+        HdrInput input = mHdrInput;
+        SurfaceTexture texture = mStillTexture;
+        Size size = mStillInputSize;
+        if (input == null || texture == null || size == null) {
+            return 0;
+        }
+        int dataspace = texture.getDataSpace();
+        if (HdrYuv.colorSpaceOf(dataspace) != HdrEglSurface.HLG) {
+            return 0;
+        }
+        return input.convertStill(mStillTextureName, dataspace, size);
+    }
+
+    /**
+     * Draws an HLG still as {@link #drawHlg} draws a preview frame: the renderer draws in HLG into
+     * a 10-bit canvas the still's size, and the canvas is tone-mapped onto the still's surface,
+     * which is current.
+     */
+    @RequiresApi(34)
+    private void drawHlgStill(@NonNull Still still, int hlgStill,
+            @Nullable FrameRenderer renderer, @NonNull GlFrame frame, long timestampNanos,
+            @NonNull int[] viewport) {
+        Texture2dProgram toneMap = mToneMapProgram;
+        if (toneMap == null) {
+            return;
+        }
+        ShownCanvas canvas = new ShownCanvas(true /* tenBit */);
+        try {
+            canvas.bind(still.mSize);
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            frame.setHlg(hlgStill, mTextureMatrix, still.mSize.getWidth(),
+                    still.mSize.getHeight(), timestampNanos, viewport);
+            if (!(renderer instanceof HdrFrameRenderer) || !renderer.onDrawFrame(frame)) {
+                frame.drawCameraFrame();
+            }
+            canvas.unbind();
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glDisable(GLES20.GL_BLEND);
+            toneMap.draw(canvas.getTexture(), GlMath.identity(),
+                    new int[] {0, 0, still.mSize.getWidth(), still.mSize.getHeight()});
+        } finally {
+            canvas.release();
+            HdrInput input = mHdrInput;
+            if (input != null) {
+                input.releaseStill();
+            }
         }
     }
 
@@ -614,6 +737,7 @@ public final class FrameRenderThread {
             mProgram.deleteTexture(mStillTextureName);
         }
         mStillTextureName = 0;
+        mStillInputSize = null;
     }
 
     /**
@@ -707,7 +831,7 @@ public final class FrameRenderThread {
     /** Runs on the render thread. Everything it creates is released by {@link #releaseGl}. */
     private boolean initialize() {
         try {
-            EglCore egl = new EglCore();
+            EglCore egl = createEgl();
             mEgl = egl;
             // A GLES call without a current context does nothing and reports nothing, so the
             // context is made current against the offscreen surface before the program and the
@@ -717,6 +841,7 @@ public final class FrameRenderThread {
             mProgram = program;
             mCanvasProgram = new Texture2dProgram();
             mFrame = new GlFrame(program);
+            startHdrInput(egl);
             CameraTextureProvider provider = mTextureProvider;
             mTextureName = provider == null
                     ? program.createExternalTexture() : provider.onCreateCameraTexture();
@@ -733,6 +858,88 @@ public final class FrameRenderThread {
             releaseGl();
             return false;
         }
+    }
+
+    /**
+     * The context: OpenGL ES 3.0 where an HLG stream may be drawn and the device has a config for
+     * it, and otherwise the OpenGL ES 2.0 one every effect has always drawn in.
+     */
+    @NonNull
+    private EglCore createEgl() {
+        if (mHdrInputAllowed && Build.VERSION.SDK_INT >= 34) {
+            try {
+                return new EglCore(EglCore.GLES_VERSION_HDR);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "No OpenGL ES 3.0 context here, so HDR is not drawn", error);
+            }
+        }
+        return new EglCore();
+    }
+
+    /** Builds what draws an HLG stream, where the context and the GPU can. */
+    private void startHdrInput(@NonNull EglCore egl) {
+        if (!mHdrInputAllowed || Build.VERSION.SDK_INT < 34) {
+            return;
+        }
+        try {
+            HdrInput input = HdrInput.create(egl.getGlesVersion());
+            if (input == null) {
+                Log.d(TAG, "This GPU cannot sample HLG frames, so HDR is not drawn");
+                return;
+            }
+            mHdrInput = input;
+            // Asked once here rather than found out on every frame: a driver that will not draw
+            // into 10 bits leaves the camera streaming SDR, as before.
+            ShownCanvas probe = new ShownCanvas(true /* tenBit */);
+            try {
+                probe.bind(new Size(2, 2));
+                probe.unbind();
+            } finally {
+                probe.release();
+            }
+            mToneMapProgram = new Texture2dProgram(TONE_MAP_SHADER);
+            mHlgFrameProgram = new Texture2dProgram();
+            if (mFrame != null) {
+                mFrame.setProgram2d(mHlgFrameProgram);
+            }
+            mHdrInputReady = true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to build the HDR input, so HDR is not drawn", error);
+            releaseHdrInput();
+        }
+    }
+
+    /** Shows a 10-bit HLG canvas on an SDR output. */
+    @VisibleForTesting
+    static final String TONE_MAP_SHADER =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + HdrToneMap.TO_SDR
+            + "void main() {\n"
+            + "  gl_FragColor = vec4(hlgToSdr(texture2D(uTexture, vTextureCoordinate).rgb), 1.0);\n"
+            + "}\n";
+
+    /**
+     * Converts the preview frame just consumed, if it is HLG, setting {@link #mHlgFrameTexture}.
+     * A frame in any other colour space is drawn as it always has been.
+     */
+    private void convertHlgFrame(@NonNull SurfaceTexture texture) {
+        mHlgFrameTexture = 0;
+        HdrInput input = mHdrInput;
+        Size size = mInputSize;
+        if (input == null || size == null || Build.VERSION.SDK_INT < 34) {
+            return;
+        }
+        int dataspace = texture.getDataSpace();
+        if (HdrYuv.colorSpaceOf(dataspace) != HdrEglSurface.HLG) {
+            return;
+        }
+        mHlgFrameTexture = input.convert(mTextureName, dataspace, size);
     }
 
     /** Runs on the render thread, because that is the handler the SurfaceTexture was given. */
@@ -755,6 +962,7 @@ public final class FrameRenderThread {
             }
             texture.getTransformMatrix(mSurfaceTextureMatrix);
             long timestampNanos = texture.getTimestamp();
+            convertHlgFrame(texture);
             for (Output output : mOutputs.values()) {
                 drawInto(output, timestampNanos);
             }
@@ -778,7 +986,10 @@ public final class FrameRenderThread {
             egl.makeCurrent(output.mEglSurface);
             output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
             FrameRenderer renderer = mRenderer;
-            if (renderer == null || !drawThroughCanvas(output, renderer, frame, timestampNanos)) {
+            if (mHlgFrameTexture != 0) {
+                drawHlg(output, renderer, frame, timestampNanos);
+            } else if (renderer == null
+                    || !drawThroughCanvas(output, renderer, frame, timestampNanos)) {
                 // Cleared because a frame that does not cover the output - and under FIT_CENTER
                 // none of them do - would otherwise show whatever the last frame left behind.
                 GLES20.glViewport(0, 0, output.mSize.getWidth(), output.mSize.getHeight());
@@ -871,6 +1082,69 @@ public final class FrameRenderThread {
         return true;
     }
 
+    /**
+     * Draws an HLG frame for an SDR output: the renderer draws in HLG into a 10-bit canvas the
+     * right way up as shown, and the canvas is turned onto the output and tone-mapped.
+     *
+     * <p>A renderer that is not an {@link HdrFrameRenderer} is not handed the frame, which it
+     * would read as SDR; the camera frame is shown alone until the backend has the camera stream
+     * SDR again, which it does whenever such a renderer is set.</p>
+     */
+    private void drawHlg(@NonNull Output output, @Nullable FrameRenderer renderer,
+            @NonNull GlFrame frame, long timestampNanos) {
+        Texture2dProgram toneMap = mToneMapProgram;
+        if (toneMap == null) {
+            return;
+        }
+        Shown shown = output.mShown != null ? output.mShown : mShown;
+        Size inputSize = mInputSize;
+        float[] asShown = GlMath.identity();
+        float[] cameraAsShown = mTextureMatrix;
+        Size shownSize = output.mSize;
+        if (inputSize != null) {
+            try {
+                float[] toBuffer = GlMath.outputToBuffer(mTextureMatrix, mSurfaceTextureMatrix);
+                asShown = GlMath.outputAsShown(toBuffer, shown.mRotation, shown.mMirrored);
+                shownSize = GlMath.shownSize(toBuffer, inputSize, output.mSize, shown.mRotation);
+                cameraAsShown = GlMath.multiply(mTextureMatrix, GlMath.invertAffine(asShown));
+            } catch (IllegalArgumentException error) {
+                // A matrix that flattens the frame says nothing about how it is turned, so it is
+                // drawn as it is held, as the SDR path draws it.
+                asShown = GlMath.identity();
+                cameraAsShown = mTextureMatrix;
+                shownSize = output.mSize;
+            }
+        }
+        boolean upright = GlMath.isIdentity(asShown) && shownSize.equals(output.mSize);
+        ShownCanvas canvas = output.mHdrCanvas;
+        if (canvas == null) {
+            canvas = new ShownCanvas(true /* tenBit */);
+            output.mHdrCanvas = canvas;
+        }
+        canvas.bind(shownSize);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        int width = shownSize.getWidth();
+        int height = shownSize.getHeight();
+        // Upright, the frame is placed as the SDR path places it straight into the output, by
+        // the output's scale type; turned, it fills the canvas, as the SDR canvas does.
+        frame.setHlg(mHlgFrameTexture, upright ? mTextureMatrix : cameraAsShown, width, height,
+                timestampNanos, upright
+                        ? GlMath.viewport(output.mScaleType, output.mFrameSize, output.mSize)
+                        : new int[] {0, 0, width, height});
+        if (!(renderer instanceof HdrFrameRenderer) || !renderer.onDrawFrame(frame)) {
+            frame.drawCameraFrame();
+        }
+        canvas.unbind();
+        // Whatever the renderer left switched on would otherwise clip or blend the turn.
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        toneMap.draw(canvas.getTexture(), asShown,
+                new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
+    }
+
     /** When an output is told a frame happened, which for an encoder is on its own clock. */
     private static long presentationTime(@NonNull Output output, long timestampNanos) {
         if (!output.mEncoder) {
@@ -895,6 +1169,10 @@ public final class FrameRenderThread {
         if (output.mCanvas != null) {
             output.mCanvas.release();
             output.mCanvas = null;
+        }
+        if (output.mHdrCanvas != null) {
+            output.mHdrCanvas.release();
+            output.mHdrCanvas = null;
         }
         if (output.mEglSurface == null) {
             return;
@@ -944,6 +1222,7 @@ public final class FrameRenderThread {
             mCanvasProgram.release();
             mCanvasProgram = null;
         }
+        releaseHdrInput();
         if (mProgram != null) {
             mProgram.release();
             mProgram = null;
@@ -952,6 +1231,27 @@ public final class FrameRenderThread {
         if (mEgl != null) {
             mEgl.release();
             mEgl = null;
+        }
+    }
+
+    /** Gives back what draws an HLG stream. */
+    private void releaseHdrInput() {
+        mHdrInputReady = false;
+        mHlgFrameTexture = 0;
+        if (mHdrInput != null && Build.VERSION.SDK_INT >= 34) {
+            mHdrInput.release();
+        }
+        mHdrInput = null;
+        if (mToneMapProgram != null) {
+            mToneMapProgram.release();
+            mToneMapProgram = null;
+        }
+        if (mHlgFrameProgram != null) {
+            mHlgFrameProgram.release();
+            mHlgFrameProgram = null;
+        }
+        if (mFrame != null) {
+            mFrame.setProgram2d(null);
         }
     }
 }
