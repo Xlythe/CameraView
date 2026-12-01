@@ -111,6 +111,9 @@ public class LargeImageViewTest {
         assertTrue(view.getPeakPixels() <= budget);
         // It did hold tiles, rather than staying within the budget by showing nothing.
         assertTrue(source.peakLivePixels() > budget / 4);
+        // Every tile it let go of, called off, fetched ahead or thrown out, it recycled: what it
+        // holds is all that is live.
+        assertEquals(view.getHeldPixels(), source.livePixels());
     }
 
     /**
