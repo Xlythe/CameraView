@@ -5,9 +5,12 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 /**
- * How far a picture's content moved between two frames, by phase correlation: the normalised
- * cross-power spectrum of the two, transformed back, peaks at the shift. Frames are small square
- * grey pictures, a power of two on a side, windowed so their edges do not dominate.
+ * How far a picture's content moved between two frames, by phase correlation: the cross-power
+ * spectrum of the two, transformed back, peaks at the shift. It is normalised by the square root
+ * of its magnitude rather than all of it, which keeps the sharp peak without letting the faintest
+ * frequencies, mostly noise and the window's own, weigh as much as the scene's: fully normalised,
+ * they pull the peak towards no shift. Frames are small square grey pictures, a power of two on
+ * a side, windowed so their edges do not dominate.
  */
 final class PhaseCorrelation {
     /** The side of the pictures it compares, in samples: a power of two. */
@@ -68,10 +71,10 @@ final class PhaseCorrelation {
         double[] crossReal = new double[n];
         double[] crossImaginary = new double[n];
         for (int i = 0; i < n; i++) {
-            // This spectrum times the conjugate of the last one, normalised to unit magnitude.
+            // This spectrum times the conjugate of the last one, over its magnitude's root.
             double re = real[i] * previousReal[i] + imaginary[i] * previousImaginary[i];
             double im = imaginary[i] * previousReal[i] - real[i] * previousImaginary[i];
-            double magnitude = Math.hypot(re, im) + 1e-12;
+            double magnitude = Math.sqrt(Math.hypot(re, im)) + 1e-12;
             crossReal[i] = re / magnitude;
             crossImaginary[i] = im / magnitude;
         }

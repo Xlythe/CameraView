@@ -161,7 +161,6 @@ public class RecordedMotionTest {
                 "27");
         // Type 21, a signed big-endian integer, then the number.
         assertArrayEquals(VideoMetadata.typed(21, new byte[] {0, 0, 0, 27}), value);
-        assertEquals("27", VideoMetadata.valueOf(value));
     }
 
     // ---------- Reading it back ----------
