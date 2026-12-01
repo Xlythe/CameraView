@@ -279,6 +279,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
     /**
+     * The resolution of the preview whose transform was last put on screen. Unlike
+     * {@link #mPreviewResolution} it outlives an unbind, so a rebind can be measured from it.
+     */
+    @Nullable private Size mShownPreviewResolution;
+    /** That preview's transformation info, kept for the same reason. */
+    @Nullable private SurfaceRequest.TransformationInfo mShownTransformationInfo;
+    /**
      * How the recording under way is made in slow motion, or null for an ordinary one. Set as a
      * slow-motion recording starts, and bound as a session of its own; see
      * {@link #bindSlowMotion}.
@@ -959,6 +966,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (frontFacing == null || frontFacing == mFrontFacing || !isLensAvailable(frontFacing)) return;
         mFrontFacing = frontFacing;
         mGeneration++;
+    }
+
+    /** Whether the bind after a recording keeps the lens it recorded with. */
+    private boolean keepsLensAfterRecording() {
+        Boolean frontFacing = mPendingFrontFacing;
+        return frontFacing == null || frontFacing == mFrontFacing || !isLensAvailable(frontFacing);
+    }
+
+    /**
+     * Binds the picture session again once a recording is over. On the same lens the preview is
+     * carried back to the picture session's crop; a new lens is a new picture, which snaps.
+     */
+    @MainThread
+    private void rebindAfterRecording(boolean sameLens) {
+        if (sameLens) expectPreviewTransition();
+        reconcileUseCases(false);
     }
 
     @Override public void focus(Rect focus, Rect metering) {
@@ -2316,6 +2339,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             mVideoCapture = videoBuilder.build();
         }
+        // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
+        // narrows, so the preview is carried to the new crop rather than snapped to it.
+        expectPreviewTransition();
         if (!reconcileUseCases(false)) {
             mVideoCapture = null;
             mSlowMotion = null;
@@ -2404,6 +2430,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoCapture = null;
         mSlowMotion = null;
         mVideoFile = null;
+        boolean sameLens = keepsLensAfterRecording();
         applyPendingLensFacing();
         if (mCriticalCameraFailure) {
             releaseAllUseCases();
@@ -2411,7 +2438,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.ERROR;
         } else if (mOpenRequested && isHostActive()) {
             mState = State.OPEN;
-            if (!mPaused) reconcileUseCases(false);
+            if (!mPaused) rebindAfterRecording(sameLens);
         } else {
             releaseAllUseCases();
             moveLifecycleTo(Lifecycle.State.CREATED);
@@ -2459,10 +2486,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSlowMotion = null;
             mVideoFile = null;
             cancelRecordingTimeouts();
+            boolean sameLens = keepsLensAfterRecording();
             applyPendingLensFacing();
             if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
                 mState = State.OPEN;
-                if (!mPaused) reconcileUseCases(false);
+                if (!mPaused) rebindAfterRecording(sameLens);
             } else {
                 releaseAllUseCases();
                 moveLifecycleTo(Lifecycle.State.CREATED);
@@ -2508,10 +2536,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to close timed-out CameraX recording", error);
             }
+            boolean sameLens = keepsLensAfterRecording();
             applyPendingLensFacing();
             if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
                 mState = State.OPEN;
-                if (!mPaused) reconcileUseCases(false);
+                if (!mPaused) rebindAfterRecording(sameLens);
             } else {
                 releaseAllUseCases();
                 moveLifecycleTo(Lifecycle.State.CREATED);
@@ -3818,6 +3847,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
         releaseFrameEffect();
+        mShownPreviewResolution = null;
+        mShownTransformationInfo = null;
         setTransform(new Matrix());
     }
 
@@ -4392,10 +4423,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Size resolution = mPreviewResolution;
         SurfaceRequest.TransformationInfo information = mTransformationInfo;
         if (resolution == null || information == null) return;
-        setTransform(CameraXMath.createTextureTransform(
+        Matrix equivalent = null;
+        Size shownResolution = mShownPreviewResolution;
+        SurfaceRequest.TransformationInfo shown = mShownTransformationInfo;
+        if (shownResolution != null && shown != null && !shownResolution.equals(resolution)) {
+            // A rebind can hand the preview a buffer of another size. What the old one showed
+            // is found in the new one through the sensor, so the preview carries on from there.
+            Rect crop = CameraXMath.cropInAnotherBuffer(shown.getCropRect(),
+                    shown.getSensorToBufferTransform(), information.getSensorToBufferTransform());
+            if (crop != null) {
+                equivalent = CameraXMath.createTextureTransform(
+                        resolution, crop, information.getRotationDegrees(),
+                        information.isMirroring(), information.hasCameraTransform(),
+                        getSensorOrientation(), getWidth(), getHeight());
+            }
+        }
+        mShownPreviewResolution = resolution;
+        mShownTransformationInfo = information;
+        setPreviewTransform(CameraXMath.createTextureTransform(
                 resolution, information.getCropRect(), information.getRotationDegrees(),
                 information.isMirroring(), information.hasCameraTransform(),
-                getSensorOrientation(), getWidth(), getHeight()));
+                getSensorOrientation(), getWidth(), getHeight()),
+                equivalent, resolution.getWidth(), resolution.getHeight());
     }
 
     /** Returns whether an atomic CameraX bind is active; used only by device validation. */
