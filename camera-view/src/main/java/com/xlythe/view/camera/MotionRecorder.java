@@ -55,6 +55,12 @@ import java.util.List;
  * recorder ends on its own at a limit, the first frame captured once the recorder started
  * stands in.</p>
  *
+ * <p>An encoder that falls behind can drop the last frames as well as the first, which leaves
+ * that count short. Where every frame was heard of as the camera captured it, the movie's own
+ * frame times are matched against the frames heard of, near the count's answer: a camera that
+ * captures frames unevenly leaves a pattern only one start fits, and one that captures them
+ * evenly fits every frame equally, so the count stands, on the nearest frame.</p>
+ *
  * <p>The old camera API's module hears of a frame only as the preview shows it: a frame or more
  * after its capture, and not at all while the main thread waits on the recorder's stop. So there
  * the frames captured between the last one heard of and the stop are counted along the movie's
@@ -82,6 +88,18 @@ final class MotionRecorder implements SensorEventListener {
 
     /** How many of a movie's last frame intervals give its frame interval near its end. */
     private static final int END_INTERVALS = 15;
+
+    /** How far from the counted start the movie's frames are matched, either way: a second. */
+    private static final long MATCH_REACH_NS = 1_000_000_000L;
+
+    /** How close a movie frame must land to a frame heard of to match it: 2 ms. */
+    private static final long MATCH_TOLERANCE_NS = 2_000_000L;
+
+    /** The most of a movie's frames matched against those heard of, evenly picked. */
+    private static final int MATCH_FRAMES = 2_000;
+
+    /** The most frames heard of that are kept: an hour at 120 frames a second. */
+    private static final int MAX_FRAMES = 3600 * 120;
 
     /** The most readings kept: an hour of both sensors, about 64 MB of moov at most. */
     private static final int MAX_READINGS = 3600 * (1_000_000 / GYROSCOPE_PERIOD_US
@@ -176,6 +194,16 @@ final class MotionRecorder implements SensorEventListener {
      */
     private long mLastFrameNs = -1;
 
+    /**
+     * When each frame heard of since the recorder started was captured, on the elapsed-realtime
+     * clock, in nanoseconds, the first {@link #mFrameCount} in use. Guarded by this recorder.
+     */
+    @NonNull
+    private long[] mFrames = new long[0];
+
+    /** How many of {@link #mFrames} are in use. Guarded by this recorder. */
+    private int mFrameCount;
+
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
 
@@ -223,8 +251,16 @@ final class MotionRecorder implements SensorEventListener {
         /** Whether the recorder stored the picture mirrored, as a front camera's preview is. */
         final boolean mirrored;
 
+        /**
+         * When each frame heard of since the recorder started was captured, rising, on the
+         * elapsed-realtime clock.
+         */
+        @NonNull
+        final long[] frames;
+
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
-                long earliestNs, double timeScale, int uprightTurn, boolean mirrored) {
+                long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
+                @NonNull long[] frames) {
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
             this.stopNs = stopNs;
@@ -233,6 +269,7 @@ final class MotionRecorder implements SensorEventListener {
             this.timeScale = timeScale;
             this.uprightTurn = uprightTurn;
             this.mirrored = mirrored;
+            this.frames = frames;
         }
     }
 
@@ -268,6 +305,7 @@ final class MotionRecorder implements SensorEventListener {
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
         mLastFrameNs = -1;
+        mFrameCount = 0;
         if (mSensorManager == null) {
             return;
         }
@@ -350,6 +388,7 @@ final class MotionRecorder implements SensorEventListener {
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
         mLastFrameNs = -1;
+        mFrameCount = 0;
     }
 
     /**
@@ -425,6 +464,12 @@ final class MotionRecorder implements SensorEventListener {
         if ((mRecorderStopNs < 0 || elapsedNs <= mRecorderStopNs) && elapsedNs > mLastFrameNs) {
             mLastFrameNs = elapsedNs;
         }
+        if (mFrameCount < MAX_FRAMES) {
+            if (mFrameCount == mFrames.length) {
+                mFrames = Arrays.copyOf(mFrames, Math.max(64, mFrames.length * 2));
+            }
+            mFrames[mFrameCount++] = elapsedNs;
+        }
     }
 
     /**
@@ -437,9 +482,11 @@ final class MotionRecorder implements SensorEventListener {
     @NonNull
     synchronized Anchors getAnchors(boolean frontMirrored) {
         boolean stopKnown = mRecorderStopNs >= 0 && !mRecorderStoppedItself;
+        long[] frames = Arrays.copyOf(mFrames, mFrameCount);
+        Arrays.sort(frames);
         return new Anchors(getStartNs(), stopKnown ? mLastFrameNs : -1,
                 stopKnown ? mRecorderStopNs : -1, mFramesShown, mStartNs, mTimeScale,
-                mUprightTurn, mFront && frontMirrored);
+                mUprightTurn, mFront && frontMirrored, frames);
     }
 
     /**
@@ -478,7 +525,7 @@ final class MotionRecorder implements SensorEventListener {
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             long startNs) {
         return writeQuietly(video, readings,
-                new Anchors(startNs, -1, -1, false, startNs, 1, 0, false));
+                new Anchors(startNs, -1, -1, false, startNs, 1, 0, false, new long[0]));
     }
 
     /**
@@ -495,13 +542,16 @@ final class MotionRecorder implements SensorEventListener {
             long[] frameTimesUs = Mp4Container.videoFrameTimesUs(video);
             long spanUs = spanUs(frameTimesUs);
             long frameUs = endFrameIntervalUs(frameTimesUs);
-            long firstFrameNs = firstFrameNs(anchors, spanUs, frameUs);
+            long countedNs = firstFrameNs(anchors, spanUs, frameUs);
+            long firstFrameNs = anchors.framesShown || frameTimesUs == null ? countedNs
+                    : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
                     + " degrees: upright at " + anchors.uprightTurn + ", the file turned "
                     + fileTurn + (anchors.mirrored ? ", mirrored" : ""));
-            Log.d(TAG, "Timing the camera's motion from " + firstFrameNs + " ns: the last frame "
+            Log.d(TAG, "Timing the camera's motion from " + firstFrameNs + " ns, matched from "
+                    + countedNs + " ns: the last frame "
                     + lastCapturedNs(anchors, frameUs) + " ns (heard of " + anchors.lastFrameNs
                     + " ns, stop " + anchors.stopNs + " ns" + (anchors.framesShown
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
@@ -671,6 +721,70 @@ final class MotionRecorder implements SensorEventListener {
         }
         long frameNs = captureNs(frameUs, anchors.timeScale);
         return frameNs <= 0 ? lastNs : lastNs + (anchors.stopNs - lastNs) / frameNs * frameNs;
+    }
+
+    /**
+     * When the movie's first frame was captured, by matching its frames against those heard of
+     * near where counting put it: the frame heard of, within {@link #MATCH_REACH_NS}, from which
+     * the most of the movie's frames land on frames heard of, the nearest to the count where
+     * several do. The count stands where no frame heard of is near it.
+     *
+     * @param countedNs where counting put the first frame, on the elapsed-realtime clock
+     * @param heardNs when each frame heard of was captured, rising
+     * @param frameTimesUs where the movie shows each frame, rising, from its first
+     * @param timeScale how much longer the movie shows a moment than it took
+     */
+    @VisibleForTesting
+    static long matchFrames(long countedNs, @NonNull long[] heardNs,
+            @NonNull long[] frameTimesUs, double timeScale) {
+        if (heardNs.length == 0 || frameTimesUs.length == 0) {
+            return countedNs;
+        }
+        int count = Math.min(frameTimesUs.length, MATCH_FRAMES);
+        long[] offsetsNs = new long[count];
+        for (int i = 0; i < count; i++) {
+            int at = count == 1 ? 0
+                    : (int) ((long) i * (frameTimesUs.length - 1) / (count - 1));
+            offsetsNs[i] = captureNs(frameTimesUs[at] - frameTimesUs[0], timeScale);
+        }
+        long best = countedNs;
+        int bestScore = -1;
+        int from = lowerBound(heardNs, countedNs - MATCH_REACH_NS);
+        for (int j = from; j < heardNs.length && heardNs[j] <= countedNs + MATCH_REACH_NS; j++) {
+            int score = 0;
+            for (long offsetNs : offsetsNs) {
+                if (isHeard(heardNs, heardNs[j] + offsetNs)) {
+                    score++;
+                }
+            }
+            if (score > bestScore || (score == bestScore
+                    && Math.abs(heardNs[j] - countedNs) < Math.abs(best - countedNs))) {
+                best = heardNs[j];
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    /** Whether a frame heard of was captured within {@link #MATCH_TOLERANCE_NS} of a time. */
+    private static boolean isHeard(@NonNull long[] heardNs, long timeNs) {
+        int at = lowerBound(heardNs, timeNs - MATCH_TOLERANCE_NS);
+        return at < heardNs.length && heardNs[at] <= timeNs + MATCH_TOLERANCE_NS;
+    }
+
+    /** The first index whose value is at least the given one, or the length. */
+    private static int lowerBound(@NonNull long[] sorted, long value) {
+        int low = 0;
+        int high = sorted.length;
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle] < value) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
     /** A span on a movie's clock, in microseconds, as the nanoseconds of capture it shows. */
