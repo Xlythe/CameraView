@@ -2,6 +2,8 @@ package com.xlythe.view.camera.viewer;
 
 import static com.xlythe.view.camera.ICameraModule.TAG;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -11,8 +13,10 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.GestureDetector;
@@ -23,6 +27,7 @@ import android.view.ViewParent;
 import android.widget.OverScroller;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -42,10 +47,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -59,6 +62,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>The picture is never decoded whole. A low-resolution copy no larger than the view shows at
  * once, and as the picture is zoomed, tiles of the part on screen are decoded at the detail the
  * screen can show and drawn over it. It is turned the way its Exif orientation says.</p>
+ *
+ * <p>Tiles just off screen are decoded too, within the same memory, and more of them the way a
+ * drag or fling is heading, so panning shows detail that has already landed. While a zoom moves,
+ * the next coarser level stays under the screen, and a double tap's zoom fetches the level it
+ * lands on first. See {@link TilePlan}.</p>
  *
  * <h2>Memory</h2>
  * <p>The view holds at most five times its own pixel count in decoded pixels, at four bytes
@@ -94,6 +102,16 @@ public class LargeImageView extends View {
     /** How long a double tap's zoom takes. */
     private static final long DOUBLE_TAP_MILLIS = 250;
 
+    /**
+     * How many threads decode tiles from Android 7.0, each with a region decoder of its own.
+     * Before it, one.
+     */
+    @VisibleForTesting
+    static final int WORKERS = 2;
+
+    /** How long after a drag's last move the picture still counts as moving. */
+    private static final long DRAG_STILL_MILLIS = 100;
+
     /** Orders tiles coarsest first. */
     private static final Comparator<Tile> COARSEST_FIRST = new Comparator<Tile>() {
         @Override
@@ -125,11 +143,16 @@ public class LargeImageView extends View {
     /** Tiles that have been decoded, least recently drawn first. */
     private final LinkedHashMap<Long, Tile> mTiles = new LinkedHashMap<>(16, 0.75f, true);
 
-    /** Tiles being decoded. */
+    /** Tiles asked for and not landed yet, whether waiting for a worker or being decoded. */
     private final Map<Long, Request> mRequests = new HashMap<>();
 
-    /** The tiles the current view needs, reused from one frame to the next. */
-    private final Set<Long> mNeeded = new LinkedHashSet<>();
+    /** Tiles waiting for a worker, most urgent first; each worker takes the first. */
+    @GuardedBy("mQueue")
+    private final List<Request> mQueue = new ArrayList<>();
+
+    /** The tiles the current view wants, most urgent first, or null before any are worked out. */
+    @Nullable
+    private TilePlan mPlan;
 
     /** Draws the picture from its stored pixels into the view. */
     private final Matrix mDrawMatrix = new Matrix();
@@ -155,9 +178,8 @@ public class LargeImageView extends View {
     /** Carries a fling on after the finger lifts. */
     private final OverScroller mScroller;
 
-    /** Decodes off the main thread: one thread, which goes away when there is nothing to do. */
-    private Executor mExecutor = new ThreadPoolExecutor(
-            0, 1, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+    /** Decodes off the main thread, on threads that go away when there is nothing to do. */
+    private Executor mExecutor = newExecutor(Build.VERSION.SDK_INT >= 24 ? WORKERS : 1);
 
     /** Opens pictures. */
     @NonNull
@@ -214,6 +236,19 @@ public class LargeImageView extends View {
     @Nullable
     private ValueAnimator mZoomAnimator;
 
+    /** Where a double tap's zoom will leave the picture, while it runs. */
+    @Nullable
+    private Viewport mZoomTarget;
+
+    /** How fast the last drag moved the view across the picture, in view pixels per ms. */
+    private float mDragVelocityX;
+
+    /** And down. */
+    private float mDragVelocityY;
+
+    /** When the last drag move came, in uptime ms, or 0 before any. */
+    private long mLastDragTime;
+
     public LargeImageView(@NonNull Context context) {
         this(context, null);
     }
@@ -265,6 +300,60 @@ public class LargeImageView extends View {
     @VisibleForTesting
     void setExecutor(@NonNull Executor executor) {
         mExecutor = executor;
+    }
+
+    /** Decodes on a number of threads, for device tests that measure whether more help. */
+    @VisibleForTesting
+    void setWorkerCount(int count) {
+        mExecutor = newExecutor(count);
+    }
+
+    /** Threads that decode, as many as asked for, each going away when it has nothing to do. */
+    @NonNull
+    private static Executor newExecutor(int threads) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 1,
+                TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    /**
+     * How many tiles on screen, at the detail the view is zoomed to, are not decoded yet, so
+     * that part shows soft: for device tests that time how long a newly shown area stays so.
+     */
+    @VisibleForTesting
+    int getMissingTileCount() {
+        TilePlan plan = mPlan;
+        if (plan == null) {
+            return 0;
+        }
+        int missing = 0;
+        for (Long key : plan.keys) {
+            if (plan.isOnScreen(key) && Tiles.sampleSizeOf(key) == plan.sampleSize
+                    && !mTiles.containsKey(key)) {
+                missing++;
+            }
+        }
+        return missing;
+    }
+
+    /** The tiles the view wants now, most urgent first, for tests. */
+    @VisibleForTesting
+    @Nullable
+    TilePlan getPlan() {
+        return mPlan;
+    }
+
+    /** Whether a tile has been decoded and is held, for tests. */
+    @VisibleForTesting
+    boolean hasTile(long key) {
+        return mTiles.containsKey(key);
+    }
+
+    /** Whether a tile has been asked for and has not landed, for tests. */
+    @VisibleForTesting
+    boolean isRequested(long key) {
+        return mRequests.containsKey(key);
     }
 
     @VisibleForTesting
@@ -542,6 +631,10 @@ public class LargeImageView extends View {
             // A running decode keeps its reservation until it lands, and is then thrown away.
         }
         mRequests.clear();
+        synchronized (mQueue) {
+            mQueue.clear();
+        }
+        mPlan = null;
         for (Tile tile : mTiles.values()) {
             tile.bitmap.recycle();
         }
@@ -591,8 +684,17 @@ public class LargeImageView extends View {
             canvas.concat(mDrawMatrix);
             mDestination.set(0, 0, source.getWidth(), source.getHeight());
             canvas.drawBitmap(base, null, mDestination, mPaint);
+            // Tiles fetched ahead of the screen are held but not drawn.
+            double[] upright = mViewport.visible(copy);
+            double[] shown = mOrientation.toStored(upright[0], upright[1], upright[2],
+                    upright[3]);
             for (Tile tile : mDrawOrder) {
-                mDestination.set(tile.region);
+                Rect region = tile.region;
+                if (region.right < shown[0] || region.left > shown[2]
+                        || region.bottom < shown[1] || region.top > shown[3]) {
+                    continue;
+                }
+                mDestination.set(region);
                 canvas.drawBitmap(tile.bitmap, null, mDestination, mPaint);
             }
             canvas.restoreToCount(saved);
@@ -602,8 +704,8 @@ public class LargeImageView extends View {
     }
 
     /**
-     * Works out which tiles the view needs at the detail it is zoomed to, and asks for those it
-     * does not have, nearest the middle first, within the budget.
+     * Works out which tiles the view wants, calls off those it no longer does, and asks for
+     * those it does not have, most urgent first, within the budget. See {@link TilePlan}.
      */
     @MainThread
     private void updateTiles() {
@@ -616,91 +718,111 @@ public class LargeImageView extends View {
         int width = source.getWidth();
         int height = source.getHeight();
         long budget = tileBudget();
-        mNeeded.clear();
-        int sampleSize = Tiles.sampleSize(mViewport.getScale());
-        while (sampleSize < mBaseSampleSize) {
-            long pixels = 0;
-            for (int copy = 0; copy <= mViewport.lastCopy(); copy++) {
-                double[] upright = mViewport.visible(copy);
-                double[] stored = orientation.toStored(
-                        upright[0], upright[1], upright[2], upright[3]);
-                pixels += Tiles.covering(stored[0], stored[1], stored[2], stored[3],
-                        sampleSize, width, height, mNeeded);
-            }
-            if (pixels <= budget) {
-                break;
-            }
-            // Too many to hold at this detail: a level coarser instead.
-            mNeeded.clear();
-            sampleSize *= 2;
-        }
+        double[] ahead = lookAhead();
+        TilePlan plan = TilePlan.plan(mViewport, orientation, width, height, mBaseSampleSize,
+                budget, ahead[0], ahead[1], mZoomTarget,
+                mZoomTarget != null || mPinch.isInProgress());
+        mPlan = plan;
 
-        // Called off: what was asked for and is no longer on screen.
+        // Called off: what was asked for and is no longer wanted, such as what a pan or a fling
+        // has left behind.
         Iterator<Map.Entry<Long, Request>> requests = mRequests.entrySet().iterator();
         while (requests.hasNext()) {
             Request request = requests.next().getValue();
-            if (!mNeeded.contains(request.key)
+            if (!plan.wants(request.key)
                     && request.state.compareAndSet(REQUEST_PENDING, REQUEST_CANCELLED)) {
                 mReservedPixels -= request.expectedPixels;
                 requests.remove();
             }
         }
-
-        List<Long> missing = new ArrayList<>();
-        for (Long key : mNeeded) {
-            if (mTiles.get(key) == null && !mRequests.containsKey(key)) {
-                missing.add(key);
+        // What still waits is taken in the order the view wants it now.
+        synchronized (mQueue) {
+            Iterator<Request> waiting = mQueue.iterator();
+            while (waiting.hasNext()) {
+                Request request = waiting.next();
+                if (request.state.get() != REQUEST_PENDING) {
+                    waiting.remove();
+                } else {
+                    request.order = plan.orderOf(request.key);
+                }
             }
+            Collections.sort(mQueue, BY_ORDER);
         }
-        if (missing.isEmpty()) {
-            return;
-        }
-        sortByDistanceFromCentre(missing, width, height);
-        for (Long key : missing) {
+
+        for (Long key : plan.keys) {
+            // Looked up rather than checked, which marks a wanted tile as recently used.
+            if (mTiles.get(key) != null || mRequests.containsKey(key)) {
+                continue;
+            }
             long expected = Tiles.decodedPixels(key, width, height);
             if (!makeRoom(expected, budget)) {
                 // The rest wait for tiles on their way to land.
                 break;
             }
-            request(key, source, expected);
+            request(key, source, expected, plan.orderOf(key));
         }
     }
 
-    /** Puts the tiles nearest the middle of the view first, so the middle sharpens first. */
+    /**
+     * How far the view's window on the picture will have moved in
+     * {@link TilePlan#LOOK_AHEAD_MILLIS}: along a fling, towards where it will stop, or along a
+     * drag at the speed it last moved. In upright picture pixels; nothing while it is still.
+     */
     @MainThread
-    private void sortByDistanceFromCentre(@NonNull List<Long> keys, final int width,
-            final int height) {
-        Orientation orientation = mOrientation;
-        double[] upright = mViewport.visible(0);
-        double[] stored = orientation.toStored(upright[0], upright[1], upright[2], upright[3]);
-        final double centreX = (stored[0] + stored[2]) / 2;
-        final double centreY = (stored[1] + stored[3]) / 2;
-        Collections.sort(keys, new Comparator<Long>() {
-            @Override
-            public int compare(Long a, Long b) {
-                return Double.compare(distance(a), distance(b));
+    @NonNull
+    private double[] lookAhead() {
+        double scale = mViewport.getScale();
+        if (!mScroller.isFinished()) {
+            // The scroller runs on the picture's offset in the view, which moves opposite to the
+            // window on the picture.
+            double dx = mScroller.getFinalX() - mScroller.getCurrX();
+            double dy = mScroller.getFinalY() - mScroller.getCurrY();
+            double remaining = Math.hypot(dx, dy);
+            double reach = mScroller.getCurrVelocity() * TilePlan.LOOK_AHEAD_MILLIS / 1000.0;
+            if (remaining > reach && remaining > 0) {
+                dx *= reach / remaining;
+                dy *= reach / remaining;
             }
+            return new double[] {dx / scale, dy / scale};
+        }
+        if (mLastDragTime != 0
+                && SystemClock.uptimeMillis() - mLastDragTime < DRAG_STILL_MILLIS) {
+            return new double[] {mDragVelocityX * TilePlan.LOOK_AHEAD_MILLIS / scale,
+                    mDragVelocityY * TilePlan.LOOK_AHEAD_MILLIS / scale};
+        }
+        return new double[] {0, 0};
+    }
 
-            private double distance(long key) {
-                Rect region = Tiles.region(key, width, height);
-                double dx = region.exactCenterX() - centreX;
-                double dy = region.exactCenterY() - centreY;
-                return dx * dx + dy * dy;
-            }
-        });
+    /** Notes how fast a drag moves the view across the picture, from one move to the next. */
+    @MainThread
+    private void noteDrag(@NonNull MotionEvent event, float distanceX, float distanceY) {
+        long time = event.getEventTime();
+        long elapsed = time - mLastDragTime;
+        if (mLastDragTime != 0 && elapsed > 0 && elapsed < DRAG_STILL_MILLIS) {
+            // Smoothed over the last few moves, which a touchscreen reports unevenly.
+            mDragVelocityX = (mDragVelocityX + distanceX / elapsed) / 2;
+            mDragVelocityY = (mDragVelocityY + distanceY / elapsed) / 2;
+        } else {
+            mDragVelocityX = 0;
+            mDragVelocityY = 0;
+        }
+        mLastDragTime = time;
     }
 
     /**
-     * Throws out tiles the view does not need, least recently drawn first, until a new one fits.
+     * Throws out tiles the view does not want, least recently drawn first, until a new one fits.
+     * A wanted tile is never thrown out, so nothing fetched ahead takes the place of anything on
+     * screen.
      *
      * @return whether it fits
      */
     @MainThread
     private boolean makeRoom(long pixels, long budget) {
+        TilePlan plan = mPlan;
         Iterator<Map.Entry<Long, Tile>> tiles = mTiles.entrySet().iterator();
         while (mTilePixels + mReservedPixels + pixels > budget && tiles.hasNext()) {
             Map.Entry<Long, Tile> entry = tiles.next();
-            if (mNeeded.contains(entry.getKey())) {
+            if (plan != null && plan.wants(entry.getKey())) {
                 continue;
             }
             Tile tile = entry.getValue();
@@ -711,27 +833,59 @@ public class LargeImageView extends View {
         return mTilePixels + mReservedPixels + pixels <= budget;
     }
 
+    /** Asks for a tile, for whichever worker comes free first to take in its turn. */
     @MainThread
-    private void request(final long key, @NonNull final RegionSource source, long expected) {
-        final Request request = new Request(key, mGeneration, expected);
+    private void request(long key, @NonNull RegionSource source, long expected, int order) {
+        Request request = new Request(key, mGeneration, expected, source,
+                Tiles.region(key, source.getWidth(), source.getHeight()));
+        request.order = order;
         mRequests.put(key, request);
         mReservedPixels += expected;
         notePeak();
-        final Rect region = Tiles.region(key, source.getWidth(), source.getHeight());
+        synchronized (mQueue) {
+            int at = Collections.binarySearch(mQueue, request, BY_ORDER);
+            mQueue.add(at < 0 ? -at - 1 : at, request);
+        }
         mExecutor.execute(new Runnable() {
             @WorkerThread
             @Override
             public void run() {
-                if (!request.state.compareAndSet(REQUEST_PENDING, REQUEST_RUNNING)) {
-                    return;
+                decodeNext();
+            }
+        });
+    }
+
+    /**
+     * Decodes the most urgent tile still waiting, if any. Each request queues one of these, so
+     * there is always a worker for each tile, and whichever runs takes whatever is most urgent
+     * by then.
+     */
+    @WorkerThread
+    private void decodeNext() {
+        Request request = null;
+        synchronized (mQueue) {
+            while (request == null && !mQueue.isEmpty()) {
+                Request next = mQueue.remove(0);
+                if (next.state.compareAndSet(REQUEST_PENDING, REQUEST_RUNNING)) {
+                    request = next;
                 }
-                final Bitmap bitmap = source.decode(region, Tiles.sampleSizeOf(key));
-                mHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        onTile(request, region, bitmap);
-                    }
-                });
+            }
+        }
+        if (request == null) {
+            return;
+        }
+        final Request decoding = request;
+        final Bitmap bitmap = decoding.source.decode(decoding.region,
+                Tiles.sampleSizeOf(decoding.key));
+        if (bitmap != null && Build.VERSION.SDK_INT >= 24) {
+            // Uploaded to the GPU on the render thread now, rather than in the first frame
+            // that draws it.
+            bitmap.prepareToDraw();
+        }
+        mHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                onTile(decoding, decoding.region, bitmap);
             }
         });
     }
@@ -745,7 +899,8 @@ public class LargeImageView extends View {
         if (bitmap == null) {
             return;
         }
-        if (request.generation != mGeneration || !mNeeded.contains(request.key)) {
+        TilePlan plan = mPlan;
+        if (request.generation != mGeneration || plan == null || !plan.wants(request.key)) {
             bitmap.recycle();
             return;
         }
@@ -785,6 +940,7 @@ public class LargeImageView extends View {
             if (mZoomAnimator != null) {
                 mZoomAnimator.cancel();
             }
+            mLastDragTime = 0;
             // A picture that can be panned keeps the drag from a scrolling parent.
             ViewParent parent = getParent();
             if (parent != null && mViewport.canPan()) {
@@ -811,6 +967,19 @@ public class LargeImageView extends View {
                 invalidate();
             }
         });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (mZoomAnimator == animator) {
+                    mZoomTarget = null;
+                    invalidate();
+                }
+            }
+        });
+        // Where it lands, so that level's tiles are asked for before the ones it passes.
+        Viewport landing = mViewport.copy();
+        landing.scaleTo(target, focusX, focusY);
+        mZoomTarget = landing;
         mZoomAnimator = animator;
         animator.start();
     }
@@ -829,6 +998,7 @@ public class LargeImageView extends View {
                 return false;
             }
             mViewport.panBy(-distanceX, -distanceY);
+            noteDrag(event, distanceX, distanceY);
             invalidate();
             return true;
         }
@@ -873,6 +1043,12 @@ public class LargeImageView extends View {
         }
 
         @Override
+        public void onScaleEnd(@NonNull ScaleGestureDetector detector) {
+            // The coarser level kept under the screen while the fingers moved can go.
+            invalidate();
+        }
+
+        @Override
         public boolean onScale(@NonNull ScaleGestureDetector detector) {
             mViewport.panBy(detector.getFocusX() - mLastFocusX,
                     detector.getFocusY() - mLastFocusY);
@@ -908,6 +1084,14 @@ public class LargeImageView extends View {
         }
     }
 
+    /** Puts the most urgent request first. */
+    private static final Comparator<Request> BY_ORDER = new Comparator<Request>() {
+        @Override
+        public int compare(Request a, Request b) {
+            return Integer.compare(a.order, b.order);
+        }
+    };
+
     /** A tile on its way. */
     private static final class Request {
         /** Which tile. */
@@ -919,16 +1103,30 @@ public class LargeImageView extends View {
         /** The pixels set aside for it. */
         final long expectedPixels;
 
+        /** What it is decoded from. */
+        @NonNull
+        final RegionSource source;
+
+        /** The stored pixels it covers. */
+        @NonNull
+        final Rect region;
+
         /**
          * A {@link RequestState}: pending, running or called off. A worker and the main thread
          * race for it.
          */
         final AtomicInteger state = new AtomicInteger(REQUEST_PENDING);
 
-        Request(long key, int generation, long expectedPixels) {
+        /** Where it comes in what the view wants, most urgent first; guarded by the queue. */
+        int order;
+
+        Request(long key, int generation, long expectedPixels, @NonNull RegionSource source,
+                @NonNull Rect region) {
             this.key = key;
             this.generation = generation;
             this.expectedPixels = expectedPixels;
+            this.source = source;
+            this.region = region;
         }
     }
 }
