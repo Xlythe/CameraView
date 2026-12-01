@@ -1142,6 +1142,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void setDynamicRange(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) throw new NullPointerException("dynamicRange cannot be null");
+        // Unchanged, a rebind would only stall the preview.
+        if (dynamicRange == getDynamicRange()) return;
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
                 && !supportsHdr(mActiveCamera.getCameraInfo())) {
             Log.w(TAG, "Ignoring HDR request because the active camera does not support it");
@@ -1241,6 +1243,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public void setExtension(CameraView.Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
         runOnMainThread(() -> {
+            // Unchanged, a rebind would only stall the preview.
+            if (extension == getExtension()) return;
             if (extension != CameraView.Extension.NONE && mExtensionsManager != null
                     && !isExtensionAvailableInternal(extension)) {
                 Log.w(TAG, "Ignoring unsupported CameraX extension " + extension);
@@ -1291,6 +1295,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setStabilizationEnabled(boolean enabled) {
+        // Unchanged, a rebind would only stall the preview.
+        if (enabled == isStabilizationEnabled()) return;
         if (enabled && mActiveCamera != null && !isStabilizationSupported()) {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
@@ -1528,6 +1534,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setQuality(CameraView.Quality quality) {
+        // Unchanged, a rebind would only stall the preview.
+        if (quality == getQuality()) return;
         super.setQuality(quality);
         runOnMainThread(() -> {
             if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
@@ -1535,6 +1543,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setMatchPreviewAspectRatio(boolean enabled) {
+        // Unchanged, a rebind would only stall the preview.
+        if (enabled == isMatchPreviewAspectRatioEnabled()) return;
         super.setMatchPreviewAspectRatio(enabled);
         runOnMainThread(() -> {
             if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
@@ -4277,6 +4287,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Returns whether an atomic CameraX bind is active; used only by device validation. */
     boolean isCameraBoundForTesting() {
         return mActiveCamera != null && !mBoundUseCases.isEmpty();
+    }
+
+    /** How many binds have been started, which every rebind moves on; used only by tests. */
+    long bindGenerationForTesting() {
+        return mGeneration;
     }
 
     /** The flash mode the bound still capture would use, or -1 for none; used only by tests. */
