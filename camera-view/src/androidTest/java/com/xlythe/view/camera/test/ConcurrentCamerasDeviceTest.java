@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -8,9 +9,11 @@ import android.Manifest;
 import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
@@ -35,6 +38,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collection;
@@ -85,8 +89,8 @@ public final class ConcurrentCamerasDeviceTest {
     }
 
     @Rule
-    public final GrantPermissionRule permissions =
-            GrantPermissionRule.grant(Manifest.permission.CAMERA);
+    public final GrantPermissionRule permissions = GrantPermissionRule.grant(
+            Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
 
     /** Skips, rather than fails, a test that the emulator's camera HAL stalled under. */
     @Rule
@@ -108,6 +112,9 @@ public final class ConcurrentCamerasDeviceTest {
     public void restoreTheDefault() {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
+
+    /** How long both views record at once. */
+    private static final long RECORD_MILLIS = 5_000;
 
     /** Whether this device lists a back and a front camera that can stream together. */
     private static boolean deviceStreamsBackAndFront() throws CameraAccessException {
@@ -230,6 +237,211 @@ public final class ConcurrentCamerasDeviceTest {
                 assertStreams(back, "back, beside a front camera opened as ever");
             }
         }
+    }
+
+    /**
+     * canStreamWith() says what happens: asked before either camera opens, it gives the answer it
+     * gives once one is open, and where it promises the front beside the back, both open, both
+     * preview, and each records a playable file while the other records too. A false answer
+     * promises nothing, so what the device did then is logged rather than asserted.
+     */
+    @Test
+    public void canStreamWithSaysWhetherBothCamerasRecordAtOnce() throws Exception {
+        DeviceState.assumeTheBackendCanRecord(backend);
+        Assume.assumeTrue("this device has no front camera", deviceHasFrontCamera());
+        boolean listed = deviceStreamsBackAndFront();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            AtomicReference<CameraView> backView = new AtomicReference<>();
+            AtomicReference<CameraView> frontView = new AtomicReference<>();
+            try {
+                recordBesideEachOther(scenario, listed, backView, frontView);
+            } finally {
+                // Closed even after a failure, so the activity never goes with a camera open.
+                scenario.onActivity(activity -> {
+                    if (frontView.get() != null) {
+                        frontView.get().close();
+                    }
+                    if (backView.get() != null) {
+                        backView.get().close();
+                    }
+                });
+            }
+        }
+    }
+
+    /** Asks, then opens the back and the front beside it, and records on both. */
+    private void recordBesideEachOther(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            boolean listed, @NonNull AtomicReference<CameraView> backView,
+            @NonNull AtomicReference<CameraView> frontView) throws Exception {
+        AtomicBoolean promised = new AtomicBoolean();
+        CountDownLatch backOpened = new CountDownLatch(1);
+        scenario.onActivity(activity -> {
+            CameraView back = activity.getCameraView();
+            backView.set(back);
+            promised.set(back.canStreamWith(CameraView.LensFacing.FRONT));
+            DeviceState.turnTheFlashOff(back);
+            back.setShutterSoundEnabled(false);
+            back.setOnCameraStateChangedListener(opened(backOpened));
+            back.open();
+        });
+        Log.i(TAG, backend + ": canStreamWith(FRONT) is " + promised.get()
+                + " before either camera opens; the device " + (listed ? "lists" : "does not list")
+                + " its back and front cameras as streaming together");
+        if (backend == CameraView.Backend.CAMERA2) {
+            assertEquals("the answer is the device's list", listed, promised.get());
+        } else {
+            assertFalse("only one camera records at a time here", promised.get());
+        }
+        assertTrue("the back camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
+                backOpened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        AtomicBoolean promisedOnceOpen = new AtomicBoolean();
+        scenario.onActivity(activity -> promisedOnceOpen.set(
+                backView.get().canStreamWith(CameraView.LensFacing.FRONT)));
+        assertEquals("the answer changed once the back camera opened",
+                promised.get(), promisedOnceOpen.get());
+
+        scenario.onActivity(activity -> {
+            CameraView front = new CameraView(activity);
+            frontView.set(front);
+            int side = activity.getResources().getDisplayMetrics().widthPixels / 3;
+            activity.addContentView(front, new FrameLayout.LayoutParams(
+                    side, side * 4 / 3, Gravity.TOP | Gravity.END));
+            front.setLensFacing(CameraView.LensFacing.FRONT);
+            DeviceState.turnTheFlashOff(front);
+            front.setShutterSoundEnabled(false);
+            front.open();
+        });
+        String frontStatus = waitForStatus(frontView.get(), "OPEN", "ERROR");
+        Log.i(TAG, backend + ": the front camera's status is " + frontStatus);
+        if (promised.get()) {
+            assertEquals("the front camera did not open beside the back one", "OPEN",
+                    frontStatus);
+        } else if (!"OPEN".equals(frontStatus)) {
+            return;
+        }
+
+        CameraView back = backView.get();
+        CameraView front = frontView.get();
+        File cache = ApplicationProvider.getApplicationContext().getCacheDir();
+        File backFile = new File(cache, "beside-back.mp4");
+        File frontFile = new File(cache, "beside-front.mp4");
+        Recording backRecording = new Recording();
+        Recording frontRecording = new Recording();
+        scenario.onActivity(activity -> {
+            back.setOnVideoCapturedListener(backRecording);
+            front.setOnVideoCapturedListener(frontRecording);
+            back.startRecording(backFile);
+            front.startRecording(frontFile);
+        });
+        int backFrames = framesIn(back, "back, while both record");
+        int frontFrames = framesIn(front, "front, while both record");
+        Thread.sleep(Math.max(0, RECORD_MILLIS - 2 * STREAM_MILLIS));
+        scenario.onActivity(activity -> {
+            back.stopRecording();
+            front.stopRecording();
+        });
+        assertTrue("the back recording never reported",
+                backRecording.done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("the front recording never reported",
+                frontRecording.done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        long backMillis = playableMillis(backRecording.file);
+        long frontMillis = playableMillis(frontRecording.file);
+        Log.i(TAG, String.format(Locale.US, "%s: recorded beside each other, back %d ms of"
+                + " video%s, front %d ms%s", backend, backMillis,
+                backRecording.failed ? " (failed)" : "", frontMillis,
+                frontRecording.failed ? " (failed)" : ""));
+        try {
+            if (promised.get()) {
+                assertTrue("the back preview stopped while both recorded", backFrames >= 3);
+                assertTrue("the front preview stopped while both recorded", frontFrames >= 3);
+                assertTrue("the back camera recorded no video", backMillis > 0);
+                assertTrue("the front camera recorded no video", frontMillis > 0);
+            } else {
+                Log.i(TAG, backend + ": without the promise, " + (backMillis > 0
+                        && frontMillis > 0 ? "both cameras recorded anyway"
+                        : "the two cameras did not both record"));
+            }
+        } finally {
+            for (File file : new File[] {backFile, frontFile}) {
+                if (!file.delete()) {
+                    file.deleteOnExit();
+                }
+            }
+        }
+    }
+
+    /** Hears how a recording ended. */
+    private static final class Recording implements CameraView.OnVideoCapturedListener {
+        /** Counted down once the recording reports, either way. */
+        final CountDownLatch done = new CountDownLatch(1);
+        /** The file it reported, or null. */
+        volatile File file;
+        /** Whether it reported a failure. */
+        volatile boolean failed;
+
+        @Override public void onVideoConfirmation() {}
+
+        @Override public void onVideoCaptured(File saved) {
+            file = saved;
+            done.countDown();
+        }
+
+        @Override public void onFailure() {
+            failed = true;
+            done.countDown();
+        }
+    }
+
+    /** How much video a file holds, or 0 for no file or one with no video track. */
+    private static long playableMillis(File file) {
+        if (file == null || !file.exists() || file.length() == 0) {
+            return 0;
+        }
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            if (!"yes".equals(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))) {
+                return 0;
+            }
+            String duration = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return duration == null ? 0 : Long.parseLong(duration);
+        } catch (RuntimeException unreadable) {
+            Log.w(TAG, "Unable to read " + file, unreadable);
+            return 0;
+        } finally {
+            try {
+                retriever.release();
+            } catch (IOException | RuntimeException ignored) {
+                // Released or never set up; either way there is nothing left to free.
+            }
+        }
+    }
+
+    /** Whether the device has a front camera, asked of the camera service itself. */
+    private static boolean deviceHasFrontCamera() throws CameraAccessException {
+        if (Build.VERSION.SDK_INT < 21) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int id = 0; id < Camera.getNumberOfCameras(); id++) {
+                Camera.getCameraInfo(id, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        Context context = ApplicationProvider.getApplicationContext();
+        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        for (String id : manager.getCameraIdList()) {
+            Integer facing = manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @NonNull
