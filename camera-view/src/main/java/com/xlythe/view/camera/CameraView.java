@@ -11,6 +11,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
@@ -972,12 +973,28 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * How far the device's screen is turned from its natural orientation, which is how far the
+     * camera's frames are turned back to stand upright.
+     *
+     * <p>That is the device's own screen even when this view is on another display, such as a TV
+     * a {@link android.app.Presentation} shows the preview on. The camera is in the device, so
+     * how the device is held decides which way is up in its frames; the other display's rotation,
+     * usually 0 whichever way the device is held, says nothing about that.</p>
+     *
      * @return One of 0, 90, 180, 270.
      */
     protected int getDisplayRotation() {
         Display display;
         if (Build.VERSION.SDK_INT >= 17) {
             display = getDisplay();
+            if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                Display device = ((DisplayManager) getContext()
+                        .getSystemService(Context.DISPLAY_SERVICE))
+                        .getDisplay(Display.DEFAULT_DISPLAY);
+                if (device != null) {
+                    display = device;
+                }
+            }
         } else {
             display = ((WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
         }
