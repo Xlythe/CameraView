@@ -21,6 +21,8 @@ import android.graphics.drawable.Drawable;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
+import com.xlythe.view.camera.PlaybackSession;
+import android.view.KeyEvent;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -54,6 +56,7 @@ import org.robolectric.shadows.util.DataSource;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -86,6 +89,7 @@ public class MediaViewTest {
 
     @Before
     public void setUp() {
+        MediaTestFiles.useFakeJpegXl(false);
         ShadowMediaCodecList.reset();
         ShadowMediaExtractor.reset();
         ShadowMediaPlayer.resetStaticState();
@@ -121,6 +125,7 @@ public class MediaViewTest {
 
     @After
     public void tearDown() {
+        MediaTestFiles.useFakeJpegXl(false);
         ShadowMediaCodecList.reset();
         ShadowMediaExtractor.reset();
         DataSource.reset();
@@ -251,6 +256,46 @@ public class MediaViewTest {
         assertTrue(mView.hasFailed());
     }
 
+    /** A real JPEG XL, a bare codestream that stands 924 by 1386 upright. */
+    private static byte[] jpegXl() throws IOException {
+        ByteArrayOutputStream jxl = new ByteArrayOutputStream();
+        try (InputStream in = MediaViewTest.class.getResourceAsStream(
+                "/media/libjxl_sunset_logo.jxl")) {
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                jxl.write(buffer, 0, read);
+            }
+        }
+        return jxl.toByteArray();
+    }
+
+    /** With the add-on, a JPEG XL opens as a picture, decoded by it. */
+    @Test
+    public void aJpegXlShowsWithTheAddOn() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        show(file(jpegXl(), ".jxl"));
+        assertFalse(mRecorder.failed);
+        assertFalse(mView.hasFailed());
+        assertEquals(MediaView.PICTURE, mView.getMediaType());
+        assertTrue(mView.getContentView() instanceof LargeImageView);
+    }
+
+    /**
+     * Without the add-on, a JPEG XL, which no release of Android decodes, fails and shows the
+     * error placeholder, even where the platform's decoders here would make something of its
+     * bytes.
+     */
+    @Test
+    public void aJpegXlFails() throws IOException {
+        show(file(jpegXl(), ".jxl"));
+        assertTrue(mRecorder.failed);
+        assertEquals(-1, mRecorder.loaded);
+        assertEquals(MediaView.UNKNOWN, mView.getMediaType());
+        assertNull(mView.getContentView());
+        assertTrue(mView.hasFailed());
+    }
+
     /**
      * A video no decoder here takes fails before it plays, rather than playing its sound over
      * nothing, and shows the error placeholder.
@@ -311,6 +356,46 @@ public class MediaViewTest {
         assertFalse(mView.hasFailed());
         show(file(jpeg(64, 48, null), ".jpg"));
         assertFalse(mView.hasFailed());
+    }
+
+    /**
+     * A recording answers the playback keys while the view has focus, and the media keys of a
+     * headset or remote through a session from its first play.
+     */
+    @Test
+    public void aRecordingAnswersThePlaybackKeys() throws IOException {
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+        assertTrue(mView.isFocusable());
+
+        assertFalse(mView.isPlaying());
+        boolean answered = pressKey(KeyEvent.KEYCODE_SPACE);
+        assertTrue("Space plays: answered=" + answered + " content=" + mView.getContentView()
+                + " session=" + mView.getPlaybackSession(), mView.isPlaying());
+        assertTrue(pressKey(KeyEvent.KEYCODE_M));
+        assertTrue("M mutes", mView.isMuted());
+        assertTrue(pressKey(KeyEvent.KEYCODE_L));
+        assertTrue(pressKey(KeyEvent.KEYCODE_K));
+        assertFalse("K pauses", mView.isPlaying());
+        assertFalse("other keys pass through", pressKey(KeyEvent.KEYCODE_A));
+
+        PlaybackSession session = mView.getPlaybackSession();
+        assertNotNull("the first play claimed the media keys", session);
+        session.getCallback().onPlay();
+        assertTrue(mView.isPlaying());
+        session.getCallback().onPause();
+        assertFalse(mView.isPlaying());
+    }
+
+    /** Presses and lets go of a key, returning whether the view answered it. */
+    private boolean pressKey(int keyCode) {
+        long now = SystemClock.uptimeMillis();
+        boolean down = mView.onKeyDown(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        boolean up = mView.onKeyUp(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+        return down && up;
     }
 
     /** A motion photo whose clip no decoder here takes stays on its still when held. */
