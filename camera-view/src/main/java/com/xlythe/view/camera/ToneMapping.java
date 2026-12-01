@@ -324,7 +324,14 @@ final class ToneMapping {
                 spatial[d] = (float) Math.exp(-(d * d) / (2 * LIGHTING_SPREAD * LIGHTING_SPREAD));
             }
             float[] out = new float[stops.length];
+            // The weight by difference in stops, looked up in steps of a sixty-fourth of a stop,
+            // since it is asked of every pair of neighbours.
             float edge = 2 * LIGHTING_EDGE_STOPS * LIGHTING_EDGE_STOPS;
+            float[] similar = new float[(-LOWEST_STOP + 2) * STEPS_PER_STOP + 1];
+            for (int i = 0; i < similar.length; i++) {
+                float difference = i / (float) STEPS_PER_STOP;
+                similar[i] = (float) Math.exp(-difference * difference / edge);
+            }
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
                     float centre = stops[y * width + x];
@@ -336,9 +343,9 @@ final class ToneMapping {
                         for (int nx = Math.max(0, x - radius);
                                 nx <= Math.min(width - 1, x + radius); nx++) {
                             float value = stops[ny * width + nx];
-                            float difference = value - centre;
-                            float weight = wy * spatial[Math.abs(nx - x)]
-                                    * (float) Math.exp(-difference * difference / edge);
+                            int step = Math.min(similar.length - 1,
+                                    (int) (Math.abs(value - centre) * STEPS_PER_STOP + 0.5f));
+                            float weight = wy * spatial[Math.abs(nx - x)] * similar[step];
                             sum += weight * value;
                             weights += weight;
                         }

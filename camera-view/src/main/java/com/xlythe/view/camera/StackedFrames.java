@@ -262,48 +262,48 @@ final class StackedFrames {
     }
 
     /**
-     * The 3x3 local mean of the brightness of a strip of pixels, which is what frames are
-     * compared on: the sensor's grain averages out of it, while a moved edge does not.
-     *
-     * @param valid which pixels hold a value, or null for all; the mean is of those alone
+     * How much a frame's pixel counts towards the average, by how far its 3x3 sum of brightness
+     * is from the reference's, nine times {@link #weight}'s difference in means. Looked up, since
+     * it is asked of every pixel of every frame.
+     */
+    private static final int[] WEIGHT_BY_SUM_DIFFERENCE = new int[9 * 255 + 1];
+
+    static {
+        for (int difference = 0; difference < WEIGHT_BY_SUM_DIFFERENCE.length; difference++) {
+            WEIGHT_BY_SUM_DIFFERENCE[difference] = weight(0, Math.round(difference / 9f));
+        }
+    }
+
+    /**
+     * The sum of the brightness over the 3x3 square around each pixel of a strip, which is what
+     * frames are compared on: nine times the local mean, in which the sensor's grain averages out
+     * while a moved edge does not. The strip's edge pixels repeat outwards.
      */
     @NonNull
-    static int[] localMeans(@NonNull int[] argb, int width, int height, @Nullable boolean[] valid) {
+    static int[] localSums(@NonNull int[] argb, int width, int height) {
         int count = width * height;
-        // Summed across, then down, so each pixel costs a few additions rather than nine.
-        int[] rowSums = new int[count];
-        int[] rowCounts = new int[count];
+        int[] luma = new int[count];
+        for (int i = 0; i < count; i++) {
+            luma[i] = luma(argb[i]);
+        }
+        int[] across = new int[count];
         for (int y = 0; y < height; y++) {
             int row = y * width;
             for (int x = 0; x < width; x++) {
-                int sum = 0;
-                int n = 0;
-                for (int nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
-                    int at = row + nx;
-                    if (valid == null || valid[at]) {
-                        sum += luma(argb[at]);
-                        n++;
-                    }
-                }
-                rowSums[row + x] = sum;
-                rowCounts[row + x] = n;
+                across[row + x] = luma[row + Math.max(0, x - 1)] + luma[row + x]
+                        + luma[row + Math.min(width - 1, x + 1)];
             }
         }
-        int[] means = new int[count];
+        int[] sums = new int[count];
         for (int y = 0; y < height; y++) {
-            int top = Math.max(0, y - 1);
-            int bottom = Math.min(height - 1, y + 1);
+            int above = Math.max(0, y - 1) * width;
+            int row = y * width;
+            int below = Math.min(height - 1, y + 1) * width;
             for (int x = 0; x < width; x++) {
-                int sum = 0;
-                int n = 0;
-                for (int ny = top; ny <= bottom; ny++) {
-                    sum += rowSums[ny * width + x];
-                    n += rowCounts[ny * width + x];
-                }
-                means[y * width + x] = n == 0 ? 0 : (sum + n / 2) / n;
+                sums[row + x] = across[above + x] + across[row + x] + across[below + x];
             }
         }
-        return means;
+        return sums;
     }
 
     /**
@@ -328,8 +328,8 @@ final class StackedFrames {
         final int width;
         /** The strip's height in pixels. */
         final int height;
-        /** The reference's 3x3 local means, which every frame is compared with. */
-        private final int[] mReferenceMeans;
+        /** The reference's 3x3 sums of brightness, which every frame is compared with. */
+        private final int[] mReferenceSums;
         /** The weighted sums of red. */
         private final int[] mRed;
         /** The weighted sums of green. */
@@ -346,7 +346,7 @@ final class StackedFrames {
             this.height = height;
             int count = width * height;
             mReference = reference;
-            mReferenceMeans = localMeans(reference, width, height, null);
+            mReferenceSums = localSums(reference, width, height);
             mRed = new int[count];
             mGreen = new int[count];
             mBlue = new int[count];
@@ -363,16 +363,26 @@ final class StackedFrames {
         /**
          * Adds a frame already lined up with the reference.
          *
+         * @param frame its pixels, which this may change where they are not valid
          * @param valid which of its pixels hold a value, or null for all: a frame that moved
-         *     has nothing to give along the edge it moved away from
+         *     has nothing to give along the edge it moved away from. Those take the reference's
+         *     pixels, so the squares compared beside them are whole, and are left out.
          */
         void add(@NonNull int[] frame, @Nullable boolean[] valid) {
-            int[] means = localMeans(frame, width, height, valid);
+            if (valid != null) {
+                for (int i = 0; i < frame.length; i++) {
+                    if (!valid[i]) {
+                        frame[i] = mReference[i];
+                    }
+                }
+            }
+            int[] sums = localSums(frame, width, height);
+            int[] reference = mReferenceSums;
             for (int i = 0; i < mWeights.length; i++) {
                 if (valid != null && !valid[i]) {
                     continue;
                 }
-                int weight = weight(mReferenceMeans[i], means[i]);
+                int weight = WEIGHT_BY_SUM_DIFFERENCE[Math.abs(reference[i] - sums[i])];
                 if (weight == 0) {
                     continue;
                 }
