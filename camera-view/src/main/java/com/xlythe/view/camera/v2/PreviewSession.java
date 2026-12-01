@@ -50,6 +50,14 @@ class PreviewSession extends SessionImpl {
         return mPreviewSurface;
     }
 
+    /**
+     * Holds the preview to one size instead of choosing one for the view, for a constrained
+     * high-speed session, which takes every surface at the size published for it.
+     */
+    void requirePreviewSize(@NonNull Size size) {
+        mPreviewSurface.mRequiredSize = size;
+    }
+
     @Override
     public void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException {
         mPreviewSurface.initialize(map, recordsHdr(), framesHdr(), allowsHlgIntoEffect());
@@ -188,6 +196,10 @@ class PreviewSession extends SessionImpl {
         /** Whether the camera is writing into the renderer rather than into the view. */
         private boolean mThroughGl;
 
+        /** The one size this preview may be, or null to choose one for the view. */
+        @Nullable
+        private Size mRequiredSize;
+
         /** The dynamic range profile the camera streams the preview in. */
         private long mProfile = Camera2Module.STANDARD_PROFILE;
 
@@ -217,7 +229,8 @@ class PreviewSession extends SessionImpl {
         void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr,
                 boolean hlgIntoEffect) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
-            super.initialize(chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
+            super.initialize(mRequiredSize != null ? mRequiredSize
+                    : chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
 
             SurfaceTexture texture = mCameraView.getSurfaceTexture();
             if (texture == null) {
