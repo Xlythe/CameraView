@@ -49,11 +49,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * for and nothing HDR to draw: the camera streams SDR into the effect, as it always has, and the
  * preview and the picture look as they do with SDR asked for.
  *
- * <p>Each HDR capture is compared with the mean of two SDR ones taken either side of it, as the
- * mean colour of each cell of a coarse grid, since a scene and its exposure drift between
- * captures. The streams are read from the camera service. Nothing captured is kept: only the
- * numbers are logged. Skipped below Android 14, and where no lens lists HLG10 beside an 8-bit
- * stream, which is every emulator.</p>
+ * <p>Each capture is a few looks at the preview and pictures, reduced to the mean colour of each
+ * cell of a coarse grid. A scene moves and its exposure drifts between looks, so the looks with
+ * HDR asked for are compared with the SDR ones taken either side of them, and the nearest pair
+ * is what has to agree: what HDR could change, the stream's profile and how the effect draws, is
+ * fixed for a session, so it would set every look apart, not some. The streams are read from the
+ * camera service. Nothing captured is kept: only the numbers are logged. Skipped below Android
+ * 14, and where no lens lists HLG10 beside an 8-bit stream, which the emulator's back camera
+ * does from API 37.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public final class HdrEffectSdrDeviceTest {
@@ -64,6 +67,14 @@ public final class HdrEffectSdrDeviceTest {
     private static final long TIMEOUT_MILLIS = 15_000;
     /** The longest exposure is given to settle after the camera reconfigures. */
     private static final long SETTLE_MILLIS = 8_000;
+    /**
+     * How many looks a capture takes at the preview, and how many pictures, one after the other.
+     * The emulator's camera simulates a hand shaking, which jumps its scene by a block at a time
+     * and back: two looks at the SDR preview there differ by as much as 7.4, and two SDR pictures
+     * by 7.5, against none at all when the scene is where it was. Over a few looks either side,
+     * some pair finds it in one place.
+     */
+    private static final int LOOKS = 3;
     /** The grid the captures are compared in, across and down a portrait frame. */
     private static final int COLUMNS = 12;
     private static final int ROWS = 24;
@@ -77,9 +88,10 @@ public final class HdrEffectSdrDeviceTest {
      */
     private static final float DARKEST_SCENE = 20f;
     /**
-     * How far, on average, a cell may stray in a channel, out of 255. On a Galaxy S25 Ultra two
-     * SDR captures a few seconds apart differ by up to 2.4, and one with HDR asked for differs
-     * from them by 0.6.
+     * How far, on average, a cell of the nearest pair of looks may stray in a channel, out of 255.
+     * On a Galaxy S25 Ultra facing a still scene, two SDR captures a few seconds apart differ by
+     * up to 2.4, and one with HDR asked for differs from them by 0.6; the nearest of several pairs
+     * is no farther apart than any one of them.
      */
     private static final float TOLERANCE = 4f;
 
@@ -155,26 +167,27 @@ public final class HdrEffectSdrDeviceTest {
             DeviceState.turnTheFlashOff(camera);
             try {
                 settle(camera);
-                float[][] before = capture(camera, name + "-sdr");
-                float scene = mean(before[0]);
+                float[][][] before = capture(camera, name + "-sdr");
+                float scene = mean(before[0][0]);
                 Log.i(TAG, name + " scene brightness " + String.format(Locale.US, "%.1f", scene));
 
                 scenario.onActivity(activity -> activity.getCameraView()
                         .setDynamicRange(CameraView.DynamicRange.HDR));
                 settle(camera);
-                float[][] hdr = capture(camera, name + "-hdr");
+                float[][][] hdr = capture(camera, name + "-hdr");
 
                 scenario.onActivity(activity -> activity.getCameraView()
                         .setDynamicRange(CameraView.DynamicRange.SDR));
                 settle(camera);
-                float[][] after = capture(camera, name + "-sdr-after");
+                float[][][] after = capture(camera, name + "-sdr-after");
 
                 String[] what = {"preview", "picture"};
                 for (int i = 0; i < what.length; i++) {
                     Log.i(TAG, name + " " + what[i] + " sdr-sdrAfter "
-                            + difference(before[i], after[i]));
-                    float stray = difference(mean(before[i], after[i]), hdr[i]);
-                    Log.i(TAG, name + " " + what[i] + " sdr-hdr " + stray);
+                            + describe(differences(before[i], after[i])));
+                    float[] strays = differences(hdr[i], before[i], after[i]);
+                    Log.i(TAG, name + " " + what[i] + " sdr-hdr " + describe(strays));
+                    float stray = least(strays);
                     if (scene >= DARKEST_SCENE) {
                         assertTrue(name + " " + what[i] + " with HDR asked for strays " + stray,
                                 stray <= TOLERANCE);
@@ -195,24 +208,32 @@ public final class HdrEffectSdrDeviceTest {
     }
 
     /**
-     * Checks the camera streams no HLG, and reduces the preview and a picture to their grids:
-     * the preview's first, the picture's second.
+     * Checks the camera streams no HLG, and reduces {@link #LOOKS} looks at the preview and as
+     * many pictures to their grids: the preview's first, the pictures' second.
      */
     @NonNull
-    private static float[][] capture(@NonNull CameraView camera, @NonNull String name)
+    private static float[][][] capture(@NonNull CameraView camera, @NonNull String name)
             throws Exception {
         String streams = HdrDeviceEvidence.shell("dumpsys media.camera");
         int hlg = streams.indexOf("Dynamic Range Profile: " + HLG10);
         Log.i(TAG, name + " streams HLG10: " + (hlg >= 0));
         assertFalse("the camera streams HLG with nothing HDR to draw", hlg >= 0);
-        Bitmap preview = ShownFrames.onScreen(camera);
-        Bitmap picture = picture(camera, name);
-        try {
-            return new float[][] {cells(preview), cells(picture)};
-        } finally {
-            preview.recycle();
-            picture.recycle();
+        float[][][] looks = new float[2][LOOKS][];
+        for (int look = 0; look < LOOKS; look++) {
+            Bitmap preview = ShownFrames.onScreen(camera);
+            try {
+                looks[0][look] = cells(preview);
+            } finally {
+                preview.recycle();
+            }
+            Bitmap picture = picture(camera, name + "-" + look);
+            try {
+                looks[1][look] = cells(picture);
+            } finally {
+                picture.recycle();
+            }
         }
+        return looks;
     }
 
     /**
@@ -254,14 +275,42 @@ public final class HdrEffectSdrDeviceTest {
         return sum / a.length;
     }
 
-    /** Cell by cell, the mean of two grids. */
+    /** How far each look of one capture strays from each look of the others. */
     @NonNull
-    private static float[] mean(@NonNull float[] a, @NonNull float[] b) {
-        float[] mean = new float[a.length];
-        for (int i = 0; i < a.length; i++) {
-            mean[i] = (a[i] + b[i]) / 2;
+    private static float[] differences(@NonNull float[][] looks, @NonNull float[][]... others) {
+        int count = 0;
+        for (float[][] other : others) {
+            count += other.length * looks.length;
         }
-        return mean;
+        float[] differences = new float[count];
+        int i = 0;
+        for (float[][] other : others) {
+            for (float[] theirs : other) {
+                for (float[] ours : looks) {
+                    differences[i++] = difference(theirs, ours);
+                }
+            }
+        }
+        return differences;
+    }
+
+    /** The least of some differences. */
+    private static float least(@NonNull float[] differences) {
+        float least = Float.MAX_VALUE;
+        for (float difference : differences) {
+            least = Math.min(least, difference);
+        }
+        return least;
+    }
+
+    /** The least and the most of some differences, for the log. */
+    @NonNull
+    private static String describe(@NonNull float[] differences) {
+        float most = 0;
+        for (float difference : differences) {
+            most = Math.max(most, difference);
+        }
+        return String.format(Locale.US, "nearest %.2f, farthest %.2f", least(differences), most);
     }
 
     /** The mean of every channel of every cell. */
