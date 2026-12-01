@@ -837,7 +837,7 @@ public class LegacyCameraModule extends ICameraModule {
         SurfaceTexture texture = getSurfaceTexture();
         if (texture != null) {
             // The camera draws straight into the preview, and its frames are the recording's.
-            onCameraFrame(texture.getTimestamp());
+            onCameraFrameShown(texture.getTimestamp());
         }
         Runnable action = mOnPreviewFrame;
         if (action == null) {

@@ -20,6 +20,7 @@ import androidx.annotation.WorkerThread;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -51,6 +52,15 @@ import java.util.List;
  * camera's, whatever frames were dropped in between. Where the stop is not known, as when the
  * recorder ends on its own at a limit, the first frame captured once the recorder started
  * stands in.</p>
+ *
+ * <p>The old camera API's module hears of a frame only as the preview shows it: a frame or more
+ * after its capture, and not at all while the main thread waits on the recorder's stop. So there
+ * the frames captured between the last one heard of and the stop are counted along the movie's
+ * own frame interval.</p>
+ *
+ * <p>A slow-motion movie shows each moment for longer than it took, by its capture rate over the
+ * rate it plays at, and its readings are spread out by as much, so they still line up with its
+ * frames. Their values stay as the sensors read them, per second of capture.</p>
  */
 final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
@@ -60,6 +70,16 @@ final class MotionRecorder implements SensorEventListener {
 
     /** How often the accelerometer is read: 50 times a second, enough for which way is down. */
     private static final int ACCELEROMETER_PERIOD_US = 20_000;
+
+    /**
+     * The longest the frames heard of as the preview showed them may stop short of the
+     * recorder's stop and still be counted on to it: half a second. Longer, and the camera
+     * itself paused, rather than the preview.
+     */
+    private static final long MAX_UNSEEN_NS = 500_000_000L;
+
+    /** How many of a movie's last frame intervals give its frame interval near its end. */
+    private static final int END_INTERVALS = 15;
 
     /** The most readings kept: an hour of both sensors, about 64 MB of moov at most. */
     private static final int MAX_READINGS = 3600 * (1_000_000 / GYROSCOPE_PERIOD_US
@@ -99,6 +119,18 @@ final class MotionRecorder implements SensorEventListener {
 
     /** When the sensors started, on the elapsed-realtime clock, in nanoseconds. */
     private long mStartNs;
+
+    /**
+     * How much longer the movie shows a moment than it took: its capture rate over the rate it
+     * plays at for slow motion, and 1 otherwise. Guarded by this recorder.
+     */
+    private double mTimeScale = 1;
+
+    /**
+     * Whether the frames heard of are those the preview showed, which come late and skip some,
+     * rather than every frame the camera captured. Guarded by this recorder.
+     */
+    private boolean mFramesShown;
 
     /**
      * When the recorder started taking frames, on the elapsed-realtime clock, in nanoseconds, or
@@ -144,18 +176,40 @@ final class MotionRecorder implements SensorEventListener {
         final long firstFrameNs;
 
         /**
-         * The last frame captured before the recorder was told to stop, on the elapsed-realtime
-         * clock, or -1 when that is not known.
+         * The last frame heard of that was captured before the recorder was told to stop, on the
+         * elapsed-realtime clock, or -1 when that is not known.
          */
         final long lastFrameNs;
+
+        /**
+         * When the recorder was told to stop, on the elapsed-realtime clock, or -1 when that is
+         * not known.
+         */
+        final long stopNs;
+
+        /**
+         * Whether the frames were heard of as the preview showed them, so the last captured
+         * before the stop may be a later one than {@link #lastFrameNs}.
+         */
+        final boolean framesShown;
 
         /** When the sensors started, before which no frame can be the video's. */
         final long earliestNs;
 
-        Anchors(long firstFrameNs, long lastFrameNs, long earliestNs) {
+        /**
+         * How much longer the movie shows a moment than it took: its capture rate over the rate
+         * it plays at for slow motion, and 1 otherwise.
+         */
+        final double timeScale;
+
+        Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
+                long earliestNs, double timeScale) {
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
+            this.stopNs = stopNs;
+            this.framesShown = framesShown;
             this.earliestNs = earliestNs;
+            this.timeScale = timeScale;
         }
     }
 
@@ -168,14 +222,18 @@ final class MotionRecorder implements SensorEventListener {
      *
      * @param sensorOrientation the camera sensor's orientation, as Camera2 gives it
      * @param front whether the camera faces the same way as the screen
+     * @param timeScale how much longer the movie shows a moment than it took: the capture rate
+     *     over the rate it plays at for slow motion, and 1 otherwise
      */
     @AnyThread
-    synchronized void start(int sensorOrientation, boolean front) {
+    synchronized void start(int sensorOrientation, boolean front, double timeScale) {
         stop();
         synchronized (mReadings) {
             mReadings.clear();
         }
         mAxes = axes(sensorOrientation, front);
+        mTimeScale = timeScale > 0 ? timeScale : 1;
+        mFramesShown = false;
         mStartNs = now();
         mRecorderStartNs = -1;
         mFirstFrameNs = -1;
@@ -259,6 +317,7 @@ final class MotionRecorder implements SensorEventListener {
     @VisibleForTesting
     synchronized void onRecorderStarted(long elapsedNs) {
         mRecorderStartNs = elapsedNs;
+        mFramesShown = false;
         mFirstFrameNs = -1;
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
@@ -301,15 +360,33 @@ final class MotionRecorder implements SensorEventListener {
      */
     @AnyThread
     void onFrame(long timestampNs) {
-        onFrame(timestampNs, monotonicNow(), now());
+        onFrame(timestampNs, monotonicNow(), now(), false);
     }
 
-    /** Notes a frame, with both clocks read as it arrived. */
+    /**
+     * Notes a frame the preview has just shown, by its timestamp, as {@link #onFrame(long)}
+     * does. The preview shows a frame some time after its capture and skips frames while the
+     * main thread is busy, so the frames captured after the last one heard of and before the
+     * recorder's stop are counted along the frame interval.
+     */
+    @AnyThread
+    void onShownFrame(long timestampNs) {
+        onFrame(timestampNs, monotonicNow(), now(), true);
+    }
+
+    /**
+     * Notes a frame, with both clocks read as it arrived.
+     *
+     * @param shown whether it is a frame the preview showed, rather than one heard of as the
+     *     camera captured it
+     */
     @VisibleForTesting
-    synchronized void onFrame(long timestampNs, long monotonicNowNs, long elapsedNowNs) {
+    synchronized void onFrame(long timestampNs, long monotonicNowNs, long elapsedNowNs,
+            boolean shown) {
         if (mRecorderStartNs < 0) {
             return;
         }
+        mFramesShown |= shown;
         long elapsedNs = toElapsedRealtime(timestampNs, monotonicNowNs, elapsedNowNs);
         if (elapsedNs < mRecorderStartNs) {
             return;
@@ -329,8 +406,9 @@ final class MotionRecorder implements SensorEventListener {
     @AnyThread
     @NonNull
     synchronized Anchors getAnchors() {
-        return new Anchors(getStartNs(),
-                mRecorderStopNs >= 0 && !mRecorderStoppedItself ? mLastFrameNs : -1, mStartNs);
+        boolean stopKnown = mRecorderStopNs >= 0 && !mRecorderStoppedItself;
+        return new Anchors(getStartNs(), stopKnown ? mLastFrameNs : -1,
+                stopKnown ? mRecorderStopNs : -1, mFramesShown, mStartNs, mTimeScale);
     }
 
     /**
@@ -368,7 +446,7 @@ final class MotionRecorder implements SensorEventListener {
     @WorkerThread
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             long startNs) {
-        return writeQuietly(video, readings, new Anchors(startNs, -1, startNs));
+        return writeQuietly(video, readings, new Anchors(startNs, -1, -1, false, startNs, 1));
     }
 
     /**
@@ -382,12 +460,17 @@ final class MotionRecorder implements SensorEventListener {
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             @NonNull Anchors anchors) {
         try {
-            long spanUs = Mp4Container.videoSpanUs(video);
-            long firstFrameNs = firstFrameNs(anchors, spanUs);
+            long[] frameTimesUs = Mp4Container.videoFrameTimesUs(video);
+            long spanUs = spanUs(frameTimesUs);
+            long frameUs = endFrameIntervalUs(frameTimesUs);
+            long firstFrameNs = firstFrameNs(anchors, spanUs, frameUs);
             Log.d(TAG, "Timing the camera's motion from " + firstFrameNs + " ns: the last frame "
-                    + anchors.lastFrameNs + " ns less the movie's " + spanUs + " us, or the first "
-                    + "frame after the recorder started, " + anchors.firstFrameNs + " ns");
-            return write(video, readings, firstFrameNs);
+                    + lastCapturedNs(anchors, frameUs) + " ns (heard of " + anchors.lastFrameNs
+                    + " ns, stop " + anchors.stopNs + " ns" + (anchors.framesShown
+                    ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
+                    + anchors.timeScale + "x, or the first frame after the recorder started, "
+                    + anchors.firstFrameNs + " ns");
+            return write(video, readings, firstFrameNs, anchors.timeScale);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
@@ -489,12 +572,69 @@ final class MotionRecorder implements SensorEventListener {
      *     microseconds, or -1 if that cannot be read
      */
     @VisibleForTesting
-    static long firstFrameNs(@NonNull Anchors anchors, long spanUs) {
-        if (anchors.lastFrameNs < 0 || spanUs < 0) {
+    static long firstFrameNs(@NonNull Anchors anchors, long spanUs, long frameUs) {
+        long lastNs = lastCapturedNs(anchors, frameUs);
+        if (lastNs < 0 || spanUs < 0) {
             return anchors.firstFrameNs;
         }
-        long countedBackNs = anchors.lastFrameNs - spanUs * 1000;
+        long countedBackNs = lastNs - captureNs(spanUs, anchors.timeScale);
         return countedBackNs >= anchors.earliestNs ? countedBackNs : anchors.firstFrameNs;
+    }
+
+    /**
+     * When the last frame captured before the recorder was told to stop was captured, on the
+     * elapsed-realtime clock, or -1 when that is not known. Where frames were heard of as the
+     * preview showed them, those captured after the last one heard of and up to the stop are
+     * counted along the frame interval, unless more than {@link #MAX_UNSEEN_NS} went unheard.
+     *
+     * @param frameUs the movie's frame interval near its end, in microseconds on its clock, or
+     *     -1 if that cannot be read
+     */
+    @VisibleForTesting
+    static long lastCapturedNs(@NonNull Anchors anchors, long frameUs) {
+        long lastNs = anchors.lastFrameNs;
+        if (!anchors.framesShown || lastNs < 0 || anchors.stopNs < lastNs || frameUs <= 0
+                || anchors.stopNs - lastNs > MAX_UNSEEN_NS) {
+            return lastNs;
+        }
+        long frameNs = captureNs(frameUs, anchors.timeScale);
+        return frameNs <= 0 ? lastNs : lastNs + (anchors.stopNs - lastNs) / frameNs * frameNs;
+    }
+
+    /** A span on a movie's clock, in microseconds, as the nanoseconds of capture it shows. */
+    private static long captureNs(long movieUs, double timeScale) {
+        return timeScale == 1 ? movieUs * 1000 : Math.round(movieUs * 1000 / timeScale);
+    }
+
+    /**
+     * How far apart a movie shows its first and last frames, from where it shows each in rising
+     * order, or -1 without any.
+     */
+    @VisibleForTesting
+    static long spanUs(@Nullable long[] frameTimesUs) {
+        return frameTimesUs == null || frameTimesUs.length == 0 ? -1
+                : frameTimesUs[frameTimesUs.length - 1] - frameTimesUs[0];
+    }
+
+    /**
+     * A movie's frame interval near its end: the median of its last {@link #END_INTERVALS}
+     * intervals, which a dropped frame or two leaves as it is. -1 with fewer than two frames.
+     *
+     * @param frameTimesUs where the movie shows each frame, in rising order, in microseconds
+     */
+    @VisibleForTesting
+    static long endFrameIntervalUs(@Nullable long[] frameTimesUs) {
+        if (frameTimesUs == null || frameTimesUs.length < 2) {
+            return -1;
+        }
+        int count = Math.min(END_INTERVALS, frameTimesUs.length - 1);
+        long[] intervals = new long[count];
+        for (int i = 0; i < count; i++) {
+            int at = frameTimesUs.length - 1 - i;
+            intervals[i] = frameTimesUs[at] - frameTimesUs[at - 1];
+        }
+        Arrays.sort(intervals);
+        return intervals[count / 2];
     }
 
     /**
@@ -503,11 +643,12 @@ final class MotionRecorder implements SensorEventListener {
      *
      * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
      *     clock
+     * @param timeScale how much longer the movie shows a moment than it took
      */
     @WorkerThread
     @VisibleForTesting
-    static boolean write(@NonNull File video, @NonNull List<Reading> readings, long firstFrameNs)
-            throws IOException {
+    static boolean write(@NonNull File video, @NonNull List<Reading> readings, long firstFrameNs,
+            double timeScale) throws IOException {
         List<Reading> sorted = new ArrayList<>(readings);
         Collections.sort(sorted, new Comparator<Reading>() {
             @Override
@@ -515,7 +656,8 @@ final class MotionRecorder implements SensorEventListener {
                 return Long.compare(a.timeNs, b.timeNs);
             }
         });
-        long[] timesUs = timesUs(sorted, firstFrameNs, Mp4Container.firstVideoFrameUs(video));
+        long[] timesUs = timesUs(sorted, firstFrameNs, Mp4Container.firstVideoFrameUs(video),
+                timeScale);
         List<byte[]> samples = new ArrayList<>();
         List<Long> times = new ArrayList<>();
         for (int i = 0; i < sorted.size(); i++) {
@@ -536,22 +678,29 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * Each reading's time on the movie's clock, in microseconds: its time from the first
-     * frame's capture, plus where the movie shows that frame. A reading from before the movie
-     * starts gets -1, to be left out, and two in the same microsecond are a microsecond apart.
+     * frame's capture, stretched as the movie stretches it, plus where the movie shows that
+     * frame. A reading from before the movie starts gets -1, to be left out, and two in the same
+     * microsecond are a microsecond apart.
      *
      * @param sorted the readings, in the order they were read
      * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
      *     clock
      * @param firstFrameUs where the movie shows its first frame, as an edit list holds a track
      *     back when another track starts first
+     * @param timeScale how much longer the movie shows a moment than it took: the capture rate
+     *     over the rate it plays at for slow motion, and 1 otherwise
      */
     @VisibleForTesting
     @NonNull
-    static long[] timesUs(@NonNull List<Reading> sorted, long firstFrameNs, long firstFrameUs) {
+    static long[] timesUs(@NonNull List<Reading> sorted, long firstFrameNs, long firstFrameUs,
+            double timeScale) {
         long[] times = new long[sorted.size()];
         long previous = -1;
         for (int i = 0; i < times.length; i++) {
             long sinceNs = sorted.get(i).timeNs - firstFrameNs;
+            if (timeScale != 1) {
+                sinceNs = Math.round(sinceNs * timeScale);
+            }
             // Rounded down, so a reading just before the first frame stays before it.
             long timeUs = (sinceNs >= 0 ? sinceNs / 1000 : -((999 - sinceNs) / 1000))
                     + firstFrameUs;

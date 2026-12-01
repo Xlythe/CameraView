@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -359,10 +360,22 @@ final class CameraMotionTrack {
      * which reorders frames that are decoded ahead of when they are shown.
      */
     static long presentationSpanUs(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak) {
+        long[] times = presentationTimesUs(moov, trak);
+        return times == null ? -1 : times[times.length - 1] - times[0];
+    }
+
+    /**
+     * When a track shows each of its samples, in microseconds on its own timeline, before any
+     * edit, in rising order; or null if its tables cannot be read or it has no samples. A sample
+     * shows at its decoding time plus its composition offset, which reorders frames that are
+     * decoded ahead of when they are shown.
+     */
+    @Nullable
+    static long[] presentationTimesUs(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak) {
         IsoBoxes.Box mdhd = IsoBoxes.path(moov, trak, "mdia", "mdhd");
         IsoBoxes.Box stbl = IsoBoxes.path(moov, trak, "mdia", "minf", "stbl");
         if (mdhd == null || stbl == null || mdhd.dataSize() < 24) {
-            return -1;
+            return null;
         }
         int at = (int) mdhd.data();
         long timescale = moov[at] == 1 ? Bytes.u32(moov, at + 20) : Bytes.u32(moov, at + 12);
@@ -370,25 +383,28 @@ final class CameraMotionTrack {
         IsoBoxes.Box stts = IsoBoxes.find(tables, "stts");
         IsoBoxes.Box stsz = IsoBoxes.find(tables, "stsz");
         if (timescale == 0 || stts == null || stsz == null || stsz.dataSize() < 12) {
-            return -1;
+            return null;
         }
         long count = Bytes.u32(moov, (int) stsz.data() + 8);
         if (count == 0 || count > Integer.MAX_VALUE / 8) {
-            return -1;
+            return null;
         }
         long[] times = times(moov, stts, (int) count);
         long[] offsets = compositionOffsets(moov, IsoBoxes.find(tables, "ctts"), (int) count);
         if (times == null || offsets == null) {
-            return -1;
+            return null;
         }
-        long first = Long.MAX_VALUE;
-        long last = Long.MIN_VALUE;
+        long[] shown = new long[(int) count];
         for (int i = 0; i < count; i++) {
-            long shown = times[i] + offsets[i];
-            first = Math.min(first, shown);
-            last = Math.max(last, shown);
+            shown[i] = times[i] + offsets[i];
         }
-        return (last - first) * TIMESCALE / timescale;
+        Arrays.sort(shown);
+        long first = shown[0];
+        for (int i = 0; i < count; i++) {
+            // From the first, so the span is exact however large the times.
+            shown[i] = (shown[i] - first) * TIMESCALE / timescale;
+        }
+        return shown;
     }
 
     /**

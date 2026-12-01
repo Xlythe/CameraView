@@ -741,7 +741,19 @@ public abstract class ICameraModule {
         if (mMotion == null) {
             mMotion = new MotionRecorder(getContext());
         }
-        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera());
+        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale());
+    }
+
+    /**
+     * How much longer the next recording shows a moment than it took: a slow-motion recording's
+     * capture rate over the rate it plays at, and 1 for any other.
+     */
+    private double recordingTimeScale() {
+        int frameRate = getSlowMotionFrameRate();
+        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
+            return 1;
+        }
+        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
     }
 
     /**
@@ -795,6 +807,20 @@ public abstract class ICameraModule {
         MotionRecorder motion = mMotion;
         if (motion != null) {
             motion.onFrame(timestampNs);
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
+     * backend that hears of frames only that way. The preview shows frames late and skips some,
+     * so the frames it never showed before the recorder's stop are counted along the frame rate.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrameShown(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onShownFrame(timestampNs);
         }
     }
 

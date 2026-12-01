@@ -341,6 +341,23 @@ final class Mp4Container extends MediaContainer {
         return video == null ? -1 : CameraMotionTrack.presentationSpanUs(container.mMoov, video);
     }
 
+    /**
+     * Where a movie shows each video frame, in microseconds from where it shows the first, in
+     * rising order, or null for a movie with no video track, or one whose tables this cannot
+     * read.
+     */
+    @WorkerThread
+    @Nullable
+    static long[] videoFrameTimesUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        return video == null ? null
+                : CameraMotionTrack.presentationTimesUs(container.mMoov, video);
+    }
+
     @Nullable
     @Override
     CameraMotionTrack.Table cameraMotion() {
