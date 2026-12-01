@@ -83,6 +83,18 @@
                 android:textColor="#FFFFFF"
                 android:visibility="gone" />
 
+            <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR -->
+            <CheckBox
+                android:id="@+id/palm_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="96dp"
+                android:layout_marginEnd="16dp"
+                android:button="@drawable/palm_timer_toggle"
+                android:contentDescription="@string/palm_timer"
+                android:visibility="gone" />
+
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
             <LinearLayout
                 android:id="@+id/exposure_control"
@@ -163,17 +175,6 @@
                 android:layout_marginBottom="8dp"
                 android:button="@drawable/motion_photo_toggle"
                 android:contentDescription="@string/motion_photo"
-                android:visibility="gone" />
-
-            <!-- The palm timer, shown by MainFragment where it can run -->
-            <CheckBox
-                android:id="@+id/palm_timer"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center_horizontal"
-                android:layout_marginBottom="8dp"
-                android:button="@drawable/palm_timer_toggle"
-                android:contentDescription="@string/palm_timer"
                 android:visibility="gone" />
 
             <com.google.android.material.button.MaterialButton
