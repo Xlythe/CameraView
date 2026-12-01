@@ -3,6 +3,7 @@ package com.xlythe.view.camera.test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -83,31 +84,41 @@ public class LiveCaptionDeviceTest {
                 + LiveCaptions.getTranslationSettingsIntent(context));
 
         List<LiveCaption> heard = Collections.synchronizedList(new ArrayList<>());
+        List<Long> heardAt = Collections.synchronizedList(new ArrayList<>());
         List<Integer> errors = Collections.synchronizedList(new ArrayList<>());
         CountDownLatch settled = new CountDownLatch(1);
+        CountDownLatch settledTranslated = new CountDownLatch(1);
+        AtomicReference<Boolean> translationAvailable = new AtomicReference<>();
         AtomicReference<LiveCaptions> captions = new AtomicReference<>();
         AtomicReference<OutputStream> audio = new AtomicReference<>();
         long[] startedAt = new long[1];
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             LiveCaptions live = new LiveCaptions(context);
             live.setLanguage(Locale.US);
-            if (translate) {
-                live.setTranslationLanguage(new Locale("es"));
-            }
+            // Asked for whether or not the device has the pair, so a device without it shows
+            // the lines arriving untranslated, as onTranslationAvailable(false) promises.
+            live.setTranslationLanguage(new Locale("es"));
             live.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {
                 @Override
                 public void onLiveCaption(@NonNull LiveCaption caption) {
-                    Log.i(TAG, (System.currentTimeMillis() - startedAt[0]) + "ms " + caption);
+                    long at = System.currentTimeMillis() - startedAt[0];
+                    Log.i(TAG, at + "ms " + caption);
                     heard.add(caption);
+                    heardAt.add(at);
                     if (caption.isFinal() && caption.getText().toLowerCase(Locale.US)
                             .contains("sleep")) {
-                        settled.countDown();
+                        if (caption.getTranslation() == null) {
+                            settled.countDown();
+                        } else {
+                            settledTranslated.countDown();
+                        }
                     }
                 }
 
                 @Override
                 public void onTranslationAvailable(boolean available) {
                     Log.i(TAG, "translation available: " + available);
+                    translationAvailable.set(available);
                 }
 
                 @Override
@@ -137,6 +148,12 @@ public class LiveCaptionDeviceTest {
                 Thread.sleep(100);
             }
             assertTrue("the last words never settled", settled.await(60, TimeUnit.SECONDS));
+            if (Boolean.TRUE.equals(translationAvailable.get())) {
+                // The audio stays open while the settled line's translation is on its way;
+                // closing it would end captioning, and drop the translation with it.
+                assertTrue("the settled line was never translated",
+                        settledTranslated.await(30, TimeUnit.SECONDS));
+            }
         } catch (IOException e) {
             // Captioning that stopped closed its end of the pipe; why is asserted below.
             assertFalse("the audio could not be written: " + e, errors.isEmpty());
@@ -166,12 +183,46 @@ public class LiveCaptionDeviceTest {
             }
         }
         assertTrue("heard too little: " + finals, found >= 5);
-        if (translate) {
-            boolean translated = false;
-            for (LiveCaption caption : heard) {
-                translated |= caption.getTranslation() != null;
+        assertNotNull("onTranslationAvailable was never called", translationAvailable.get());
+        Log.i(TAG, "isTranslationSupported " + translate + ", onTranslationAvailable "
+                + translationAvailable.get());
+        if (translationAvailable.get()) {
+            // Each translation lands on the line it translates: the same index, and the same
+            // words, as a report of that line made before it.
+            Long settledAt = null;
+            Long translatedAt = null;
+            for (int i = 0; i < heard.size(); i++) {
+                LiveCaption caption = heard.get(i);
+                if (caption.isFinal() && caption.getText().toLowerCase(Locale.US)
+                        .contains("sleep")) {
+                    if (caption.getTranslation() == null && settledAt == null) {
+                        settledAt = heardAt.get(i);
+                    } else if (caption.getTranslation() != null && translatedAt == null) {
+                        translatedAt = heardAt.get(i);
+                    }
+                }
+                if (caption.getTranslation() == null) {
+                    continue;
+                }
+                boolean matched = false;
+                for (int j = 0; j < i; j++) {
+                    LiveCaption earlier = heard.get(j);
+                    matched |= earlier.getIndex() == caption.getIndex()
+                            && earlier.getText().equals(caption.getText())
+                            && earlier.isFinal() == caption.isFinal()
+                            && earlier.getTranslation() == null;
+                }
+                assertTrue("a translation landed on no line it translates: " + caption, matched);
             }
-            assertTrue("no line was translated", translated);
+            assertNotNull(settledAt);
+            assertNotNull(translatedAt);
+            Log.i(TAG, "the settled line's translation arrived " + (translatedAt - settledAt)
+                    + "ms after it settled");
+        } else {
+            for (LiveCaption caption : heard) {
+                assertNull("no translator, so no translation: " + caption,
+                        caption.getTranslation());
+            }
         }
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
                 assertFalse(captions.get().isRunning()));
