@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * edge trails a subject that moves quickly. A picture is drawn with the mask made nearest to it
  * instead. Until the first mask arrives, frames are drawn unchanged.</p>
  */
-public final class BackgroundReplacer implements FrameRenderer {
+public final class BackgroundReplacer implements HdrFrameRenderer {
     /** The tag this logs under. */
     private static final String TAG = "BackgroundReplacer";
     /**
@@ -136,6 +136,94 @@ public final class BackgroundReplacer implements FrameRenderer {
             + "}\n";
 
     /**
+     * The same for an HLG frame, which is a 2D texture of HLG values: the background, which is
+     * SDR, is moved into HLG first, so that it is shown as it is on an SDR frame, and the camera
+     * frame is kept as it is, highlights and all.
+     */
+    private static final String FRAGMENT_SHADER_HLG =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "uniform sampler2D uMask;\n"
+            + "uniform sampler2D uBackground;\n"
+            + "uniform vec4 uBackgroundColor;\n"
+            + "uniform float uHasBackgroundImage;\n"
+            + "uniform float uHasMask;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + "varying vec2 vMaskCoordinate;\n"
+            + "varying vec2 vBackgroundCoordinate;\n"
+            + HdrToneMap.EXTENDED_SRGB
+            + "void main() {\n"
+            + "  vec4 camera = texture2D(uTexture, vTextureCoordinate);\n"
+            + "  vec4 background = mix(uBackgroundColor,\n"
+            + "      texture2D(uBackground, vBackgroundCoordinate), uHasBackgroundImage);\n"
+            + "  background.rgb = extendedSrgbToHlg(background.rgb);\n"
+            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            + "  gl_FragColor = mix(background, camera, subject);\n"
+            + "}\n";
+
+    /** One built program and where its inputs are. */
+    private static final class Program {
+        /** The linked program. */
+        final int program;
+        /** The vertex position attribute. */
+        final int position;
+        /** The texture coordinate attribute. */
+        final int textureCoordinate;
+        /** The camera texture sampler. */
+        final int texture;
+        /** The camera texture's transform. */
+        final int textureMatrix;
+        /** The matrix that reads the mask. */
+        final int maskMatrix;
+        /** The matrix that reads the background image. */
+        final int backgroundMatrix;
+        /** The mask sampler. */
+        final int mask;
+        /** The background image sampler. */
+        final int background;
+        /** The background colour. */
+        final int backgroundColor;
+        /** The flag that says a background image is set. */
+        final int hasBackgroundImage;
+        /** The flag that says a mask has arrived. */
+        final int hasMask;
+
+        /** @throws IllegalStateException if the shaders will not compile or link */
+        Program(@NonNull String fragmentShader) {
+            int vertex = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
+            int fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentShader);
+            program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, vertex);
+            GLES20.glAttachShader(program, fragment);
+            GLES20.glLinkProgram(program);
+            int[] linked = new int[1];
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
+            if (linked[0] == 0) {
+                String log = GLES20.glGetProgramInfoLog(program);
+                GLES20.glDeleteProgram(program);
+                throw new IllegalStateException("Background program would not link: " + log);
+            }
+            GLES20.glDeleteShader(vertex);
+            GLES20.glDeleteShader(fragment);
+            position = GLES20.glGetAttribLocation(program, "aPosition");
+            textureCoordinate = GLES20.glGetAttribLocation(program, "aTextureCoordinate");
+            texture = GLES20.glGetUniformLocation(program, "uTexture");
+            textureMatrix = GLES20.glGetUniformLocation(program, "uTextureMatrix");
+            maskMatrix = GLES20.glGetUniformLocation(program, "uMaskMatrix");
+            backgroundMatrix = GLES20.glGetUniformLocation(program, "uBackgroundMatrix");
+            mask = GLES20.glGetUniformLocation(program, "uMask");
+            background = GLES20.glGetUniformLocation(program, "uBackground");
+            backgroundColor = GLES20.glGetUniformLocation(program, "uBackgroundColor");
+            hasBackgroundImage = GLES20.glGetUniformLocation(program, "uHasBackgroundImage");
+            hasMask = GLES20.glGetUniformLocation(program, "uHasMask");
+        }
+    }
+
+    /**
      * The newest masks, oldest first, guarded by itself: the newest is drawn with each preview
      * frame, and a picture with whichever was made nearest to it.
      */
@@ -158,28 +246,15 @@ public final class BackgroundReplacer implements FrameRenderer {
     /** Draws the background look's uniforms and table. */
     private final LookShader mLookShader = new LookShader();
 
-    /** The compiled program, or 0 before the renderer starts. */
-    private int mProgram;
-    /** The location of the vertex position attribute. */
-    private int mPositionHandle;
-    /** The location of the texture coordinate attribute. */
-    private int mTextureCoordinateHandle;
-    /** The location of the camera texture's transform matrix. */
-    private int mTextureMatrixHandle;
-    /** The location of the matrix that reads the mask. */
-    private int mMaskMatrixHandle;
-    /** The location of the matrix that reads the background image. */
-    private int mBackgroundMatrixHandle;
-    /** The location of the mask sampler. */
-    private int mMaskHandle;
-    /** The location of the background image sampler. */
-    private int mBackgroundHandle;
-    /** The location of the background colour. */
-    private int mBackgroundColorHandle;
-    /** The location of the flag that says a background image is set. */
-    private int mHasBackgroundImageHandle;
-    /** The location of the flag that says a mask has arrived. */
-    private int mHasMaskHandle;
+    /** The program for an SDR frame, or null before the renderer starts. */
+    @Nullable private Program mProgram;
+    /**
+     * The program for an HLG frame, or null until the first HLG frame. Built then rather than on
+     * start, so a replacer that is never handed HLG builds nothing more.
+     */
+    @Nullable private Program mHlgProgram;
+    /** Whether the HLG program failed to build, after which HLG frames go through unreplaced. */
+    private boolean mHlgFailed;
     /** The 2D texture the mask is uploaded into. */
     private int mMaskTexture;
     /** The 2D texture the background image is uploaded into. */
@@ -273,33 +348,7 @@ public final class BackgroundReplacer implements FrameRenderer {
     @Override
     public void onRendererStarted() {
         try {
-            int vertexShader = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
-            int fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
-            mProgram = GLES20.glCreateProgram();
-            GLES20.glAttachShader(mProgram, vertexShader);
-            GLES20.glAttachShader(mProgram, fragmentShader);
-            GLES20.glLinkProgram(mProgram);
-            int[] linked = new int[1];
-            GLES20.glGetProgramiv(mProgram, GLES20.GL_LINK_STATUS, linked, 0);
-            if (linked[0] == 0) {
-                throw new IllegalStateException("Background program would not link: "
-                        + GLES20.glGetProgramInfoLog(mProgram));
-            }
-            GLES20.glDeleteShader(vertexShader);
-            GLES20.glDeleteShader(fragmentShader);
-
-            mPositionHandle = GLES20.glGetAttribLocation(mProgram, "aPosition");
-            mTextureCoordinateHandle = GLES20.glGetAttribLocation(mProgram, "aTextureCoordinate");
-            mTextureMatrixHandle = GLES20.glGetUniformLocation(mProgram, "uTextureMatrix");
-            mMaskMatrixHandle = GLES20.glGetUniformLocation(mProgram, "uMaskMatrix");
-            mBackgroundMatrixHandle = GLES20.glGetUniformLocation(mProgram, "uBackgroundMatrix");
-            mMaskHandle = GLES20.glGetUniformLocation(mProgram, "uMask");
-            mBackgroundHandle = GLES20.glGetUniformLocation(mProgram, "uBackground");
-            mBackgroundColorHandle = GLES20.glGetUniformLocation(mProgram, "uBackgroundColor");
-            mHasBackgroundImageHandle =
-                    GLES20.glGetUniformLocation(mProgram, "uHasBackgroundImage");
-            mHasMaskHandle = GLES20.glGetUniformLocation(mProgram, "uHasMask");
-
+            mProgram = new Program(FRAGMENT_SHADER);
             mMaskTexture = createTexture();
             mBackgroundTexture = createTexture();
 
@@ -354,16 +403,38 @@ public final class BackgroundReplacer implements FrameRenderer {
         }
     }
 
+    /** The program for an HLG frame, built the first time one is drawn, or null if it failed. */
+    @Nullable
+    private Program hlgProgram() {
+        if (mHlgProgram == null && !mHlgFailed) {
+            try {
+                mHlgProgram = new Program(FRAGMENT_SHADER_HLG);
+            } catch (RuntimeException error) {
+                // An HLG frame then goes through unreplaced, and SDR frames are replaced as before.
+                Log.w(TAG, "Unable to build the HLG background program", error);
+                mHlgFailed = true;
+            }
+        }
+        return mHlgProgram;
+    }
+
     @Override
     public boolean onDrawFrame(@NonNull GlFrame frame) {
         if (mFailed || mVertices == null) {
+            return false;
+        }
+        boolean hlg = frame.getTextureTarget() == GLES20.GL_TEXTURE_2D;
+        Program program = hlg ? hlgProgram() : mProgram;
+        if (program == null) {
             return false;
         }
         uploadMask(maskFor(frame.getTimestampNanos()));
         uploadPendingBackground();
 
         Look look = mBackgroundLook;
-        if (look != null && mLookProgram != 0) {
+        // The look program reads the camera as an external texture, which an HLG frame is not;
+        // HLG frames come only with an HDR output, which draws the background without its look.
+        if (look != null && mLookProgram != 0 && !hlg) {
             drawWithLook(frame, look);
             return true;
         }
@@ -372,49 +443,50 @@ public final class BackgroundReplacer implements FrameRenderer {
         synchronized (mBackgroundColor) {
             System.arraycopy(mBackgroundColor, 0, color, 0, 4);
         }
+        int cameraTarget = hlg ? GLES20.GL_TEXTURE_2D : GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
 
         GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
-        GLES20.glUseProgram(mProgram);
+        GLES20.glUseProgram(program.program);
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, frame.getTextureName());
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(mProgram, "uTexture"), 0);
+        GLES20.glBindTexture(cameraTarget, frame.getTextureName());
+        GLES20.glUniform1i(program.texture, 0);
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mMaskTexture);
-        GLES20.glUniform1i(mMaskHandle, 1);
+        GLES20.glUniform1i(program.mask, 1);
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mBackgroundTexture);
-        GLES20.glUniform1i(mBackgroundHandle, 2);
+        GLES20.glUniform1i(program.background, 2);
 
-        GLES20.glUniformMatrix4fv(mTextureMatrixHandle, 1, false, frame.getTextureMatrix(), 0);
-        GLES20.glUniformMatrix4fv(mMaskMatrixHandle, 1, false, mMaskCentred
+        GLES20.glUniformMatrix4fv(program.textureMatrix, 1, false, frame.getTextureMatrix(), 0);
+        GLES20.glUniformMatrix4fv(program.maskMatrix, 1, false, mMaskCentred
                 ? croppedToFrame(GlMath.topRowFirst(mMaskMirrored), frame.getWidth(),
                         frame.getHeight(), mMaskWidth, mMaskHeight)
                 : GlMath.topRowFirst(mMaskMirrored), 0);
         // Never mirrored: a background shows the way it was given, whichever lens is in use.
-        GLES20.glUniformMatrix4fv(mBackgroundMatrixHandle, 1, false,
+        GLES20.glUniformMatrix4fv(program.backgroundMatrix, 1, false,
                 backgroundMatrix(frame.getWidth(), frame.getHeight(), mBackgroundWidth,
                         mBackgroundHeight), 0);
-        GLES20.glUniform4fv(mBackgroundColorHandle, 1, color, 0);
-        GLES20.glUniform1f(mHasBackgroundImageHandle, mHasBackgroundImage ? 1f : 0f);
-        GLES20.glUniform1f(mHasMaskHandle, mMaskWidth > 0 ? 1f : 0f);
+        GLES20.glUniform4fv(program.backgroundColor, 1, color, 0);
+        GLES20.glUniform1f(program.hasBackgroundImage, mHasBackgroundImage ? 1f : 0f);
+        GLES20.glUniform1f(program.hasMask, mMaskWidth > 0 ? 1f : 0f);
 
         int stride = FLOATS_PER_VERTEX * BYTES_PER_FLOAT;
         mVertices.position(0);
-        GLES20.glVertexAttribPointer(mPositionHandle, COORDINATES_PER_ATTRIBUTE,
+        GLES20.glVertexAttribPointer(program.position, COORDINATES_PER_ATTRIBUTE,
                 GLES20.GL_FLOAT, false, stride, mVertices);
-        GLES20.glEnableVertexAttribArray(mPositionHandle);
+        GLES20.glEnableVertexAttribArray(program.position);
         mVertices.position(COORDINATES_PER_ATTRIBUTE);
-        GLES20.glVertexAttribPointer(mTextureCoordinateHandle, COORDINATES_PER_ATTRIBUTE,
+        GLES20.glVertexAttribPointer(program.textureCoordinate, COORDINATES_PER_ATTRIBUTE,
                 GLES20.GL_FLOAT, false, stride, mVertices);
-        GLES20.glEnableVertexAttribArray(mTextureCoordinateHandle);
+        GLES20.glEnableVertexAttribArray(program.textureCoordinate);
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, VERTEX_COUNT);
 
-        GLES20.glDisableVertexAttribArray(mPositionHandle);
-        GLES20.glDisableVertexAttribArray(mTextureCoordinateHandle);
+        GLES20.glDisableVertexAttribArray(program.position);
+        GLES20.glDisableVertexAttribArray(program.textureCoordinate);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glUseProgram(0);
@@ -466,15 +538,21 @@ public final class BackgroundReplacer implements FrameRenderer {
 
     @Override
     public void onRendererStopped() {
-        if (mProgram != 0) {
-            GLES20.glDeleteProgram(mProgram);
-            mProgram = 0;
+        if (mProgram != null) {
+            GLES20.glDeleteProgram(mProgram.program);
+            mProgram = null;
         }
         if (mLookProgram != 0) {
             GLES20.glDeleteProgram(mLookProgram);
             mLookProgram = 0;
         }
         mLookShader.stop();
+
+        if (mHlgProgram != null) {
+            GLES20.glDeleteProgram(mHlgProgram.program);
+            mHlgProgram = null;
+        }
+        mHlgFailed = false;
         int[] textures = {mMaskTexture, mBackgroundTexture};
         GLES20.glDeleteTextures(textures.length, textures, 0);
         mMaskTexture = 0;

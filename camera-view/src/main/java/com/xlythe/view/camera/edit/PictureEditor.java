@@ -30,6 +30,7 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
+import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.gl.Look;
 
@@ -504,14 +505,19 @@ public class PictureEditor {
             throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream input = openSource()) {
-            BitmapFactory.decodeStream(input, null, bounds);
+        // No release of Android decodes JPEG XL; the add-on decodes it, upright, where it is.
+        byte[] jpegXl = tags != null && tags.getFormat() == MediaTags.FORMAT_JXL
+                ? readJpegXl(bounds) : null;
+        if (jpegXl == null) {
+            try (InputStream input = openSource()) {
+                BitmapFactory.decodeStream(input, null, bounds);
+            }
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw new IOException(mSource + " is not a picture this device can decode");
         }
-        int rotation = tags == null ? 0 : tags.getRotation();
-        boolean mirrored = tags != null && tags.isMirrored();
+        int rotation = tags == null || jpegXl != null ? 0 : tags.getRotation();
+        boolean mirrored = tags != null && jpegXl == null && tags.isMirrored();
         PictureGeometry geometry = new PictureGeometry(bounds.outWidth, bounds.outHeight,
                 rotation, mirrored, mEdits);
         long fullPixels = (long) geometry.getOutputWidth() * geometry.getOutputHeight();
@@ -540,8 +546,9 @@ public class PictureEditor {
                 && !mEdits.isDocumentCleanup()
                 && tags != null && (tags.getGainMap() == MediaTags.GAIN_MAP_ULTRA_HDR
                         || tags.getGainMap() == MediaTags.GAIN_MAP_ISO_21496_1);
-        Decoded decoded = decode(region, sample, bounds, wantsGainmap, budget,
-                4L * width * height);
+        Decoded decoded = jpegXl != null
+                ? decodeJpegXl(jpegXl, sample, bounds, budget, 4L * width * height)
+                : decode(region, sample, bounds, wantsGainmap, budget, 4L * width * height);
         checkCancelled();
 
         Matrix decodedToOutput = new Matrix();
@@ -676,6 +683,49 @@ public class PictureEditor {
         try (InputStream input = openSource()) {
             bitmap = BitmapFactory.decodeStream(input, null, options);
         }
+        if (bitmap == null) {
+            throw new IOException(mSource + " could not be decoded");
+        }
+        return new Decoded(bitmap, new Rect(0, 0, bounds.outWidth, bounds.outHeight));
+    }
+
+    /**
+     * Reads a JPEG XL whole, for the add-on to decode, and gives the bounds its upright size.
+     *
+     * @throws IOException if the add-on is not here or cannot read it
+     */
+    @WorkerThread
+    @NonNull
+    private byte[] readJpegXl(@NonNull BitmapFactory.Options bounds) throws IOException {
+        if (!JpegXl.isAvailable()) {
+            throw new IOException(mSource + " is JPEG XL, which needs the JPEG XL add-on");
+        }
+        byte[] file;
+        try (InputStream input = openSource()) {
+            file = JpegXl.readAll(input);
+        }
+        int[] info = JpegXl.getInfo(file);
+        if (info == null) {
+            throw new IOException(mSource + " is not a JPEG XL this device can decode");
+        }
+        bounds.outWidth = info[0];
+        bounds.outHeight = info[1];
+        return file;
+    }
+
+    /** Decodes all of a JPEG XL, upright, in SDR, as the add-on does. */
+    @WorkerThread
+    @NonNull
+    private Decoded decodeJpegXl(@NonNull byte[] file, int sample,
+            @NonNull BitmapFactory.Options bounds, long budget, long outputBytes)
+            throws IOException {
+        long needed = 4L * pixels(bounds.outWidth, bounds.outHeight, sample) + outputBytes
+                + file.length;
+        if (needed > budget) {
+            throw new IOException("Decoding all of " + mSource + " needs " + needed
+                    + " bytes, but only " + budget + " are free; set a maximum number of pixels");
+        }
+        Bitmap bitmap = JpegXl.decode(file, sample, false);
         if (bitmap == null) {
             throw new IOException(mSource + " could not be decoded");
         }

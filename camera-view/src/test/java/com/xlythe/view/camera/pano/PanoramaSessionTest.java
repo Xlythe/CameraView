@@ -17,6 +17,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.location.Location;
 import android.os.Build;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -33,10 +34,12 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -522,6 +525,31 @@ public class PanoramaSessionTest {
         assertTrue(session.getDisplayRotation(matrix));
         CameraPose pose = new CameraPose(matrix, 90, false, 320, 240, 200f);
         assertEquals(40f, pose.yaw(), 0.5f);
+    }
+
+    /**
+     * The guide is drawn for the moment the frame on screen was captured, so a dot moves with the
+     * picture a frame at a time, rather than running ahead of it with the sensor between frames.
+     */
+    @Test
+    public void displayRotation_isTheRotationWhenTheFrameOnScreenWasCaptured() {
+        PanoramaSession session = session(false);
+        assertTrue(session.start());
+        feed(session, 10f, 0f, 0f, false);
+        long shown = time;
+        // The phone turns on, with no frame yet to show it.
+        readings(30f, 0f, 0f);
+        ShadowSystemClock.advanceBy(Duration.ofNanos(
+                time + 1_000_000L - SystemClock.elapsedRealtimeNanos()));
+        session.onPreviewFrame(shown);
+        float[] matrix = new float[9];
+        assertTrue(session.getDisplayRotation(matrix));
+        assertEquals(10f, new CameraPose(matrix, 90, false, 320, 240, 200f).yaw(), 0.5f);
+
+        // The preview latches a frame captured once it had.
+        session.onPreviewFrame(time);
+        assertTrue(session.getDisplayRotation(matrix));
+        assertEquals(30f, new CameraPose(matrix, 90, false, 320, 240, 200f).yaw(), 0.5f);
     }
 
     @Test

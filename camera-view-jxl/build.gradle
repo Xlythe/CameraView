@@ -1,0 +1,368 @@
+import javax.inject.Inject
+
+plugins {
+    id 'com.android.library'
+    id 'maven-publish'
+    id 'signing'
+    id 'com.gradleup.nmcp' version '1.5.0'
+}
+
+Properties projectProperties = new Properties()
+projectProperties.load(rootProject.file('gradle.properties').newDataInputStream())
+
+Properties localProperties = new Properties()
+File localPropertiesFile = project.rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localProperties.load(localPropertiesFile.newDataInputStream())
+}
+
+// JPEG XL for CameraView, as an add-on: libjxl's decoder, built from source with the NDK, behind
+// a small JNI layer that the library reaches by reflection, as it reaches CameraX. Only this
+// module needs the NDK; camera-view and its core build never see it.
+
+// libjxl v0.13.0, pinned by its commit, since a tag can be moved. The decoder needs three of its
+// submodules; the rest hold tests and the image formats of its command-line tools.
+def libjxlRepository = 'https://github.com/libjxl/libjxl'
+def libjxlCommit = '5a7da83447212fe4900fc29ce97430b881caa67e'
+def libjxlSubmodules = ['third_party/highway', 'third_party/brotli', 'third_party/skcms']
+
+// Checked out under the build folder, or wherever -Pcameraview.libjxl.dir says, such as a
+// folder CI caches. A folder already checked out at the commit is used as it is.
+File libjxlDir = project.hasProperty('cameraview.libjxl.dir')
+        ? file(project.property('cameraview.libjxl.dir'))
+        : layout.buildDirectory.dir("libjxl/${libjxlCommit}").get().asFile
+
+/** Checks out a commit of a git repository and some of its submodules, shallowly. */
+abstract class CheckOutSource extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOperations()
+
+    @Input
+    abstract Property<String> getRepository()
+
+    @Input
+    abstract Property<String> getCommit()
+
+    @Input
+    abstract ListProperty<String> getSubmodules()
+
+    /** Not an output Gradle manages: a folder named by the build may hold a checkout to reuse. */
+    @Internal
+    abstract Property<File> getDestination()
+
+    @TaskAction
+    void checkOut() {
+        File folder = destination.get()
+        if (isCheckedOut(folder)) {
+            return
+        }
+        if (new File(folder, '.git').exists()) {
+            throw new GradleException("${folder} is a checkout of something other than "
+                    + "${commit.get()}; delete it to fetch the pinned source again")
+        }
+        folder.mkdirs()
+        git(folder, 'init', '-q')
+        git(folder, 'fetch', '-q', '--depth', '1', repository.get(), commit.get())
+        git(folder, '-c', 'advice.detachedHead=false', 'checkout', '-q', 'FETCH_HEAD')
+        git(folder, ['submodule', 'update', '-q', '--init', '--depth', '1'] + submodules.get())
+        if (!isCheckedOut(folder)) {
+            throw new GradleException(
+                    "Fetching ${commit.get()} into ${folder} did not check it out")
+        }
+    }
+
+    private boolean isCheckedOut(File folder) {
+        if (!new File(folder, '.git').exists()) {
+            return false
+        }
+        def head = new ByteArrayOutputStream()
+        def result = execOperations.exec {
+            commandLine 'git', '-C', folder.absolutePath, 'rev-parse', 'HEAD'
+            standardOutput = head
+            errorOutput = new ByteArrayOutputStream()
+            ignoreExitValue = true
+        }
+        return result.exitValue == 0 && head.toString().trim() == commit.get()
+                && submodules.get().every { new File(folder, "${it}/LICENSE").exists() }
+    }
+
+    private void git(File folder, Object... arguments) {
+        execOperations.exec {
+            commandLine(['git', '-C', folder.absolutePath] + (arguments as List).flatten())
+        }
+    }
+}
+
+def checkOutLibjxl = tasks.register('checkOutLibjxl', CheckOutSource) {
+    group = 'build setup'
+    description = "Checks out libjxl ${libjxlCommit} for the native build."
+    repository = libjxlRepository
+    commit = libjxlCommit
+    submodules = libjxlSubmodules
+    destination = libjxlDir
+}
+
+// The commits libjxl pins the submodules it links in to. They follow from libjxlCommit, and
+// change with it.
+def bundledCommits = [
+        highway: '457c891775a7397bdb0376bb1031e6e027af1c48',
+        brotli : 'db24a98aed38a16de78cc05ca15cdd8dc2a0d92d',
+        skcms  : '96d9171c94b937a1b5f0293de7309ac16311b722',
+]
+
+// The licences of everything the native library links in: where each goes in the AAR, under
+// META-INF/camera-view-jxl beside the NOTICE that says what each covers, and where it is in the
+// checkout. They are copied from the source that is built, so they cannot fall out of step.
+def bundledLicences = [
+        'libjxl/LICENSE'      : 'LICENSE',
+        'libjxl/PATENTS'      : 'PATENTS',
+        'highway/LICENSE'     : 'third_party/highway/LICENSE',
+        'highway/LICENSE-BSD3': 'third_party/highway/LICENSE-BSD3',
+        'brotli/LICENSE'      : 'third_party/brotli/LICENSE',
+        'skcms/LICENSE'       : 'third_party/skcms/LICENSE',
+]
+
+/** Copies the NOTICE and the licences it names into a folder of Java resources, for the AAR. */
+abstract class CopyNotices extends DefaultTask {
+    /** The checkout the native library is built from. */
+    @Internal
+    abstract Property<File> getSource()
+
+    /** The commit checked out, which fixes what the licences say. */
+    @Input
+    abstract Property<String> getCommit()
+
+    /** Each licence's path in the checkout, by its path under the notices folder. */
+    @Input
+    abstract MapProperty<String, String> getLicences()
+
+    /** The notice that says which licence covers what. */
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getNotice()
+
+    /** The folder of Java resources the notices go in, under META-INF/camera-view-jxl. */
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void copy() {
+        File folder = new File(outputDir.get().asFile, 'META-INF/camera-view-jxl')
+        folder.deleteDir()
+        folder.mkdirs()
+        new File(folder, 'NOTICE').bytes = notice.get().asFile.bytes
+        licences.get().each { String to, String from ->
+            File licence = new File(source.get(), from)
+            if (!licence.isFile()) {
+                throw new GradleException("${licence} is missing from the libjxl checkout")
+            }
+            File copy = new File(folder, to)
+            copy.parentFile.mkdirs()
+            copy.bytes = licence.bytes
+        }
+    }
+}
+
+def copyNativeNotices = tasks.register('copyNativeNotices', CopyNotices) {
+    description = 'Copies the licences of the native code into the AAR.'
+    dependsOn checkOutLibjxl
+    source = libjxlDir
+    commit = libjxlCommit
+    licences = bundledLicences
+    notice = layout.projectDirectory.file('NOTICE')
+    outputDir = layout.buildDirectory.dir('generated/notices')
+}
+
+android {
+    namespace = 'com.xlythe.view.camera.jxl'
+    compileSdkVersion 37
+    // r28 builds 64-bit libraries for 16 KB pages by default, which Android 15 devices may use.
+    ndkVersion '28.0.12433566'
+
+    defaultConfig {
+        // The NDK's floor.
+        minSdkVersion 21
+        targetSdkVersion 37
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        consumerProguardFiles 'consumer-rules.pro'
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DLIBJXL_SOURCE_DIR=${libjxlDir.absolutePath.replace('\\', '/')}",
+                        '-DANDROID_STL=c++_static'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
+        targetSdk 37
+    }
+
+    // The device tests decode the same freely licensed pictures the library's unit tests read.
+    sourceSets.androidTest.assets.srcDirs += '../camera-view/src/test/resources'
+
+    testOptions {
+        targetSdk 37
+        animationsDisabled = true
+        managedDevices {
+            localDevices {
+                // As camera-view's: the 16 KB-page image, which a native library must suit.
+                pixel6Api37 {
+                    device = 'Pixel 6'
+                    apiLevel = 37
+                    systemImageSource = 'google_apis'
+                    pageAlignment = com.android.build.api.dsl.ManagedVirtualDevice.PageAlignment.FORCE_16KB_PAGES
+                    testedAbi = 'x86_64'
+                }
+            }
+        }
+    }
+}
+
+// Every native task works on the checked-out source.
+tasks.configureEach { task ->
+    if (task.name.startsWith('configureCMake') || task.name.startsWith('buildCMake')
+            || task.name.startsWith('generateJsonModel')) {
+        task.dependsOn(checkOutLibjxl)
+    }
+}
+
+dependencies {
+    // The library this adds to, at the same version, so an app that adds only this gets a
+    // camera-view that looks for it.
+    implementation project(':camera-view')
+    // As camera-view names it: a floor and no ceiling.
+    implementation 'androidx.annotation:annotation:[1.11.0,)'
+    androidTestImplementation 'androidx.test:core:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:rules:1.7.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+}
+
+// The notices travel in the AAR as Java resources, and from there into an app's APK.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.resources?.addGeneratedSourceDirectory(copyNativeNotices,
+                { it.outputDir })
+    }
+}
+
+// Published as camera-view is, as an artifact of its own: R8 cannot take a native library out of
+// an app that never shows a JPEG XL, so only an app that asks for this carries it.
+afterEvaluate {
+    def releaseComponent = components.findByName('release')
+    if (releaseComponent == null) {
+        logger.warn('Release software component is not available; publication tasks will remain disabled.')
+        return
+    }
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from releaseComponent
+                groupId = group = projectProperties.getProperty("bintray.groupId")
+                artifactId = projectProperties.getProperty("bintray.jxlArtifact")
+                version = projectProperties.getProperty("bintray.libraryVersion")
+
+                pom {
+                    name = projectProperties.getProperty("bintray.jxlLibraryName")
+                    description = projectProperties.getProperty("bintray.jxlLibraryDescription")
+                    url = projectProperties.getProperty("bintray.siteUrl")
+                    // Maven reads several licences as a choice, so each says what it covers.
+                    licenses {
+                        license {
+                            name = projectProperties.getProperty("bintray.licenseName")
+                            url = projectProperties.getProperty("bintray.licenseUrl")
+                            comments = 'The Java and JNI code of this library'
+                        }
+                        license {
+                            name = 'BSD-3-Clause'
+                            url = "https://github.com/libjxl/libjxl/blob/${libjxlCommit}/LICENSE"
+                            comments = "libjxl v0.13.0, in the native library, with Google's grant of " +
+                                    "patent rights: https://github.com/libjxl/libjxl/blob/${libjxlCommit}/PATENTS"
+                        }
+                        license {
+                            name = 'Apache-2.0 OR BSD-3-Clause'
+                            url = "https://github.com/google/highway/blob/${bundledCommits.highway}/LICENSE-BSD3"
+                            comments = 'Highway, in the native library, under either licence: ' +
+                                    "https://github.com/google/highway/blob/${bundledCommits.highway}/LICENSE"
+                        }
+                        license {
+                            name = 'MIT'
+                            url = "https://github.com/google/brotli/blob/${bundledCommits.brotli}/LICENSE"
+                            comments = 'Brotli, in the native library'
+                        }
+                        license {
+                            name = 'BSD-3-Clause'
+                            url = "https://github.com/google/skcms/blob/${bundledCommits.skcms}/LICENSE"
+                            comments = 'skcms, in the native library'
+                        }
+                    }
+                    developers {
+                        developer {
+                            id = projectProperties.getProperty("bintray.developerId")
+                            name = projectProperties.getProperty("bintray.developerName")
+                            email = projectProperties.getProperty("bintray.developerEmail")
+                        }
+                    }
+                    scm {
+                        connection = projectProperties.getProperty("bintray.gitUrl")
+                        developerConnection = projectProperties.getProperty("bintray.gitUrl")
+                        url = projectProperties.getProperty("bintray.siteUrl")
+                    }
+                }
+            }
+        }
+    }
+}
+
+nmcp {
+    publishAllPublicationsToCentralPortal {
+        username = localProperties.getProperty("bintray.username")
+        password = localProperties.getProperty("bintray.password")
+        publishingType = "AUTOMATIC"
+    }
+}
+
+tasks.named("publish") {
+    dependsOn("nmcpPublishAllPublicationsToCentralPortal")
+}
+
+signing {
+    useInMemoryPgpKeys(
+            localProperties.getProperty("signing.keyId"),
+            localProperties.getProperty("signing.key"),
+            localProperties.getProperty("signing.password"),
+    )
+    sign publishing.publications
+}
+
+// This module has no Kotlin, but AGP's built-in Kotlin adds kotlin-stdlib to every module's API,
+// and so to the POM. An app gets it from camera-view anyway.
+configurations.named('api') {
+    withDependencies { dependencies ->
+        dependencies.removeIf { it.group == 'org.jetbrains.kotlin' && it.name == 'kotlin-stdlib' }
+    }
+}

@@ -10,6 +10,9 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.hardware.Camera;
 import android.graphics.BitmapFactory;
+import android.graphics.Rect;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -1196,6 +1199,54 @@ public final class BackendMatrixDeviceTest {
             assertEquals("the zoom reads back as asked on " + backend,
                     target.get(), zoomed.get(), ZOOM_TOLERANCE * target.get());
         }
+    }
+
+    /**
+     * The angle of view every backend reports is the one the lens's own calibration gives, where
+     * the back camera publishes one: it is what places anything drawn over the preview by
+     * bearing, a sweep's guide among them. The old camera API reports the angle the vendor's
+     * shim chose, which is only logged.
+     */
+    @Test
+    public void theAngleOfViewComesFromTheLensCalibration() throws Exception {
+        AtomicReference<float[]> reported = new AtomicReference<>();
+        withOpenCamera(camera -> InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                () -> reported.set(new float[] {camera.getHorizontalFieldOfView(),
+                        camera.getVerticalFieldOfView(), camera.getZoomRatio()})));
+        float across = reported.get()[0];
+        float down = reported.get()[1];
+        Log.i(TAG, backend + " on " + Build.MODEL + " sees " + across + " by " + down
+                + " degrees at " + reported.get()[2] + "x");
+        assertTrue("no angle of view on " + backend, across > 0f && down > 0f);
+        if (backend == CameraView.Backend.LEGACY || Build.VERSION.SDK_INT < 23
+                || Math.abs(reported.get()[2] - 1f) > 0.01f) {
+            return;
+        }
+        CameraManager manager = ApplicationProvider.getApplicationContext()
+                .getSystemService(CameraManager.class);
+        CameraCharacteristics back = null;
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
+            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                back = characteristics;
+                break;
+            }
+        }
+        assertNotNull(back);
+        float[] intrinsics = back.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+        Rect active = back.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (intrinsics == null || active == null || intrinsics[0] <= 0f) {
+            Log.i(TAG, "The back camera publishes no calibration to compare with");
+            return;
+        }
+        double expectedAcross = Math.toDegrees(
+                2 * Math.atan(active.width() / (2.0 * intrinsics[0])));
+        double expectedDown = Math.toDegrees(
+                2 * Math.atan(active.height() / (2.0 * intrinsics[1])));
+        Log.i(TAG, "The calibration says " + expectedAcross + " by " + expectedDown);
+        assertEquals(backend + " across", expectedAcross, across, 0.1);
+        assertEquals(backend + " down", expectedDown, down, 0.1);
     }
 
     /** What a test does with an open camera. */
