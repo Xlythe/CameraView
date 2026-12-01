@@ -232,7 +232,13 @@ public class PhotoModeProcessorDeviceTest {
     public void backgroundBlurSoftensAPictureWithNoOneInIt() throws Exception {
         Assume.assumeTrue("needs ML Kit's segmenter, which needs API 21",
                 Build.VERSION.SDK_INT >= 21 && SegmentationAnalyzer.isAvailable());
-        int[] sharp = scene(WIDTH, HEIGHT, 0.5f);
+        // Squares eight pixels across, fine detail that any blur softens.
+        int[] sharp = new int[WIDTH * HEIGHT];
+        for (int y = 0; y < HEIGHT; y++) {
+            for (int x = 0; x < WIDTH; x++) {
+                sharp[y * WIDTH + x] = grey(((x / 8 + y / 8) % 2) == 0 ? 60 : 190);
+            }
+        }
         File picture = writeJpeg(sharp, WIDTH, HEIGHT, "blur.jpg",
                 ExifInterface.ORIENTATION_NORMAL);
         double before = edgeEnergy(decode(picture));
@@ -421,8 +427,8 @@ public class PhotoModeProcessorDeviceTest {
     private static double edgeEnergy(int[] argb) {
         double sum = 0;
         long n = 0;
-        for (int y = 0; y + 1 < HEIGHT; y += 2) {
-            for (int x = 0; x + 1 < WIDTH; x += 2) {
+        for (int y = 0; y + 1 < HEIGHT; y++) {
+            for (int x = 0; x + 1 < WIDTH; x++) {
                 int here = argb[y * WIDTH + x] & 0xFF;
                 int across = (argb[y * WIDTH + x + 1] & 0xFF) - here;
                 int down = (argb[(y + 1) * WIDTH + x] & 0xFF) - here;
