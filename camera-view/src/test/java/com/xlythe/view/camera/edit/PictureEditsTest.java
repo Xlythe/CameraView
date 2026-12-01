@@ -13,6 +13,8 @@ import android.graphics.Bitmap;
 import android.graphics.RectF;
 
 import com.xlythe.view.camera.gl.ColorMatrix;
+import com.xlythe.view.camera.gl.Look;
+import com.xlythe.view.camera.gl.ToneCurve;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -152,6 +154,21 @@ public class PictureEditsTest {
         assertNotEquals(edits, changed);
         assertNotEquals(edits, null);
         assertNotEquals(edits, "edits");
+    }
+
+    @Test
+    public void aLookChangesThePixelsAndIsKeptByACopy() {
+        Look look = new Look.Builder().setToneCurve(ToneCurve.fade(0.4f)).build();
+        PictureEdits edits = new PictureEdits.Builder().setLook(look).build();
+
+        assertSame(look, edits.getLook());
+        assertFalse("a look redraws the picture", edits.changesOnlyOrientation());
+        assertTrue(edits.keepsFraming());
+        PictureEdits copy = new PictureEdits.Builder(edits).build();
+        assertEquals(edits, copy);
+        assertEquals(edits.hashCode(), copy.hashCode());
+        assertNotEquals(edits, new PictureEdits.Builder(edits).setLook(null).build());
+        assertNull(new PictureEdits.Builder().build().getLook());
     }
 
     @Test

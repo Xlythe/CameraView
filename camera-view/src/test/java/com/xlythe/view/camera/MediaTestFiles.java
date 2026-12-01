@@ -6,6 +6,7 @@ import static com.xlythe.view.camera.MediaFixtures.u32;
 import static com.xlythe.view.camera.MediaFixtures.xmp;
 
 import java.util.Arrays;
+import java.util.List;
 
 /** Media files for tests outside this package, such as the viewers'. */
 public final class MediaTestFiles {
@@ -85,5 +86,37 @@ public final class MediaTestFiles {
 
     public static byte[] concat(byte[]... parts) {
         return Bytes.concat(parts);
+    }
+
+    /**
+     * An MP4 with boxes of some types in its video sample entry turned into free boxes, as a
+     * muxer that does not write them leaves the file: every size and offset stays as it was.
+     */
+    public static byte[] withoutVideoBoxes(byte[] mp4, String... types) {
+        byte[] out = mp4.clone();
+        for (IsoBoxes.Box top : IsoBoxes.children(out, 0, out.length)) {
+            if ("moov".equals(top.type)) {
+                freeIn(out, top, 0, Arrays.asList(types));
+            }
+        }
+        return out;
+    }
+
+    /** Turns boxes of some types into free boxes, down the path to sample entries. */
+    private static void freeIn(byte[] data, IsoBoxes.Box box, int skip,
+            List<String> types) {
+        for (IsoBoxes.Box child : IsoBoxes.children(data, box, skip)) {
+            if (types.contains(child.type)) {
+                System.arraycopy(Bytes.fourCc("free"), 0, data, (int) child.offset + 4, 4);
+            } else if ("stsd".equals(child.type)) {
+                freeIn(data, child, 8, types);
+            } else if (box.type.equals("stsd")) {
+                // A sample entry, whose own fields come before its boxes.
+                freeIn(data, child, 78, types);
+            } else if (Arrays.asList("trak", "mdia", "minf", "stbl")
+                    .contains(child.type)) {
+                freeIn(data, child, 0, types);
+            }
+        }
     }
 }
