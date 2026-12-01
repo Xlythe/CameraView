@@ -57,6 +57,9 @@ public final class Overlay implements Parcelable {
     /** The time an item shows until when it shows to the end. */
     public static final long UNSET_TIME = -1;
 
+    /** The least scale a pose keeps when a spring carries it past a keyframe near nothing. */
+    private static final float MIN_POSE_SCALE = 1e-3f;
+
     /** What the item is called across edits. */
     @NonNull private final String mId;
     @Kind private final int mKind;
@@ -279,10 +282,12 @@ public final class Overlay implements Parcelable {
                         Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, sinceStartUs, mCenterY))
                 .setRotationDegrees(Keyframe.valueAt(
                         mKeyframes, Keyframe.ROTATION, sinceStartUs, mRotationDegrees));
-        // Every keyframe's scale is positive and its opacity within 0 to 1, and no easing
-        // overshoots its ends, so these stay in range without the setters' checks.
-        builder.mScale = Keyframe.valueAt(mKeyframes, Keyframe.SCALE, sinceStartUs, mScale);
-        builder.mOpacity = Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, sinceStartUs, mOpacity);
+        // A spring carries a value a little past its keyframe, which for a scale near nothing or
+        // an opacity near its ends would leave the range; there it stops at the end instead.
+        builder.mScale = Math.max(MIN_POSE_SCALE,
+                Keyframe.valueAt(mKeyframes, Keyframe.SCALE, sinceStartUs, mScale));
+        builder.mOpacity = Math.max(0f, Math.min(1f,
+                Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, sinceStartUs, mOpacity)));
         builder.mKeyframes = Collections.emptyList();
         return builder.build();
     }

@@ -977,6 +977,13 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
+Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each
+item where it stands then, and lets the user set keyframes: the chosen item's diamond keys it
+where it is, and once it has a keyframe, moving it keys it at that moment. Easings are linear,
+cubic in, out or in-out, or a spring.
+```java
+mOverlayView.setTime(player.getCurrentPosition(), TimeUnit.MILLISECONDS);
+```
 A still from a video is the frame on screen at a moment, at full resolution, with the video's
 metadata, edited as a picture.
 ```java
