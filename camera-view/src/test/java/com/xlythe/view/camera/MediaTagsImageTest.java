@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 
@@ -227,17 +228,33 @@ public class MediaTagsImageTest {
     // ---------- TIFF ----------
 
     @Test
-    public void tiffIsReadOnly() throws IOException {
+    public void tiffIsWrittenInPlace() throws IOException {
         byte[] tiff = exifWithOrientation(3);
         File file = file(tiff, ".tif");
         MediaTags tags = MediaTags.open(file);
         assertEquals(MediaTags.FORMAT_TIFF, tags.getFormat());
         assertEquals(180, tags.getRotation());
+        assertFalse(tags.isReadOnly());
+        assertTrue(tags.setTitle("x"));
+        assertTrue(tags.setXmp("http://example.com/ns/", "a", "b"));
+        assertTrue(tags.setExifTag(ExifFixtures.TAG_UNDEFINED_BY_ANY_STANDARD,
+                Exif.TYPE_SHORT, "1"));
+        tags.save();
+        MediaTags after = MediaTags.open(file);
+        assertEquals("x", after.getTitle());
+        assertEquals("b", after.getXmp("http://example.com/ns/", "a"));
+        assertEquals("1", after.getExifTag(ExifFixtures.TAG_UNDEFINED_BY_ANY_STANDARD));
+        assertEquals(180, after.getRotation());
+        byte[] written = MediaFixtures.read(file);
+        assertArrayEquals(Arrays.copyOfRange(tiff, 8, tiff.length),
+                Arrays.copyOfRange(written, 8, tiff.length));
+    }
+
+    @Test
+    public void tiffOpenedFromBytesIsReadOnly() throws IOException {
+        MediaTags tags = MediaTags.read(exifWithOrientation(3));
         assertTrue(tags.isReadOnly());
         assertFalse(tags.setTitle("x"));
-        assertFalse(tags.setXmp("http://example.com/ns/", "a", "b"));
-        assertFalse(tags.setExifTag(ExifFixtures.TAG_UNDEFINED_BY_ANY_STANDARD,
-                Exif.TYPE_SHORT, "1"));
     }
 
     @Test

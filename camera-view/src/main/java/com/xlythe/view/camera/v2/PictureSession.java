@@ -171,8 +171,11 @@ class PictureSession extends PreviewSession {
         // hook goes between the two: a recording session sizes its video here and the still is
         // then capped to it.
         onPreviewInitialized(map);
+        // Beside another camera a session has room for the preview and one output, at the sizes
+        // the concurrent table promises; the extras a lone camera can carry are left out.
+        boolean beside = getModule().isBesideOtherCameras();
         // Before the still, which a motion photo output may cap.
-        mMotionSurface = createMotionSurface(map);
+        mMotionSurface = beside ? null : createMotionSurface(map);
         if (hasStillCapture()) {
             // Asked of the camera again rather than trusted from the request, because a lens
             // change can leave a format accepted for the back camera in front of a front camera
@@ -180,13 +183,17 @@ class PictureSession extends PreviewSession {
             // while frames are drawn.
             CameraView.PictureFormat format = getPictureFormat();
             boolean drawing = getModule().getEffect() != null;
-            boolean raw = !drawing && allowsRaw() && writesRaw(format)
+            boolean raw = !drawing && !beside && allowsRaw() && writesRaw(format)
                     && isPictureFormatSupported(format);
             // One request reads all of its outputs in one pixel mode, and the RAW output is
             // sized for the binned one, so a session that writes a DNG keeps its JPEG binned. A
             // drawn picture keeps it binned too, since the renderer reads a binned stream.
-            mPictureSurface.initialize(map, maxPictureSize(), allowsUltraHdr(),
-                    allowsMaximumResolution() && !raw && !drawing);
+            Size maxSize = maxPictureSize();
+            if (beside) {
+                maxSize = smaller(maxSize, Camera2Module.CONCURRENT_OUTPUT_SIZE);
+            }
+            mPictureSurface.initialize(map, maxSize, allowsUltraHdr() && !beside,
+                    allowsMaximumResolution() && !raw && !drawing && !beside);
             // Once the still has a size, and once only: asking the renderer for an input makes
             // one, so asking twice leaves the session configured around a surface that nothing
             // is drawing into - which is a capture that configures and then never arrives.
@@ -195,6 +202,16 @@ class PictureSession extends PreviewSession {
                 mRawSurface.initialize(map);
             }
         }
+    }
+
+    /** The tighter of an optional cap and another, by area. */
+    @NonNull
+    private static Size smaller(@Nullable Size cap, @NonNull Size other) {
+        if (cap == null) {
+            return other;
+        }
+        return (long) cap.getWidth() * cap.getHeight() <= (long) other.getWidth() * other.getHeight()
+                ? cap : other;
     }
 
     /**
