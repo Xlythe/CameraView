@@ -812,9 +812,7 @@ class VideoSession extends PictureSession {
 
             try {
                 mCameraView.onRecordingStarting();
-                // MediaRecorder takes the frames captured from when start() is called.
-                mCameraView.onRecorderStarted();
-                mMediaRecorder.start();
+                startRecorder();
                 mIsRecordingVideo = true;
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
@@ -824,6 +822,28 @@ class VideoSession extends PictureSession {
                 Log.e(TAG, "Let me guess. 'start failed.'?", e);
                 onVideoFailed();
             }
+        }
+
+        /**
+         * Starts the recorder that writes the file. Every recorder this session writes through
+         * starts here, just after the module hears of it, since the camera's motion is timed from
+         * the first frame the recorder keeps.
+         */
+        private void startRecorder() {
+            // MediaRecorder takes the frames captured from when start() is called.
+            mCameraView.onRecorderStarted();
+            mMediaRecorder.start();
+        }
+
+        /**
+         * Stops the recorder that writes the file. Every recorder this session writes through
+         * stops here, just after the module hears of it, since the camera's motion is timed back
+         * from the last frame the recorder keeps.
+         */
+        private void stopRecorder() {
+            // MediaRecorder keeps the frames captured until stop() is called.
+            mCameraView.onRecorderStopping();
+            mMediaRecorder.stop();
         }
 
         /**
@@ -852,9 +872,7 @@ class VideoSession extends PictureSession {
                 mIsRecordingVideo = false;
                 boolean stopped = false;
                 try {
-                    // MediaRecorder keeps the frames captured until stop() is called.
-                    mCameraView.onRecorderStopping();
-                    mMediaRecorder.stop();
+                    stopRecorder();
                     stopped = true;
                     mCameraView.onRecordingStopped();
                     mMediaRecorder.reset();
