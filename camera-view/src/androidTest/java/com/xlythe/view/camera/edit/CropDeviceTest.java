@@ -31,6 +31,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.test.DeviceState;
 import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
@@ -99,6 +100,7 @@ public final class CropDeviceTest {
                 stripHolder.set(strip);
             });
             instrumentation.waitForIdleSync();
+            DeviceState.awaitInputFocus(scenario);
             CropView view = holder.get();
 
             // 1. A landscape, its frame dragged by a corner to about a square: it snaps there.

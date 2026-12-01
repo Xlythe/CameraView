@@ -105,6 +105,9 @@ final class ImageSources {
     @NonNull
     static Opened open(@NonNull Context context, @NonNull ImageLocation location)
             throws IOException {
+        if (JxlPictures.isJpegXl(context, location)) {
+            return JxlPictures.open(context, location);
+        }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream input = location.open(context)) {
@@ -301,7 +304,19 @@ final class ImageSources {
     private static Bitmap decodeWhole(@NonNull Context context, @NonNull ImageLocation location,
             int width, int height, long maxPixels) throws IOException {
         int sampleSize = Tiles.sampleSizeWithin(width, height, maxPixels);
+        boolean jpegXl = JxlPictures.isJpegXl(context, location);
         for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
+            if (jpegXl) {
+                try {
+                    Bitmap bitmap = JxlPictures.decodeWhole(context, location, sampleSize);
+                    if (bitmap != null) {
+                        return bitmap;
+                    }
+                } catch (OutOfMemoryError e) {
+                    Log.w(TAG, "Out of memory decoding " + location + " at 1/" + sampleSize, e);
+                }
+                continue;
+            }
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = sampleSize;
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
