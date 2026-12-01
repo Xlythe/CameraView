@@ -21,6 +21,8 @@ import android.graphics.drawable.Drawable;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
+import com.xlythe.view.camera.PlaybackSession;
+import android.view.KeyEvent;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -311,6 +313,46 @@ public class MediaViewTest {
         assertFalse(mView.hasFailed());
         show(file(jpeg(64, 48, null), ".jpg"));
         assertFalse(mView.hasFailed());
+    }
+
+    /**
+     * A recording answers the playback keys while the view has focus, and the media keys of a
+     * headset or remote through a session from its first play.
+     */
+    @Test
+    public void aRecordingAnswersThePlaybackKeys() throws IOException {
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+        assertTrue(mView.isFocusable());
+
+        assertFalse(mView.isPlaying());
+        boolean answered = pressKey(KeyEvent.KEYCODE_SPACE);
+        assertTrue("Space plays: answered=" + answered + " content=" + mView.getContentView()
+                + " session=" + mView.getPlaybackSession(), mView.isPlaying());
+        assertTrue(pressKey(KeyEvent.KEYCODE_M));
+        assertTrue("M mutes", mView.isMuted());
+        assertTrue(pressKey(KeyEvent.KEYCODE_L));
+        assertTrue(pressKey(KeyEvent.KEYCODE_K));
+        assertFalse("K pauses", mView.isPlaying());
+        assertFalse("other keys pass through", pressKey(KeyEvent.KEYCODE_A));
+
+        PlaybackSession session = mView.getPlaybackSession();
+        assertNotNull("the first play claimed the media keys", session);
+        session.getCallback().onPlay();
+        assertTrue(mView.isPlaying());
+        session.getCallback().onPause();
+        assertFalse(mView.isPlaying());
+    }
+
+    /** Presses and lets go of a key, returning whether the view answered it. */
+    private boolean pressKey(int keyCode) {
+        long now = SystemClock.uptimeMillis();
+        boolean down = mView.onKeyDown(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        boolean up = mView.onKeyUp(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+        return down && up;
     }
 
     /** A motion photo whose clip no decoder here takes stays on its still when held. */

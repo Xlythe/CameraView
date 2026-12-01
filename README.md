@@ -352,6 +352,28 @@ mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() 
   @Override public void onFailure() {}
 });
 ```
+The camera key, Space, Enter and a headset's button take a picture while the view has focus, and so
+does the stylus's button. Held, they record until let go, or burst with
+setKeyHoldAction(KeyHoldAction.BURST). The volume keys do the same once turned on. A camera screen
+with no text fields can let the camera keep the focus; elsewhere, pass keys on from the activity's
+onKeyDown and onKeyUp.
+```java
+mCameraView.setVolumeKeysEnabled(true);
+mCameraView.setFocusableInTouchMode(true);
+mCameraView.requestFocus();
+```
+In Compose, hand the controller the keys the camera's container hears.
+```kotlin
+Box(Modifier.focusRequester(focus).onKeyEvent {
+    cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true
+}.focusable()) {
+    Camera(controller = cameraController)
+}
+```
+VideoView and MediaView answer Space or K (play and pause), J and L (ten seconds back and forward),
+the arrows (five seconds), M (mute) and the media keys while they have focus, and a headset's or
+remote's media keys while they play.
+
 Makes each picture a motion photo: the JPEG carries a short silent clip from about a second and a
 half before the shutter to a second and a half after, which galleries and MediaView play
 ```java
