@@ -742,6 +742,12 @@ public class Camera2Module extends ICameraModule {
     private final Set<String> mStillBesideStreamRefused = new HashSet<>();
 
     /**
+     * The cameras that would not configure a stream beside a recording, which are not asked
+     * again: their recordings leave the stream out, and it picks up again once they end.
+     */
+    private final Set<String> mStreamBesideRecordingRefused = new HashSet<>();
+
+    /**
      * The current capture session. There is one capture session per {@link Session}.
      */
     @Nullable
@@ -1233,6 +1239,21 @@ public class Camera2Module extends ICameraModule {
             mRegisteringSession = null;
             closeSession(session);
             setSession(newPictureSession());
+            return true;
+        }
+        if (session instanceof VideoSession && ((VideoSession) session).carriesStream()) {
+            // The recording matters more than the frames beside it, so it goes ahead without
+            // them, as it did before a recording could carry a stream.
+            Log.w(TAG, "This camera cannot carry the stream beside a recording; the stream waits"
+                    + " for the recording to end");
+            if (mActiveCamera != null) {
+                mStreamBesideRecordingRefused.add(mActiveCamera);
+            }
+            VideoSession refusedRecording = (VideoSession) session;
+            mRegisteringSession = null;
+            refusedRecording.closeForRetry();
+            setSession(new VideoSession(this, refusedRecording.getFile(),
+                    null /* stream */, null /* high speed */));
             return true;
         }
         if (!(session instanceof StreamSession)) {
@@ -3356,7 +3377,16 @@ public class Camera2Module extends ICameraModule {
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
         expectPreviewTransition();
-        setSession(new VideoSession(this, file, highSpeed));
+        setSession(new VideoSession(this, file, streamBesideRecording(), highSpeed));
+    }
+
+    /** The stream a recording carries: the attached one, unless this camera has refused it. */
+    @Nullable
+    private VideoRecorder.SurfaceProvider streamBesideRecording() {
+        if (mActiveCamera != null && mStreamBesideRecordingRefused.contains(mActiveCamera)) {
+            return null;
+        }
+        return mStreamProvider;
     }
 
     @Override
@@ -3386,7 +3416,7 @@ public class Camera2Module extends ICameraModule {
     /**
      * Carries the stream in every session from here on, starting with one built now. A recording
      * is left alone: the stream joins the session built when it ends, rather than cutting it
-     * short.
+     * short. A recording started after this carries it.
      */
     @MainThread
     @Override
@@ -3401,13 +3431,50 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     @Override
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        if (mStreamProvider != surfaceProvider) {
-            return;
+        detachStream(surfaceProvider, () -> {});
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachStream(surfaceProvider, released);
+    }
+
+    /**
+     * Lets the stream go, unless another has taken its place since, and runs {@code released}
+     * once the camera no longer fills it.
+     *
+     * <p>A recording carrying the stream is never cut short, so the stream leaves the recording's
+     * requests rather than its session, and is let go once a frame is captured without it.
+     * Otherwise the session is rebuilt without the stream, which stops it at once.</p>
+     */
+    @MainThread
+    private void detachStream(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        for (Session session : new Session[] {mActiveSession, mRegisteringSession}) {
+            if (session instanceof VideoSession
+                    && ((VideoSession) session).feedsStream(surfaceProvider)) {
+                if (mStreamProvider == surfaceProvider) {
+                    mStreamProvider = null;
+                }
+                // A recording still being configured has filled nothing yet.
+                boolean configured = session == mActiveSession;
+                ((VideoSession) session).stopFeedingStream(
+                        configured ? mCameraDevice : null,
+                        configured ? mCaptureSession : null,
+                        released);
+                return;
+            }
         }
-        mStreamProvider = null;
-        if (!isRecording()) {
-            setSession(newPictureSession());
+        if (mStreamProvider == surfaceProvider) {
+            mStreamProvider = null;
+            if (!isRecording()) {
+                setSession(newPictureSession());
+            }
         }
+        released.run();
     }
 
     void transformPreview(int previewWidth, int previewHeight) throws CameraAccessException {
