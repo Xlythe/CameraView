@@ -8,6 +8,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Path;
+import android.graphics.RectF;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -79,6 +81,22 @@ public class LightLineTest {
         assertEquals("and the second", 255, Color.alpha(drawn.getPixel(80, 50)));
         assertTrue("but not joined: " + Integer.toHexString(drawn.getPixel(50, 50)),
                 Color.alpha(drawn.getPixel(50, 50)) < 128);
+    }
+
+    @Test
+    public void anyPathGlowsInItsOwnColour() {
+        LightLine line = new LightLine(context, new Palette(context));
+        Bitmap drawn = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        Path circle = new Path();
+        circle.addCircle(50, 50, 30, Path.Direction.CW);
+
+        line.drawPathGlow(new Canvas(drawn), circle, new RectF(20, 20, 80, 80), 0xFFFFD54F,
+                12f, 1f);
+
+        int glow = drawn.getPixel(50, 22);
+        assertTrue("a glow on the circle: " + Integer.toHexString(glow), Color.alpha(glow) > 0);
+        assertTrue("amber, not the palette's", Color.red(glow) > Color.blue(glow));
+        assertEquals("nothing in the middle", 0, Color.alpha(drawn.getPixel(50, 50)));
     }
 
     @Test

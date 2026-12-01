@@ -16,6 +16,7 @@ import android.graphics.Shader;
 import android.os.Build;
 import android.view.View;
 
+import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -295,6 +296,49 @@ public final class LightLine {
             int length = ends[run] - start;
             drawPieces(canvas, start, length - 1, length, 1f, core, 1f, true);
         }
+    }
+
+    /**
+     * Draws the glow and bloom of any path as light in one colour, as a line's are drawn, for
+     * chrome whose colour is fixed rather than the palette's. Its core is the caller's to stroke.
+     *
+     * @param bounds where the path reaches, in the canvas's pixels; padded here for the glow
+     * @param glowWidth how wide the glow is before it is blurred, in the canvas's pixels
+     * @param glow how opaque the glow is
+     */
+    public void drawPathGlow(@NonNull Canvas canvas, @NonNull Path path, @NonNull RectF bounds,
+            @ColorInt int colour, float glowWidth, float glow) {
+        if (glow <= 0.004f || path.isEmpty()) {
+            return;
+        }
+        float pad = glowWidth * BLOOM_WIDTH + BLOOM_BLUR_DP * mDensity * 3;
+        mBounds.set(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad);
+        if (canBlur(canvas)) {
+            BlurredGlow blurred = (BlurredGlow) mBlurredGlow;
+            Canvas bloom = blurred.begin(true, mBounds);
+            strokeGlow(bloom, path, colour, glowWidth * BLOOM_WIDTH, glow * BLOOM_ALPHA);
+            blurred.end(true, canvas);
+            Canvas tight = blurred.begin(false, mBounds);
+            strokeGlow(tight, path, colour, glowWidth, glow);
+            blurred.end(false, canvas);
+            blurred.next();
+        } else {
+            mGlowPaint.setColor(colour);
+            for (int pass = 0; pass < 3; pass++) {
+                mGlowPaint.setStrokeWidth(glowWidth * (0.7f + pass * 0.9f));
+                mGlowPaint.setAlpha(Math.round(255 * Math.min(1f, glow) * (0.3f - pass * 0.09f)));
+                canvas.drawPath(path, mGlowPaint);
+            }
+        }
+    }
+
+    /** Strokes a whole path in one colour, for a blur to soften. */
+    private void strokeGlow(@NonNull Canvas canvas, @NonNull Path path, @ColorInt int colour,
+            float width, float opacity) {
+        mGlowPaint.setColor(colour);
+        mGlowPaint.setAlpha(Math.min(255, Math.round(255 * opacity)));
+        mGlowPaint.setStrokeWidth(width);
+        canvas.drawPath(path, mGlowPaint);
     }
 
     /** Whether a glow can be blurred on this canvas, with a pair of nodes still free. */
