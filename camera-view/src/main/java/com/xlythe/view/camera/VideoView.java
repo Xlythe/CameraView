@@ -943,10 +943,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /**
-     * Whether the file is prepared, so its player, {@link #getMediaPlayer()}, can be asked its
-     * position and length or told to seek. Asked before then, the player has no answer, and
-     * reports an error event that is ignored.
+     * Whether the file is prepared, so its player can be asked its position and length. Asked
+     * before then, the player has no answer, and reports an error event that is ignored.
      */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @UiThread
     public boolean isPrepared() {
         return mInputType == InputType.FILE && mPreparedFile;
