@@ -74,7 +74,7 @@ public class LinearRawsTest {
 
     private static RawPreview.Found find(byte[] bytes, boolean develop) throws IOException {
         try (FileInputStream in = new FileInputStream(file(bytes))) {
-            return RawPreview.find(in.getChannel(), true, develop);
+            return RawPreview.find(in.getChannel(), true, develop, false);
         }
     }
 
@@ -219,7 +219,7 @@ public class LinearRawsTest {
         byte[] real = JxlDngFiles.real();
         File dng = file(real);
         try (FileInputStream in = new FileInputStream(dng)) {
-            RawPreview.Found raw = RawPreview.find(in.getChannel(), true, true);
+            RawPreview.Found raw = RawPreview.find(in.getChannel(), true, true, false);
             Bitmap half = JxlTiles.develop(in.getChannel(), raw,
                     LinearRaws.recipe(in.getChannel(), raw), 2);
             assertEquals(1024, half.getWidth());
@@ -248,8 +248,8 @@ public class LinearRawsTest {
 
     @Test
     public void aJpegXlCfaRawShowsItsLinearRawDevelopedOrItsPreview() throws IOException {
-        // Its main image, the CFA raw, is JPEG XL now, which would need demosaicing, so the
-        // largest linear raw is developed in its place, or without that the JPEG shows.
+        // Its main image, the CFA raw, is JPEG XL now, but its 488x488 crop is smaller than the
+        // 1024x683 JPEG, so the largest linear raw is developed, or without that the JPEG shows.
         Context context = ApplicationProvider.getApplicationContext();
         MediaTestFiles.useFakeJpegXl(true);
         File dng = file(JxlDngFiles.cfa());

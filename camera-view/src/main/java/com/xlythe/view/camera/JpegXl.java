@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.List;
 
 /**
  * The JPEG XL add-on, camera-view-jxl, where the app includes it.
@@ -60,12 +61,20 @@ public final class JpegXl {
         @Nullable
         final Method developLinearRaw;
 
+        /**
+         * JxlCodec.developCfaRaw(List, int[], float[], int), or null for an add-on from before it
+         * developed CFA raws, which then shows a CFA raw's previews or linear raws.
+         */
+        @Nullable
+        final Method developCfaRaw;
+
         Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress,
-                @Nullable Method developLinearRaw) {
+                @Nullable Method developLinearRaw, @Nullable Method developCfaRaw) {
             this.getInfo = getInfo;
             this.decode = decode;
             this.decompress = decompress;
             this.developLinearRaw = developLinearRaw;
+            this.developCfaRaw = developCfaRaw;
         }
     }
 
@@ -101,6 +110,8 @@ public final class JpegXl {
                             codec.getMethod("decode", byte[].class, int.class, boolean.class),
                             codec.getMethod("decompress", byte[].class),
                             optionalMethod(codec, "developLinearRaw", byte[].class,
+                                    float[].class, int.class),
+                            optionalMethod(codec, "developCfaRaw", List.class, int[].class,
                                     float[].class, int.class));
                 }
             } catch (Exception | LinkageError missing) {
@@ -180,6 +191,33 @@ public final class JpegXl {
         Codec codec = codec();
         return codec == null || codec.developLinearRaw == null ? null
                 : (Bitmap) call(codec.developLinearRaw, tile, recipe, sampleSize);
+    }
+
+    /** Whether the add-on is here and develops a DNG's JPEG XL CFA raws. */
+    @AnyThread
+    public static boolean canDevelopCfaRaws() {
+        Codec codec = codec();
+        return codec != null && codec.developCfaRaw != null;
+    }
+
+    /**
+     * Develops a DNG's JPEG XL CFA raw into an sRGB picture of the part its layout shows, keeping
+     * every sampleSize-th pixel across and down from that part's top left.
+     *
+     * @param tiles each strip or tile's codestream, left to right and then top to bottom, each
+     *     read when the add-on asks for it
+     * @param layout where the raw lies and how it is tiled, as the add-on lays it out
+     * @param recipe the numbers to develop it with, as the add-on lays them out
+     * @return the developed picture, or null if it cannot be developed or the add-on does not
+     *     develop CFA raws
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developCfaRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, int sampleSize) {
+        Codec codec = codec();
+        return codec == null || codec.developCfaRaw == null ? null
+                : (Bitmap) call(codec.developCfaRaw, tiles, layout, recipe, sampleSize);
     }
 
     /** Whether flags from {@link #getInfo} say the picture is HDR. */
