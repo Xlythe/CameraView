@@ -11,6 +11,9 @@ import android.util.Log;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
@@ -25,7 +28,10 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.content.ContextCompat;
 import androidx.core.os.BundleCompat;
+import androidx.core.view.MenuProvider;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.Lifecycle;
+import androidx.navigation.fragment.NavHostFragment;
 
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.caption.CaptionFormat;
@@ -46,7 +52,7 @@ import java.util.List;
  * motion photo, a 360° video, a recording or an animated picture.
  *
  * <p>MainFragment opens it on the picture it just filed; the menu opens it empty, to pick a
- * file from the gallery.</p>
+ * file from the gallery. A picture can be opened in the editor from here.</p>
  */
 public class ViewerFragment extends Fragment {
     /** Tag for logging. */
@@ -66,6 +72,10 @@ public class ViewerFragment extends Fragment {
     /** The file being shown, or null before one is picked. */
     @Nullable
     private Uri mUri;
+
+    /** What the file shown turned out to be, or UNKNOWN until it loads. */
+    @MediaView.MediaType
+    private int mType = MediaView.UNKNOWN;
 
     /** Shows the file. */
     @Nullable
@@ -119,6 +129,8 @@ public class ViewerFragment extends Fragment {
             @Override
             public void onMediaLoaded(int type) {
                 setBusy(false, null);
+                mType = type;
+                requireActivity().invalidateMenu();
                 if (mGyroscope != null) {
                     mGyroscope.setVisibility(type == MediaView.PHOTOSPHERE
                             || type == MediaView.SPHERICAL_VIDEO ? View.VISIBLE : View.GONE);
@@ -145,6 +157,8 @@ public class ViewerFragment extends Fragment {
 
         view.findViewById(R.id.viewer_open).setOnClickListener(
                 v -> mPicker.launch(new String[] {"image/*", "video/*", "audio/*"}));
+        requireActivity().addMenuProvider(new ViewerMenu(), getViewLifecycleOwner(),
+                Lifecycle.State.RESUMED);
         mGyroscope.setOnCheckedChangeListener((button, checked) -> {
             if (mMedia != null) {
                 mMedia.setGyroscopeEnabled(checked);
@@ -203,6 +217,8 @@ public class ViewerFragment extends Fragment {
         if (mCaptions != null) {
             mCaptions.setVisibility(View.GONE);
         }
+        mType = MediaView.UNKNOWN;
+        requireActivity().invalidateMenu();
         if (mMedia != null) {
             mMedia.setUri(uri);
         }
@@ -303,6 +319,36 @@ public class ViewerFragment extends Fragment {
         if (mMessage != null) {
             mMessage.setText(message);
             mMessage.setVisibility(message == null ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    /** Whether the editor can edit what a file turned out to be: a still picture of some kind. */
+    @VisibleForTesting
+    static boolean isEditable(@MediaView.MediaType int type) {
+        return type == MediaView.PICTURE || type == MediaView.PANORAMA
+                || type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO;
+    }
+
+    /** Edit, in the app bar, once a picture shows. */
+    private final class ViewerMenu implements MenuProvider {
+        @Override
+        public void onCreateMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
+            inflater.inflate(R.menu.viewer, menu);
+        }
+
+        @Override
+        public void onPrepareMenu(@NonNull Menu menu) {
+            menu.findItem(R.id.viewer_edit).setVisible(mUri != null && isEditable(mType));
+        }
+
+        @Override
+        public boolean onMenuItemSelected(@NonNull MenuItem item) {
+            if (item.getItemId() != R.id.viewer_edit || mUri == null) {
+                return false;
+            }
+            NavHostFragment.findNavController(ViewerFragment.this).navigate(
+                    R.id.editor_fragment, EditorFragment.arguments(mUri));
+            return true;
         }
     }
 }
