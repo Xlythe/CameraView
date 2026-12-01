@@ -17,6 +17,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
 
 import java.io.File;
@@ -108,6 +109,16 @@ final class ImageSources {
         if (JxlPictures.isJpegXl(context, location)) {
             return JxlPictures.open(context, location);
         }
+        if (isJpegXlRaw(context, location)) {
+            // No release of Android decodes a DNG's JPEG XL raw image, so its preview stands
+            // in for it. Said here rather than left to the platform's decoders, which some test
+            // environments let decode anything.
+            File preview = rawPreview(context, location);
+            if (preview == null) {
+                throw new IOException(location + " has no preview this device can decode");
+            }
+            return openPreview(context, location, preview);
+        }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream input = location.open(context)) {
@@ -185,9 +196,36 @@ final class ImageSources {
                 .openDescriptor(context)), orientation, null);
     }
 
+    /** Whether a picture is a DNG whose raw image is JPEG XL compressed. */
+    @WorkerThread
+    static boolean isJpegXlRaw(@NonNull Context context, @NonNull ImageLocation location) {
+        try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
+                FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
+            return RawPreview.isJpegXlRaw(input.getChannel());
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
-     * The largest JPEG a raw file embeds, copied to the cache, or null if it embeds none or is
-     * not a raw file.
+     * The width and height of the largest preview a raw file embeds that this device can decode,
+     * or null if it has none.
+     */
+    @WorkerThread
+    @Nullable
+    static int[] previewSize(@NonNull Context context, @NonNull ImageLocation location)
+            throws IOException {
+        try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
+                FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
+            RawPreview.Found found = RawPreview.find(input.getChannel(), JpegXl.isAvailable());
+            return found == null ? null : new int[] {found.width, found.height, 0};
+        }
+    }
+
+    /**
+     * The largest preview a raw file embeds, copied to the cache as a JPEG, or null if it embeds
+     * none this device can decode or is not a raw file. A JPEG is copied as it is. A DNG's JPEG
+     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG.
      */
     @VisibleForTesting
     @WorkerThread
@@ -205,21 +243,15 @@ final class ImageSources {
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
             FileChannel channel = input.getChannel();
-            RawPreview.Found found = RawPreview.find(channel);
+            RawPreview.Found found = RawPreview.find(channel, JpegXl.isAvailable());
             if (found == null) {
                 return null;
             }
             File partial = new File(directory, copy.getName() + ".partial");
-            try (FileOutputStream output = new FileOutputStream(partial)) {
-                FileChannel out = output.getChannel();
-                long done = 0;
-                while (done < found.length) {
-                    long moved = channel.transferTo(found.offset + done, found.length - done, out);
-                    if (moved <= 0) {
-                        throw new IOException("The preview in " + location + " ends early");
-                    }
-                    done += moved;
-                }
+            if (found.jpegXl) {
+                writeJpegXl(channel, found, partial, location);
+            } else {
+                copyJpeg(channel, found, partial, location);
             }
             if (!partial.renameTo(copy)) {
                 throw new IOException("Unable to keep the preview of " + location);
@@ -227,6 +259,55 @@ final class ImageSources {
         }
         trim(directory);
         return copy;
+    }
+
+    /** Copies an embedded JPEG as it is. */
+    @WorkerThread
+    private static void copyJpeg(@NonNull FileChannel channel, @NonNull RawPreview.Found preview,
+            @NonNull File partial, @NonNull ImageLocation location) throws IOException {
+        try (FileOutputStream output = new FileOutputStream(partial)) {
+            FileChannel out = output.getChannel();
+            long done = 0;
+            while (done < preview.length) {
+                long moved = channel.transferTo(preview.offset + done, preview.length - done,
+                        out);
+                if (moved <= 0) {
+                    throw new IOException("The preview in " + location + " ends early");
+                }
+                done += moved;
+            }
+        }
+    }
+
+    /**
+     * Writes a JPEG XL preview as a JPEG, at full size if it is no more than
+     * {@link #MAX_COPY_PIXELS}, and otherwise at the largest power-of-two fraction that is. A
+     * decode that runs out of memory is tried again at half the size.
+     */
+    @WorkerThread
+    private static void writeJpegXl(@NonNull FileChannel channel,
+            @NonNull RawPreview.Found preview, @NonNull File partial,
+            @NonNull ImageLocation location) throws IOException {
+        int sampleSize = Tiles.sampleSizeWithin(preview.width, preview.height, MAX_COPY_PIXELS);
+        for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
+            Bitmap whole;
+            try {
+                whole = JxlTiles.decode(channel, preview, sampleSize);
+            } catch (OutOfMemoryError e) {
+                Log.w(TAG, "Out of memory decoding the preview of " + location + " at 1/"
+                        + sampleSize, e);
+                continue;
+            }
+            try (FileOutputStream output = new FileOutputStream(partial)) {
+                if (!whole.compress(Bitmap.CompressFormat.JPEG, COPY_QUALITY, output)) {
+                    throw new IOException("Unable to write the preview of " + location);
+                }
+            } finally {
+                whole.recycle();
+            }
+            return;
+        }
+        throw new IOException("Unable to decode the preview of " + location);
     }
 
     /**

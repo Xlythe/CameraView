@@ -72,6 +72,10 @@ jobs:
   # has a job of its own and the others never configure it. It builds every ABI, lints the
   # module, and runs its device tests on the 16 KB-page API 37 image.
   jxl-addon:
+    # A native build and an emulator, so it runs only when asked for and weekly, as the device
+    # suite does. Batches with JPEG XL changes run its device tests on the project's own
+    # emulator host instead.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
