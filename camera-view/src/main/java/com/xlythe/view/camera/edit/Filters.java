@@ -2,6 +2,7 @@ package com.xlythe.view.camera.edit;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 
 import com.xlythe.view.camera.gl.ColorMatrix;
 
@@ -9,7 +10,8 @@ import com.xlythe.view.camera.gl.ColorMatrix;
  * Turns the colour matrices a live filter takes into the ones {@link android.graphics.Canvas}
  * draws with, so a still is filtered exactly as the preview was.
  */
-final class Filters {
+@RestrictTo(RestrictTo.Scope.LIBRARY)
+public final class Filters {
     /** The floats in one of Android's colour matrices: four rows of five. */
     static final int ANDROID_SIZE = 20;
 
@@ -25,7 +27,7 @@ final class Filters {
      */
     @AnyThread
     @NonNull
-    static float[] toAndroid(@NonNull float[] matrix) {
+    public static float[] toAndroid(@NonNull float[] matrix) {
         float[] values = new float[ANDROID_SIZE];
         for (int row = 0; row < 3; row++) {
             values[row * 5] = matrix[row];

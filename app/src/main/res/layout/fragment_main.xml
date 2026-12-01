@@ -52,6 +52,21 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
+        <!-- The speed of the next recording, shown by MainFragment where the camera can slow it -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/speed"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:layout_alignParentStart="true"
+            android:layout_margin="16dp"
+            android:contentDescription="@string/speed_description"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:visibility="gone"
+            app:backgroundTint="#80000000"
+            app:cornerRadius="20dp" />
+
         <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or record
              HDR video -->
         <CheckBox

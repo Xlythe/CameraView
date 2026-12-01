@@ -17,6 +17,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.location.Location;
 import android.os.Build;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -33,10 +34,12 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -152,6 +155,52 @@ public class PanoramaSessionTest {
         assertTrue(exif.getAttribute(ExifInterface.TAG_IMAGE_UNIQUE_ID).matches("[0-9a-f]{32}"));
         assertTrue("no thumbnail", exif.hasThumbnail());
         assertNotNull(exif.getThumbnailBitmap());
+    }
+
+    @Test
+    public void photosphere_finishedAboveTheFloor_fillsItIn_andSaysWhatTheFramesPainted()
+            throws IOException {
+        PanoramaSession session = session(true);
+        assertTrue(session.start());
+        feed(session, 0f, 0f, 0f, false);
+        // Every target but those on the floor, as when a sweep is ended over a tripod.
+        int aims = 0;
+        while (aims < 600) {
+            GuideState state = session.getGuideState();
+            int target = -1;
+            for (int t = 0; t < state.targetPitches.length && target < 0; t++) {
+                if (!state.targetsDone[t] && state.targetPitches[t] > -50f) {
+                    target = t;
+                }
+            }
+            if (target < 0) {
+                break;
+            }
+            feed(session, state.targetYaws[target], state.targetPitches[target], 0f, false);
+            aims++;
+        }
+        assertTrue("the guide never ran out of targets", aims < 600);
+        assertTrue(session.isRunning());
+        session.finish();
+        awaitResult();
+
+        BitmapFactory.Options bounds = decodeBounds(file);
+        MediaTags.Panorama metadata = MediaTags.open(file).getPanorama();
+        assertNotNull(metadata);
+        int fullHeight = metadata.getFullPanoHeightPixels();
+        int top = metadata.getCroppedAreaTopPixels();
+        // The picture reaches all the way down, the hole under the camera filled in...
+        assertEquals(fullHeight, top + bounds.outHeight);
+        assertEquals(bounds.outHeight, (int) metadata.getCroppedAreaImageHeightPixels());
+        // ...and says which part the frames painted: all the way round, down to the floor.
+        assertNotNull(metadata.getLargestValidInteriorRectHeight());
+        assertEquals(0, (int) metadata.getLargestValidInteriorRectLeft());
+        assertEquals(bounds.outWidth, (int) metadata.getLargestValidInteriorRectWidth());
+        int paintedBottom = metadata.getLargestValidInteriorRectTop()
+                + metadata.getLargestValidInteriorRectHeight();
+        assertTrue(paintedBottom < bounds.outHeight);
+        float lowest = 90f - 180f * (top + paintedBottom) / fullHeight;
+        assertTrue("painted down to " + lowest + " degrees", lowest < -50f && lowest > -88f);
     }
 
     @Test
@@ -476,6 +525,31 @@ public class PanoramaSessionTest {
         assertTrue(session.getDisplayRotation(matrix));
         CameraPose pose = new CameraPose(matrix, 90, false, 320, 240, 200f);
         assertEquals(40f, pose.yaw(), 0.5f);
+    }
+
+    /**
+     * The guide is drawn for the moment the frame on screen was captured, so a dot moves with the
+     * picture a frame at a time, rather than running ahead of it with the sensor between frames.
+     */
+    @Test
+    public void displayRotation_isTheRotationWhenTheFrameOnScreenWasCaptured() {
+        PanoramaSession session = session(false);
+        assertTrue(session.start());
+        feed(session, 10f, 0f, 0f, false);
+        long shown = time;
+        // The phone turns on, with no frame yet to show it.
+        readings(30f, 0f, 0f);
+        ShadowSystemClock.advanceBy(Duration.ofNanos(
+                time + 1_000_000L - SystemClock.elapsedRealtimeNanos()));
+        session.onPreviewFrame(shown);
+        float[] matrix = new float[9];
+        assertTrue(session.getDisplayRotation(matrix));
+        assertEquals(10f, new CameraPose(matrix, 90, false, 320, 240, 200f).yaw(), 0.5f);
+
+        // The preview latches a frame captured once it had.
+        session.onPreviewFrame(time);
+        assertTrue(session.getDisplayRotation(matrix));
+        assertEquals(30f, new CameraPose(matrix, 90, false, 320, 240, 200f).yaw(), 0.5f);
     }
 
     @Test
