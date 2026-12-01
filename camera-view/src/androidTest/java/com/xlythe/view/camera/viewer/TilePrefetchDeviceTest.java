@@ -83,7 +83,10 @@ public class TilePrefetchDeviceTest {
         panAndFling(2);
     }
 
-    /** Decodes the same 48 tiles on one thread, then two, twice each, and logs how long. */
+    /**
+     * Decodes the same 48 tiles on one thread, on two sharing one decoder, and on two with a
+     * decoder each, twice over, and logs how long each took.
+     */
     @Test
     public void decodeThroughput() throws Exception {
         File picture = picture();
@@ -95,9 +98,13 @@ public class TilePrefetchDeviceTest {
             }
         }
         StringBuilder report = new StringBuilder();
-        for (int threads : new int[] {1, 2, 1, 2}) {
+        // Threads and decoders, in turn.
+        int[][] modes = {{1, 1}, {2, 1}, {2, 2}, {1, 1}, {2, 1}, {2, 2}};
+        for (int[] mode : modes) {
+            int threads = mode[0];
             DecoderRegionSource source = DecoderRegionSource.open(
                     ParcelFileDescriptor.open(picture, ParcelFileDescriptor.MODE_READ_ONLY));
+            source.setMaxDecoders(mode[1]);
             ExecutorService executor = Executors.newFixedThreadPool(threads);
             try {
                 long start = SystemClock.elapsedRealtime();
@@ -112,7 +119,9 @@ public class TilePrefetchDeviceTest {
                 }
                 long took = SystemClock.elapsedRealtime() - start;
                 report.append(threads).append(" thread").append(threads == 1 ? "" : "s")
-                        .append(": ").append(took).append(" ms; ");
+                        .append('/').append(mode[1]).append(" decoder")
+                        .append(mode[1] == 1 ? "" : "s").append(": ").append(took)
+                        .append(" ms; ");
             } finally {
                 executor.shutdown();
                 source.close();

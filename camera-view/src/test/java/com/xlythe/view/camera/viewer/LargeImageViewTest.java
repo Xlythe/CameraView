@@ -25,8 +25,10 @@ import org.robolectric.RobolectricTestRunner;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.Executor;
 
 /**
  * The large-image viewer, over pictures that decode into solid tiles: placing, zooming, panning
@@ -37,6 +39,12 @@ public class LargeImageViewTest {
     /** A phone screen. */
     private static final int VIEW_WIDTH = 1080;
     private static final int VIEW_HEIGHT = 2400;
+
+    /** What the tiles may take on a phone's screen: four times its pixels. */
+    private static final long TILE_BUDGET_PIXELS = 4L * VIEW_WIDTH * VIEW_HEIGHT;
+
+    /** A full tile's pixels. */
+    private static final long TILE_PIXELS = (long) Tiles.TILE_SIZE * Tiles.TILE_SIZE;
 
     /** A 200 MP picture: 16384 x 12288. */
     private static final int HUGE_WIDTH = 16384;
@@ -105,9 +113,12 @@ public class LargeImageViewTest {
         assertTrue(source.peakLivePixels() > budget / 4);
     }
 
-    /** At its sharpest the view decodes only what is on screen, at full detail. */
+    /**
+     * At its sharpest the view decodes what is on screen at full detail, and as much of the ring
+     * around it as the budget leaves room for.
+     */
     @Test
-    public void zoomedAllTheWayInOnlyTheScreenIsDecoded() {
+    public void zoomedAllTheWayInTheScreenAndTheRingAroundItAreDecoded() {
         FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
         LargeImageView view = show(new LargeImageView(mActivity), source,
                 ExifInterface.ORIENTATION_NORMAL, null);
@@ -117,8 +128,131 @@ public class LargeImageViewTest {
         List<FakeRegionSource.Decode> decodes = source.decodes();
         FakeRegionSource.Decode last = decodes.get(decodes.size() - 1);
         assertEquals(1, last.sampleSize);
-        // The screen at 1:1 is 1080 x 2400, which takes 3 x 5 tiles, or 4 x 6 off the grid.
-        assertTrue(view.getTileCount(1) >= 15 && view.getTileCount(1) <= 24);
+        // The screen at 1:1 is 1080 x 2400, which takes 3 x 5 tiles, or 4 x 6 off the grid; the
+        // tiles may take four times the screen, about 39 tiles, the rest of them the ring.
+        assertEquals(0, view.getMissingTileCount());
+        long budget = TILE_BUDGET_PIXELS;
+        assertTrue(view.getTileCount(1) > 24);
+        assertTrue(view.getTileCount(1) <= budget / TILE_PIXELS);
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+        // Some of what it holds is off screen, fetched ahead.
+        int ahead = 0;
+        for (long key : view.getPlan().keys) {
+            if (view.getPlan().priorityOf(key) == TilePlan.AHEAD && view.hasTile(key)) {
+                ahead++;
+            }
+        }
+        assertTrue(ahead > 0);
+    }
+
+    /**
+     * Panned by a tile, the column that comes on screen was fetched ahead, so it shows sharp in
+     * the first frame, before anything new has been decoded.
+     */
+    @Test
+    public void aPanShowsTilesThatLandedAhead() {
+        FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        view.mViewport.scaleTo(1f, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+        settle(view, source);
+        assertEquals(0, view.getMissingTileCount());
+
+        int decodes = source.decodeCount();
+        view.mViewport.panBy(-Tiles.TILE_SIZE, 0);
+        view.draw(mCanvas);
+        assertEquals(0, view.getMissingTileCount());
+        // What it decodes next is at full detail: the ring the pan has moved on to.
+        idle();
+        for (FakeRegionSource.Decode decode : source.decodes().subList(decodes,
+                source.decodeCount())) {
+            assertEquals(1, decode.sampleSize);
+        }
+        settle(view, source);
+        // And back the other way, onto the ring that has landed behind it.
+        view.mViewport.panBy(Tiles.TILE_SIZE, 0);
+        view.draw(mCanvas);
+        assertEquals(0, view.getMissingTileCount());
+        settle(view, source);
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+    }
+
+    /**
+     * Dragged quickly, the tiles fetched first lie the way the drag goes; what was asked for and
+     * is left behind is called off, and its memory given back.
+     */
+    @Test
+    public void prefetchesThatFallBehindAreCalledOff() {
+        FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        Viewport viewport = view.mViewport;
+        viewport.scaleTo(1f, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+        settle(view, source);
+        Deferred deferred = new Deferred();
+        view.setExecutor(deferred);
+
+        // A finger moving left at a screen a second: the window moves right over the picture.
+        long now = SystemClock.uptimeMillis();
+        view.onTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 900, 1200, 0));
+        for (int step = 1; step <= 5; step++) {
+            view.onTouchEvent(MotionEvent.obtain(now, now + step * 16L,
+                    MotionEvent.ACTION_MOVE, 900 - step * 30, 1200, 0));
+        }
+        view.draw(mCanvas);
+        TilePlan plan = view.getPlan();
+        long firstAhead = -1;
+        for (long key : plan.keys) {
+            if (plan.priorityOf(key) == TilePlan.AHEAD) {
+                firstAhead = key;
+                break;
+            }
+        }
+        // Right of the screen's middle column.
+        double[] window = viewport.window();
+        double middle = (window[0] + window[2]) / 2;
+        assertTrue(Tiles.region(firstAhead, HUGE_WIDTH, HUGE_HEIGHT).left > middle);
+        List<Long> asked = new ArrayList<>();
+        for (long key : plan.keys) {
+            if (view.isRequested(key)) {
+                asked.add(key);
+            }
+        }
+        assertTrue(asked.size() > 0);
+
+        // Far off to the other side, everything asked for is behind, and called off.
+        viewport.moveTo(0, 0);
+        view.draw(mCanvas);
+        for (long key : asked) {
+            if (!view.getPlan().wants(key)) {
+                assertFalse(view.isRequested(key));
+            }
+        }
+        assertTrue(view.getHeldPixels() <= view.getBudgetPixels());
+        deferred.runAll();
+        idle();
+        view.setExecutor(Runnable::run);
+        settle(view, source);
+        assertEquals(0, view.getMissingTileCount());
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+    }
+
+    /** A double tap's zoom asks for the level it lands on before anything else. */
+    @Test
+    public void aDoubleTapFetchesWhereItLandsFirst() {
+        FakeRegionSource source = new FakeRegionSource(8000, 6000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        view.setExecutor(new Deferred());
+        float min = view.mViewport.getMinScale();
+        doubleTap(view, 540, 1200);
+        view.draw(mCanvas);
+
+        TilePlan plan = view.getPlan();
+        int landing = Tiles.sampleSize(min * 3);
+        assertTrue(landing < plan.sampleSize);
+        assertEquals(landing, Tiles.sampleSizeOf(plan.keys.get(0)));
+        assertTrue(plan.isOnScreen(plan.keys.get(0)));
     }
 
     /** Leaving the window lets go of every pixel and the file; coming back shows it again. */
@@ -330,6 +464,23 @@ public class LargeImageViewTest {
                 new FakeRegionSource(1000, 300, Color.RED), ExifInterface.ORIENTATION_NORMAL,
                 null);
         assertFalse(plain.mViewport.wraps());
+    }
+
+    /** Holds work until told to run it, so what is asked for stays waiting. */
+    private static final class Deferred implements Executor {
+        /** The work, in the order it came. */
+        private final List<Runnable> mWork = new ArrayList<>();
+
+        @Override
+        public void execute(Runnable runnable) {
+            mWork.add(runnable);
+        }
+
+        void runAll() {
+            while (!mWork.isEmpty()) {
+                mWork.remove(0).run();
+            }
+        }
     }
 
     /** Puts a view on screen at a phone's size, showing a source. */
