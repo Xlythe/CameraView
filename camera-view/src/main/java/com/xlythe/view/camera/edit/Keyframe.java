@@ -107,25 +107,29 @@ public final class Keyframe {
      * A value of an item at a moment, from the keyframes, in time order, that set it: held
      * before the first and after the last, and eased between two.
      *
-     * @param timeMillis the moment, in milliseconds from when the item starts showing
+     * <p>The moment is in microseconds, the unit of a video frame's presentation time, so a frame
+     * between two milliseconds gets the value at its own time rather than at a rounded one.</p>
+     *
+     * @param timeUs the moment, in microseconds from when the item starts showing
      * @param otherwise the value if no keyframe sets it
      */
     @AnyThread
     static float valueAt(@NonNull List<Keyframe> keyframes, @Property int property,
-            long timeMillis, float otherwise) {
+            long timeUs, float otherwise) {
         Keyframe before = null;
         for (Keyframe keyframe : keyframes) {
             float value = keyframe.mValues[property];
             if (Float.isNaN(value)) {
                 continue;
             }
-            if (keyframe.mTimeMillis >= timeMillis) {
-                if (before == null || keyframe.mTimeMillis == timeMillis) {
+            long keyframeUs = keyframe.mTimeMillis * 1000;
+            if (keyframeUs >= timeUs) {
+                if (before == null || keyframeUs == timeUs) {
                     return value;
                 }
                 float from = before.mValues[property];
-                float progress = (timeMillis - before.mTimeMillis)
-                        / (float) (keyframe.mTimeMillis - before.mTimeMillis);
+                long beforeUs = before.mTimeMillis * 1000;
+                float progress = (float) ((timeUs - beforeUs) / (double) (keyframeUs - beforeUs));
                 return from + (value - from) * ease(keyframe.mEasing, progress);
             }
             before = keyframe;

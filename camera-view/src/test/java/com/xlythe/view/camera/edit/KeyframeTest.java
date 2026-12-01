@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.edit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -75,6 +76,53 @@ public class KeyframeTest {
     public void anItemWithoutKeyframesIsItsOwnPose() {
         Overlay still = Overlay.Builder.text("still").setCenter(5, 6).build();
         assertSame(still, still.at(1234));
+        assertSame(still, still.atMicros(1_234_567));
+    }
+
+    @Test
+    public void aMomentBetweenMillisecondsIsEvaluatedAtItsOwnMicrosecond() {
+        // Shown from 1 s, sliding 300 units in 3 ms: 100 units a millisecond, 0.1 a microsecond.
+        Overlay fast = Overlay.Builder.text("fast").setSize(40, 20)
+                .setTimeRangeMillis(1000, Overlay.UNSET_TIME)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(0, 0).build(),
+                        new Keyframe.Builder(3).setCenter(300, 0).build()))
+                .build();
+
+        assertEquals(150f, fast.atMicros(1_001_500).getCenterX(), EPSILON);
+        assertEquals(0.1f, fast.atMicros(1_000_001).getCenterX(), EPSILON);
+        assertEquals(299.9f, fast.atMicros(1_002_999).getCenterX(), EPSILON);
+        assertEquals("a whole millisecond is the same either way",
+                fast.at(1002).getCenterX(), fast.atMicros(1_002_000).getCenterX(), 0f);
+        assertEquals("held before the item's first keyframe",
+                0f, fast.atMicros(999_999).getCenterX(), 0f);
+        assertEquals("held after its last", 300f, fast.atMicros(1_003_001).getCenterX(), 0f);
+    }
+
+    @Test
+    public void framesOfThirtyAndTwentyNineNinetySevenGetTheirOwnPoses() {
+        // 33 333 µs apart, so truncating to milliseconds would lose a third of one each frame.
+        Overlay overlay = sliding(Keyframe.EASING_LINEAR);
+        for (int frame = 0; frame <= 60; frame++) {
+            long thirty = Math.round(frame * 1_000_000 / 30.0);
+            long ntsc = Math.round(frame * 1_001_000 / 30.0);
+            for (long timeUs : new long[] {thirty, ntsc}) {
+                float progress = Math.max(0f, Math.min(1f, (timeUs - 1_000_000) / 2_000_000f));
+                assertEquals("at " + timeUs + " µs", 100f + 200f * progress,
+                        overlay.atMicros(timeUs).getCenterX(), EPSILON);
+                assertEquals(1f + 2f * progress, overlay.atMicros(timeUs).getScale(), EPSILON);
+            }
+        }
+    }
+
+    @Test
+    public void isShownAtMicrosAgreesWithTheTimeRangeToTheMicrosecond() {
+        Overlay overlay = Overlay.Builder.text("x").setTimeRangeMillis(1000, 2000).build();
+        assertFalse(overlay.isShownAtMicros(999_999));
+        assertTrue(overlay.isShownAtMicros(1_000_000));
+        assertTrue(overlay.isShownAtMicros(1_999_999));
+        assertFalse(overlay.isShownAtMicros(2_000_000));
+        assertTrue(Overlay.Builder.text("y").build().isShownAtMicros(Long.MAX_VALUE / 2));
     }
 
     @Test

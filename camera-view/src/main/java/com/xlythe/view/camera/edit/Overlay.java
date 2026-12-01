@@ -225,6 +225,13 @@ public final class Overlay implements Parcelable {
         return timeMillis >= mStartMillis && (mEndMillis == UNSET_TIME || timeMillis < mEndMillis);
     }
 
+    /** Whether the item shows at a moment of a video, in microseconds, such as a frame's. */
+    @AnyThread
+    boolean isShownAtMicros(long timeUs) {
+        return timeUs >= mStartMillis * 1000
+                && (mEndMillis == UNSET_TIME || timeUs < mEndMillis * 1000);
+    }
+
     /** How opaque the item is where no keyframe says otherwise, from 0 for invisible to 1. */
     @AnyThread
     public float getOpacity() {
@@ -251,19 +258,31 @@ public final class Overlay implements Parcelable {
     @AnyThread
     @NonNull
     public Overlay at(long timeMillis) {
+        return atMicros(timeMillis * 1000);
+    }
+
+    /**
+     * The item as it stands at a moment of a video in microseconds, as {@link #at(long)} says:
+     * the unit of a frame's presentation time, so an export draws each frame at its own moment
+     * rather than at the millisecond before it.
+     */
+    @AnyThread
+    @NonNull
+    Overlay atMicros(long timeUs) {
         if (mKeyframes.isEmpty()) {
             return this;
         }
-        long time = timeMillis - mStartMillis;
+        long sinceStartUs = timeUs - mStartMillis * 1000;
         Builder builder = new Builder(this)
-                .setCenter(Keyframe.valueAt(mKeyframes, Keyframe.CENTER_X, time, mCenterX),
-                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, time, mCenterY))
-                .setRotationDegrees(
-                        Keyframe.valueAt(mKeyframes, Keyframe.ROTATION, time, mRotationDegrees));
+                .setCenter(
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_X, sinceStartUs, mCenterX),
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, sinceStartUs, mCenterY))
+                .setRotationDegrees(Keyframe.valueAt(
+                        mKeyframes, Keyframe.ROTATION, sinceStartUs, mRotationDegrees));
         // Every keyframe's scale is positive and its opacity within 0 to 1, and no easing
         // overshoots its ends, so these stay in range without the setters' checks.
-        builder.mScale = Keyframe.valueAt(mKeyframes, Keyframe.SCALE, time, mScale);
-        builder.mOpacity = Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, time, mOpacity);
+        builder.mScale = Keyframe.valueAt(mKeyframes, Keyframe.SCALE, sinceStartUs, mScale);
+        builder.mOpacity = Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, sinceStartUs, mOpacity);
         builder.mKeyframes = Collections.emptyList();
         return builder.build();
     }
