@@ -267,6 +267,30 @@ public class LargeImageView extends View {
         mExecutor = executor;
     }
 
+    /** Decodes on a number of threads, for device tests that measure whether more help. */
+    @VisibleForTesting
+    void setWorkerCount(int count) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(count, count, 1, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>());
+        executor.allowCoreThreadTimeOut(true);
+        mExecutor = executor;
+    }
+
+    /**
+     * How many tiles on screen, at the detail the view is zoomed to, are not decoded yet, so
+     * that part shows soft: for device tests that time how long a newly shown area stays so.
+     */
+    @VisibleForTesting
+    int getMissingTileCount() {
+        int missing = 0;
+        for (Long key : mNeeded) {
+            if (!mTiles.containsKey(key)) {
+                missing++;
+            }
+        }
+        return missing;
+    }
+
     @VisibleForTesting
     void setOpener(@NonNull ImageSources.Opener opener) {
         mOpener = opener;
