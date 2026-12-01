@@ -42,6 +42,7 @@ import android.view.Surface;
 
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
+import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -64,6 +65,7 @@ import com.xlythe.view.camera.stream.VideoRecorder;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -112,6 +114,19 @@ public class Camera2Module extends ICameraModule {
     static final Size MAX_SUPPORTED_SIZE = new Size(1920, 1080);
 
     /**
+     * The largest preview a camera streaming beside another is promised: s720p in the guaranteed
+     * concurrent stream combinations, which give every such camera a preview this size or smaller
+     * and one more output.
+     */
+    static final Size CONCURRENT_PREVIEW_SIZE = new Size(1280, 720);
+
+    /**
+     * The largest still or recording a camera streaming beside another is promised: s1440p in
+     * the same table.
+     */
+    static final Size CONCURRENT_OUTPUT_SIZE = new Size(1920, 1440);
+
+    /**
      * The largest preview the camera is guaranteed to manage alongside a full-size still capture.
      *
      * <p>Camera2's guaranteed stream combinations define PREVIEW as the largest output at most
@@ -126,6 +141,11 @@ public class Camera2Module extends ICameraModule {
      */
     @NonNull
     Size getPreviewSizeCap(@NonNull List<Size> candidates) {
+        if (mBesideOthers) {
+            // Beside another camera only the concurrent table applies, and it asks for less.
+            return largestWithin(candidates, CONCURRENT_PREVIEW_SIZE) != null
+                    ? CONCURRENT_PREVIEW_SIZE : smallestOrCap(candidates, CONCURRENT_PREVIEW_SIZE);
+        }
         Size guaranteed = guaranteedPreviewCap(displaySize());
         if (largestWithin(candidates, guaranteed) == null) {
             // Every output this camera offers is larger than the panel, which happens on a small
@@ -143,6 +163,13 @@ public class Camera2Module extends ICameraModule {
             return largest;
         }
         return guaranteed;
+    }
+
+    /** The smallest candidate, or the cap itself when there are none. */
+    @NonNull
+    private static Size smallestOrCap(@NonNull List<Size> candidates, @NonNull Size cap) {
+        Size smallest = smallestOf(candidates);
+        return smallest == null ? cap : smallest;
     }
 
     /** The smallest candidate by area, or null when there are none. */
@@ -789,6 +816,37 @@ public class Camera2Module extends ICameraModule {
     @NonNull private final BusyCameraRetry mBusyRetry;
 
     /**
+     * Whether another CameraView in this process streams a camera beside this one's, which holds
+     * every session to the sizes the platform promises cameras streaming together.
+     */
+    private boolean mBesideOthers;
+
+    /** How this module takes part in the process-wide record of open cameras. */
+    private final OpenCameras.Holder mHolder = new OpenCameras.Holder() {
+        @Override
+        public void onCompanyChanged(boolean hasCompany) {
+            mBesideOthers = hasCompany;
+            // A recording keeps its session; the one after it is built to fit. A stream is rebuilt
+            // like any other session, as master now does for settings.
+            if (mCameraDevice != null && mActiveSession != null && !isRecordingSession()) {
+                setSession(newPictureSession());
+            }
+        }
+
+        @Override
+        public boolean canShare() {
+            return mBesideOthers || !isRecordingSession();
+        }
+
+        @Override
+        public boolean holdsCamera() {
+            // Still wanted, whether open, opening, or waiting out a camera changing hands. Every
+            // close, refusal and failure that gives the camera up clears it.
+            return mIsOpen;
+        }
+    };
+
+    /**
      * Generation to open after the previous Camera2 device reports that it has fully closed, or
      * zero when no lens switch is waiting for device release.
      */
@@ -876,6 +934,10 @@ public class Camera2Module extends ICameraModule {
     private void openCamera(int generation) {
         try {
             mActiveCamera = getActiveCamera();
+            // Beside the cameras other views have open where the device streams them together;
+            // otherwise opened as ever, the camera service deciding, and tried again while busy.
+            mBesideOthers = OpenCameras.claim(mHolder, mActiveCamera, concurrentCameraIds())
+                    == OpenCameras.BESIDE;
             if (DEBUG) Log.d(TAG, "Opening camera " + mActiveCamera);
             mCameraManager.openCamera(mActiveCamera, createStateCallback(generation), mHandler);
         } catch (CameraAccessException e) {
@@ -896,6 +958,7 @@ public class Camera2Module extends ICameraModule {
         mIsOpen = false;
         mBusyRetry.cancel();
         closeCameraResources();
+        letCameraGo();
         onCameraError(new IllegalStateException("Failed to open Camera2 device", error));
     }
 
@@ -952,6 +1015,7 @@ public class Camera2Module extends ICameraModule {
             closeCameraResources();
             if (!retryWhileBusy()) {
                 mIsOpen = false;
+                letCameraGo();
                 onCameraError(new IllegalStateException(message));
             }
             return;
@@ -969,6 +1033,7 @@ public class Camera2Module extends ICameraModule {
             });
         } else if (mIsOpen) {
             mIsOpen = false;
+            letCameraGo();
             onCameraError(new IllegalStateException(message));
         }
     }
@@ -1490,6 +1555,7 @@ public class Camera2Module extends ICameraModule {
             mIsOpen = false;
             mGeneration++;
             closeCameraResources();
+            letCameraGo();
             onCameraError(new IllegalStateException(message, cause));
         }
     }
@@ -1576,6 +1642,75 @@ public class Camera2Module extends ICameraModule {
         mIsFocusPending = false;
         mGeneration++;
         closeCameraResources();
+        letCameraGo();
+    }
+
+    /** Takes this module's camera off the process-wide record, once it is closed for good. */
+    @MainThread
+    private void letCameraGo() {
+        OpenCameras.release(mHolder);
+        mBesideOthers = false;
+    }
+
+    /**
+     * The sets of cameras this device can stream at the same time, which are none before API 30
+     * and wherever the device cannot say.
+     */
+    @NonNull
+    private Collection<? extends Collection<String>> concurrentCameraIds() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return Collections.emptySet();
+        }
+        try {
+            return mCameraManager.getConcurrentCameraIds();
+        } catch (CameraAccessException | RuntimeException error) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", error);
+            return Collections.emptySet();
+        }
+    }
+
+    /**
+     * True where one of the device's concurrent sets holds this view's camera and the one a view
+     * set to {@code other} would open. Both then stream and record at the concurrent sizes, which
+     * is what the record of open cameras arranges once the second view opens.
+     */
+    @MainThread
+    @Override
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return false;
+        }
+        try {
+            boolean front = other == CameraView.LensFacing.FRONT;
+            if (front == isUsingFrontFacingCamera()) {
+                return false;
+            }
+            String mine = getActiveCamera();
+            // The camera setLensFacing() would pick, so the answer is about the camera that
+            // second view really opens.
+            String theirs = preferredCamera(getAvailableCameraIds(), front
+                    ? CameraCharacteristics.LENS_FACING_FRONT
+                    : CameraCharacteristics.LENS_FACING_BACK);
+            if (theirs == null || theirs.equals(mine)) {
+                return false;
+            }
+            for (Collection<String> set : concurrentCameraIds()) {
+                if (set.contains(mine) && set.contains(theirs)) {
+                    return true;
+                }
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", e);
+        }
+        return false;
+    }
+
+    /**
+     * Whether another CameraView streams a camera beside this one, which holds the sessions to
+     * the sizes promised to cameras streaming together.
+     */
+    boolean isBesideOtherCameras() {
+        return mBesideOthers;
     }
 
     @Override
@@ -3204,10 +3339,13 @@ public class Camera2Module extends ICameraModule {
             // camera's full rate into a session that has room for nothing but the preview and the
             // recorder, so frames being drawn refuse it too.
             boolean drawing = getEffect() != null;
-            highSpeed = drawing ? null : highSpeedFor(slowMotionFrameRate);
+            // The concurrent stream table, which a camera beside another streams within, has no
+            // high-speed session.
+            highSpeed = drawing || mBesideOthers ? null : highSpeedFor(slowMotionFrameRate);
             if (highSpeed == null) {
                 Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
-                        + " frames a second" + (drawing ? " while frames are drawn" : ""));
+                        + " frames a second" + (drawing ? " while frames are drawn"
+                        : mBesideOthers ? " beside another camera" : ""));
                 onVideoFailed();
                 return;
             }
