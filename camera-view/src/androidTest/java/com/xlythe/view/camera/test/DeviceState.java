@@ -66,6 +66,8 @@ public final class DeviceState {
             "processCaptureRequest: Timeout waiting for JPEG compression to complete!",
             "waitUntilDrainedLocked: Error waiting for HAL to drain",
     };
+    /** The tag this library logs under. */
+    private static final String LIBRARY_TAG = "CameraView";
     /** Room in the log for two tests' worth of camera logging, which is what is searched. */
     private static final String LOG_BUFFER_SIZE = "16M";
 
@@ -237,6 +239,28 @@ public final class DeviceState {
             }
         }
         return null;
+    }
+
+    /**
+     * When the library last logged a line containing the text, at or after the given epoch
+     * time, in epoch milliseconds, or 0 if it has not.
+     */
+    static long lastLibraryLogSince(@NonNull String text, long sinceMillis) throws IOException {
+        enlargeTheLogBuffer();
+        boolean epoch = Build.VERSION.SDK_INT >= 24;
+        String format = epoch ? "epoch" : "time";
+        long last = 0;
+        for (String line : shell("logcat -d -v " + format + " -s " + LIBRARY_TAG + ":D")
+                .split("\n")) {
+            if (!line.contains(text)) {
+                continue;
+            }
+            Long loggedAt = epoch ? epochMillisOf(line) : timeMillisOf(line);
+            if (loggedAt != null && loggedAt >= sinceMillis) {
+                last = Math.max(last, loggedAt);
+            }
+        }
+        return last;
     }
 
     /** When an epoch-format line was logged, or null for a line logcat wrapped. */
