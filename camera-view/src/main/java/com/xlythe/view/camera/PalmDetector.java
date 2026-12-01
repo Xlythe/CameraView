@@ -181,7 +181,7 @@ public final class PalmDetector implements FrameStream.Analyzer, Closeable {
         }
     }
 
-    /** Releases the model. */
+    /** Releases the model. Stop the frame analysis it was started with as well. */
     @Override
     public void close() {
         if (mClosed.compareAndSet(false, true)) {

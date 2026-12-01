@@ -512,6 +512,20 @@ mCameraView.stopFrameAnalysis();
 mSmiles.close();
 ```
 
+PalmDetector reports an open palm held up for a moment, for a palm timer: start your countdown in
+onPalm. It is a frame analyzer too, and reports once per raised hand. It needs MediaPipe's gesture
+recognizer in your own dependencies, `com.google.mediapipe:tasks-vision`, and Google's
+`gesture_recognizer.task` model, in your assets or a file you downloaded.
+```java
+if (PalmDetector.isAvailable()) {
+  mPalms = new PalmDetector(context, () -> startCountdown());
+  mCameraView.startFrameAnalysis(mPalms, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+}
+// Later
+mCameraView.stopFrameAnalysis();
+mPalms.close();
+```
+
 VoiceCommands listens for phrases you choose, in your user's language, and reports each one it
 hears. It needs RECORD_AUDIO, and a manifest that can see the speech recognizer. A recording needs
 the microphone too, so stop listening before one starts.
@@ -650,18 +664,6 @@ mCameraView.startFrameAnalysis(frame -> {
   // ... and frame.getFrameToViewTransform() maps a result onto the view
 }, new FrameStream.Params().setMaxSize(new Size(640, 480)));
 mCameraView.stopFrameAnalysis();
-```
-
-PalmDetector is an analyzer that reports an open palm held up for a moment, for a palm timer: start
-your countdown in onPalm. It reports once per raised hand, and only reports. It runs MediaPipe's
-gesture recognizer: add `com.google.mediapipe:tasks-vision` to your dependencies and Google's
-`gesture_recognizer.task` model to your assets, or pass its file. It needs API 24, and
-PalmDetector.isAvailable says whether MediaPipe is there.
-```java
-PalmDetector palms = new PalmDetector(context, () -> startCountdown());
-mCameraView.startFrameAnalysis(palms, new FrameStream.Params().setMaxSize(new Size(640, 480)));
-mCameraView.stopFrameAnalysis();
-palms.close(); // releases the model
 ```
 
 Panoramas
