@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.AttributeSet;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -152,8 +153,8 @@ public class SelectionView extends View {
     private static final float RING_DP = 18f;
     /** How wide the ring's core is, in dp. */
     private static final float RING_STROKE_DP = 3f;
-    /** How far the waiting ring bursts outwards once its object arrives, in dp. */
-    private static final float RING_BURST_DP = 16f;
+    /** The radius of the ring a selection set without a gesture grows out from, in dp. */
+    private static final float SEED_DP = 10f;
     /** How far along a line its colours take to come round again, in dp. */
     private static final float COLOR_CYCLE_DP = 280f;
     /** How far behind the finger the loop has narrowed most of the way to its tail, in dp. */
@@ -204,14 +205,21 @@ public class SelectionView extends View {
     private static final long SETTLE_MILLIS = 320;
     /** How long a reveal lasts, to the end of the sweep. */
     private static final long REVEAL_MILLIS = SWEEP_DELAY_MILLIS + SWEEP_MILLIS;
-    /** How long a cleared selection takes to fade away, in milliseconds. */
-    private static final long CLEAR_MILLIS = 220;
+    /** How long a cleared selection takes to let go and fade away, in milliseconds. */
+    private static final long CLEAR_MILLIS = 300;
+    /**
+     * How far back towards where it came from an outline goes as it clears: the reveal run
+     * partly backwards, so letting go reads as the opposite of pulling tight.
+     */
+    private static final float CLEAR_REVERSE = 0.6f;
+    /** How far through the pull the outline lands on the object, the moment of the tick. */
+    private static final float ARRIVAL = 0.62f;
+    /** How white-hot a tap's ring flares as its object arrives, before it grows onto it. */
+    private static final float TAP_FLASH = 1.2f;
     /** How long what a finger drew takes to fade away, in milliseconds. */
     private static final long FADE_MILLIS = 220;
     /** How long a ring takes to open out after a tap, in milliseconds. */
     private static final long RING_OPEN_MILLIS = 240;
-    /** How long the waiting ring takes to burst outwards once the tap's object arrives. */
-    private static final long RING_BURST_MILLIS = 260;
     /**
      * How long the view waits for {@link #setSelection} after a gesture before it lets the gesture
      * fade, for an app that found nothing and so had no new selection to set.
@@ -250,6 +258,14 @@ public class SelectionView extends View {
     private final float mDensity;
     /** Hands outlines traced on the worker back to the main thread. */
     private final Handler mMain = new Handler(Looper.getMainLooper());
+    /** The one haptic tick of a selection landing on its object. */
+    private final Runnable mSettleTick = new Runnable() {
+        @Override
+        public void run() {
+            // The system's touch feedback setting, and the view's own, decide whether it's felt.
+            performHapticFeedback(settleFeedback());
+        }
+    };
     /** Lets the gesture fade when no selection comes, after {@link #WAIT_TIMEOUT_MILLIS}. */
     private final Runnable mWaitTimeout = new Runnable() {
         @Override
@@ -307,8 +323,6 @@ public class SelectionView extends View {
     /** The highlight, which leads the palette. */
     @ColorInt
     private int mHighlight;
-    /** Light from a point outwards, opaque within a disc of radius 1; set with the highlight. */
-    private RadialGradient mDiscShader;
     /** A ring of light, the shape of a circle of radius 1; set with the highlight. */
     private RadialGradient mRingShader;
     /** A band of light one unit wide, running along x; set with the highlight. */
@@ -402,8 +416,10 @@ public class SelectionView extends View {
     private float mMaskScaleX = 1f;
     /** Pixels of {@link #mShownMask} per pixel of the picture, down. */
     private float mMaskScaleY = 1f;
-    /** Whether the reveal pulls a loop tight, rather than spreading light from a point. */
-    private boolean mFromLoop;
+    /** Whether the reveal spreads light from a tap through the object as its ring grows. */
+    private boolean mFromTap;
+    /** How wide the outline's core was as the reveal began, in dp: a loop's, or a ring's. */
+    private float mMorphCore;
     /** Where the loop was as the reveal began, x then y, in the picture's pixels. */
     private final float[] mMorphFrom = new float[LOOP_POINTS * 2];
     /** How wide each point of the loop was as the reveal began. */
@@ -422,8 +438,6 @@ public class SelectionView extends View {
     private float mOriginY;
     /** How far the light spreads: to the outlines' furthest point, in the picture's pixels. */
     private float mReach;
-    /** The waiting ring's radius when its object arrived, in the view's pixels. */
-    private float mRingFrom;
     /** How dark the rest of the picture was when the reveal began, out of 1. */
     private float mScrimFrom;
     /** The outlines' bounds, in the picture's pixels, which the light sweeps across. */
@@ -491,8 +505,6 @@ public class SelectionView extends View {
         int light = mix(mHighlight, Color.WHITE, 0.65f);
         int clear = light & 0x00FFFFFF;
         int bright = withAlpha(light, LIGHT_ALPHA);
-        mDiscShader = new RadialGradient(0, 0, 1, new int[] {Color.BLACK, Color.BLACK,
-                Color.TRANSPARENT}, new float[] {0f, 0.82f, 1f}, Shader.TileMode.CLAMP);
         mRingShader = new RadialGradient(0, 0, 1, new int[] {clear, clear, bright, clear},
                 new float[] {0f, 0.66f, 0.93f, 1f}, Shader.TileMode.CLAMP);
         mSweepShader = new LinearGradient(0, 0, 1, 0, new int[] {clear, bright, clear},
@@ -588,6 +600,7 @@ public class SelectionView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         mMain.removeCallbacks(mWaitTimeout);
+        mMain.removeCallbacks(mSettleTick);
     }
 
     /** Fits the picture inside the view, centred, as {@link OverlayView} does. */
@@ -838,6 +851,7 @@ public class SelectionView extends View {
         if (state == SHOWING_NOTHING || state == SHOWING_CLEARING) {
             return;
         }
+        mMain.removeCallbacks(mSettleTick);
         mClearedAt = state == SHOWING_STILL ? ENDED : elapsed(now, mShowingTime, mShowingScale);
         mShowing = SHOWING_CLEARING;
         mShowingTime = now;
@@ -943,35 +957,13 @@ public class SelectionView extends View {
         mShownScrim = traced.scrim;
         mMaskScaleX = traced.mask.getWidth() / (float) selection.width();
         mMaskScaleY = traced.mask.getHeight() / (float) selection.height();
-        float cycle = COLOR_CYCLE_DP * mDensity / Math.max(1e-3f, scaleOf(mCanvasToView));
-        mOutlinePhases = new float[mOutlines.length][];
-        mOutlineBounds.setEmpty();
-        for (int k = 0; k < mOutlines.length; k++) {
-            float[] outline = mOutlines[k];
-            int count = outline.length / 2;
-            float perimeter = 0;
-            for (int i = 0; i < count; i++) {
-                int j = (i + 1) % count;
-                perimeter += (float) Math.hypot(outline[j * 2] - outline[i * 2],
-                        outline[j * 2 + 1] - outline[i * 2 + 1]);
-                if (k == 0 && i == 0) {
-                    mOutlineBounds.set(outline[0], outline[1], outline[0], outline[1]);
-                } else {
-                    mOutlineBounds.union(outline[i * 2], outline[i * 2 + 1]);
-                }
-            }
-            int cycles = Math.max(1, Math.round(perimeter / cycle));
-            float[] phases = new float[count];
-            for (int i = 0; i < count; i++) {
-                phases[i] = cycles * i / (float) count;
-            }
-            mOutlinePhases[k] = phases;
-        }
         boolean gestureShowing = mGesture == GESTURE_WAITING || mGesture == GESTURE_FADING;
-        mFromLoop = gestureShowing && mMark == MARK_LOOP && mOutlines.length > 0;
-        mRingFrom = 0;
-        mRevealFlow = 0;
-        if (mFromLoop) {
+        boolean fromLoop = gestureShowing && mMark == MARK_LOOP;
+        mFromTap = gestureShowing && mMark == MARK_RING;
+        mRevealFlow = gestureShowing ? flow(now) : 0f;
+        float viewScale = Math.max(1e-3f, scaleOf(mCanvasToView));
+        boundOutlines();
+        if (fromLoop) {
             // The loop as it's drawn now is where the pull starts.
             float opacity = gestureOpacity(now);
             float closing = closing(now);
@@ -985,20 +977,64 @@ public class SelectionView extends View {
                         : lerp(mStrokeHeat[i], 0f, closing);
                 mMorphPhase[i] = lerp(mStrokePhase[i], mClosedPhase[i], closing);
             }
-            // The outline keeps the loop's colours, point for point.
-            System.arraycopy(mClosedPhase, 0, mOutlinePhases[0], 0, LOOP_POINTS);
-            mRevealFlow = flow(now);
+            mMorphCore = STROKE_DP;
             float[] centre = centroid(mClosed);
             mOriginX = centre[0];
             mOriginY = centre[1];
-        } else if (gestureShowing && mMark == MARK_RING) {
-            mOriginX = mTapX;
-            mOriginY = mTapY;
-            mRingFrom = ringRadius(now) * gestureOpacity(now);
-            mRevealFlow = flow(now);
         } else {
-            mOriginX = mOutlineBounds.centerX();
-            mOriginY = mOutlineBounds.centerY();
+            // A tap's ring, flaring white, or a small ring at the object's middle, grows out onto
+            // the outline as a loop pulls in onto it.
+            float radius;
+            float opacity;
+            if (mFromTap) {
+                mOriginX = mTapX;
+                mOriginY = mTapY;
+                radius = ringRadius(now) / viewScale;
+                opacity = gestureOpacity(now);
+            } else {
+                mOriginX = mOutlineBounds.centerX();
+                mOriginY = mOutlineBounds.centerY();
+                radius = SEED_DP * mDensity / viewScale;
+                opacity = 1f;
+            }
+            for (int i = 0; i < LOOP_POINTS; i++) {
+                double angle = 2 * Math.PI * i / LOOP_POINTS - Math.PI / 2;
+                mMorphFrom[i * 2] = mOriginX + radius * (float) Math.cos(angle);
+                mMorphFrom[i * 2 + 1] = mOriginY + radius * (float) Math.sin(angle);
+                mMorphWidth[i] = 1f;
+                mMorphAlpha[i] = opacity;
+                mMorphHeat[i] = mFromTap ? TAP_FLASH : 0.6f;
+                mMorphPhase[i] = i / (float) LOOP_POINTS;
+            }
+            mMorphCore = mFromTap ? RING_STROKE_DP : EDGE_DP;
+            if (mOutlines.length > 0) {
+                // Turned to start where the ring starts, so each point travels outwards.
+                mOutlines[0] = SelectionContour.alignTo(mMorphFrom, mOutlines[0]);
+                mOutlineVisibility[0] = SelectionContour.visibility(mOutlines[0],
+                        selection.width(), selection.height());
+            }
+        }
+        float cycle = COLOR_CYCLE_DP * mDensity / viewScale;
+        mOutlinePhases = new float[mOutlines.length][];
+        for (int k = 0; k < mOutlines.length; k++) {
+            float[] outline = mOutlines[k];
+            int count = outline.length / 2;
+            float perimeter = 0;
+            for (int i = 0; i < count; i++) {
+                int j = (i + 1) % count;
+                perimeter += (float) Math.hypot(outline[j * 2] - outline[i * 2],
+                        outline[j * 2 + 1] - outline[i * 2 + 1]);
+            }
+            int cycles = Math.max(1, Math.round(perimeter / cycle));
+            float[] phases = new float[count];
+            for (int i = 0; i < count; i++) {
+                phases[i] = cycles * i / (float) count;
+            }
+            mOutlinePhases[k] = phases;
+        }
+        if (fromLoop && mOutlines.length > 0) {
+            // The outline keeps the loop's colours, point for point.
+            System.arraycopy(mClosedPhase, 0, mOutlinePhases[0], 0, LOOP_POINTS);
         }
         mReach = 1f;
         for (float[] outline : mOutlines) {
@@ -1014,7 +1050,27 @@ public class SelectionView extends View {
         mShowing = SHOWING_REVEAL;
         mShowingTime = now;
         mShowingScale = durationScale();
+        mMain.removeCallbacks(mSettleTick);
+        if (mOutlines.length > 0) {
+            mMain.postDelayed(mSettleTick,
+                    Math.round(ARRIVAL * MORPH_MILLIS * Math.max(0f, mShowingScale)));
+        }
         invalidate();
+    }
+
+    /** Bounds the outlines, in the picture's pixels, which the light sweeps across. */
+    private void boundOutlines() {
+        mOutlineBounds.setEmpty();
+        for (int k = 0; k < mOutlines.length; k++) {
+            float[] outline = mOutlines[k];
+            for (int i = 0; i < outline.length; i += 2) {
+                if (k == 0 && i == 0) {
+                    mOutlineBounds.set(outline[0], outline[1], outline[0], outline[1]);
+                } else {
+                    mOutlineBounds.union(outline[i], outline[i + 1]);
+                }
+            }
+        }
     }
 
     /**
@@ -1029,26 +1085,20 @@ public class SelectionView extends View {
         if (state == SHOWING_NOTHING || mask == null) {
             return false;
         }
-        float t;
-        float visible;
-        if (state == SHOWING_CLEARING) {
-            t = mClearedAt;
-            visible = 1f - Math.min(1f, elapsed(now, mShowingTime, mShowingScale) / CLEAR_MILLIS);
-            visible *= visible;
-        } else {
-            t = elapsed(now, mShowingTime, mShowingScale);
-            visible = 1f;
-        }
+        boolean clearing = state == SHOWING_CLEARING;
+        float t = clearing ? mClearedAt : elapsed(now, mShowingTime, mShowingScale);
+        float letGo = clearing
+                ? Math.min(1f, elapsed(now, mShowingTime, mShowingScale) / CLEAR_MILLIS) : 0f;
+        float visible = 1f - letGo * letGo;
         float density = mDensity;
-        float morph = mFromLoop ? spring(t / MORPH_MILLIS) : 1f;
+        float morph = morphAt(t, letGo);
         float settle = easeInOut(Math.min(1f, t / MORPH_MILLIS));
-        float spread = mFromLoop ? 1f : easeOut(Math.min(1f, t / RIPPLE_MILLIS));
+        float spread = mFromTap ? easeOut(Math.min(1f, t / RIPPLE_MILLIS)) : 1f;
         float radius = Math.max(0.5f, spread * mReach * 1.04f);
         float scrim = lerp(mScrimFrom, mDim, easeOut(Math.min(1f, t / SCRIM_MILLIS)));
         float flow = mRevealFlow + FLOW_PER_SECOND * SETTLE_MILLIS / 1000f
                 * (1f - (float) Math.exp(-t / SETTLE_MILLIS));
-        float arrival = mFromLoop ? MORPH_MILLIS * 0.62f : RIPPLE_MILLIS * 0.7f;
-        float bloom = (float) Math.exp(-sq((t - arrival) / 170f));
+        float bloom = (float) Math.exp(-sq((t - ARRIVAL * MORPH_MILLIS) / 170f));
 
         mPictureBounds.set(0, 0, mCanvasWidth, mCanvasHeight);
         mCanvasToView.mapRect(mPictureBounds);
@@ -1060,7 +1110,8 @@ public class SelectionView extends View {
         Bitmap scrimMask = mShownScrim;
         if (scrim * visible > 0.002f) {
             mScrimPaint.setAlpha(Math.round(255 * scrim * visible));
-            boolean pulling = mFromLoop && t < MORPH_MILLIS;
+            // While the outline moves, pulling tight or letting go, the hole is its path.
+            boolean pulling = mOutlines.length > 0 && (t < MORPH_MILLIS || clearing);
             if (pulling && mOutlines.length == 1) {
                 // One loop: the picture with the loop as a hole in it, drawn at once.
                 morphPoints(morph, mScratch);
@@ -1073,9 +1124,8 @@ public class SelectionView extends View {
                 canvas.clipRect(mPictureBounds);
                 canvas.drawPath(mHolePath, mScrimPaint);
                 canvas.restore();
-            } else if (pulling || spread < 1f || scrimMask == null) {
-                // Several holes, or a hole that is the mask and a growing disc at once, are cut
-                // from a layer.
+            } else if (pulling || scrimMask == null) {
+                // Several holes are cut from a layer.
                 int layer = InkRenderer.saveLayer(canvas, mPictureBounds, null);
                 canvas.drawRect(mPictureBounds, mScrimPaint);
                 if (pulling) {
@@ -1094,15 +1144,6 @@ public class SelectionView extends View {
                 } else {
                     canvas.save();
                     canvas.concat(mMaskMatrix);
-                    if (spread < 1f) {
-                        mShaderMatrix.setScale(radius, radius);
-                        mShaderMatrix.postTranslate(mOriginX, mOriginY);
-                        mShaderMatrix.postScale(mMaskScaleX, mMaskScaleY);
-                        mDiscShader.setLocalMatrix(mShaderMatrix);
-                        mMaskHolePaint.setShader(mDiscShader);
-                    } else {
-                        mMaskHolePaint.setShader(null);
-                    }
                     canvas.drawBitmap(mask, 0, 0, mMaskHolePaint);
                     canvas.restore();
                 }
@@ -1119,7 +1160,7 @@ public class SelectionView extends View {
         // Light through the object: the front of the spread from a tap, then one sweep across.
         canvas.save();
         canvas.concat(mMaskMatrix);
-        if (!mFromLoop && spread < 1f) {
+        if (mFromTap && spread < 1f) {
             mShaderMatrix.setScale(radius, radius);
             mShaderMatrix.postTranslate(mOriginX, mOriginY);
             mShaderMatrix.postScale(mMaskScaleX, mMaskScaleY);
@@ -1157,7 +1198,7 @@ public class SelectionView extends View {
             float core;
             float glowWidth;
             float glow;
-            if (k == 0 && mFromLoop) {
+            if (k == 0) {
                 morphPoints(morph, mPoints);
                 for (int i = 0; i < count; i++) {
                     mWidths[i] = lerp(mMorphWidth[i], 1f, settle);
@@ -1165,27 +1206,16 @@ public class SelectionView extends View {
                     mHeats[i] = lerp(mMorphHeat[i], 0f, settle) + 0.9f * bloom;
                     mPhases[i] = lerp(mMorphPhase[i], phases[i], settle) - flow;
                 }
-                core = lerp(STROKE_DP, EDGE_DP, settle) * density;
+                core = lerp(mMorphCore, EDGE_DP, settle) * density;
                 glowWidth = lerp(GLOW_DP, EDGE_GLOW_DP, settle) * density;
                 glow = lerp(GLOW_ALPHA, EDGE_GLOW_ALPHA, settle) * (1f + 0.6f * bloom);
             } else {
+                // Other objects the loop took light up as the first lands.
                 mCanvasToView.mapPoints(mPoints, 0, outline, 0, count);
-                float band = Math.max(mReach * 0.12f, 1f);
                 for (int i = 0; i < count; i++) {
-                    float lit;
-                    float heat;
-                    if (mFromLoop) {
-                        lit = settle;
-                        heat = 0.9f * bloom;
-                    } else {
-                        float d = (float) Math.hypot(outline[i * 2] - mOriginX,
-                                outline[i * 2 + 1] - mOriginY);
-                        lit = smoothstep(d - band, d + band * 0.25f, radius);
-                        heat = 1.1f * (float) Math.exp(-sq((radius - d) / band));
-                    }
                     mWidths[i] = 1f;
-                    mAlphas[i] = lit * shown[i] * visible;
-                    mHeats[i] = heat;
+                    mAlphas[i] = settle * shown[i] * visible;
+                    mHeats[i] = 0.9f * bloom;
                     mPhases[i] = phases[i] - flow;
                 }
                 core = EDGE_DP * density;
@@ -1195,22 +1225,33 @@ public class SelectionView extends View {
             drawLine(canvas, count, true, 1f, core, glowWidth, Math.min(1f, glow));
         }
 
-        // The ring a tap left, bursting outwards as the light leaves it.
-        if (!mFromLoop && mRingFrom > 0 && t < RING_BURST_MILLIS) {
-            float burst = easeOut(t / RING_BURST_MILLIS);
-            mPoint[0] = mOriginX;
-            mPoint[1] = mOriginY;
-            mCanvasToView.mapPoints(mPoint);
-            ringPoints(mPoint[0], mPoint[1], mRingFrom + burst * RING_BURST_DP * density,
-                    (1f - burst) * visible, mRevealFlow);
-            drawLine(canvas, RING_POINTS, true, 1f, RING_STROKE_DP * density,
-                    GLOW_DP * density, GLOW_ALPHA);
-        }
-
         if (state == SHOWING_REVEAL && t >= REVEAL_MILLIS) {
             mShowing = SHOWING_STILL;
         }
         return mShowingScale > 0 && (state == SHOWING_REVEAL || state == SHOWING_CLEARING);
+    }
+
+    /**
+     * How far the main outline has come from where it started, a loop or a ring, onto the object:
+     * 0 to 1, a touch past 1 on the spring, and partly back as it lets go.
+     *
+     * @param t how far into the reveal, in unscaled milliseconds
+     * @param letGo how far through clearing, from 0 to 1
+     */
+    private static float morphAt(float t, float letGo) {
+        float eased = letGo * letGo * letGo;
+        return spring(Math.min(1f, t / MORPH_MILLIS)) * (1f - CLEAR_REVERSE * eased);
+    }
+
+    /** The haptic feedback for a selection landing: a confirmation, where the system has one. */
+    private static int settleFeedback() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return HapticFeedbackConstants.CONFIRM;
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            return HapticFeedbackConstants.CONTEXT_CLICK;
+        }
+        return HapticFeedbackConstants.VIRTUAL_KEY;
     }
 
     /** The loop's points as it pulls tight, in the view's pixels. */
@@ -1784,6 +1825,24 @@ public class SelectionView extends View {
     @NonNull
     float[][] getOutlines() {
         return mOutlines;
+    }
+
+    /**
+     * How far the main outline has come from its loop or ring onto the object now: 1 once settled,
+     * less while pulling tight or letting go.
+     */
+    @VisibleForTesting
+    float getMorph() {
+        long now = AnimationUtils.currentAnimationTimeMillis();
+        int state = showingState(now);
+        if (state == SHOWING_NOTHING) {
+            return 0f;
+        }
+        if (state == SHOWING_CLEARING) {
+            return morphAt(mClearedAt,
+                    Math.min(1f, elapsed(now, mShowingTime, mShowingScale) / CLEAR_MILLIS));
+        }
+        return morphAt(elapsed(now, mShowingTime, mShowingScale), 0f);
     }
 
     /** The lifted loop, closed, in the picture's pixels. */
