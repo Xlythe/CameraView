@@ -133,6 +133,11 @@ final class MediaDetector {
         } catch (IOException e) {
             Log.w(TAG, "Unable to read the metadata of " + location, e);
         }
+        if (tags != null && tags.getFormat() == MediaTags.FORMAT_JXL) {
+            // No release of Android decodes JPEG XL. Said here rather than left to the platform's
+            // decoders, which some test environments let decode anything.
+            throw new IOException(location + " is JPEG XL, which this device cannot decode");
+        }
         int kind = tags == null ? MediaTags.KIND_UNKNOWN : tags.getKind();
         int[] bounds = kind == MediaTags.KIND_IMAGE || kind == MediaTags.KIND_UNKNOWN
                 ? bounds(context, location) : null;
