@@ -152,10 +152,12 @@ public class GridAndLevelTest {
                 .addAttribute(R.attr.levelEnabled, "true")
                 .addAttribute(R.attr.levelColor, "#ff00ff00")
                 .addAttribute(R.attr.levelActivatedColor, "#ff0000ff")
+                .addAttribute(R.attr.levelGuideColor, "#ffff00ff")
                 .build());
         assertTrue(themed.isLevelEnabled());
         assertEquals(Color.GREEN, child(themed, LevelIndicator.class).getColor());
         assertEquals(Color.BLUE, child(themed, LevelIndicator.class).getLevelColor());
+        assertEquals(Color.MAGENTA, child(themed, LevelIndicator.class).getGuideColor());
     }
 
     /**
@@ -345,45 +347,89 @@ public class GridAndLevelTest {
     }
 
     /**
-     * The ladder lights only once the roll is level: then its mark shows the camera's pitch,
-     * positive with the camera down.
+     * The dash nearest the pitch lights, counted from the middle, above it as the camera points
+     * down: 10 degrees to the outermost, which stands for anything further.
      */
     @Test
-    public void theLadderLightsOnlyWhenRollIsLevel() {
-        LevelIndicator level = new LevelIndicator(context);
-        float[] up = up(5, 4);
-        level.update(up[0], up[1], up[2], 0);
-        frames(500);
-        assertEquals(4, level.getPitchDegrees(), 0.01f);
-        assertEquals(0, level.getRollLit(), 0);
-
-        up = up(0.5f, 4);
-        level.update(up[0], up[1], up[2], 0);
-        frames(500);
-        assertEquals(1, level.getRollLit(), 0);
-        assertEquals(4, level.getDrawnPitchDegrees(), 0.01f);
-        assertFalse(level.isPitchLevel());
-
-        up = up(0.5f, -6);
-        level.update(up[0], up[1], up[2], 0);
-        frames(500);
-        assertEquals("pointing up", -6, level.getDrawnPitchDegrees(), 0.01f);
+    public void theNearestDashLightsAcrossTheRange() {
+        float[][] steps = {{2, -1}, {4.5f, -1}, {6, -2}, {9, -3}, {11, -3}, {-2, 1}, {-6, 2},
+                {-9.5f, 3}, {1.2f, -1}, {-1.2f, 1}};
+        for (float[] step : steps) {
+            LevelIndicator level = new LevelIndicator(context);
+            // Into the upright level first, so 11 degrees holds on within the margin.
+            float[] up = up(3, Math.signum(step[0]) * 9);
+            level.update(up[0], up[1], up[2], 0);
+            up = up(3, step[0]);
+            level.update(up[0], up[1], up[2], 0);
+            assertEquals("at " + step[0] + " degrees", (int) step[1], level.getLitDash());
+            frames(500);
+            for (int dash = -3; dash <= 3; dash++) {
+                assertEquals("dash " + dash + " at " + step[0] + " degrees",
+                        dash == step[1] ? 1 : 0, level.getDashLit(dash), 0.001f);
+            }
+        }
     }
 
     /**
-     * Within a degree of level pitch the mark settles on the middle, and holds there to 1.5
-     * degrees.
+     * A dash lit holds on until the pitch is a little past halfway to the next, so a hand between
+     * two doesn't make them flicker.
      */
     @Test
-    public void thePitchMarkSettlesInTheMiddle() {
+    public void theLitDashHasAMargin() {
         LevelIndicator level = new LevelIndicator(context);
-        float[][] steps = {{0.6f, 0}, {1.3f, 0}, {1.7f, 1.7f}, {1.2f, 1.2f}, {-0.8f, 0}};
+        // Halfway between the first and second dashes is 5 degrees.
+        float[][] steps = {{4.9f, -1}, {5.3f, -1}, {5.6f, -2}, {4.7f, -2}, {4.4f, -1}};
         for (float[] step : steps) {
             float[] up = up(0, step[0]);
             level.update(up[0], up[1], up[2], 0);
+            assertEquals("at " + step[0] + " degrees", (int) step[1], level.getLitDash());
+        }
+    }
+
+    /**
+     * Within a degree of pointing level, held to 1.5, the middle dash lights in the level colour
+     * and no guide dash does, without a tick: only the roll ticks.
+     */
+    @Test
+    public void pointingLevelLightsTheMiddleNotTheGuide() {
+        LevelIndicator level = new LevelIndicator(context);
+        float[] up = up(3, 4);
+        level.update(up[0], up[1], up[2], 0);
+        assertEquals(-1, level.getLitDash());
+        float[][] steps = {{0.6f, 0}, {1.3f, 0}, {1.6f, -1}, {1.2f, -1}, {-0.8f, 0}};
+        for (float[] step : steps) {
+            up = up(3, step[0]);
+            level.update(up[0], up[1], up[2], 0);
+            assertEquals("at " + step[0] + " degrees", (int) step[1], level.getLitDash());
+            assertEquals(step[1] == 0, level.isPitchLevel());
+        }
+        frames(500);
+        assertEquals(1, level.getDashLit(0), 0.001f);
+        for (int dash : new int[] {-3, -2, -1, 1, 2, 3}) {
+            assertEquals("dash " + dash, 0, level.getDashLit(dash), 0.001f);
+        }
+        assertEquals("no tick for pointing level", -1,
+                shadowOf(level).lastHapticFeedbackPerformed());
+    }
+
+    /**
+     * Pitch lights whatever the roll: off level, level, and half faded with the roll alike.
+     */
+    @Test
+    public void pitchLightsWhateverTheRoll() {
+        for (float roll : new float[] {0.3f, 3, 15}) {
+            LevelIndicator level = new LevelIndicator(context);
+            float[] up = up(roll, 0.4f);
+            level.update(up[0], up[1], up[2], 0);
             frames(500);
-            assertEquals("at " + step[0] + " degrees", step[1], level.getDrawnPitchDegrees(),
-                    0.01f);
+            assertEquals("pointing level at roll " + roll, 0, level.getLitDash());
+            assertEquals(1, level.getDashLit(0), 0.001f);
+            up = up(roll, -6);
+            level.update(up[0], up[1], up[2], 0);
+            frames(500);
+            assertEquals("pointing up at roll " + roll, 2, level.getLitDash());
+            assertEquals(1, level.getDashLit(2), 0.001f);
+            assertEquals(0, level.getDashLit(0), 0.001f);
         }
     }
 
@@ -483,7 +529,7 @@ public class GridAndLevelTest {
             level.update(up[0], up[1], up[2], 0);
             assertEquals(1, level.getRollLit(), 0f);
             assertEquals(0, level.getDrawnRollDegrees(), 0f);
-            assertEquals(3, level.getDrawnPitchDegrees(), 0.01f);
+            assertEquals("the dash nearest 3 degrees down", 1, level.getDashLit(-1), 0f);
             level.update(0, 0, 1, 0);
             assertEquals(0, level.getUprightAlpha(), 0f);
             assertEquals(1, level.getTopDownAlpha(), 0f);
@@ -604,17 +650,18 @@ public class GridAndLevelTest {
     }
 
     /**
-     * Drawn level, the horizon line lies on the fixed marks in the level colour, the ladder and
-     * the ring around it. Off level, the line turns away from the marks in the ordinary colour,
-     * the ladder faint, and the ring is open where the marks run through it.
+     * Drawn level and pointing level, the horizon line lies on the fixed marks in the level
+     * colour, with the middle dash over it, inside the ring. Rolled, the line turns away from the
+     * marks in the ordinary colour, but the middle dash stays lit: it doesn't wait for the roll.
+     * The ring is open where the marks run through it.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void levelTheLineLiesOnTheMarksLit() {
         LevelIndicator level = new LevelIndicator(context);
         level.setColors(Color.GREEN, Color.BLUE);
-        // Odd, so the middle is a pixel's middle: at mdpi the ring has a 33 px radius, the
-        // marks run 29 to 47 px out, and the ladder's dashes are 5.5 px apart.
+        // Odd, so the middle is a pixel's middle: at mdpi the ring has a 34 px radius, the
+        // marks run 29 to 48 px out, and the ladder's dashes are 5.7 px apart.
         level.layout(0, 0, 401, 401);
         level.update(0, 1, 0, 0);
         Bitmap bitmap = drawn(level);
@@ -622,44 +669,46 @@ public class GridAndLevelTest {
         assertTinted("the right mark", Color.BLUE, bitmap.getPixel(238, 200));
         assertTinted("the left mark", Color.BLUE, bitmap.getPixel(162, 200));
         assertTinted("the second dash up", Color.GREEN, bitmap.getPixel(200, 189));
-        assertTinted("the ring's top", Color.GREEN, bitmap.getPixel(200, 167));
-        assertTinted("the ring below the opening", Color.GREEN, bitmap.getPixel(231, 211));
-        assertNotLine("the opening", bitmap.getPixel(233, 203));
+        assertTinted("the ring's top", Color.GREEN, bitmap.getPixel(200, 166));
+        assertTinted("the ring below the opening", Color.GREEN, bitmap.getPixel(232, 211));
+        assertNotLine("the opening", bitmap.getPixel(234, 203));
 
         float[] up = up(10, 0);
         level.update(up[0], up[1], up[2], 0);
         bitmap = drawn(level);
-        assertTinted("the middle", Color.GREEN, bitmap.getPixel(200, 200));
+        assertTinted("the middle dash", Color.BLUE, bitmap.getPixel(200, 200));
         assertTinted("the right mark", Color.GREEN, bitmap.getPixel(238, 200));
-        int dash = bitmap.getPixel(200, 189);
-        assertTinted("the second dash up", Color.GREEN, dash);
-        assertTrue("faint: " + Color.alpha(dash), Color.alpha(dash) < 160);
         // The horizon line runs ten degrees anticlockwise, away from the marks.
         assertTinted("the line", Color.GREEN, bitmap.getPixel(240,
                 Math.round(200 - 39.5f * (float) Math.tan(Math.toRadians(10)))));
     }
 
     /**
-     * Once level, the ladder's mark sits at the horizon's height: with the camera 6.7 degrees
-     * down, two of three dashes up. Off level it is not drawn.
+     * Drawn rolled and pointing down, the dash nearest the pitch is in the guide colour and the
+     * middle shows only the line; pointing level, the middle dash is in the level colour and no
+     * dash in the guide colour.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void theLaddersMarkShowsThePitch() {
+    public void theNearestDashIsDrawnInTheGuideColour() {
         LevelIndicator level = new LevelIndicator(context);
-        level.setColors(Color.GREEN, Color.BLUE);
+        level.setColors(Color.RED, Color.BLUE);
+        level.setGuideColor(Color.GREEN);
         level.layout(0, 0, 401, 401);
-        float[] up = up(0.5f, 20 / 3f);
+        float[] up = up(3, 20 / 3f);
         level.update(up[0], up[1], up[2], 0);
         Bitmap bitmap = drawn(level);
-        assertTinted("the mark", Color.BLUE, bitmap.getPixel(200, 189));
-        assertTinted("the dash below", Color.GREEN, bitmap.getPixel(200, 211));
-        assertTinted("the line", Color.BLUE, bitmap.getPixel(200, 200));
+        assertTinted("the second dash up", Color.GREEN, bitmap.getPixel(200, 189));
+        assertTinted("the first dash up", Color.RED, bitmap.getPixel(200, 194));
+        assertTinted("the line in the middle", Color.RED, bitmap.getPixel(200, 200));
 
-        up = up(5, 20 / 3f);
+        up = up(3, 0.3f);
         level.update(up[0], up[1], up[2], 0);
         bitmap = drawn(level);
-        assertTinted("only the dash", Color.GREEN, bitmap.getPixel(200, 189));
+        assertTinted("the middle dash", Color.BLUE, bitmap.getPixel(200, 200));
+        for (int y : new int[] {183, 189, 194, 206, 211, 217}) {
+            assertTinted("the dash at " + y, Color.RED, bitmap.getPixel(200, y));
+        }
     }
 
     /**
@@ -676,7 +725,7 @@ public class GridAndLevelTest {
         Bitmap bitmap = drawn(level);
         assertTinted("the dot", Color.BLUE, bitmap.getPixel(200, 200));
         assertTinted("the target", Color.BLUE, bitmap.getPixel(200, 193));
-        assertTinted("the ring", Color.BLUE, bitmap.getPixel(200, 167));
+        assertTinted("the ring", Color.BLUE, bitmap.getPixel(200, 166));
 
         // The top raised 10 degrees: the dot is 33 px (10 degrees) down at mdpi.
         float[] up = up(0, 80);
@@ -700,6 +749,7 @@ public class GridAndLevelTest {
                 PreviewGrid.themeColor(context, android.R.attr.colorAccent,
                         LevelIndicator.FALLBACK_LEVEL_COLOR));
         assertEquals(0xFF000000 | accent, level.getLevelColor());
+        assertEquals(LevelIndicator.DEFAULT_GUIDE_COLOR, level.getGuideColor());
     }
 
     /** Under the line is a soft dark shadow, fading pixel by pixel rather than in a step. */
@@ -733,12 +783,12 @@ public class GridAndLevelTest {
     }
 
     /**
-     * That a pixel is drawn in a colour - pure green or pure blue - if blended with the shadow
+     * That a pixel is drawn in a colour - pure red, green or blue - if blended with the shadow
      * or partly covered: that channel stands well clear of the other two.
      */
     private static void assertTinted(String what, int color, int pixel) {
         int[] channels = {Color.red(pixel), Color.green(pixel), Color.blue(pixel)};
-        int want = color == Color.BLUE ? 2 : 1;
+        int want = color == Color.BLUE ? 2 : color == Color.RED ? 0 : 1;
         int other = Math.max(channels[(want + 1) % 3], channels[(want + 2) % 3]);
         assertTrue(what + ": " + Integer.toHexString(pixel),
                 Color.alpha(pixel) > 40 && channels[want] - other > 100);

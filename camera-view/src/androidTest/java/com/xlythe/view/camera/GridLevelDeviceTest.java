@@ -48,8 +48,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The grid is found by difference: the same preview with and without it, whose columns and
  * rows differ only where the lines are. The level is fed readings of up directly, as the
  * sensors would, so the test knows what it should show: lit, the line on the marks, while
- * level; in its ordinary colour once tilted; the dot where straight down is pointing down, lit
- * in the target flat; then nothing once the phone leans halfway. Whether the real sensor reaches it is checked
+ * level; the middle of the ladder lit while pointing level, tilted or not; the line in its
+ * ordinary colour and the dash nearest the pitch in the guide colour once tilted and pointing
+ * down; the dot where straight down is pointing at a table, lit in the target flat; then
+ * nothing once the phone leans halfway. Whether the real sensor reaches it is checked
  * separately, by its listening while shown and not once the activity is in the background.</p>
  */
 @RunWith(Parameterized.class)
@@ -182,13 +184,28 @@ public final class GridLevelDeviceTest {
                     near(lit, without, lit.getWidth() / 2 + mark, lit.getHeight() / 2,
                             levelColor));
 
-            // Tilted five degrees clockwise: the line turns and is no longer lit.
+            // Tilted five degrees clockwise, still pointing level: the line turns and is no
+            // longer lit, but the middle of the ladder is, over it, whatever the roll.
             double roll = Math.toRadians(5);
             feed(level, (float) -Math.sin(roll), (float) Math.cos(roll), 0);
             Bitmap tilted = onScreen(camera);
             save(tilted, "level-tilted");
+            assertTrue("the middle of the ladder is not lit with the phone tilted",
+                    nearCentreHas(tilted, without, levelColor));
+
+            // Tilted, and pointing 4 degrees down: the line is in its ordinary colour, and the
+            // dash one above the middle, where the horizon is, in the guide colour.
+            double pitch = Math.toRadians(4);
+            feed(level, (float) (-Math.sin(roll) * Math.cos(pitch)),
+                    (float) (Math.cos(roll) * Math.cos(pitch)), (float) Math.sin(pitch));
+            Bitmap guided = onScreen(camera);
+            save(guided, "level-guide");
             assertTrue("the tilted line is not drawn in its ordinary colour",
-                    nearCentreHas(tilted, without, level.getColor()));
+                    nearCentreHas(guided, without, level.getColor()));
+            int step = Math.round(LevelIndicator.LADDER_STEP_DP * density);
+            assertTrue("the dash nearest the pitch is not lit in the guide colour",
+                    near(guided, without, guided.getWidth() / 2, guided.getHeight() / 2 - step,
+                            level.getGuideColor()));
 
             // Pointing down at a table with its top raised 10 degrees: the dot sits 10 degrees
             // towards the bottom of the screen, in the ordinary colour.

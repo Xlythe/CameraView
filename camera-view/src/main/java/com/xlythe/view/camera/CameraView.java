@@ -524,6 +524,9 @@ public class CameraView extends FrameLayout {
     /** The level's colour once level, from the layout, or {@link #UNSET_COLOR} for the theme's. */
     @ColorInt
     private int mLevelActivatedColor = UNSET_COLOR;
+    /** The level's pitch guide colour, from the layout, or {@link #UNSET_COLOR} for green. */
+    @ColorInt
+    private int mLevelGuideColor = UNSET_COLOR;
 
     // For pinch-to-zoom
     private PinchToZoomGestureDetector mScaleDetector;
@@ -748,6 +751,7 @@ public class CameraView extends FrameLayout {
             mLevelColor = a.getColor(R.styleable.CameraView_levelColor, UNSET_COLOR);
             mLevelActivatedColor = a.getColor(
                     R.styleable.CameraView_levelActivatedColor, UNSET_COLOR);
+            mLevelGuideColor = a.getColor(R.styleable.CameraView_levelGuideColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -784,6 +788,9 @@ public class CameraView extends FrameLayout {
         mLevel.setColors(mLevelColor != UNSET_COLOR ? mLevelColor : mLevel.getColor(),
                 mLevelActivatedColor != UNSET_COLOR
                         ? mLevelActivatedColor : mLevel.getLevelColor());
+        if (mLevelGuideColor != UNSET_COLOR) {
+            mLevel.setGuideColor(mLevelGuideColor);
+        }
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
         addView(mImagePreview = new ImageView(getContext()));
         addView(mVideoPreview = new VideoView(getContext()));
@@ -2688,16 +2695,19 @@ public class CameraView extends FrameLayout {
      * Whether to show a level over the preview. Off by default.
      *
      * <p>Held nearly upright, in portrait or landscape, a thin ring sits in the middle of the
-     * preview, with a line across it that follows the horizon as the phone rolls, and fixed
-     * marks either side. Within a degree of level the line settles on the marks and lights up,
-     * the phone ticks once if the user has touch feedback on, and a ladder inside the ring lights
-     * to show how far the camera points up or down. Rolled past 10 degrees it fades out with the
-     * roll. Pointed at the floor or the ceiling, a dot marks straight down (or up) inside the
-     * ring; within a degree of flat it drops into a small target in the middle and lights up,
-     * with the same tick. At other angles it fades away. It reads the phone's
-     * motion sensors only while it can be seen. The lines are white, and the theme's
-     * {@code colorControlActivated}, made opaque, once level; the {@code levelColor} and
-     * {@code levelActivatedColor} attributes change them.</p>
+     * preview, with a line across it that follows the horizon as the phone rolls, fixed marks
+     * either side, and a ladder of dashes for how far the camera points up or down. Within a
+     * degree of level the line settles on the marks and lights up, and the phone ticks once if
+     * the user has touch feedback on. The dash nearest the camera's pitch lights in a guide
+     * colour, and within a degree of pointing level the middle of the ladder lights instead,
+     * whatever the roll. Rolled past 10 degrees it fades out with the roll. Pointed at the floor
+     * or the ceiling, a dot marks straight down (or up) inside the ring; within a degree of flat
+     * it drops into a small target in the middle and lights up, with the same tick. At other
+     * angles it fades away. It reads the phone's motion sensors only while it can be seen.</p>
+     *
+     * <p>The lines are white, lit in the theme's {@code colorControlActivated}, made opaque,
+     * once aligned, and the guide is green; the {@code levelColor}, {@code levelActivatedColor}
+     * and {@code levelGuideColor} attributes change them.</p>
      */
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;

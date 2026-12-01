@@ -39,12 +39,15 @@ import java.lang.annotation.RetentionPolicy;
  *
  * <p><b>Upright,</b> in portrait or landscape: a thin ring, open at either side where two short
  * fixed marks run along the screen's horizontal. A longer line along the real horizon turns with
- * the phone and crosses the ring. Inside the ring a ladder of faint dashes, three above the middle
- * and three below, is the scale for pitch. Within a degree of level the horizon line settles onto
- * the marks and eases from white into the theme's {@code colorControlActivated}, the phone ticks
- * once, and the ladder lights: its dashes brighten, and a short dash in the same colour marks where
- * the horizon is, rising as the camera points down and sinking as it points up, 10 degrees to the
- * outermost dash. Rolled past 10 degrees the level fades with the roll, and is gone by 20.</p>
+ * the phone and crosses the ring. Within a degree of level the line settles onto the marks and
+ * eases from white into the theme's {@code colorControlActivated}, and the phone ticks once.</p>
+ *
+ * <p>Inside the ring a ladder of dashes, three above the middle and three below, is the scale for
+ * pitch, 10 degrees to the outermost. The dash nearest the camera's pitch lights in the guide
+ * colour, above the middle as the camera points down, where the horizon is. Within a degree of
+ * pointing level none does: a dash on the middle row, otherwise hidden, lights in the level
+ * colour, over the horizon line. Pitch lights whatever the roll. Rolled past 10 degrees the whole
+ * level fades with the roll, and is gone by 20.</p>
  *
  * <p><b>Top-down,</b> pointing at the floor or the ceiling: the same ring, a small target circle in
  * its middle, and a dot marking where straight down (or up) is. Within a degree of flat the dot
@@ -86,8 +89,14 @@ final class LevelIndicator extends View implements SensorEventListener {
      */
     static final float LEVEL_HYSTERESIS_DEGREES = 0.5f;
 
-    /** The pitch, either way, that puts the ladder's mark on its outermost dash. */
-    static final float PITCH_RANGE_DEGREES = 10f;
+    /** How much pitch each of the ladder's dashes stands for: 10 degrees to the outermost. */
+    static final float PITCH_STEP_DEGREES = 10f / 3;
+
+    /**
+     * How far past the halfway point between two dashes the pitch must go, in dashes, before the
+     * next one lights, so a hand between them doesn't make them flicker.
+     */
+    static final float DASH_HYSTERESIS = 0.15f;
 
     /**
      * How much of each gravity or accelerometer reading is taken, the rest being the readings
@@ -118,25 +127,31 @@ final class LevelIndicator extends View implements SensorEventListener {
     private static final float FADED = 0.02f;
 
     /** The ring's radius, in dp: about a sixth of a phone's width across. */
-    static final float RING_DP = 33f;
+    static final float RING_DP = 34f;
 
     /** Half the angle of each opening in the ring, where a fixed mark runs through it. */
-    static final float RING_OPENING_DEGREES = 9f;
+    static final float RING_OPENING_DEGREES = 8f;
 
     /** How far the horizon line reaches either side of the middle, in dp: past the ring. */
-    static final float HORIZON_DP = 47f;
+    static final float HORIZON_DP = 48f;
 
     /** Where each fixed mark starts, from the middle, in dp: just inside the ring. */
     static final float MARK_START_DP = 29f;
 
     /** How far apart the ladder's dashes are, in dp. */
-    static final float LADDER_STEP_DP = 5.5f;
+    static final float LADDER_STEP_DP = 5.7f;
 
     /** The ladder's dashes' lengths, in dp, from the middle outwards: wider further out. */
-    static final float[] LADDER_DASH_DP = {8f, 14f, 24f};
+    static final float[] LADDER_DASH_DP = {7.6f, 14.5f, 23.6f};
 
-    /** The ladder mark's length, in dp. */
-    static final float PITCH_MARK_DP = 8f;
+    /** The length of the dash on the ladder's middle row, which lights when pointing level. */
+    static final float MIDDLE_DASH_DP = 14.5f;
+
+    /** The ladder's dashes either side of the middle. */
+    private static final int DASHES = 3;
+
+    /** No dash is lit: the level isn't upright. */
+    static final int NO_DASH = Integer.MIN_VALUE;
 
     /** The small target circle's radius in the top-down level, in dp. */
     static final float TARGET_DP = 7f;
@@ -151,28 +166,25 @@ final class LevelIndicator extends View implements SensorEventListener {
     private static final float MAX_OFFSET_RINGS = 1.8f;
 
     /** How wide the horizon line is, in dp. */
-    static final float LINE_DP = 1.25f;
-
-    /** How wide the horizon line grows once level, in dp. */
-    static final float LIT_LINE_DP = 1.5f;
+    static final float LINE_DP = 1.5f;
 
     /** How wide the ring, the marks and the ladder are, in dp. */
     static final float THIN_DP = 1f;
 
-    /** How wide the ladder's mark is, in dp: wider than the horizon line it sits on when level. */
-    static final float PITCH_MARK_WIDTH_DP = 2.5f;
+    /** How wide a ladder dash grows as it lights in the guide colour, in dp. */
+    static final float LIT_DASH_DP = 1.5f;
+
+    /** How wide the middle dash is, in dp: enough to cover the horizon line it lies on. */
+    static final float MIDDLE_DASH_WIDTH_DP = 1.75f;
 
     /** How strongly the ring shows, from 0 to 1: the faintest part, for context. */
-    private static final float RING_ALPHA = 0.6f;
+    private static final float RING_ALPHA = 0.7f;
 
     /** How strongly the fixed marks show, from 0 to 1. */
     private static final float MARK_ALPHA = 0.8f;
 
-    /** How strongly the ladder shows until the phone is level, from 0 to 1. */
-    private static final float LADDER_ALPHA = 0.35f;
-
-    /** How strongly the ladder shows once it lights, from 0 to 1. */
-    private static final float LIT_LADDER_ALPHA = 0.85f;
+    /** How strongly the ladder's dashes show, from 0 to 1. */
+    private static final float LADDER_ALPHA = 0.75f;
 
     /** How far the shadow under the lines reaches beyond each side before it blurs, in dp. */
     private static final float SHADOW_SPREAD_DP = 0.75f;
@@ -190,9 +202,13 @@ final class LevelIndicator extends View implements SensorEventListener {
     @ColorInt
     static final int DEFAULT_COLOR = Color.WHITE;
 
-    /** The level's colour while level when the theme has no colorControlActivated. */
+    /** The level's colour once aligned when the theme has no colorControlActivated: amber. */
     @ColorInt
-    static final int FALLBACK_LEVEL_COLOR = 0xFFFFD54F;
+    static final int FALLBACK_LEVEL_COLOR = 0xFFF7CD47;
+
+    /** The colour of the dash nearest the camera's pitch, unless the layout says: lime green. */
+    @ColorInt
+    static final int DEFAULT_GUIDE_COLOR = 0xFFBCFD5A;
 
     /** Which level shows, if any. */
     @Retention(RetentionPolicy.SOURCE)
@@ -246,10 +262,7 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** The drawn roll of the horizon line from the fixed marks, in degrees clockwise. */
     private final Spring mRoll = new Spring(FOLLOW_RATE, 0.01f);
 
-    /** The drawn pitch the ladder's mark shows, in degrees, positive with the camera down. */
-    private final Spring mPitch = new Spring(FOLLOW_RATE, 0.01f);
-
-    /** How far the upright level has lit, from 0 to 1. */
+    /** How far the upright level's horizon line has lit, from 0 to 1. */
     private final Spring mRollLit = new Spring(LIGHT_RATE, 0.001f);
 
     /** How much the upright level shows, from 0 to 1, before its fade with the roll. */
@@ -267,9 +280,14 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** How much the top-down level shows, from 0 to 1. */
     private final Spring mTopDownAlpha = new Spring(FOLLOW_RATE, 0.001f);
 
+    /**
+     * How far each of the ladder's dashes has lit, from 0 to 1, from the top: the three above the
+     * middle, the middle one, and the three below.
+     */
+    private final Spring[] mDashLit = new Spring[2 * DASHES + 1];
+
     /** Every spring, to step them together. */
-    private final Spring[] mSprings = {mRoll, mPitch, mRollLit, mUprightAlpha, mOffsetX, mOffsetY,
-            mFlatLit, mTopDownAlpha};
+    private final Spring[] mSprings;
 
     /** Steps the springs where there is no Choreographer, before API 16. */
     private final Runnable mFallbackFrame =
@@ -290,8 +308,8 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** {@link #LADDER_DASH_DP} in pixels. */
     private final float[] mLadderDashes = new float[LADDER_DASH_DP.length];
 
-    /** {@link #PITCH_MARK_DP} in pixels. */
-    private final float mPitchMark;
+    /** {@link #MIDDLE_DASH_DP} in pixels. */
+    private final float mMiddleDash;
 
     /** {@link #TARGET_DP} in pixels. */
     private final float mTarget;
@@ -305,14 +323,14 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** {@link #LINE_DP} in pixels. */
     private final float mLineWidth;
 
-    /** {@link #LIT_LINE_DP} in pixels. */
-    private final float mLitLineWidth;
+    /** {@link #LIT_DASH_DP} in pixels. */
+    private final float mLitDashWidth;
 
     /** {@link #THIN_DP} in pixels. */
     private final float mThinWidth;
 
-    /** {@link #PITCH_MARK_WIDTH_DP} in pixels. */
-    private final float mPitchMarkWidth;
+    /** {@link #MIDDLE_DASH_WIDTH_DP} in pixels. */
+    private final float mMiddleDashWidth;
 
     /** Steps the springs on each frame from API 16; null until the first frame is asked for. */
     @Nullable
@@ -322,9 +340,13 @@ final class LevelIndicator extends View implements SensorEventListener {
     @ColorInt
     private int mColor;
 
-    /** The colour of the lines while level. */
+    /** The colour of the horizon line once level, and of the middle dash once pointing level. */
     @ColorInt
     private int mLevelColor;
+
+    /** The colour of the dash nearest the camera's pitch. */
+    @ColorInt
+    private int mGuideColor = DEFAULT_GUIDE_COLOR;
 
     /** Whether the sensor is being read. */
     private boolean mListening;
@@ -344,6 +366,12 @@ final class LevelIndicator extends View implements SensorEventListener {
 
     /** Whether the camera points level, neither up nor down, with the hysteresis applied. */
     private boolean mPitchLevel;
+
+    /**
+     * The dash that is lit, counted from the middle, negative above it: 0 for the middle, when
+     * pointing level, or {@link #NO_DASH}.
+     */
+    private int mLitDash = NO_DASH;
 
     /** Where the horizon runs across the view, in degrees clockwise from the view's horizontal. */
     private float mHorizonDegrees;
@@ -372,14 +400,22 @@ final class LevelIndicator extends View implements SensorEventListener {
         for (int i = 0; i < LADDER_DASH_DP.length; i++) {
             mLadderDashes[i] = dp(LADDER_DASH_DP[i]);
         }
-        mPitchMark = dp(PITCH_MARK_DP);
+        mMiddleDash = dp(MIDDLE_DASH_DP);
         mTarget = dp(TARGET_DP);
         mDot = dp(DOT_DP);
         mOffsetPerDegree = dp(OFFSET_DP_PER_DEGREE);
         mLineWidth = dp(LINE_DP);
-        mLitLineWidth = dp(LIT_LINE_DP);
+        mLitDashWidth = dp(LIT_DASH_DP);
         mThinWidth = dp(THIN_DP);
-        mPitchMarkWidth = dp(PITCH_MARK_WIDTH_DP);
+        mMiddleDashWidth = dp(MIDDLE_DASH_WIDTH_DP);
+        Spring[] others = {mRoll, mRollLit, mUprightAlpha, mOffsetX, mOffsetY, mFlatLit,
+                mTopDownAlpha};
+        mSprings = new Spring[others.length + mDashLit.length];
+        System.arraycopy(others, 0, mSprings, 0, others.length);
+        for (int i = 0; i < mDashLit.length; i++) {
+            mDashLit[i] = new Spring(LIGHT_RATE, 0.001f);
+            mSprings[others.length + i] = mDashLit[i];
+        }
         mShadow = new StrokeShadow(dp(SHADOW_SPREAD_DP), dp(SHADOW_RADIUS_DP), SHADOW_STRENGTH);
         mLinePaint.setStyle(Paint.Style.STROKE);
         mLinePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -426,6 +462,18 @@ final class LevelIndicator extends View implements SensorEventListener {
     @ColorInt
     int getLevelColor() {
         return mLevelColor;
+    }
+
+    /** Sets the colour of the dash nearest the camera's pitch. */
+    @UiThread
+    void setGuideColor(@ColorInt int color) {
+        mGuideColor = color;
+        invalidate();
+    }
+
+    @ColorInt
+    int getGuideColor() {
+        return mGuideColor;
     }
 
     /** Sets where the preview shows in this view, so the level sits in its middle. */
@@ -488,6 +536,7 @@ final class LevelIndicator extends View implements SensorEventListener {
             mMode = MODE_NONE;
             mLevel = false;
             mPitchLevel = false;
+            mLitDash = NO_DASH;
             mUprightAlpha.jumpTo(0);
             mTopDownAlpha.jumpTo(0);
             stopFrames();
@@ -594,17 +643,22 @@ final class LevelIndicator extends View implements SensorEventListener {
             case MODE_UPRIGHT:
                 mPitchLevel = Math.abs(pitch) < LEVEL_DEGREES
                         + (mPitchLevel && !entering ? LEVEL_HYSTERESIS_DEGREES : 0);
+                mLitDash = mPitchLevel ? 0 : nearestDash(pitch, entering);
                 boolean turned = reference != mDrawnReferenceDegrees;
                 mDrawnReferenceDegrees = reference;
                 mRoll.setTarget(level ? 0 : roll);
-                mPitch.setTarget(mPitchLevel ? 0 : pitch);
                 mRollLit.setTarget(level ? 1 : 0);
+                for (int i = 0; i < mDashLit.length; i++) {
+                    mDashLit[i].setTarget(i - DASHES == mLitDash ? 1 : 0);
+                }
                 if (turned || (entering && mUprightAlpha.getValue() < FADED)) {
                     // Back after fading out, or turned between portrait and landscape where it
                     // has faded with the roll, it starts where the phone is, not where it was.
                     mRoll.jumpTo(mRoll.getTarget());
-                    mPitch.jumpTo(mPitch.getTarget());
                     mRollLit.jumpTo(mRollLit.getTarget());
+                    for (Spring dash : mDashLit) {
+                        dash.jumpTo(dash.getTarget());
+                    }
                 }
                 if (entering && mUprightAlpha.getValue() < FADED) {
                     mUprightAlpha.jumpTo(0);
@@ -613,6 +667,7 @@ final class LevelIndicator extends View implements SensorEventListener {
                 mTopDownAlpha.setTarget(0);
                 break;
             case MODE_TOP_DOWN:
+                mLitDash = NO_DASH;
                 setDotTarget(x, y, z, inPlane, tilt, displayDegrees, level);
                 mFlatLit.setTarget(level ? 1 : 0);
                 if (entering && mTopDownAlpha.getValue() < FADED) {
@@ -625,12 +680,32 @@ final class LevelIndicator extends View implements SensorEventListener {
                 break;
             case MODE_NONE:
             default:
+                mLitDash = NO_DASH;
                 // Each fades out where it was.
                 mUprightAlpha.setTarget(0);
                 mTopDownAlpha.setTarget(0);
                 break;
         }
         animateToTargets();
+    }
+
+    /**
+     * The dash nearest a pitch that isn't level, counted from the middle, negative above it: where
+     * the horizon is, above the middle as the camera points down. The one lit holds on until the
+     * pitch is a little past halfway to the next, and the outermost stands for anything beyond.
+     */
+    private int nearestDash(float pitch, boolean entering) {
+        float dashes = -pitch / PITCH_STEP_DEGREES;
+        int nearest = Math.round(dashes);
+        if (!entering && mLitDash != NO_DASH && mLitDash != 0
+                && Math.abs(dashes - mLitDash) < 0.5f + DASH_HYSTERESIS) {
+            nearest = mLitDash;
+        }
+        if (nearest == 0) {
+            // Not level, but nearer the middle than the first dash: the first dash, that side.
+            nearest = dashes < 0 ? -1 : 1;
+        }
+        return Math.max(-DASHES, Math.min(DASHES, nearest));
     }
 
     /**
@@ -753,13 +828,22 @@ final class LevelIndicator extends View implements SensorEventListener {
         return mRoll.getValue();
     }
 
-    /** The drawn pitch the ladder's mark shows, in degrees, for tests. */
+    /**
+     * The ladder's lit dash, counted from the middle, negative above it: 0 for the middle, or
+     * {@link #NO_DASH}, for tests.
+     */
     @VisibleForTesting
-    float getDrawnPitchDegrees() {
-        return mPitch.getValue();
+    int getLitDash() {
+        return mLitDash;
     }
 
-    /** How far the upright level has lit, ladder included, from 0 to 1, for tests. */
+    /** How far a dash, counted from the middle, has lit, from 0 to 1, for tests. */
+    @VisibleForTesting
+    float getDashLit(int dash) {
+        return mDashLit[dash + DASHES].getValue();
+    }
+
+    /** How far the upright level's horizon line has lit, from 0 to 1, for tests. */
     @VisibleForTesting
     float getRollLit() {
         return mRollLit.getValue();
@@ -1035,8 +1119,8 @@ final class LevelIndicator extends View implements SensorEventListener {
     }
 
     /**
-     * The fixed marks, the ladder, the horizon line over them, and - as it lights - the ladder's
-     * mark, all along the quarter turn the phone is held nearest.
+     * The fixed marks, the ladder, the horizon line over them, and the ladder's lit dashes, all
+     * along the quarter turn the phone is held nearest.
      */
     private void drawUpright(@NonNull Canvas canvas, float centerX, float centerY,
             float reference, float alpha, float lit) {
@@ -1048,29 +1132,45 @@ final class LevelIndicator extends View implements SensorEventListener {
         draw(canvas, mThinWidth, color, MARK_ALPHA * alpha);
 
         mPath.rewind();
-        for (int i = 0; i < mLadderDashes.length; i++) {
-            float half = mLadderDashes[i] / 2;
-            float across = mLadderStep * (i + 1);
-            addLine(centerX, centerY, reference, -half, half, -across);
-            addLine(centerX, centerY, reference, -half, half, across);
+        for (int i = 1; i <= DASHES; i++) {
+            addDash(centerX, centerY, reference, i);
+            addDash(centerX, centerY, reference, -i);
         }
-        draw(canvas, mThinWidth, mColor,
-                (LADDER_ALPHA + (LIT_LADDER_ALPHA - LADDER_ALPHA) * lit) * alpha);
+        draw(canvas, mThinWidth, mColor, LADDER_ALPHA * alpha);
+        for (int i = 1; i <= DASHES; i++) {
+            drawGuideDash(canvas, centerX, centerY, reference, -i, alpha);
+            drawGuideDash(canvas, centerX, centerY, reference, i, alpha);
+        }
 
         mPath.rewind();
         addLine(centerX, centerY, reference + mRoll.getValue(), -mHorizon, mHorizon, 0);
-        draw(canvas, mLineWidth + (mLitLineWidth - mLineWidth) * lit, color, alpha);
+        draw(canvas, mLineWidth, color, alpha);
 
-        if (lit > 0) {
-            // The horizon's height: above the middle as the camera points down.
-            float steps = mLadderDashes.length;
-            float across = -mPitch.getValue() / PITCH_RANGE_DEGREES * steps * mLadderStep;
-            float farthest = (steps + 0.5f) * mLadderStep;
-            across = Math.max(-farthest, Math.min(farthest, across));
+        float middle = clamp(mDashLit[DASHES].getValue());
+        if (middle > 0) {
+            // On the middle row, over the horizon line, so it shows however far the phone rolls.
             mPath.rewind();
-            addLine(centerX, centerY, reference, -mPitchMark / 2, mPitchMark / 2, across);
-            draw(canvas, mPitchMarkWidth, mLevelColor, lit * alpha);
+            addLine(centerX, centerY, reference, -mMiddleDash / 2, mMiddleDash / 2, 0);
+            draw(canvas, mMiddleDashWidth, mLevelColor, middle * alpha);
         }
+    }
+
+    /** Draws a dash lit as far as it has lit in the guide colour, over the faint one. */
+    private void drawGuideDash(@NonNull Canvas canvas, float centerX, float centerY,
+            float reference, int dash, float alpha) {
+        float lit = clamp(mDashLit[dash + DASHES].getValue());
+        if (lit == 0) {
+            return;
+        }
+        mPath.rewind();
+        addDash(centerX, centerY, reference, dash);
+        draw(canvas, mThinWidth + (mLitDashWidth - mThinWidth) * lit, mGuideColor, lit * alpha);
+    }
+
+    /** Adds a ladder dash, counted from the middle, negative above it. */
+    private void addDash(float centerX, float centerY, float reference, int dash) {
+        float half = mLadderDashes[Math.abs(dash) - 1] / 2;
+        addLine(centerX, centerY, reference, -half, half, dash * mLadderStep);
     }
 
     /** The target in the middle and the dot, which drops into it as the phone lies flat. */
