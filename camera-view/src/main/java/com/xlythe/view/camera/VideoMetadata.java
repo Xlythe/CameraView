@@ -823,6 +823,9 @@ public final class VideoMetadata {
                     throw new IllegalArgumentException(tag + " holds 0 to 255, not " + value);
                 }
                 return typed(TYPE_UNSIGNED, new byte[] {(byte) number});
+            case TYPE_SIGNED:
+                return typed(TYPE_SIGNED,
+                        ByteBuffer.allocate(4).putInt(Integer.parseInt(value.trim())).array());
             default:
                 return typed(TYPE_UTF8, value.getBytes(UTF_8));
         }

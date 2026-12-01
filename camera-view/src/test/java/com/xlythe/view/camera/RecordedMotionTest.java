@@ -154,6 +154,16 @@ public class RecordedMotionTest {
         assertNull(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM));
     }
 
+    /** The focal length is a whole number in the file, typed as one, as Apple's cameras write it. */
+    @Test
+    public void theFocalLengthIsWrittenAsAWholeNumber() {
+        byte[] value = VideoMetadata.metadataValue(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM,
+                "27");
+        // Type 21, a signed big-endian integer, then the number.
+        assertArrayEquals(VideoMetadata.typed(21, new byte[] {0, 0, 0, 27}), value);
+        assertEquals("27", VideoMetadata.valueOf(value));
+    }
+
     // ---------- Reading it back ----------
 
     @Test
