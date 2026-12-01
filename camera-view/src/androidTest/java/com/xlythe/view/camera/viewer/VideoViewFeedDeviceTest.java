@@ -54,6 +54,9 @@ public class VideoViewFeedDeviceTest {
     /** Long enough for an emulator's player to connect, buffer and prepare. */
     private static final long PREPARE_SECONDS = 45;
 
+    /** How long a recording's first frame is given to arrive once it is prepared. */
+    private static final long FIRST_FRAME_MILLIS = 5_000;
+
     /** How long a feed is watched to see it move. */
     private static final long WATCH_MILLIS = 3_000;
 
@@ -101,7 +104,7 @@ public class VideoViewFeedDeviceTest {
     public void anHlsRecordingShowsItsFirstFrameThenPlays() throws Exception {
         Uri uri = feed("hlsVod");
         assertTrue(prepare(uri));
-        Bitmap first = frame();
+        Bitmap first = awaitPicture();
         save("hls-vod-first-frame", first);
         assertTrue("the first frame is shown before play", hasPicture(first));
         play();
@@ -113,7 +116,7 @@ public class VideoViewFeedDeviceTest {
     public void anMp4OverHttpShowsItsFirstFrameThenPlays() throws Exception {
         Uri uri = feed("httpMp4");
         assertTrue(prepare(uri));
-        Bitmap first = frame();
+        Bitmap first = awaitPicture();
         save("http-mp4-first-frame", first);
         assertTrue("the first frame is shown before play", hasPicture(first));
         play();
@@ -228,6 +231,23 @@ public class VideoViewFeedDeviceTest {
         assertTrue(label + " shows a picture", hasPicture(last));
         assertTrue(label + " moves", changes >= (frames - 1) / 2);
         assertTrue(label + " plays", isPlaying());
+    }
+
+    /**
+     * The view's frame once it shows a picture, or the last looked at. A recording over the
+     * network is prepared before its first frame arrives, which seeking then fetches.
+     */
+    @NonNull
+    private Bitmap awaitPicture() {
+        long start = SystemClock.elapsedRealtime();
+        Bitmap bitmap = frame();
+        while (!hasPicture(bitmap) && SystemClock.elapsedRealtime() - start < FIRST_FRAME_MILLIS) {
+            SystemClock.sleep(100);
+            bitmap = frame();
+        }
+        Log.i(TAG, "first frame " + (hasPicture(bitmap) ? "shown" : "not shown") + " after "
+                + (SystemClock.elapsedRealtime() - start) + " ms");
+        return bitmap;
     }
 
     @NonNull

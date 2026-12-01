@@ -79,6 +79,24 @@ public final class ExternalLensDeviceTest {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
+    /** Waits for the open camera to face another way than it did. */
+    private static boolean awaitLens(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            @NonNull CameraView.LensFacing from) {
+        long deadline = SystemClock.elapsedRealtime() + OPEN_SECONDS * 1000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            AtomicBoolean moved = new AtomicBoolean();
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                moved.set(camera.isOpen() && camera.getLensFacing() != from);
+            });
+            if (moved.get()) {
+                return true;
+            }
+            SystemClock.sleep(100);
+        }
+        return false;
+    }
+
     @Test
     public void noExternalCameraIsOfferedAndCameraTrafficIsNotAPlug() throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
@@ -153,10 +171,12 @@ public final class ExternalLensDeviceTest {
             // reports each camera busy and free, none of which is a camera plugged in or out.
             if (back.get() && front.get()) {
                 for (int i = 0; i < 2; i++) {
-                    opened.set(new CountDownLatch(1));
-                    scenario.onActivity(activity -> activity.getCameraView().toggleCamera());
-                    assertTrue("the other lens opened",
-                            opened.get().await(OPEN_SECONDS, TimeUnit.SECONDS));
+                    AtomicReference<CameraView.LensFacing> from = new AtomicReference<>();
+                    scenario.onActivity(activity -> {
+                        from.set(activity.getCameraView().getLensFacing());
+                        activity.getCameraView().toggleCamera();
+                    });
+                    assertTrue("the other lens opened", awaitLens(scenario, from.get()));
                     SystemClock.sleep(SETTLE_MILLIS);
                 }
             }
