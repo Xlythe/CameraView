@@ -342,11 +342,13 @@ interface CameraController {
      * in a new frame, and [onLost] once it is gone. Nothing is drawn over the preview, so an app
      * that wants a box draws its own. [CameraState.isSubjectTrackingSupported] says in advance
      * whether a tap can follow anything on this camera.
+     *
+     * A controller written before this existed calls neither, as a camera that cannot track does.
      */
     fun setSubjectTrackingListener(
         onTracked: ((bounds: RectF) -> Unit)?,
         onLost: () -> Unit = {}
-    )
+    ) {}
 
     /**
      * Sweeps a panorama or a photosphere, with the guide drawn over the preview, and files it

@@ -3,7 +3,6 @@ package com.xlythe.compose.camera
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.graphics.RectF
 import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import com.xlythe.view.camera.Barcode
@@ -15,6 +14,7 @@ import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -143,11 +143,6 @@ class ComposeControllersTest {
                 listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
             ): Boolean = false
 
-            override fun setSubjectTrackingListener(
-                onTracked: ((bounds: RectF) -> Unit)?,
-                onLost: () -> Unit
-            ) {}
-
             override fun startPanorama(
                 mode: PanoramaMode,
                 onProgress: (progress: Float) -> Unit,
@@ -175,5 +170,11 @@ class ComposeControllersTest {
         assertNotNull(controllerState.value)
         // A controller written before the query existed promises no second camera.
         assertFalse(controller.canStreamWith(LensFacing.FRONT))
+
+        // Nor did one written before subject tracking follow anything, so it calls neither.
+        val heard = mutableListOf<String>()
+        controller.setSubjectTrackingListener({ heard.add("tracked") }, { heard.add("lost") })
+        controller.setSubjectTrackingListener(null)
+        assertTrue(heard.isEmpty())
     }
 }
