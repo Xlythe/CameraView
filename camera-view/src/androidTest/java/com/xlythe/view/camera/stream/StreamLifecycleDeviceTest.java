@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.stream;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -105,7 +106,8 @@ public final class StreamLifecycleDeviceTest {
     public void theCameraAndMicrophoneArriveThroughTheNegotiatedCodecs() throws Exception {
         AtomicReference<Receiver> received = new AtomicReference<>();
         withOpenCamera((scenario, camera) -> {
-            VideoStream stream = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream stream =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver receiver = new Receiver(stream, "negotiated");
             received.set(receiver);
             SystemClock.sleep(6_000);
@@ -136,11 +138,12 @@ public final class StreamLifecycleDeviceTest {
         AtomicLong audioBefore = new AtomicLong();
         AtomicReference<Boolean> hasFront = new AtomicReference<>(false);
         withOpenCamera((scenario, camera) -> {
-            hasFront.set(camera.hasFrontFacingCamera());
+            hasFront.set(onMain(camera::hasFrontFacingCamera));
             if (!hasFront.get()) {
                 return;
             }
-            VideoStream stream = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream stream =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver receiver = new Receiver(stream, "switch");
             received.set(receiver);
             SystemClock.sleep(4_000);
@@ -153,7 +156,8 @@ public final class StreamLifecycleDeviceTest {
             receiver.awaitEnd();
 
             // What the sample app does on a switch.
-            VideoStream again = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream again =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver fresh = new Receiver(again, "after-switch");
             restarted.set(fresh);
             SystemClock.sleep(5_000);
@@ -187,7 +191,8 @@ public final class StreamLifecycleDeviceTest {
         AtomicReference<Receiver> restarted = new AtomicReference<>();
         long[] marks = new long[4];
         withOpenCamera((scenario, camera) -> {
-            VideoStream stream = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream stream =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver receiver = new Receiver(stream, "pause");
             received.set(receiver);
             SystemClock.sleep(3_000);
@@ -217,7 +222,8 @@ public final class StreamLifecycleDeviceTest {
             stream.close();
             receiver.awaitEnd();
 
-            VideoStream again = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream again =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver fresh = new Receiver(again, "after-resume");
             restarted.set(fresh);
             SystemClock.sleep(5_000);
@@ -248,7 +254,8 @@ public final class StreamLifecycleDeviceTest {
         AtomicReference<Receiver> first = new AtomicReference<>();
         AtomicReference<Receiver> second = new AtomicReference<>();
         withOpenCamera((scenario, camera) -> {
-            VideoStream stream = camera.stream(params(VideoStream.getPlaybackCapabilities()));
+            VideoStream stream =
+                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
             Receiver receiver = new Receiver(stream, "first");
             first.set(receiver);
             SystemClock.sleep(3_000);
@@ -259,7 +266,7 @@ public final class StreamLifecycleDeviceTest {
 
             // It comes back as a peer that only plays AAC, say an older release.
             byte[] aacOnly = {'X', 'C', 'A', 'P', 1, 2, AudioCodec.AAC, AudioCodec.PCM};
-            VideoStream again = camera.stream(params(aacOnly));
+            VideoStream again = onMain(() -> camera.stream(params(aacOnly)));
             Receiver reconnected = new Receiver(again, "second");
             second.set(reconnected);
             SystemClock.sleep(5_000);
@@ -284,7 +291,7 @@ public final class StreamLifecycleDeviceTest {
     public void anOldVersionPeerGetsTheReleasedLayout() throws Exception {
         AtomicReference<Receiver> received = new AtomicReference<>();
         withOpenCamera((scenario, camera) -> {
-            VideoStream stream = camera.stream(params(null));
+            VideoStream stream = onMain(() -> camera.stream(params(null)));
             Receiver receiver = new Receiver(stream, "old-peer");
             received.set(receiver);
             SystemClock.sleep(5_000);
@@ -338,7 +345,7 @@ public final class StreamLifecycleDeviceTest {
                     opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             CameraView camera = held.get();
             assertNotNull(camera);
-            camera.setFlash(CameraView.Flash.OFF);
+            onMain(() -> camera.setFlash(CameraView.Flash.OFF));
             try {
                 action.run(scenario, camera);
             } finally {

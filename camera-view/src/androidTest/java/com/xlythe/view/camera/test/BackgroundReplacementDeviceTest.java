@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -187,6 +188,57 @@ public final class BackgroundReplacementDeviceTest {
             assertTrue("the segmenter should be running after switching lens and back",
                     awaitSegmenting(replacer, camera));
         });
+    }
+
+    /**
+     * The segmenter goes on making masks while a recording runs, so a replaced background moves
+     * in the recording as it does in the preview, rather than freezing on the last mask before
+     * it started. Read off the preview, which the recording is drawn from.
+     */
+    @Test
+    public void theBackgroundIsReplacedWhileRecording() throws Exception {
+        BackgroundReplacer replacer = magentaReplacer();
+        File video = File.createTempFile("replaced", ".mp4",
+                ApplicationProvider.getApplicationContext().getCacheDir());
+        try {
+            withOpenCamera(null, (scenario, camera) -> {
+                assumeReplacing(scenario, replacer);
+                Assume.assumeTrue("the segmenter never replaced most of this scene",
+                        awaitSegmenting(replacer, camera));
+                CountDownLatch finished = new CountDownLatch(1);
+                AtomicBoolean recorded = new AtomicBoolean();
+                scenario.onActivity(activity -> {
+                    CameraView view = activity.getCameraView();
+                    view.setVideoConfirmationEnabled(false);
+                    view.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
+
+                        @Override public void onVideoCaptured(File saved) {
+                            recorded.set(true);
+                            finished.countDown();
+                        }
+
+                        @Override public void onFailure() {
+                            finished.countDown();
+                        }
+                    });
+                    view.startRecording(video);
+                });
+                try {
+                    // Long enough for the recording's session to be running.
+                    Thread.sleep(SETTLE_MILLIS);
+                    assertTrue("the segmenter should go on while recording",
+                            awaitSegmenting(replacer, camera));
+                } finally {
+                    scenario.onActivity(activity -> activity.getCameraView().stopRecording());
+                    assertTrue("the recording never reported",
+                            finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                }
+                assertTrue("the recording failed", recorded.get());
+            });
+        } finally {
+            assertTrue(video.delete() || !video.exists());
+        }
     }
 
     /**
@@ -387,19 +439,21 @@ public final class BackgroundReplacementDeviceTest {
         assertTrue(file.delete() || !file.exists());
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
-        camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-            @Override public void onImageConfirmation() {}
+        onMain(() -> {
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onImageConfirmation() {}
 
-            @Override public void onImageCaptured(File saved) {
-                captured.set(saved);
-                finished.countDown();
-            }
+                @Override public void onImageCaptured(File saved) {
+                    captured.set(saved);
+                    finished.countDown();
+                }
 
-            @Override public void onFailure() {
-                finished.countDown();
-            }
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.takePicture(file);
         });
-        camera.takePicture(file);
         assertTrue("the capture never reported", finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         return captured.get();
     }
