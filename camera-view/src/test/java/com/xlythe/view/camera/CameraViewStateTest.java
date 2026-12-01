@@ -74,6 +74,7 @@ public class CameraViewStateTest {
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
         cameraView.setMotionPhotoEnabled(true);
+        cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
@@ -92,6 +93,7 @@ public class CameraViewStateTest {
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
         assertTrue(restored.isMotionPhotoEnabled());
+        assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());

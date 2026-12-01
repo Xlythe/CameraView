@@ -1,0 +1,27 @@
+CameraView JPEG XL (com.xlythe:camera-view-jxl)
+
+This library's own Java and JNI code is CameraView's, under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+Its native library, libcameraview_jxl.so, links in the following code, built from these commits.
+Each one's licence is in the folder named beside it, next to this file.
+
+libjxl v0.13.0, commit 5a7da83447212fe4900fc29ce97430b881caa67e
+  https://github.com/libjxl/libjxl
+  BSD-3-Clause, copyright the JPEG XL Project Authors: libjxl/LICENSE
+  Google's additional grant of patent rights for this implementation: libjxl/PATENTS
+
+Highway, commit 457c891775a7397bdb0376bb1031e6e027af1c48 (libjxl's third_party/highway)
+  https://github.com/google/highway
+  Apache-2.0 or BSD-3-Clause, at your choice: highway/LICENSE, highway/LICENSE-BSD3
+
+Brotli, commit db24a98aed38a16de78cc05ca15cdd8dc2a0d92d (libjxl's third_party/brotli)
+  https://github.com/google/brotli
+  MIT, copyright the Brotli Authors: brotli/LICENSE
+
+skcms, commit 96d9171c94b937a1b5f0293de7309ac16311b722 (libjxl's third_party/skcms)
+  https://github.com/google/skcms
+  BSD-3-Clause, copyright Google Inc.: skcms/LICENSE
+
+An app that includes this library distributes these binaries too. Their BSD and MIT licences ask
+that the notices above go with it, for example in the app's open source licences screen.

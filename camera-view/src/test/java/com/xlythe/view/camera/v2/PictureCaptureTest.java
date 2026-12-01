@@ -41,6 +41,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -78,6 +79,7 @@ public class PictureCaptureTest {
     @Before
     public void setUp() {
         context = RuntimeEnvironment.getApplication();
+        ShadowCallbackCameraCaptureSession.reset();
         FakeCamera2.addBackAndFrontCameras(context);
         cameraView = FakeCamera2.laidOutCameraView(context, 1080, 1920);
         CameraSoundsTest.resetSounds();
@@ -219,6 +221,34 @@ public class PictureCaptureTest {
         assertEquals(1, ShadowMediaActionSound.getPlayCount(MediaActionSound.SHUTTER_CLICK));
         assertEquals(1, shutters.get());
         assertEquals("nothing has been saved yet", null, captured.get());
+    }
+
+    /**
+     * A picture saved before the camera says it started exposing it hears its shutter first, and
+     * once: the camera's late word finds the shutter already reported.
+     */
+    @Test
+    public void aLateShutterIsReportedBeforeItsPicture() {
+        List<String> heard = new ArrayList<>();
+        cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+            @Override public void onShutter() { heard.add("shutter"); }
+            @Override public void onImageConfirmation() {}
+            @Override public void onImageCaptured(File file) { heard.add("captured"); }
+            @Override public void onFailure() { heard.add("failure"); }
+        });
+        module.open();
+        FakeCamera2.idleMainLooper();
+        ShadowCallbackCameraCaptureSession.setHoldCaptures(true);
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        deliverFrame(FakeImage.jpeg(1920, 1080, JPEG_BYTES));
+        ShadowCallbackCameraCaptureSession.releaseHeldCaptures();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(Arrays.asList("shutter", "captured"), heard);
+        assertEquals("one click for one picture",
+                1, ShadowMediaActionSound.getPlayCount(MediaActionSound.SHUTTER_CLICK));
     }
 
     /** Silencing the click leaves the moment itself reported, for a sound of the app's own. */
