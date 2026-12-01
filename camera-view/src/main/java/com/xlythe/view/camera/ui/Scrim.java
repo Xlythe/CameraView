@@ -56,6 +56,16 @@ public final class Scrim {
         return mDim;
     }
 
+    /**
+     * Dims a whole rectangle, behind something lifted above it.
+     *
+     * @param opacity how dark, out of 1, before the scrim's own share
+     */
+    public void draw(@NonNull Canvas canvas, @NonNull RectF bounds, float opacity) {
+        mPaint.setAlpha(alpha(opacity));
+        canvas.drawRect(bounds, mPaint);
+    }
+
     /** A path to build the holes in, emptied; pass it back to {@link #drawAroundHoles}. */
     @NonNull
     public Path holes() {
