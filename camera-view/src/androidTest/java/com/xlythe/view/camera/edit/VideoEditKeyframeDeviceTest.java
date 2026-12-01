@@ -3,6 +3,7 @@ package com.xlythe.view.camera.edit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -36,6 +37,7 @@ import java.io.Writer;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -55,12 +57,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * items from the output's, which starts at 0. A second copy of the recording says to turn it a
  * quarter, as a phone held upright records, and its items are placed on the upright picture.</p>
  *
- * <p>The recording is AV1, and the exports are read back with the platform's software decoders.
- * The API 37 emulator's goldfish H.264 decoder fails its first buffer in an app's own process
- * ("Failed to send buffer with BufferPool", then "queueCSDInputBuffer failed w/ error 14"),
- * though it plays in the media server; and its only MPEG-4 encoder stops at 176x144, which
- * shrank an MPEG-4 recording's export to 160x96. AV1 is decoded and encoded in software there,
- * at full size.</p>
+ * <p>The asset recordings are AV1. H.264 and HEVC recordings like them are written on the device
+ * by its own encoder, {@link VideoEditSyntheticRecording}, so they are what a phone records and
+ * hold nothing filmed. A test skips a recording whose type the device's first decoder cannot
+ * decode in an app's own process, and says why: the API 37 emulator's goldfish H.264 decoder
+ * fails its first buffer there ("Failed to send buffer with BufferPool", then
+ * "queueCSDInputBuffer failed w/ error 14"), though it plays in the media server, and API 28 has
+ * no AV1 decoder. The exports are read back with the platform's software decoders.</p>
  *
  * <p>The exports and a table of every frame's measurements are kept in the app's external files,
  * under {@code keyframes}.</p>
@@ -82,6 +85,13 @@ public final class VideoEditKeyframeDeviceTest {
     /** The sticker's size at a scale of 1: a 2:1 rectangle, so its turn can be measured. */
     private static final int STICKER_WIDTH = 96;
     private static final int STICKER_HEIGHT = 48;
+    /** The GIF sticker's size: its 8x4 pixels drawn 20 times over. */
+    private static final int GIF_WIDTH = 160;
+    private static final int GIF_HEIGHT = 80;
+    /** When the GIF's first frame, red on its left half, gives way to blue on its right, in ms. */
+    private static final long GIF_FIRST_FRAME_MS = 100;
+    /** How long the GIF takes to come round again, in milliseconds. */
+    private static final long GIF_CYCLE_MS = 400;
 
     /** The most a measured middle may stray from where the item stands, in pixels. */
     private static final float POSITION_TOLERANCE = 2.5f;
@@ -100,6 +110,9 @@ public final class VideoEditKeyframeDeviceTest {
     /** Green's chroma, the other way from grey. */
     private static final float GREEN_U = -84f;
     private static final float GREEN_V = -100f;
+    /** Pure red's Cr and pure blue's Cb, away from grey. */
+    private static final float RED_V = 112f;
+    private static final float BLUE_U = 112f;
     /** Chroma weaker than this share of an item's colour is taken as the grey beneath. */
     private static final float WEIGHT_FLOOR = 0.1f;
 
@@ -122,6 +135,7 @@ public final class VideoEditKeyframeDeviceTest {
      */
     @Test
     public void everyFrameShowsTheItemsWhereTheirKeyframesPutThem() throws Exception {
+        assumeDecodable(asset("plain.mp4"));
         List<Overlay> items = items(CODED_WIDTH, CODED_HEIGHT);
         File output = export("plain.mp4", new VideoEdits.Builder()
                 .setOverlays(items, CODED_WIDTH, CODED_HEIGHT).build(), "moving.mp4");
@@ -149,6 +163,7 @@ public final class VideoEditKeyframeDeviceTest {
      */
     @Test
     public void aTrimmedSpedUpExportTimesTheItemsByTheOutput() throws Exception {
+        assumeDecodable(asset("plain.mp4"));
         List<Overlay> items = items(CODED_WIDTH, CODED_HEIGHT);
         File output = export("plain.mp4", new VideoEdits.Builder()
                 .setTimeRangeMs(1000, 4000)
@@ -169,6 +184,7 @@ public final class VideoEditKeyframeDeviceTest {
      */
     @Test
     public void aTurnedRecordingKeepsItsItemsOnTheUprightPicture() throws Exception {
+        assumeDecodable(asset("turned.mp4"));
         List<Overlay> items = items(CODED_HEIGHT, CODED_WIDTH);
         File output = export("turned.mp4", new VideoEdits.Builder()
                 .setOverlays(items, CODED_HEIGHT, CODED_WIDTH).build(), "turned.mp4");
@@ -178,6 +194,188 @@ public final class VideoEditKeyframeDeviceTest {
         assertEquals("upright, 360 wide and 640 tall", CODED_HEIGHT + "x" + CODED_WIDTH,
                 frames.get(0).displayWidth + "x" + frames.get(0).displayHeight);
         check(frames, items, /* sourceStartUs= */ -1, /* speed= */ 1f, "turned.tsv");
+    }
+
+    /** An H.264 recording from the device's own encoder, as a phone records. */
+    @Test
+    public void anH264RecordingFrameByFrame() throws Exception {
+        checkRecorded(MediaFormat.MIMETYPE_VIDEO_AVC, 0, "h264");
+    }
+
+    /** An HEVC recording from the device's own encoder. */
+    @Test
+    public void anHevcRecordingFrameByFrame() throws Exception {
+        checkRecorded(MediaFormat.MIMETYPE_VIDEO_HEVC, 0, "hevc");
+    }
+
+    /** An H.264 recording held upright, which says to turn it a quarter, as a phone's does. */
+    @Test
+    public void aPortraitH264RecordingFrameByFrame() throws Exception {
+        checkRecorded(MediaFormat.MIMETYPE_VIDEO_AVC, 90, "h264-portrait");
+    }
+
+    /** An HEVC recording held upright. */
+    @Test
+    public void aPortraitHevcRecordingFrameByFrame() throws Exception {
+        checkRecorded(MediaFormat.MIMETYPE_VIDEO_HEVC, 90, "hevc-portrait");
+    }
+
+    /**
+     * A GIF sticker keeps its own animation running through the export, timed from when it
+     * starts showing, while its keyframes move and grow it: each frame shows the GIF's first
+     * frame (red, on its left half) or its second (blue, on its right) as the clock says, each
+     * half where the item stands.
+     */
+    @Test
+    public void aGifStickerAnimatesThroughTheExport() throws Exception {
+        File recording = anyDecodableRecording();
+        Overlay gif = Overlay.Builder.image(gifUri(), "image/gif")
+                .setSize(GIF_WIDTH, GIF_HEIGHT)
+                .setTimeRangeMillis(500, Overlay.UNSET_TIME)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(160, 160).setScale(1).build(),
+                        new Keyframe.Builder(2000).setCenter(480, 200).setScale(1.5f)
+                                .build()))
+                .build();
+        File output = export(recording, new VideoEdits.Builder()
+                .setOverlays(Collections.singletonList(gif), CODED_WIDTH, CODED_HEIGHT)
+                .build(), "gif-" + recording.getName());
+
+        List<Frame> frames = decode(output);
+        assertTrue(frames.size() >= 4 * FPS - 2);
+        int seenFirst = 0;
+        int seenSecond = 0;
+        try (Writer writer = new FileWriter(new File(mKept, "gif.tsv"))) {
+            writer.write("timeUs\tgifFrame\tred\tblue\tshownX\tshownY\texpectedX\texpectedY\n");
+            for (Frame frame : frames) {
+                boolean shown = gif.isShownAtMicros(frame.timeUs);
+                long sinceStartMs = (frame.timeUs - gif.getStartMillis() * 1000) / 1000;
+                boolean first = sinceStartMs % GIF_CYCLE_MS < GIF_FIRST_FRAME_MS;
+                Overlay pose = gif.atMicros(frame.timeUs);
+                float half = GIF_WIDTH * pose.getScale() / 4;
+                Shape lit = first ? frame.red : frame.blue;
+                writer.write(String.format(Locale.US,
+                        "%d\t%s\t%.0f\t%.0f\t%.2f\t%.2f\t%.2f\t%.2f\n",
+                        frame.timeUs, !shown ? "-" : first ? "red" : "blue", frame.red.area,
+                        frame.blue.area, lit.x, lit.y,
+                        pose.getCenterX() + (first ? -half : half), pose.getCenterY()));
+            }
+        }
+        for (Frame frame : frames) {
+            String at = " at " + frame.timeUs + " µs";
+            if (!gif.isShownAtMicros(frame.timeUs)) {
+                assertTrue("no sticker yet" + at, frame.red.area + frame.blue.area < 40);
+                continue;
+            }
+            long sinceStartMs = (frame.timeUs - gif.getStartMillis() * 1000) / 1000;
+            boolean first = sinceStartMs % GIF_CYCLE_MS < GIF_FIRST_FRAME_MS;
+            Overlay pose = gif.atMicros(frame.timeUs);
+            float halfArea = GIF_WIDTH * GIF_HEIGHT / 2f * pose.getScale() * pose.getScale();
+            Shape lit = first ? frame.red : frame.blue;
+            Shape dark = first ? frame.blue : frame.red;
+            assertEquals((first ? "the red frame" : "the blue frame") + at,
+                    halfArea, lit.area, halfArea * AREA_TOLERANCE);
+            assertTrue("not the other frame" + at + ", " + dark.area,
+                    dark.area < halfArea * 0.05f);
+            float half = GIF_WIDTH * pose.getScale() / 4;
+            assertEquals("its half across" + at,
+                    pose.getCenterX() + (first ? -half : half), lit.x, POSITION_TOLERANCE);
+            assertEquals("its half down" + at, pose.getCenterY(), lit.y, POSITION_TOLERANCE);
+            if (first) {
+                seenFirst++;
+            } else {
+                seenSecond++;
+            }
+        }
+        assertTrue("both frames show, " + seenFirst + " and " + seenSecond,
+                seenFirst > 5 && seenSecond > 20);
+    }
+
+    /**
+     * Writes a recording with the device's own encoder, then exports it with the moving sticker
+     * and text and checks every frame. Skipped where the device has no such encoder, or where
+     * its first decoder for the type cannot decode in this process.
+     */
+    private void checkRecorded(@NonNull String mime, int rotation, @NonNull String name)
+            throws Exception {
+        File recording = new File(mContext.getCacheDir(), "keyframe-" + name + ".mp4");
+        assumeTrue("no " + mime + " encoder", VideoEditSyntheticRecording.write(recording, mime,
+                CODED_WIDTH, CODED_HEIGHT, FPS, 4 * FPS, rotation));
+        assumeDecodable(recording);
+        boolean upright = rotation % 180 == 0;
+        int width = upright ? CODED_WIDTH : CODED_HEIGHT;
+        int height = upright ? CODED_HEIGHT : CODED_WIDTH;
+        List<Overlay> items = items(width, height);
+        File output = export(recording, new VideoEdits.Builder()
+                .setOverlays(items, width, height).build(), name + ".mp4");
+
+        List<Frame> frames = decode(output);
+        assertEquals("every frame of the recording is kept", 4 * FPS, frames.size());
+        assertEquals(width + "x" + height,
+                frames.get(0).displayWidth + "x" + frames.get(0).displayHeight);
+        check(frames, items, /* sourceStartUs= */ upright ? 0 : -1, /* speed= */ 1f,
+                name + ".tsv");
+    }
+
+    /** Skips the test, saying why, if the device's first decoder cannot decode a recording. */
+    private static void assumeDecodable(@NonNull File recording) throws IOException {
+        String why = VideoEditSyntheticRecording.whyNotDecodable(recording);
+        if (why != null) {
+            Log.i(TAG, "Skipped: " + why);
+        }
+        assumeTrue(why, why == null);
+    }
+
+    /**
+     * A recording the device decodes: the AV1 asset, or else one written by its own H.264 or
+     * HEVC encoder.
+     */
+    @NonNull
+    private File anyDecodableRecording() throws IOException {
+        File av1 = asset("plain.mp4");
+        if (VideoEditSyntheticRecording.whyNotDecodable(av1) == null) {
+            return av1;
+        }
+        for (String mime : new String[] {MediaFormat.MIMETYPE_VIDEO_AVC,
+                MediaFormat.MIMETYPE_VIDEO_HEVC}) {
+            File recorded = new File(mContext.getCacheDir(), "keyframe-any.mp4");
+            if (VideoEditSyntheticRecording.write(recorded, mime, CODED_WIDTH, CODED_HEIGHT, FPS,
+                    4 * FPS, 0) && VideoEditSyntheticRecording.whyNotDecodable(recorded) == null) {
+                return recorded;
+            }
+        }
+        assumeTrue("no recording this device decodes", false);
+        throw new AssertionError();
+    }
+
+    /** One of the recordings in the test assets, copied to a file. */
+    @NonNull
+    private File asset(@NonNull String recording) throws IOException {
+        File input = new File(mContext.getCacheDir(), "keyframe-" + recording);
+        try (InputStream in = mContext.getAssets().open("keyframes/" + recording);
+                OutputStream out = new FileOutputStream(input)) {
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+        return input;
+    }
+
+    /** The two-frame GIF the unit tests use, copied to a file. */
+    @NonNull
+    private Uri gifUri() throws IOException {
+        File file = new File(mContext.getCacheDir(), "keyframe-two-frames.gif");
+        try (InputStream in = mContext.getAssets().open("editor/two_frames.gif");
+                OutputStream out = new FileOutputStream(file)) {
+            byte[] buffer = new byte[1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+        return Uri.fromFile(file);
     }
 
     /**
@@ -293,19 +491,17 @@ public final class VideoEditKeyframeDeviceTest {
         return Uri.fromFile(file);
     }
 
-    /** Exports one of the recordings with edits, keeping the result under a name. */
+    /** Exports one of the asset recordings with edits, keeping the result under a name. */
     @NonNull
     private File export(@NonNull String recording, @NonNull VideoEdits edits,
             @NonNull String name) throws Exception {
-        File input = new File(mContext.getCacheDir(), "keyframe-" + recording);
-        try (InputStream in = mContext.getAssets().open("keyframes/" + recording);
-                OutputStream out = new FileOutputStream(input)) {
-            byte[] buffer = new byte[16 * 1024];
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                out.write(buffer, 0, read);
-            }
-        }
+        return export(asset(recording), edits, name);
+    }
+
+    /** Exports a recording with edits, keeping the result under a name. */
+    @NonNull
+    private File export(@NonNull File input, @NonNull VideoEdits edits, @NonNull String name)
+            throws Exception {
         File output = new File(mKept, name);
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<File> result = new AtomicReference<>();
@@ -472,6 +668,9 @@ public final class VideoEditKeyframeDeviceTest {
         final Shape magenta;
         /** The text, found by its green. */
         final Shape green;
+        /** The GIF's first frame, found by its red, and its second, by its blue. */
+        final Shape red;
+        final Shape blue;
         /** Each stored chroma sample's share of magenta, from 0 to 1, a row at a time. */
         final float[] magentaWeights;
         /** How many chroma samples there are across and down, as stored. */
@@ -490,8 +689,8 @@ public final class VideoEditKeyframeDeviceTest {
             displayWidth = sideways ? height : width;
             displayHeight = sideways ? width : height;
             Image.Plane luma = image.getPlanes()[0];
-            Image.Plane blue = image.getPlanes()[1];
-            Image.Plane red = image.getPlanes()[2];
+            Image.Plane cb = image.getPlanes()[1];
+            Image.Plane cr = image.getPlanes()[2];
 
             if (rotation == 0 && width == CODED_WIDTH && height == CODED_HEIGHT) {
                 double barSum = 0;
@@ -513,18 +712,24 @@ public final class VideoEditKeyframeDeviceTest {
             chromaHeight = height / 2;
             magentaWeights = new float[chromaWidth * chromaHeight];
             float[] greenWeights = new float[chromaWidth * chromaHeight];
+            float[] redWeights = new float[chromaWidth * chromaHeight];
+            float[] blueWeights = new float[chromaWidth * chromaHeight];
             for (int y = 0; y < chromaHeight; y++) {
                 for (int x = 0; x < chromaWidth; x++) {
-                    float u = sample(blue, crop.left / 2 + x, crop.top / 2 + y) - 128f;
-                    float v = sample(red, crop.left / 2 + x, crop.top / 2 + y) - 128f;
-                    magentaWeights[y * chromaWidth + x] =
-                            clamp(Math.min(u / MAGENTA_U, v / MAGENTA_V));
-                    greenWeights[y * chromaWidth + x] =
-                            clamp(Math.min(u / GREEN_U, v / GREEN_V));
+                    float u = sample(cb, crop.left / 2 + x, crop.top / 2 + y) - 128f;
+                    float v = sample(cr, crop.left / 2 + x, crop.top / 2 + y) - 128f;
+                    int at = y * chromaWidth + x;
+                    magentaWeights[at] = clamp(Math.min(u / MAGENTA_U, v / MAGENTA_V));
+                    greenWeights[at] = clamp(Math.min(u / GREEN_U, v / GREEN_V));
+                    // Red is the one colour here with Cr up and Cb down, and blue the reverse.
+                    redWeights[at] = u < 0 ? clamp(v / RED_V) : 0f;
+                    blueWeights[at] = v < 0 ? clamp(u / BLUE_U) : 0f;
                 }
             }
             magenta = new Shape(magentaWeights, chromaWidth, chromaHeight, rotation);
             green = new Shape(greenWeights, chromaWidth, chromaHeight, rotation);
+            this.red = new Shape(redWeights, chromaWidth, chromaHeight, rotation);
+            this.blue = new Shape(blueWeights, chromaWidth, chromaHeight, rotation);
         }
 
         /** How opaque the sticker looks in the middle of where it stands. */
