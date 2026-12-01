@@ -60,8 +60,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * a second or more, and a system dialog can cover the screen; neither changes what these record.
  * Captures are asked for and stopped by posting to the view rather than through the scenario,
  * which first waits for the main thread to go idle, and a running count and preview can hold that
- * off until the count is over. One check reads the screen: the first number, a fifth of a second
- * after the frame it is compared with, too soon for the scene to have moved much.</p>
+ * off until the count is over. One check reads the screen, for the first number: the test layout
+ * draws the count in magenta, which no emulator scene has, so the number is found by its colour
+ * whatever the camera shows behind it.</p>
  */
 @RunWith(Parameterized.class)
 public final class CountdownDeviceTest {
@@ -74,6 +75,12 @@ public final class CountdownDeviceTest {
 
     /** How long after a number appears the screen is read: past its fade-in, near its brightest. */
     private static final long NUMBER_SHOWN_MILLIS = 200;
+
+    /**
+     * How much more of the middle of the preview is in the count's colour once the number shows
+     * than before it. A number covers about a tenth of it; the scene, none.
+     */
+    private static final float NUMBER_SHARE = 0.03f;
 
     /** How often the main thread looks at whether the camera is recording. */
     private static final long RECORDING_POLL_MILLIS = 20;
@@ -141,7 +148,7 @@ public final class CountdownDeviceTest {
             // Nothing may stand over the preview while it is read.
             DeviceState.awaitInputFocus(scenario);
             Thread.sleep(SETTLE_MILLIS);
-            Bitmap before = ShownFrames.onScreen(camera);
+            float sceneShare = numberColorShare(ShownFrames.onScreen(camera));
             Count count = new Count(camera);
             AtomicLong shutterAt = new AtomicLong();
             AtomicReference<File> captured = new AtomicReference<>();
@@ -170,8 +177,12 @@ public final class CountdownDeviceTest {
             sleepUntil(askedAt + NUMBER_SHOWN_MILLIS);
             Bitmap counting = ShownFrames.onScreen(camera);
             ShownFrames.save(counting, label("picture-count-3"));
-            assertTrue("no number was drawn over the preview", changedInTheMiddle(before,
-                    counting));
+            float numberShare = numberColorShare(counting);
+            Log.i(TAG, String.format(Locale.US, "%s: %.3f of the middle in the count's colour"
+                    + " before the count, %.3f with the 3 showing", backend, sceneShare,
+                    numberShare));
+            assertTrue("no number was drawn over the preview",
+                    numberShare - sceneShare >= NUMBER_SHARE);
 
             assertTrue("the picture never arrived", done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             assertNotNull("the picture failed", captured.get());
@@ -619,30 +630,27 @@ public final class CountdownDeviceTest {
         }
     }
 
-    /** Whether the middle of the view changed between two frames: whether a number is there. */
-    private static boolean changedInTheMiddle(@NonNull Bitmap before, @NonNull Bitmap after) {
-        int width = Math.min(before.getWidth(), after.getWidth());
-        int height = Math.min(before.getHeight(), after.getHeight());
-        int changed = 0;
+    /**
+     * The share of the middle of a frame in the count's colour, magenta, as the test layout sets
+     * it. Drawn near its brightest, the number keeps red and blue high and green low over any
+     * scene.
+     */
+    private static float numberColorShare(@NonNull Bitmap frame) {
+        int width = frame.getWidth();
+        int height = frame.getHeight();
+        int coloured = 0;
         int counted = 0;
         for (int y = height * 2 / 5; y < height * 3 / 5; y += 4) {
             for (int x = width / 3; x < width * 2 / 3; x += 4) {
-                int a = before.getPixel(x, y);
-                int b = after.getPixel(x, y);
-                int difference = Math.abs(Color.red(a) - Color.red(b))
-                        + Math.abs(Color.green(a) - Color.green(b))
-                        + Math.abs(Color.blue(a) - Color.blue(b));
-                if (difference > 90) {
-                    changed++;
+                int pixel = frame.getPixel(x, y);
+                if (Color.red(pixel) > 160 && Color.blue(pixel) > 160
+                        && Color.green(pixel) < 110) {
+                    coloured++;
                 }
                 counted++;
             }
         }
-        Log.i(TAG, String.format(Locale.US, "%d of %d pixels changed in the middle", changed,
-                counted));
-        // A number, even fading, changes eight percent or more of the middle; the scene alone,
-        // with its exposure settling, a few percent.
-        return changed > counted / 16;
+        return coloured / (float) counted;
     }
 
     @NonNull
