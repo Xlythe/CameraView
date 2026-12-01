@@ -98,6 +98,20 @@ public final class CameraXModuleTest {
                 CameraXModule.shouldBindStream(encoder, true /* recording */));
     }
 
+    /**
+     * Asked for a lens the device lacks, CameraX opens the one it has, as Camera2 and the old API
+     * do, rather than failing to bind.
+     */
+    @Test
+    public void aMissingLensGivesWayToTheOneThereIs() {
+        assertFalse("no front camera", CameraXModule.lensToOpen(true, false, true));
+        assertTrue("no back camera", CameraXModule.lensToOpen(false, true, false));
+        assertTrue(CameraXModule.lensToOpen(true, true, true));
+        assertFalse(CameraXModule.lensToOpen(false, true, true));
+        assertTrue("with neither, the request stands",
+                CameraXModule.lensToOpen(true, false, false));
+    }
+
     @Test
     public void surfaceCoordinatesConvertCameraViewRangeAndClamp() {
         assertEquals(0f, CameraXMath.toSurfaceCoordinate(-1000, 400), 0f);
@@ -266,10 +280,43 @@ public final class CameraXModuleTest {
     public void aDrawnStillIsBuiltAsAJpegWhateverTheFormat() {
         for (CameraView.PictureFormat format : CameraView.PictureFormat.values()) {
             assertEquals(format + " while drawing", CameraView.PictureFormat.JPEG,
-                    CameraXModule.boundPictureFormat(format, true));
+                    CameraXModule.boundPictureFormat(format, true, false));
             assertEquals(format + " otherwise", format,
-                    CameraXModule.boundPictureFormat(format, false));
+                    CameraXModule.boundPictureFormat(format, false, false));
         }
+    }
+
+    /**
+     * Beside a recording the still is a JPEG too, as it is on Camera2, which takes neither RAW nor
+     * Ultra HDR while recording. CameraX used to try the format asked for.
+     */
+    @Test
+    public void aStillBesideARecordingIsBuiltAsAJpeg() {
+        for (CameraView.PictureFormat format : CameraView.PictureFormat.values()) {
+            assertEquals(format + " beside a recording", CameraView.PictureFormat.JPEG,
+                    CameraXModule.boundPictureFormat(format, false, true));
+        }
+    }
+
+    /**
+     * Below MAX the sizes within the quality's bound come first, whatever their shape, and the
+     * rest stay behind them in CameraX's order, as a fallback.
+     */
+    @Test
+    public void aQualitysBoundComesBeforeTheShapeCameraXPrefers() {
+        List<Size> sizes = Arrays.asList(new Size(1280, 720), new Size(1920, 1080),
+                new Size(640, 480), new Size(320, 240), new Size(1856, 1392));
+
+        assertEquals(Arrays.asList(new Size(640, 480), new Size(320, 240), new Size(1280, 720),
+                        new Size(1920, 1080), new Size(1856, 1392)),
+                CameraXModule.withinBoundFirst(sizes, CameraXModule.imageBound(
+                        CameraView.Quality.LOW)));
+        assertEquals("a portrait size is held to the bound turned", Arrays.asList(
+                        new Size(480, 640), new Size(1080, 1920)),
+                CameraXModule.withinBoundFirst(Arrays.asList(new Size(1080, 1920),
+                        new Size(480, 640)), new Size(640, 480)));
+        assertEquals(new Size(1920, 1080), CameraXModule.imageBound(CameraView.Quality.HIGH));
+        assertEquals(new Size(1280, 720), CameraXModule.imageBound(CameraView.Quality.MEDIUM));
     }
 
     /**
@@ -343,7 +390,10 @@ public final class CameraXModuleTest {
                         new Size(3840, 2160), new Size(1920, 1440), new Size(4080, 3060)), 90));
     }
 
-    /** Every other quality stays bounded, at the rate the camera streams at. */
+    /**
+     * Every other quality stays bounded, at the rate the camera streams at, with the sizes within
+     * its bound ahead of the shape the aspect ratio strategy prefers.
+     */
     @Test
     public void otherStillsKeepTheirBound() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
@@ -354,7 +404,9 @@ public final class CameraXModuleTest {
                 selector.getResolutionStrategy().getFallbackRule());
         assertEquals(ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION,
                 selector.getAllowedResolutionMode());
-        assertNull(selector.getResolutionFilter());
+        assertEquals(Arrays.asList(new Size(1920, 1080), new Size(4000, 3000)),
+                selector.getResolutionFilter().filter(Arrays.asList(new Size(4000, 3000),
+                        new Size(1920, 1080)), 90));
         assertEquals(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
                 selector.getAspectRatioStrategy());
     }
@@ -380,20 +432,48 @@ public final class CameraXModuleTest {
 
     /**
      * A still beside analysis that keeps no frames is held to the sizes kept frames would hold it
-     * to. On the API 37 emulator HIGH's bound puts 1280x720 first, and CameraX holds a still
-     * taken from kept frames to 1856x1392: unheld, a picture beside the segmenter is 576x1280,
-     * against 836x1856 apart from it.
+     * to, so it comes out the size it would apart from the analysis: on a camera that reprocesses
+     * kept frames at 1440x1080, which HIGH's bound allows, it takes that rather than the 1280x720
+     * the bound would put first.
      */
     @Test
     public void aStillBesideAnalysisIsHeldToTheSizesKeptFramesAllow() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
                 CameraView.Quality.HIGH, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
-                Collections.singletonList(new Size(1856, 1392)));
+                Collections.singletonList(new Size(1440, 1080)));
 
         assertEquals(new Size(1920, 1080), selector.getResolutionStrategy().getBoundSize());
-        assertEquals(Collections.singletonList(new Size(1856, 1392)),
+        assertEquals(Collections.singletonList(new Size(1440, 1080)),
                 selector.getResolutionFilter().filter(Arrays.asList(new Size(1280, 720),
-                        new Size(1856, 1392), new Size(1024, 768), new Size(640, 480)), 90));
+                        new Size(1440, 1080), new Size(1024, 768), new Size(640, 480)), 90));
+    }
+
+    /**
+     * Below MAX a still is taken from kept frames only where they are reprocessed at a size within
+     * its quality's bound, since CameraX takes it at that size whatever its selector asks. On the
+     * API 37 emulator they are 1856x1392 alone, which is beyond every bound but MAX's: a LOW
+     * picture taken from them came out at that size, where Camera2 holds LOW to 640x480.
+     */
+    @Test
+    public void keptFramesAreUsedOnlyWhereTheyFitTheBound() {
+        List<Size> emulator = Collections.singletonList(new Size(1856, 1392));
+        assertFalse(CameraXModule.keptFramesFit(CameraView.Quality.LOW, emulator));
+        assertFalse(CameraXModule.keptFramesFit(CameraView.Quality.MEDIUM, emulator));
+        assertFalse("1392 rows is more than HIGH's 1080",
+                CameraXModule.keptFramesFit(CameraView.Quality.HIGH, emulator));
+        assertTrue("MAX has no bound", CameraXModule.keptFramesFit(CameraView.Quality.MAX,
+                emulator));
+
+        List<Size> phone = Arrays.asList(new Size(4000, 3000), new Size(1920, 1080),
+                new Size(640, 480));
+        assertTrue(CameraXModule.keptFramesFit(CameraView.Quality.LOW, phone));
+        assertTrue(CameraXModule.keptFramesFit(CameraView.Quality.HIGH, phone));
+        assertTrue("a camera that cannot say keeps frames as before",
+                CameraXModule.keptFramesFit(CameraView.Quality.LOW, Collections.emptyList()));
+
+        assertTrue("a portrait size is held to the bound turned",
+                CameraXModule.fits(new Size(480, 640), new Size(640, 480)));
+        assertFalse(CameraXModule.fits(new Size(720, 480), new Size(640, 480)));
     }
 
     /** A MAX still held to some sizes still takes the largest of them first. */
@@ -604,5 +684,36 @@ public final class CameraXModuleTest {
         assertTrue(burst.isEnded());
         assertNull(burst.nextFile());
         assertFalse("a picture that failed is not left behind", file.exists());
+    }
+    /** A crop found in another buffer of the same camera through the sensor both come from. */
+    @Test
+    public void aCropIsFoundInAnotherBufferThroughTheSensor() {
+        // A 4000x3000 sensor: one buffer is all of it at 1440x1080, the other its 16:9 middle at
+        // 1920x1080.
+        Matrix fourThree = new Matrix();
+        fourThree.setRectToRect(new RectF(0, 0, 4000, 3000), new RectF(0, 0, 1440, 1080),
+                Matrix.ScaleToFit.FILL);
+        Matrix sixteenNine = new Matrix();
+        sixteenNine.setRectToRect(new RectF(0, 375, 4000, 2625), new RectF(0, 0, 1920, 1080),
+                Matrix.ScaleToFit.FILL);
+
+        // The 16:9 buffer's whole frame is the middle three quarters of the 4:3 one's height.
+        Rect crop = CameraXMath.cropInAnotherBuffer(
+                new Rect(0, 0, 1920, 1080), sixteenNine, fourThree);
+        assertEquals(new Rect(0, 135, 1440, 945), crop);
+
+        // And a centred 4:3 crop of the 4:3 buffer reaches past the 16:9 one's top and bottom.
+        Rect back = CameraXMath.cropInAnotherBuffer(
+                new Rect(180, 135, 1260, 945), fourThree, sixteenNine);
+        assertEquals(new Rect(240, 0, 1680, 1080), back);
+    }
+
+    /** A buffer that cannot say where it sits on the sensor is not lined up by its corners. */
+    @Test
+    public void aBufferWithoutASensorTransformCannotBeRelated() {
+        Matrix known = new Matrix();
+        known.setScale(0.36f, 0.36f);
+        assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), new Matrix(), known));
+        assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), known, new Matrix()));
     }
 }

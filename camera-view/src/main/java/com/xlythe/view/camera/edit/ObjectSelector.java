@@ -1,0 +1,311 @@
+package com.xlythe.view.camera.edit;
+
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
+
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.segmentation.Segmentation;
+import com.google.mlkit.vision.segmentation.SegmentationMask;
+import com.google.mlkit.vision.segmentation.Segmenter;
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.concurrent.ExecutionException;
+
+/**
+ * Picks an object out of a picture, where the user taps it or draws a loop around it, and hands
+ * back its mask and its cutout as a {@link Selection}. {@link SelectionView} is the overlay that
+ * hears the tap or the loop.
+ *
+ * <p>The objects are the subjects the library's segmenter finds, the same ML Kit selfie
+ * segmentation that replaces a background: people, each one separately where they stand apart. A
+ * tap takes the one under it, or the nearest within reach of a finger. A loop takes those mostly
+ * inside it, whole, so a loose circle around someone takes all of them; a loop with no one inside
+ * cuts out exactly what it encloses, which is how anything else in the picture is selected.</p>
+ *
+ * <p>The picture is segmented once, on the first selection, so each later one costs only the
+ * geometry. Both block, so call them off the main thread. The full build includes the segmenter;
+ * on the core build the app adds {@code com.google.mlkit:segmentation-selfie}, and
+ * {@link #isAvailable()} says whether it is there.</p>
+ */
+@RequiresApi(21)
+public final class ObjectSelector implements Closeable {
+    /** Log tag shared with CameraView. */
+    private static final String TAG = "CameraView";
+
+    /** Loaded to learn whether ML Kit's segmenter is on the classpath. */
+    private static final String ML_KIT_CLASS =
+            "com.google.mlkit.vision.segmentation.Segmentation";
+
+    /** Finds the subjects in a picture, which a test stands in for. */
+    @VisibleForTesting
+    interface MaskSource extends Closeable {
+        /**
+         * Segments a picture.
+         *
+         * @return the subject's confidence, a grid stretched over the whole picture
+         */
+        @WorkerThread
+        @NonNull
+        Grid segment(@NonNull Bitmap picture) throws IOException;
+
+        @Override
+        void close();
+    }
+
+    /** A grid of confidences from 0, the background, to 1, the subject, row major. */
+    @VisibleForTesting
+    static final class Grid {
+        /** One confidence a cell, row major. */
+        final float[] confidence;
+        /** The grid's width in cells. */
+        final int width;
+        /** The grid's height in cells. */
+        final int height;
+
+        Grid(@NonNull float[] confidence, int width, int height) {
+            if (confidence.length != width * height || width <= 0 || height <= 0) {
+                throw new IllegalArgumentException(
+                        "A " + width + "x" + height + " grid needs that many confidences");
+            }
+            this.confidence = confidence;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    /** The picture the objects are picked from. */
+    private final Bitmap mPicture;
+    /** Segments it. */
+    private final MaskSource mSource;
+    /** The picture's segmentation, made by the first selection. Guarded by this. */
+    @Nullable
+    private Grid mGrid;
+    /** The objects in {@link #mGrid}, labelled, made alongside it. Guarded by this. */
+    @Nullable
+    private int[] mLabels;
+
+    /**
+     * @param picture the picture, which has to stay unrecycled until this is closed
+     * @throws IllegalStateException if the segmenter is missing; see {@link #isAvailable()}
+     */
+    public ObjectSelector(@NonNull Bitmap picture) {
+        this(picture, newMlKitSource());
+    }
+
+    @VisibleForTesting
+    ObjectSelector(@NonNull Bitmap picture, @NonNull MaskSource source) {
+        mPicture = picture;
+        mSource = source;
+    }
+
+    /**
+     * Whether ML Kit's selfie segmentation is in this app.
+     *
+     * <p>Checked by name and without initializing the class, so a missing dependency is a false
+     * here rather than a NoClassDefFoundError out of the constructor.</p>
+     */
+    public static boolean isAvailable() {
+        try {
+            Class.forName(ML_KIT_CLASS, false, ObjectSelector.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError error) {
+            return false;
+        }
+    }
+
+    /**
+     * Picks the object a tap lands on, or the nearest within reach of a finger.
+     *
+     * @param x where the tap landed, in the picture's pixels
+     * @param y where the tap landed, in the picture's pixels
+     * @return the object, or null where there is none near the tap or the picture could not be
+     *     segmented
+     */
+    @WorkerThread
+    @Nullable
+    public synchronized Selection selectAt(float x, float y) {
+        if (!segment()) {
+            return null;
+        }
+        Grid grid = mGrid;
+        int label = SelectionMath.objectAt(mLabels, grid.width, grid.height,
+                x * grid.width / mPicture.getWidth(), y * grid.height / mPicture.getHeight());
+        if (label == 0) {
+            return null;
+        }
+        return select(SelectionMath.pictureMask(grid.confidence, mLabels, grid.width,
+                grid.height, null, label, mPicture.getWidth(), mPicture.getHeight()), true);
+    }
+
+    /**
+     * Picks the objects a loop is drawn around, or, with none inside it, what it encloses.
+     *
+     * @param loop the loop's points, x then y, in the picture's pixels; it closes from the last
+     *     back to the first
+     * @return the selection, or null for a loop of fewer than three points, one that encloses
+     *     nothing, or a picture that could not be segmented
+     */
+    @WorkerThread
+    @Nullable
+    public synchronized Selection selectWithin(@NonNull float[] loop) {
+        if (loop.length < 6 || !segment()) {
+            return null;
+        }
+        Grid grid = mGrid;
+        float[] inGrid = new float[loop.length - loop.length % 2];
+        for (int i = 0; i < inGrid.length; i += 2) {
+            inGrid[i] = loop[i] * grid.width / mPicture.getWidth();
+            inGrid[i + 1] = loop[i + 1] * grid.height / mPicture.getHeight();
+        }
+        boolean[] taken = SelectionMath.objectsWithin(mLabels, grid.width, grid.height, inGrid);
+        if (SelectionMath.anyTaken(taken)) {
+            return select(SelectionMath.pictureMask(grid.confidence, mLabels, grid.width,
+                    grid.height, taken, 0, mPicture.getWidth(), mPicture.getHeight()), true);
+        }
+        // Nothing the model knows is inside, so the loop itself is the selection.
+        boolean[] enclosed = SelectionMath.fill(loop, mPicture.getWidth(), mPicture.getHeight());
+        byte[] alpha = new byte[enclosed.length];
+        for (int i = 0; i < enclosed.length; i++) {
+            alpha[i] = enclosed[i] ? (byte) 0xFF : 0;
+        }
+        return select(alpha, false);
+    }
+
+    /** Releases the segmenter. */
+    @Override
+    public void close() {
+        mSource.close();
+    }
+
+    /** Segments the picture once, and labels its objects. */
+    @WorkerThread
+    private boolean segment() {
+        if (mGrid != null) {
+            return true;
+        }
+        try {
+            Grid grid = mSource.segment(mPicture);
+            mLabels = SelectionMath.label(grid.confidence, grid.width, grid.height);
+            mGrid = grid;
+            return true;
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "The picture could not be segmented", error);
+            return false;
+        }
+    }
+
+    /** Builds the selection a mask describes, or null for an empty mask. */
+    @Nullable
+    private Selection select(@NonNull byte[] alpha, boolean found) {
+        int width = mPicture.getWidth();
+        int height = mPicture.getHeight();
+        int[] box = SelectionMath.bounds(alpha, width, height);
+        if (box == null) {
+            return null;
+        }
+        Rect bounds = new Rect(box[0], box[1], box[2], box[3]);
+
+        Bitmap mask = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                row[x] = (alpha[y * width + x] & 0xFF) << 24;
+            }
+            mask.setPixels(row, 0, width, 0, y, width, 1);
+        }
+
+        Bitmap picture = readablePicture();
+        Bitmap cutout = Bitmap.createBitmap(bounds.width(), bounds.height(),
+                Bitmap.Config.ARGB_8888);
+        int[] pixels = new int[bounds.width()];
+        for (int y = bounds.top; y < bounds.bottom; y++) {
+            picture.getPixels(pixels, 0, bounds.width(), bounds.left, y, bounds.width(), 1);
+            for (int i = 0; i < pixels.length; i++) {
+                int a = alpha[y * width + bounds.left + i] & 0xFF;
+                int pixelAlpha = pixels[i] >>> 24;
+                pixels[i] = ((pixelAlpha * a / 255) << 24) | (pixels[i] & 0x00FFFFFF);
+            }
+            cutout.setPixels(pixels, 0, bounds.width(), 0, y - bounds.top, bounds.width(), 1);
+        }
+        if (picture != mPicture) {
+            picture.recycle();
+        }
+        return new Selection(alpha, width, height, bounds, mask, cutout, found);
+    }
+
+    /** The picture in a form its pixels can be read from: a hardware bitmap is copied. */
+    @NonNull
+    private Bitmap readablePicture() {
+        if (Build.VERSION.SDK_INT >= 26 && mPicture.getConfig() == Bitmap.Config.HARDWARE) {
+            return mPicture.copy(Bitmap.Config.ARGB_8888, false);
+        }
+        return mPicture;
+    }
+
+    @NonNull
+    private static MaskSource newMlKitSource() {
+        if (!isAvailable()) {
+            throw new IllegalStateException("Selecting objects needs ML Kit's selfie"
+                    + " segmentation: add com.google.mlkit:segmentation-selfie to the app");
+        }
+        try {
+            return new MlKitSource();
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model, and it throws rather than
+            // returning anything when ML Kit was never initialised.
+            throw new IllegalStateException("ML Kit's segmentation could not start", error);
+        }
+    }
+
+    /**
+     * ML Kit's selfie segmenter on a still: the same model that replaces a background, in its
+     * single-image mode, and at the model's own resolution, which is the grid the selection reads
+     * between cells.
+     */
+    private static final class MlKitSource implements MaskSource {
+        /** The model, released by {@link #close}. */
+        private final Segmenter mSegmenter = Segmentation.getClient(
+                new SelfieSegmenterOptions.Builder()
+                        .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+                        .enableRawSizeMask()
+                        .build());
+
+        @WorkerThread
+        @NonNull
+        @Override
+        public Grid segment(@NonNull Bitmap picture) throws IOException {
+            SegmentationMask mask;
+            try {
+                mask = Tasks.await(mSegmenter.process(InputImage.fromBitmap(picture, 0)));
+            } catch (ExecutionException error) {
+                throw new IOException("The segmenter failed", error);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while segmenting", error);
+            }
+            FloatBuffer buffer = mask.getBuffer().duplicate().order(ByteOrder.nativeOrder())
+                    .asFloatBuffer();
+            float[] confidence = new float[mask.getWidth() * mask.getHeight()];
+            buffer.get(confidence);
+            return new Grid(confidence, mask.getWidth(), mask.getHeight());
+        }
+
+        @Override
+        public void close() {
+            mSegmenter.close();
+        }
+    }
+}
