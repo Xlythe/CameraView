@@ -12,6 +12,14 @@ import java.util.List;
 public final class MediaTestFiles {
     private MediaTestFiles() {}
 
+    /**
+     * Stands a fake in for the JPEG XL add-on, which decodes every picture as four coloured
+     * quarters, or goes back to looking for the real one, which unit tests never find.
+     */
+    public static void useFakeJpegXl(boolean fake) {
+        JpegXl.setCodecForTesting(fake ? FakeJxlCodec.class : null);
+    }
+
     /** A movie with one video track. */
     public static byte[] movie() {
         return MediaTagsBoxTest.movie(new byte[0]);
