@@ -5,6 +5,8 @@ import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.RecordedMotion;
 
+import java.util.Arrays;
+
 /**
  * Works out how to steady a recording from the camera's own motion, as phone makers and
  * Gyroflow do: the gyroscope gives the camera's orientation at every frame, a smoothed copy of
@@ -14,7 +16,10 @@ import com.xlythe.view.camera.RecordedMotion;
  * <ul>
  *   <li><b>The path:</b> the gyroscope's readings are integrated into the camera's orientation,
  *       as quaternions, from the first reading. A slow-motion movie's readings are spread over
- *       more of its clock than they took, so their time is shrunk back first.</li>
+ *       more of its clock than they took, so their time is shrunk back first. A frame's time is
+ *       when its exposure started, and it shows the scene as it was partway through: the file
+ *       does not say how long each exposure was, so each frame's orientation is taken half a
+ *       frame interval after its time, the middle of the longest exposure a video frame has.</li>
  *   <li><b>The smoothing:</b> a Gaussian low-pass of the orientation at each frame, over
  *       {@link #SMOOTHING_SECONDS}, taken in the tangent space of each frame's own
  *       orientation.</li>
@@ -73,7 +78,7 @@ final class VideoStabilizer {
         }
         double[][] real = orientationsAt(motion.getGyroscopeTimesUs(), integrate(
                 motion.getGyroscopeTimesUs(), rates, motion.getTimeScale()),
-                motion.getFrameTimesUs());
+                exposureTimesUs(motion.getFrameTimesUs()));
         double focal = focalLengthPixels(motion.getFocalLength35mm(), width, height);
         double zoom = 1 / (1 - 2 * MARGIN);
         double[][] steady = steadyPath(motion.getFrameTimesUs(), real, motion.getTimeScale(),
@@ -120,6 +125,30 @@ final class VideoStabilizer {
     }
 
     // ---------- The path ----------
+
+    /**
+     * When each frame's picture was taken: half its usual interval after its time, which is
+     * when its exposure started. The usual interval is the median one, which dropped frames
+     * leave as it is.
+     */
+    @VisibleForTesting
+    @NonNull
+    static long[] exposureTimesUs(@NonNull long[] frameTimesUs) {
+        if (frameTimesUs.length < 2) {
+            return frameTimesUs.clone();
+        }
+        long[] intervals = new long[frameTimesUs.length - 1];
+        for (int i = 0; i < intervals.length; i++) {
+            intervals[i] = frameTimesUs[i + 1] - frameTimesUs[i];
+        }
+        Arrays.sort(intervals);
+        long halfUs = intervals[intervals.length / 2] / 2;
+        long[] times = new long[frameTimesUs.length];
+        for (int i = 0; i < times.length; i++) {
+            times[i] = frameTimesUs[i] + halfUs;
+        }
+        return times;
+    }
 
     /**
      * The camera's orientation at each reading, from the first: each step turns by the mean of

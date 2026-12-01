@@ -78,6 +78,15 @@ public class VideoStabilizerTest {
         assertArrayEquals(new double[] {0, 0, 0.2}, VideoStabilizer.log(at[3]), 1e-9);
     }
 
+    @Test
+    public void aFrameIsTakenHalfAnIntervalAfterItsExposureStarts() {
+        // 30 frames a second with one dropped: the usual interval stands.
+        long[] frames = {0, 33_333, 66_667, 133_333, 166_667};
+        assertArrayEquals(new long[] {16_667, 50_000, 83_334, 150_000, 183_334},
+                VideoStabilizer.exposureTimesUs(frames));
+        assertArrayEquals(new long[] {5}, VideoStabilizer.exposureTimesUs(new long[] {5}));
+    }
+
     // ---------- Smoothing ----------
 
     @Test
