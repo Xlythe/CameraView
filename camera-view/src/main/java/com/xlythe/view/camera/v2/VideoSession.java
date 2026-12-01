@@ -118,7 +118,8 @@ class VideoSession extends PictureSession {
      */
     @Override
     protected boolean hasStillCapture() {
-        return mSnapshotSupported;
+        // Beside another camera the recording is the one output there is room for.
+        return mSnapshotSupported && !getModule().isBesideOtherCameras();
     }
 
     @Nullable
@@ -597,6 +598,13 @@ class VideoSession extends PictureSession {
             // camera supports these sizes. It does not tell us if MediaRecorder supports these
             // sizes, odd as that sounds. Therefore, we need to filter ourselves manually.
             List<Size> filtered;
+            if (mCameraView.isBesideOtherCameras()) {
+                // Beside another camera, no larger than the concurrent table promises.
+                filtered = filter(sizes, Camera2Module.CONCURRENT_OUTPUT_SIZE);
+                if (!filtered.isEmpty()) {
+                    return filtered;
+                }
+            }
             int intCameraId = getIntCameraId();
             if (CamcorderProfile.hasProfile(intCameraId, CamcorderProfile.QUALITY_2160P)) {
                 filtered = filter(sizes, SIZE_4K);

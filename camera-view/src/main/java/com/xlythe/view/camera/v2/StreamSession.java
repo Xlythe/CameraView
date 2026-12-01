@@ -69,7 +69,8 @@ class StreamSession extends PictureSession {
 
     @Override
     protected boolean hasStillCapture() {
-        return mWithStill;
+        // Beside another camera the stream is the one output there is room for.
+        return mWithStill && !getModule().isBesideOtherCameras();
     }
 
     @Override
