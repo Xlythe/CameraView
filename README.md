@@ -411,7 +411,9 @@ Reports when the camera opens and closes. CameraFragment already implements this
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
 With confirmation enabled, a capture is shown in CameraView's own preview and onImageConfirmation()
-or onVideoConfirmation() fires before it is reported. Accept or discard it to continue; rejecting
+or onVideoConfirmation() fires before it is reported. It opens cropped to the view just as the preview
+was. A picture can be pinched to zoom, and pinched out to all of it; a motion photo plays its clip
+while held, and a recording plays on a loop. Accept or discard it to continue; rejecting
 also deletes every file it wrote, and files nothing in the gallery. Enable matchPreviewAspectRatio alongside
 this so the capture and the preview are framed the same.
 ```java
@@ -872,12 +874,18 @@ mMediaView.setMediaListener(new MediaListener() {
   @Override public void onMediaFailed() { ... }
 });
 mMediaView.setMediaType(MediaView.PANORAMA);  // to show it as something else
+mMediaView.setScaleType(ImageView.ScaleType.CENTER_CROP);  // fill the view, as a thumbnail does
+mMediaView.setLooping(true);
+mMediaView.setVolume(0.5f);
 ```
 ```kotlin
 Media(uri = uri, onLoaded = { type -> ... })
 ```
-The line and the tap and hold can each be turned off, and the line restyled, with the MediaView
-attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
+It places what it shows as an ImageView places a picture, by `android:scaleType` or
+`setScaleType`: `fitCenter`, the default, shows all of it, and `centerCrop` fills the view. A
+picture can still be pinched out to all of it. `mediaLooping` and `mediaVolume` set looping and
+volume from a layout. The line and the tap and hold can each be
+turned off, and the line restyled, with the MediaView attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
 small struck-out picture in its place: `errorPlaceholder` or `setErrorPlaceholder` swaps it for a
 drawable of your own, `@null` removes it, and in Compose `Media` takes `showError = false`.
 

@@ -98,5 +98,11 @@
         <!-- Ignored: HDR shows wherever the media and the display are HDR. -->
         <attr name="hdrEnabled" format="boolean" />
         <attr name="gyroscopeEnabled" format="boolean" />
+        <!-- Where media is placed, as ImageView places a picture; fitCenter by default. -->
+        <attr name="android:scaleType" />
+        <!-- Whether videos start again from the beginning when they end. -->
+        <attr name="mediaLooping" format="boolean" />
+        <!-- How loud videos and sound play, from 0 to 1. -->
+        <attr name="mediaVolume" format="float" />
     </declare-styleable>
 </resources>

@@ -69,6 +69,35 @@ public class ViewportTest {
         assertEquals(0.25f, viewport.getScale(), EPSILON);
     }
 
+    /**
+     * Opened filling the view, a picture covers it, centred, and can still be zoomed out to fit
+     * and as far in beyond where it opened as a fitted one can beyond fitting.
+     */
+    @Test
+    public void opensFillingAndZoomsOutToFit() {
+        Viewport viewport = viewport(1000, 2000, 4000, 3000, false);
+        float fill = 2000 / 3000f;
+        assertEquals(fill, viewport.fillScale(), EPSILON);
+        viewport.reset(viewport.fitScale(), viewport.fillScale(), 2000, 1500);
+
+        assertEquals(fill, viewport.getScale(), EPSILON);
+        assertEquals(fill, viewport.getStartScale(), EPSILON);
+        assertEquals(0.25f, viewport.getMinScale(), EPSILON);
+        assertEquals(fill * Viewport.MAX_ZOOM, viewport.getMaxScale(), EPSILON);
+        // Cropped evenly left and right, and not at all top and bottom.
+        assertEquals((1000 - 4000 * fill) / 2, viewport.getX(), EPSILON);
+        assertEquals(0, viewport.getY(), EPSILON);
+        assertArrayEquals(new double[] {1250, 0, 2750, 3000}, viewport.visible(0), 1e-2);
+
+        viewport.scaleTo(0.001f, 500, 1000);
+        assertEquals(0.25f, viewport.getScale(), EPSILON);
+
+        // A start below the smallest scale opens at the smallest.
+        viewport.reset(0.25f, 0.1f, 2000, 1500);
+        assertEquals(0.25f, viewport.getStartScale(), EPSILON);
+        assertEquals(0.25f, viewport.getScale(), EPSILON);
+    }
+
     /** Panning stops at the picture's edges. */
     @Test
     public void pansWithinTheEdges() {
@@ -135,6 +164,56 @@ public class ViewportTest {
         viewport.reset(1f, 50, 50);
         double[] visible = viewport.visible(5);
         assertEquals(visible[0], visible[2], 0);
+    }
+
+    /**
+     * Placed by its top left corner, a picture smaller than the view rests where it is aligned,
+     * on whole pixels when asked, however it is zoomed.
+     */
+    @Test
+    public void aPictureRestsWhereItIsAligned() {
+        Viewport viewport = viewport(1000, 2000, 4000, 3000, false);
+        viewport.setPlacement(1f, 1f, 1f, 1f, false);
+        viewport.place(0.25f, 0.25f, 0, 1250);
+        assertEquals(0, viewport.getX(), EPSILON);
+        assertEquals(2000 - 750, viewport.getY(), EPSILON);
+        viewport.scaleTo(0.5f, 0, 0);
+        viewport.scaleTo(0.25f, 0, 0);
+        assertEquals(2000 - 750, viewport.getY(), EPSILON);
+
+        viewport.setPlacement(1f, 1f, 0f, 0f, false);
+        viewport.place(0.2f, 0.2f, 0, 0);
+        assertEquals(0, viewport.getX(), EPSILON);
+        assertEquals(0, viewport.getY(), EPSILON);
+
+        // Centred, 0.2 leaves 1000 - 800 = 200 across and 2000 - 600.6 down: 699.7 rounds to 700.
+        viewport = viewport(1000, 2000, 4000, 3003, false);
+        viewport.setPlacement(1f, 1f, 0.5f, 0.5f, true);
+        viewport.place(0.2f, 0.2f, 100, 700);
+        assertEquals(100, viewport.getX(), EPSILON);
+        assertEquals(700, viewport.getY(), EPSILON);
+    }
+
+    /** A stretched picture scales each axis by its stretch, and fits and fills by them. */
+    @Test
+    public void aStretchedPictureScalesEachAxis() {
+        Viewport viewport = viewport(1000, 2000, 4000, 3000, false);
+        // Stretched over the view: 0.25 across and 2/3 down, the larger the scale.
+        float down = 2000 / 3000f;
+        viewport.setPlacement(0.25f / down, 1f, 0.5f, 0.5f, false);
+        assertEquals(down, viewport.fitScale(), EPSILON);
+        assertEquals(down, viewport.fillScale(), EPSILON);
+        assertEquals(down, viewport.fillHeightScale(), EPSILON);
+        viewport.place(down, down, 0, 0);
+        assertEquals(0.25f, viewport.getScaleX(), EPSILON);
+        assertEquals(down, viewport.getScaleY(), EPSILON);
+        assertEquals(1000, viewport.scaledWidth(), EPSILON);
+        assertEquals(2000, viewport.scaledHeight(), EPSILON);
+        assertFalse(viewport.canPan());
+
+        viewport.scaleTo(down * 2, 1000, 2000);
+        assertEquals(0.5f, viewport.getScaleX(), EPSILON);
+        assertArrayEquals(new double[] {2000, 1500, 4000, 3000}, viewport.visible(0), 1e-2);
     }
 
     private static Viewport viewport(int viewWidth, int viewHeight, int imageWidth,
