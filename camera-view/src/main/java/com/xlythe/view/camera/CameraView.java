@@ -536,6 +536,9 @@ public class CameraView extends FrameLayout {
     /** Follows the device's location while the camera is open, for the backend to tag captures. */
     private final LocationTracker mLocationTracker = new LocationTracker(getContext());
 
+    /** Follows the ambient sensors while the camera is open, for the backend to record. */
+    private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
+
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
@@ -1487,6 +1490,12 @@ public class CameraView extends FrameLayout {
         return mLocationTracker;
     }
 
+    /** Read by {@link ICameraModule#getAmbientConditions}, for a capture to record. */
+    @NonNull
+    AmbientSensors getAmbientSensors() {
+        return mAmbientSensors;
+    }
+
     @MainThread
     protected void onOpen() {
         if (postedToMainThread("onOpen", () -> onOpen())) {
@@ -1497,6 +1506,7 @@ public class CameraView extends FrameLayout {
         resumeBackgroundReplacement();
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
+        mAmbientSensors.start();
     }
 
     /**
@@ -1522,6 +1532,7 @@ public class CameraView extends FrameLayout {
         exitBarcodeScanner();
         stopFrameAnalysis();
         mLocationTracker.stop();
+        mAmbientSensors.stop();
         finishZoomAnimation();
         mCameraModule.close();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
