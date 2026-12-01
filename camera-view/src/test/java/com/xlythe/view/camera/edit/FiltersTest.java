@@ -18,7 +18,7 @@ import org.robolectric.annotation.GraphicsMode;
 
 /**
  * A still drawn with a filter comes out as the live filter's own arithmetic says, for each of
- * the filters the library makes.
+ * the filters the library makes, as does a view given {@link ColorMatrix#toColorFilter}.
  */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -58,12 +58,18 @@ public class FiltersTest {
         assertEquals(0, Color.alpha(bitmap.getPixel(0, 0)));
     }
 
+    @Test(expected = IllegalArgumentException.class)
+    public void aColorFilterIsOnlyMadeFromALiveFiltersMatrix() {
+        ColorMatrix.toColorFilter(new float[20]);
+    }
+
     private static int draw(int color, float[] matrix) {
         Bitmap source = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         source.eraseColor(color);
         Bitmap target = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         Paint paint = new Paint();
-        paint.setColorFilter(new ColorMatrixColorFilter(Filters.toAndroid(matrix)));
+        // As a sample app shows the picture being edited, under the filter chosen.
+        paint.setColorFilter(ColorMatrix.toColorFilter(matrix));
         new Canvas(target).drawBitmap(source, 0, 0, paint);
         return target.getPixel(0, 0);
     }
