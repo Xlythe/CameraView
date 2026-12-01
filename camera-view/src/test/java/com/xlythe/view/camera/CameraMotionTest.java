@@ -499,6 +499,11 @@ public class CameraMotionTest {
         long spanUs = 30 * frame / 1000;
         assertEquals(lastCaptured - 30 * frame,
                 MotionRecorder.firstFrameNs(anchors, spanUs, frame / 1000));
+        // A frame captured just before the stop reached the recorder too late to be kept.
+        MotionRecorder.Anchors late = new MotionRecorder.Anchors(first, lastShown,
+                lastShown + 2 * frame + 10_000_000L, true, 10 * SECOND_NS, 1, 0, false,
+                new long[0]);
+        assertEquals(lastShown + frame, MotionRecorder.lastCapturedNs(late, frame / 1000));
         // Without the movie's frame interval, the last frame heard of is all there is.
         assertEquals(lastShown - 30 * frame, MotionRecorder.firstFrameNs(anchors, spanUs, -1));
 

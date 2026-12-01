@@ -86,6 +86,14 @@ final class MotionRecorder implements SensorEventListener {
      */
     private static final long MAX_UNSEEN_NS = 500_000_000L;
 
+    /**
+     * How long before the old API's recorder is told to stop a frame must have been captured to
+     * reach it in time: 20 ms. Its frames reach it some time after their capture, and it stops
+     * taking them when told; on the emulator, one captured 29 ms before the stop was kept and one
+     * captured 10 ms before it was not.
+     */
+    private static final long STOP_DELIVERY_NS = 20_000_000L;
+
     /** How many of a movie's last frame intervals give its frame interval near its end. */
     private static final int END_INTERVALS = 15;
 
@@ -706,8 +714,9 @@ final class MotionRecorder implements SensorEventListener {
     /**
      * When the last frame captured before the recorder was told to stop was captured, on the
      * elapsed-realtime clock, or -1 when that is not known. Where frames were heard of as the
-     * preview showed them, those captured after the last one heard of and up to the stop are
-     * counted along the frame interval, unless more than {@link #MAX_UNSEEN_NS} went unheard.
+     * preview showed them, those captured after the last one heard of and up to
+     * {@link #STOP_DELIVERY_NS} before the stop are counted along the frame interval, unless
+     * more than {@link #MAX_UNSEEN_NS} went unheard.
      *
      * @param frameUs the movie's frame interval near its end, in microseconds on its clock, or
      *     -1 if that cannot be read
@@ -720,7 +729,8 @@ final class MotionRecorder implements SensorEventListener {
             return lastNs;
         }
         long frameNs = captureNs(frameUs, anchors.timeScale);
-        return frameNs <= 0 ? lastNs : lastNs + (anchors.stopNs - lastNs) / frameNs * frameNs;
+        long reachNs = anchors.stopNs - STOP_DELIVERY_NS - lastNs;
+        return frameNs <= 0 || reachNs <= 0 ? lastNs : lastNs + reachNs / frameNs * frameNs;
     }
 
     /**
