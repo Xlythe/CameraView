@@ -94,6 +94,12 @@
                 android:valueFrom="0"
                 android:valueTo="1"
                 app:labelBehavior="gone" />
+
+            <!-- The chosen sticker's keyframes, as marks over the playhead's track. -->
+            <com.xlythe.sample.camera.KeyframeTrack
+                android:id="@+id/video_editor_keyframes"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
         </FrameLayout>
     </LinearLayout>
 
@@ -124,5 +130,33 @@
             style="@style/EditorTool"
             android:contentDescription="@string/editor_text"
             android:src="@drawable/ic_text_fields" />
+
+        <!-- How the chosen sticker arrives at the keyframe under the playhead. -->
+        <LinearLayout
+            android:id="@+id/video_editor_easings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_linear"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_linear"
+                android:src="@drawable/ic_ease_linear" />
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_in_out"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_in_out"
+                android:src="@drawable/ic_ease_in_out" />
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_spring"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_spring"
+                android:src="@drawable/ic_ease_spring" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

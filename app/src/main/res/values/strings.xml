@@ -124,6 +124,10 @@
     <string name="video_editor_pause">Pause</string>
     <!-- The video editor's timeline, to scrub through the video -->
     <string name="video_editor_playhead">Playhead</string>
+    <!-- How a sticker arrives at its keyframe under the playhead -->
+    <string name="video_editor_ease_linear">Move evenly</string>
+    <string name="video_editor_ease_in_out">Ease in and out</string>
+    <string name="video_editor_ease_spring">Spring into place</string>
     <!-- When a video could not be opened or saved -->
     <string name="video_editor_failed">This video could not be edited</string>
     <!-- A zoom preset button, such as 0.6x or 2x -->

@@ -19,6 +19,7 @@ import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageButton;
@@ -38,6 +39,7 @@ import androidx.navigation.fragment.NavHostFragment;
 
 import com.google.android.material.slider.Slider;
 import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.edit.Keyframe;
 import com.xlythe.view.camera.edit.Overlay;
 import com.xlythe.view.camera.edit.OverlayView;
 import com.xlythe.view.camera.edit.VideoEditor;
@@ -49,9 +51,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * VideoEditorFragment edits a video the viewer opened, laid out as an app's video editor would
@@ -61,6 +65,12 @@ import java.util.concurrent.Executors;
  *
  * <p>The stickers are kept in the video's own pixels, as it shows upright, so the export stretches
  * them over each frame exactly as they lie over the picture here.</p>
+ *
+ * <p>Stickers move by keyframes. The OverlayView is told the playhead's moment, and shows each
+ * sticker where it stands then. Choose a sticker and tap its diamond to give it a keyframe; from
+ * then on, scrub to another moment and move it, and a keyframe is set there. The timeline marks
+ * the chosen sticker's keyframes, snaps the playhead onto them, and, on one, offers how the
+ * sticker arrives there: evenly, eased, or on a spring.</p>
  */
 public class VideoEditorFragment extends Fragment {
     /** The argument naming the video to edit. */
@@ -72,6 +82,11 @@ public class VideoEditorFragment extends Fragment {
     private static final int DISABLED_ICON_ALPHA = 97;
     /** How often to look again whether the video is ready to seek, in milliseconds. */
     private static final long PREPARE_POLL_MS = 50;
+    /** How near a keyframe's mark the playhead snaps onto it, in dp. */
+    private static final float SNAP_DP = 12f;
+    /** The easings offered, in the order of their buttons. */
+    private static final int[] EASINGS = {Keyframe.EASING_LINEAR, Keyframe.EASING_IN_OUT,
+            Keyframe.EASING_SPRING};
 
     /** Copies, reads and files videos off the main thread. */
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
@@ -102,6 +117,12 @@ public class VideoEditorFragment extends Fragment {
     @Nullable private ImageButton mPlay;
     /** The playhead. */
     @Nullable private Slider mPlayhead;
+    /** The chosen sticker's keyframes, marked along the playhead's track. */
+    @Nullable private KeyframeTrack mKeyframes;
+    /** How the chosen sticker arrives at the keyframe under the playhead. */
+    @Nullable private View mEasings;
+    /** The easing buttons, in the order of {@link #EASINGS}. */
+    @Nullable private View[] mEasingButtons;
     /** Spins while the video loads or saves. */
     @Nullable private View mProgress;
 
@@ -138,6 +159,11 @@ public class VideoEditorFragment extends Fragment {
         mOverlays = view.findViewById(R.id.video_editor_overlays);
         mPlay = view.findViewById(R.id.video_editor_play);
         mPlayhead = view.findViewById(R.id.video_editor_playhead);
+        mKeyframes = view.findViewById(R.id.video_editor_keyframes);
+        mEasings = view.findViewById(R.id.video_editor_easings);
+        mEasingButtons = new View[] {view.findViewById(R.id.video_editor_ease_linear),
+                view.findViewById(R.id.video_editor_ease_in_out),
+                view.findViewById(R.id.video_editor_ease_spring)};
         mProgress = view.findViewById(R.id.video_editor_progress);
         mTimeMs = savedInstanceState == null ? 0 : savedInstanceState.getLong(STATE_TIME);
 
@@ -175,6 +201,9 @@ public class VideoEditorFragment extends Fragment {
         mOverlays = null;
         mPlay = null;
         mPlayhead = null;
+        mKeyframes = null;
+        mEasings = null;
+        mEasingButtons = null;
         mProgress = null;
         super.onDestroyView();
     }
@@ -335,11 +364,34 @@ public class VideoEditorFragment extends Fragment {
         });
         mPlayhead.addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser) {
-                long time = (long) value;
+                long time = snapped((long) value);
                 seek(time);
                 showTime(time);
             }
         });
+        // The track's marks follow the slider's own layout of its track.
+        mPlayhead.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
+                oldRight, oldBottom) -> showKeyframes());
+    }
+
+    /** A moment the playhead is dragged to, snapped onto the chosen sticker's keyframe nearby. */
+    private long snapped(long timeMs) {
+        Overlay chosen = chosen();
+        int track = mPlayhead.getWidth() - 2 * mPlayhead.getTrackSidePadding();
+        if (chosen == null || track <= 0) {
+            return timeMs;
+        }
+        float reach = SNAP_DP * getResources().getDisplayMetrics().density / track * mDurationMs;
+        long nearest = timeMs;
+        float nearestDistance = reach;
+        for (long keyframe : keyframeTimes(chosen)) {
+            float distance = Math.abs(keyframe - timeMs);
+            if (distance <= nearestDistance) {
+                nearest = keyframe;
+                nearestDistance = distance;
+            }
+        }
+        return nearest;
     }
 
     /** Shows the player at a moment, to the frame. */
@@ -360,9 +412,83 @@ public class VideoEditorFragment extends Fragment {
     @MainThread
     private void showTime(long timeMs) {
         mTimeMs = Math.max(0, Math.min(mDurationMs, timeMs));
-        if (mPlayhead != null && mPlayhead.getValueTo() >= mTimeMs) {
+        if (mPlayhead == null) {
+            return;
+        }
+        if (mPlayhead.getValueTo() >= mTimeMs) {
             mPlayhead.setValue(mTimeMs);
         }
+        mOverlays.setTime(mTimeMs, TimeUnit.MILLISECONDS);
+        showKeyframes();
+    }
+
+    /**
+     * Marks the chosen sticker's keyframes along the timeline, and offers its easing while the
+     * playhead is on one.
+     */
+    @MainThread
+    private void showKeyframes() {
+        if (mKeyframes == null) {
+            return;
+        }
+        Overlay chosen = chosen();
+        mKeyframes.setKeyframes(chosen == null ? new long[0] : keyframeTimes(chosen), mDurationMs,
+                mTimeMs, mPlayhead.getTrackSidePadding());
+        Keyframe here = chosen == null ? null : keyframeAt(chosen, mTimeMs);
+        mEasings.setVisibility(here == null ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < EASINGS.length; i++) {
+            mEasingButtons[i].setActivated(here != null && here.getEasing() == EASINGS[i]);
+        }
+    }
+
+    /** The chosen sticker, or null. */
+    @Nullable
+    private Overlay chosen() {
+        String id = mOverlays == null ? null : mOverlays.getSelectedId();
+        if (id == null) {
+            return null;
+        }
+        for (Overlay overlay : mOverlays.getOverlays()) {
+            if (overlay.getId().equals(id)) {
+                return overlay;
+            }
+        }
+        return null;
+    }
+
+    /** When a sticker's keyframes are, in milliseconds from the video's start. */
+    @NonNull
+    private static long[] keyframeTimes(@NonNull Overlay overlay) {
+        List<Keyframe> keyframes = overlay.getKeyframes();
+        long[] times = new long[keyframes.size()];
+        for (int i = 0; i < times.length; i++) {
+            times[i] = overlay.getStartMillis() + keyframes.get(i).getTimeMillis();
+        }
+        return times;
+    }
+
+    /** A sticker's keyframe at a moment of the video, or null. */
+    @Nullable
+    private static Keyframe keyframeAt(@NonNull Overlay overlay, long timeMs) {
+        for (Keyframe keyframe : overlay.getKeyframes()) {
+            if (overlay.getStartMillis() + keyframe.getTimeMillis() == timeMs) {
+                return keyframe;
+            }
+        }
+        return null;
+    }
+
+    /** Changes how the chosen sticker arrives at the keyframe under the playhead. */
+    private void setEasing(@Keyframe.Easing int easing) {
+        Overlay chosen = chosen();
+        Keyframe here = chosen == null ? null : keyframeAt(chosen, mTimeMs);
+        if (here == null) {
+            return;
+        }
+        List<Keyframe> keyframes = new ArrayList<>(chosen.getKeyframes());
+        keyframes.set(keyframes.indexOf(here),
+                new Keyframe.Builder(here).setEasing(easing).build());
+        mOverlays.updateOverlay(new Overlay.Builder(chosen).setKeyframes(keyframes).build());
     }
 
     private void showPlaying(boolean playing) {
@@ -383,6 +509,10 @@ public class VideoEditorFragment extends Fragment {
                 R.raw.sticker_star, "image/gif", mOverlays);
         root.findViewById(R.id.video_editor_text).setOnClickListener(
                 v -> StickerTools.editText(requireContext(), mOverlays));
+        for (int i = 0; i < EASINGS.length; i++) {
+            int easing = EASINGS[i];
+            mEasingButtons[i].setOnClickListener(v -> setEasing(easing));
+        }
         View deleteZone = root.findViewById(R.id.video_editor_delete_zone);
         mOverlays.setDropTargetEnabled(true);
         mOverlays.setDeleteZone(deleteZone);
@@ -390,12 +520,23 @@ public class VideoEditorFragment extends Fragment {
             @Override
             public void onOverlaysChanged(@NonNull List<Overlay> items) {
                 requireActivity().invalidateMenu();
+                showKeyframes();
             }
 
             @Override
             public void onSelectionChanged(@Nullable Overlay overlay) {
                 deleteZone.setVisibility(overlay != null ? View.VISIBLE : View.GONE);
+                showKeyframes();
             }
+        });
+        // Touching a sticker pauses the video, so it stays at the moment being set.
+        mOverlays.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && mVideo != null) {
+                mVideo.pause();
+            } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                v.performClick();
+            }
+            return false;
         });
     }
 
