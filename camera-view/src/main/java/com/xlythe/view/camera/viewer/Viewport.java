@@ -287,6 +287,44 @@ final class Viewport {
         return new double[] {left, top, Math.max(left, right), Math.max(top, bottom)};
     }
 
+    /**
+     * The window the view looks through onto the upright picture, not cut to the picture: past
+     * its edges where the picture is smaller than the view, and past its right edge onto the
+     * next repeat for one that wraps.
+     *
+     * @return {left, top, right, bottom} in the picture's pixels
+     */
+    @NonNull
+    double[] window() {
+        double scaleX = getScaleX();
+        double scaleY = getScaleY();
+        return new double[] {-mX / scaleX, -mY / scaleY, (mViewWidth - mX) / scaleX,
+                (mViewHeight - mY) / scaleY};
+    }
+
+    /** A viewport placed as this one is, to try a move or a zoom on without making it. */
+    @NonNull
+    Viewport copy() {
+        Viewport copy = new Viewport();
+        copy.mViewWidth = mViewWidth;
+        copy.mViewHeight = mViewHeight;
+        copy.mImageWidth = mImageWidth;
+        copy.mImageHeight = mImageHeight;
+        copy.mWraps = mWraps;
+        copy.mStretchX = mStretchX;
+        copy.mStretchY = mStretchY;
+        copy.mAlignX = mAlignX;
+        copy.mAlignY = mAlignY;
+        copy.mWholePixels = mWholePixels;
+        copy.mMinScale = mMinScale;
+        copy.mMaxScale = mMaxScale;
+        copy.mStartScale = mStartScale;
+        copy.mScale = mScale;
+        copy.mX = mX;
+        copy.mY = mY;
+        return copy;
+    }
+
     /** Whether there is anywhere to pan, which is when a drag belongs to this view. */
     boolean canPan() {
         return mWraps || scaledWidth() > mViewWidth + 0.5f || scaledHeight() > mViewHeight + 0.5f;

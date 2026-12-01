@@ -325,6 +325,7 @@ own mode and the preview shows tone-mapped, exactly as before.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
+Call them from the main thread, as you would any View's.
 
 Takes a picture and files it in the gallery, under Pictures
 ```java
@@ -397,6 +398,13 @@ mCameraView.stream();
 Toggles between the various cameras on the device (typically the front and back cameras)
 ```java
 mCameraView.toggleCamera();
+```
+Says whether a second CameraView on the other lens can open beside this one, with both previewing
+and each able to record or stream at the same time. Ask before showing the second view, and open
+it before the first starts recording.
+```java
+frontCameraView.setVisibility(
+        mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
 Reports when the camera opens and closes. CameraFragment already implements this.
 ```java
@@ -704,9 +712,10 @@ Metadata
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
 more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
 of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
-pictures, videos and sound:
-JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
-and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
+pictures, videos and sound: JPEG, PNG, WebP, HEIF, AVIF, JPEG XL, GIF, DNG and TIFF, MP4,
+QuickTime, Matroska and WebM, MP3, AAC, FLAC, Ogg and WAV. It works out the format from the file's
+own bytes. A camera's own raw format and AMR are never written into: opened from a file, their
+changes go in an XMP sidecar beside it, as Lightroom keeps them.
 ```java
 MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
