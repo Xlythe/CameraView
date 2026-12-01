@@ -891,6 +891,12 @@ private fun Extension.toPhotoMode() = when (this) {
     Extension.AUTO -> PhotoMode.AUTO
 }
 
+/** Asks for an extension the deprecated way, which runs only the camera's own processing. */
+@Suppress("DEPRECATION")
+private fun CameraView.applyExtension(extension: Extension) {
+    setExtension(extension.toCameraView())
+}
+
 @Suppress("DEPRECATION")
 private fun Extension.toCameraView() = when (this) {
     Extension.NONE -> CameraView.Extension.NONE
@@ -1157,7 +1163,8 @@ fun Camera(
     onCameraClosed: () -> Unit = {},
     onZoomChanged: (ratio: Float) -> Unit = {},
 ) {
-    Camera(
+    val zoomSync = remember { ZoomSync() }
+    CameraImpl(
         modifier = modifier,
         quality = quality,
         flash = flash,
@@ -1168,14 +1175,16 @@ fun Camera(
         imageConfirmationEnabled = imageConfirmationEnabled,
         videoConfirmationEnabled = videoConfirmationEnabled,
         matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
-        zoomRatio = zoomRatio,
-        animateZoom = animateZoom,
+        applyZoom = { view -> zoomSync.update(view, zoomRatio, animateZoom) },
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
         exposureCompensation = exposureCompensation,
         torchEnabled = torchEnabled,
         colorSpace = colorSpace,
         pictureFormat = pictureFormat,
         dynamicRange = dynamicRange,
         photoMode = extension.toPhotoMode(),
+        extension = extension,
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
@@ -1183,8 +1192,6 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
-        frameRenderer = frameRenderer,
-        cameraTextureProvider = cameraTextureProvider,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1198,7 +1205,10 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
-        onZoomChanged = onZoomChanged,
+        onZoomChanged = { ratio ->
+            zoomSync.onReported(ratio)
+            onZoomChanged(ratio)
+        },
     )
 }
 
@@ -1272,6 +1282,7 @@ fun Camera(
         pictureFormat = pictureFormat,
         dynamicRange = dynamicRange,
         photoMode = extension.toPhotoMode(),
+        extension = extension,
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
@@ -1414,6 +1425,9 @@ private fun CameraImpl(
     pictureFormat: PictureFormat,
     dynamicRange: DynamicRange,
     photoMode: PhotoMode,
+    // The deprecated extension the mode was named as, which runs only through the camera's own
+    // processing, or null for a photo mode.
+    @Suppress("DEPRECATION") extension: Extension? = null,
     pictureQuality: Int,
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
@@ -1649,7 +1663,11 @@ private fun CameraImpl(
         view.colorSpace = colorSpace.toCameraView()
         pictureFormats.update(view, pictureFormat)
         view.dynamicRange = dynamicRange.toCameraView()
-        view.photoMode = photoMode.toCameraView()
+        if (extension != null) {
+            view.applyExtension(extension)
+        } else {
+            view.photoMode = photoMode.toCameraView()
+        }
         view.pictureQuality = pictureQuality
         view.isStabilizationEnabled = stabilizationEnabled
         view.isLowLightBoostEnabled = lowLightBoostEnabled
