@@ -740,6 +740,7 @@ from a file or from a uri such as the one onVideoSaved(Uri) reports.
 mVideoView.setFile(file); // or setUri(uri)
 mVideoView.play();
 mVideoView.pause();
+mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
 ```
 ```java
 mVideoView.setStream(new VideoStream.Builder().withAudioStream(...).withVideoStream(...).build());

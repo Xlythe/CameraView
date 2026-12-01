@@ -6,7 +6,6 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -80,8 +79,6 @@ public class VideoEditorFragment extends Fragment {
 
     /** How opaque an app bar icon is while there is nothing for it to do. */
     private static final int DISABLED_ICON_ALPHA = 97;
-    /** How often to look again whether the video is ready to seek, in milliseconds. */
-    private static final long PREPARE_POLL_MS = 50;
     /** How near a keyframe's mark the playhead snaps onto it, in dp. */
     private static final float SNAP_DP = 12f;
     /** The easings offered, in the order of their buttons. */
@@ -304,23 +301,11 @@ public class VideoEditorFragment extends Fragment {
         mOverlays.setCanvasSize(mVideoWidth, mVideoHeight);
         mPlayhead.setValueTo(Math.max(1, mDurationMs));
         mVideo.setFile(file);
+        // Kept by the view until the file is prepared, such as after a configuration change.
         long restored = Math.min(mTimeMs, mDurationMs);
-        whenPrepared(() -> seek(restored));
+        seek(restored);
         showTime(restored);
         requireActivity().invalidateMenu();
-    }
-
-    /** Runs once the player is ready to seek. */
-    @MainThread
-    private void whenPrepared(@NonNull Runnable action) {
-        if (mVideo == null) {
-            return;
-        }
-        if (mVideo.isPrepared()) {
-            action.run();
-        } else {
-            mHandler.postDelayed(() -> whenPrepared(action), PREPARE_POLL_MS);
-        }
     }
 
     // ---------- Timeline ----------
@@ -329,7 +314,7 @@ public class VideoEditorFragment extends Fragment {
         mPlay.setOnClickListener(v -> {
             if (mVideo.isPlaying()) {
                 mVideo.pause();
-            } else if (mVideo.isPrepared()) {
+            } else {
                 if (mTimeMs >= mDurationMs) {
                     seek(0);
                 }
@@ -397,14 +382,8 @@ public class VideoEditorFragment extends Fragment {
     /** Shows the player at a moment, to the frame. */
     @MainThread
     private void seek(long timeMs) {
-        if (mVideo == null || !mVideo.isPrepared()) {
-            return;
-        }
-        MediaPlayer player = mVideo.getMediaPlayer();
-        if (Build.VERSION.SDK_INT >= 26) {
-            player.seekTo(timeMs, MediaPlayer.SEEK_CLOSEST);
-        } else {
-            player.seekTo((int) timeMs);
+        if (mVideo != null) {
+            mVideo.seekTo(timeMs, TimeUnit.MILLISECONDS);
         }
     }
 
