@@ -50,32 +50,35 @@ import java.util.concurrent.atomic.AtomicReference;
 public class LiveCaptionDeviceTest {
     private static final String TAG = "LiveCaptionDeviceTest";
 
-    private static final String SPEECH = "Good morning. The quick brown fox jumps over the lazy "
-            + "dog, and then it goes back to sleep.";
+    /** Two phrases, with a pause between them as a call has, so captioning must carry on. */
+    private static final String[] PHRASES = {
+            "Good morning. The quick brown fox jumps over the lazy dog.",
+            "And then it goes back to sleep."};
+
+    /** 16-bit PCM speech from a WAV file. */
+    private static final class Speech {
+        /** The WAV file's bytes. */
+        byte[] bytes;
+        /** Where the samples start in the bytes. */
+        int start;
+        /** How many bytes of samples there are. */
+        int length;
+        /** Samples a second. */
+        int rate;
+        /** Channels in each frame. */
+        int channels;
+    }
 
     @Test
     public void wordsArriveWhileTheyAreSpokenAndSettle() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         assumeTrue("this device has no recognizer", LiveCaptions.isSupported(context));
-        File wav = new File(context.getCacheDir(), "live-speech.wav");
-        synthesize(context, SPEECH, wav);
-        byte[] bytes = Files.readAllBytes(wav.toPath());
-        ByteBuffer header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        int channels = header.getShort(22);
-        int rate = header.getInt(24);
-        int dataStart = 12;
-        int dataLength = 0;
-        while (dataStart + 8 <= bytes.length) {
-            String id = new String(bytes, dataStart, 4, StandardCharsets.US_ASCII);
-            int size = header.getInt(dataStart + 4);
-            if (id.equals("data")) {
-                dataLength = Math.min(size, bytes.length - dataStart - 8);
-                dataStart += 8;
-                break;
-            }
-            dataStart += 8 + size;
-        }
-        assertTrue(dataLength > 0);
+        Speech first = speak(context, PHRASES[0], "live-speech-1.wav");
+        Speech second = speak(context, PHRASES[1], "live-speech-2.wav");
+        int rate = first.rate;
+        int channels = first.channels;
+        assertEquals(rate, second.rate);
+        assertEquals(channels, second.channels);
 
         boolean translate = LiveCaptions.isTranslationSupported(context, Locale.US,
                 new Locale("es"));
@@ -134,15 +137,17 @@ public class LiveCaptionDeviceTest {
         });
         assertNotNull(audio.get());
 
-        // Written at the pace it is spoken, as the far side of a call arrives, then a second of
-        // silence for the recognizer to settle on the end.
+        // Written at the pace it is spoken, as the far side of a call arrives: a phrase, a pause
+        // long enough to end it, the next phrase, then silence for the recognizer to settle on.
         int chunk = rate * channels * 2 / 10;
+        byte[] silence = new byte[chunk];
         try (OutputStream out = audio.get()) {
-            for (int at = 0; at < dataLength; at += chunk) {
-                out.write(bytes, dataStart + at, Math.min(chunk, dataLength - at));
+            write(out, first, chunk);
+            for (int i = 0; i < 25; i++) {
+                out.write(silence);
                 Thread.sleep(100);
             }
-            byte[] silence = new byte[chunk];
+            write(out, second, chunk);
             for (int i = 0; i < 20; i++) {
                 out.write(silence);
                 Thread.sleep(100);
@@ -183,6 +188,22 @@ public class LiveCaptionDeviceTest {
             }
         }
         assertTrue("heard too little: " + finals, found >= 5);
+        // The pause settles the first phrase as a line of its own, and the next phrase is heard
+        // as the next line.
+        Integer firstLine = null;
+        Integer secondLine = null;
+        for (LiveCaption caption : heard) {
+            String text = caption.getText().toLowerCase(Locale.US);
+            if (caption.isFinal() && text.contains("fox") && firstLine == null) {
+                firstLine = caption.getIndex();
+            }
+            if (caption.isFinal() && text.contains("sleep")) {
+                secondLine = caption.getIndex();
+            }
+        }
+        assertNotNull("the first phrase never settled: " + heard, firstLine);
+        assertNotNull("the second phrase never settled: " + heard, secondLine);
+        assertTrue("the phrases should be lines of their own: " + heard, secondLine > firstLine);
         assertNotNull("onTranslationAvailable was never called", translationAvailable.get());
         Log.i(TAG, "isTranslationSupported " + translate + ", onTranslationAvailable "
                 + translationAvailable.get());
@@ -231,6 +252,38 @@ public class LiveCaptionDeviceTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
                 assertFalse(captions.get().isRunning()));
         assertEquals(0, errors.size());
+    }
+
+    /** Writes speech in at the pace it is spoken. */
+    private static void write(OutputStream out, Speech speech, int chunk) throws Exception {
+        for (int at = 0; at < speech.length; at += chunk) {
+            out.write(speech.bytes, speech.start + at, Math.min(chunk, speech.length - at));
+            Thread.sleep(100);
+        }
+    }
+
+    /** Speaks text with the device's text-to-speech engine, and reads back its samples. */
+    private static Speech speak(Context context, String text, String name) throws Exception {
+        File wav = new File(context.getCacheDir(), name);
+        synthesize(context, text, wav);
+        Speech speech = new Speech();
+        speech.bytes = Files.readAllBytes(wav.toPath());
+        ByteBuffer header = ByteBuffer.wrap(speech.bytes).order(ByteOrder.LITTLE_ENDIAN);
+        speech.channels = header.getShort(22);
+        speech.rate = header.getInt(24);
+        int at = 12;
+        while (at + 8 <= speech.bytes.length) {
+            String id = new String(speech.bytes, at, 4, StandardCharsets.US_ASCII);
+            int size = header.getInt(at + 4);
+            if (id.equals("data")) {
+                speech.length = Math.min(size, speech.bytes.length - at - 8);
+                speech.start = at + 8;
+                break;
+            }
+            at += 8 + size;
+        }
+        assertTrue("no speech was synthesized", speech.length > 0);
+        return speech;
     }
 
     private static void synthesize(Context context, String text, File wav) throws Exception {
