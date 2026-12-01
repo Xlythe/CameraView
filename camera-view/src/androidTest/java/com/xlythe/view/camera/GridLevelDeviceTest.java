@@ -142,6 +142,10 @@ public final class GridLevelDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
+            // The preview alone, to blend the level's colours over: the theme's may be
+            // translucent.
+            Thread.sleep(SETTLE_MILLIS);
+            Bitmap without = onScreen(camera);
             AtomicReference<LevelIndicator> held = new AtomicReference<>();
             scenario.onActivity(activity -> {
                 activity.getCameraView().setLevelEnabled(true);
@@ -167,13 +171,14 @@ public final class GridLevelDeviceTest {
             save(lit, "level-lit");
             int levelColor = level.getLevelColor();
             assertTrue("the level line is not lit at the middle of the preview",
-                    nearCentreHas(lit, levelColor));
+                    nearCentreHas(lit, without, levelColor));
             // Joined up, the line runs on through where the gap was into the marks.
             float density = level.getResources().getDisplayMetrics().density;
             int gap = Math.round(Math.min(level.getWidth(), level.getHeight())
                     * LevelIndicator.LINE_FRACTION / 2 + LevelIndicator.GAP_DP * density / 2);
             assertTrue("the gap is not closed and lit",
-                    near(lit, lit.getWidth() / 2 + gap, lit.getHeight() / 2, levelColor));
+                    near(lit, without, lit.getWidth() / 2 + gap, lit.getHeight() / 2,
+                            levelColor));
 
             // Tilted five degrees clockwise: the line turns and is no longer lit.
             double roll = Math.toRadians(5);
@@ -181,7 +186,7 @@ public final class GridLevelDeviceTest {
             Bitmap tilted = onScreen(camera);
             save(tilted, "level-tilted");
             assertTrue("the tilted line is not drawn in its ordinary colour",
-                    nearCentreHas(tilted, level.getColor()));
+                    nearCentreHas(tilted, without, level.getColor()));
 
             // Pointing down at a table with its top raised 10 degrees: the moving crosshair
             // sits 10 degrees towards the bottom of the screen, in the ordinary colour.
@@ -191,7 +196,7 @@ public final class GridLevelDeviceTest {
             save(down, "level-top-down");
             int offset = Math.round(10 * LevelIndicator.OFFSET_DP_PER_DEGREE * density);
             assertTrue("the moving crosshair is not where straight down is",
-                    near(down, down.getWidth() / 2, down.getHeight() / 2 + offset,
+                    near(down, without, down.getWidth() / 2, down.getHeight() / 2 + offset,
                             level.getColor()));
 
             // Flat: the two crosshairs join into one, lit.
@@ -199,7 +204,7 @@ public final class GridLevelDeviceTest {
             Bitmap flat = onScreen(camera);
             save(flat, "level-flat");
             assertTrue("the crosshairs are not lit at the middle of the preview",
-                    nearCentreHas(flat, levelColor));
+                    nearCentreHas(flat, without, levelColor));
 
             // Leant back 30 degrees, as when framing something below: neither shows.
             double lean = Math.toRadians(30);
@@ -226,18 +231,33 @@ public final class GridLevelDeviceTest {
         Thread.sleep(FADE_MILLIS);
     }
 
-    /** Whether a colour, near enough, is drawn within a few pixels of the middle of the view. */
-    private static boolean nearCentreHas(@NonNull Bitmap frame, int color) {
-        return near(frame, frame.getWidth() / 2, frame.getHeight() / 2, color);
+    /**
+     * Whether a colour, near enough, is drawn within a few pixels of the middle of the view, over
+     * the frame without it.
+     */
+    private static boolean nearCentreHas(@NonNull Bitmap frame, @NonNull Bitmap without,
+            int color) {
+        return near(frame, without, frame.getWidth() / 2, frame.getHeight() / 2, color);
     }
 
-    /** Whether a colour, near enough, is drawn within a few pixels of a point. */
-    private static boolean near(@NonNull Bitmap frame, int centerX, int centerY, int color) {
+    /**
+     * Whether a colour, near enough, is drawn within a few pixels of a point: what it would look
+     * like over the frame without it, for a colour that may be translucent.
+     */
+    private static boolean near(@NonNull Bitmap frame, @NonNull Bitmap without, int centerX,
+            int centerY, int color) {
+        float alpha = Color.alpha(color) / 255f;
         for (int y = Math.max(0, centerY - 6); y <= Math.min(frame.getHeight() - 1, centerY + 6);
                 y++) {
             for (int x = Math.max(0, centerX - 6);
                     x <= Math.min(frame.getWidth() - 1, centerX + 6); x++) {
-                if (difference(frame.getPixel(x, y), color) < 40) {
+                int behind = without.getPixel(x, y);
+                int expected = Color.rgb(
+                        Math.round(Color.red(color) * alpha + Color.red(behind) * (1 - alpha)),
+                        Math.round(Color.green(color) * alpha
+                                + Color.green(behind) * (1 - alpha)),
+                        Math.round(Color.blue(color) * alpha + Color.blue(behind) * (1 - alpha)));
+                if (difference(frame.getPixel(x, y), expected) < 40) {
                     return true;
                 }
             }

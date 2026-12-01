@@ -138,7 +138,7 @@ final class LevelIndicator extends View implements SensorEventListener {
      */
     private static final float[] HALO_SPREAD_DP = {3f, 1.75f, 0.75f};
 
-    /** How dark each ring of the halo is, out of 255, outermost first. */
+    /** How strong each ring of the halo is, out of 255, outermost first. */
     private static final int[] HALO_ALPHA = {0x1F, 0x33, 0x4D};
 
     /** The level's colour while level when the theme has no colorControlActivated. */
@@ -256,6 +256,14 @@ final class LevelIndicator extends View implements SensorEventListener {
     @ColorInt
     private int mLevelColor;
 
+    /** The halo under the lines while not level: dark under light lines, light under dark. */
+    @ColorInt
+    private int mHaloColor;
+
+    /** The halo under the lines while level, likewise. */
+    @ColorInt
+    private int mLevelHaloColor;
+
     /** Whether the sensor is being read. */
     private boolean mListening;
 
@@ -305,12 +313,11 @@ final class LevelIndicator extends View implements SensorEventListener {
             paint.setStrokeJoin(Paint.Join.ROUND);
         }
         mLinePaint.setStrokeWidth(lineWidth);
-        mHaloPaint.setColor(Color.BLACK);
-        mColor = PreviewGrid.themeColor(context, android.R.attr.colorControlNormal,
-                PreviewGrid.FALLBACK_COLOR);
-        mLevelColor = PreviewGrid.themeColor(context, android.R.attr.colorControlActivated,
-                PreviewGrid.themeColor(context, android.R.attr.colorAccent,
-                        FALLBACK_LEVEL_COLOR));
+        setColors(PreviewGrid.themeColor(context, android.R.attr.colorControlNormal,
+                PreviewGrid.FALLBACK_COLOR),
+                PreviewGrid.themeColor(context, android.R.attr.colorControlActivated,
+                        PreviewGrid.themeColor(context, android.R.attr.colorAccent,
+                                FALLBACK_LEVEL_COLOR)));
         mSensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         mSensor = chooseSensor(mSensorManager);
         mSmoothed = mSensor != null && mSensor.getType() != Sensor.TYPE_ROTATION_VECTOR;
@@ -338,7 +345,20 @@ final class LevelIndicator extends View implements SensorEventListener {
     void setColors(@ColorInt int color, @ColorInt int levelColor) {
         mColor = color;
         mLevelColor = levelColor;
+        mHaloColor = haloFor(color);
+        mLevelHaloColor = haloFor(levelColor);
         invalidate();
+    }
+
+    /**
+     * A halo that stands a line out from any scene: black under a light line, white under a dark
+     * one, as a light theme's colorControlNormal is.
+     */
+    @ColorInt
+    private static int haloFor(@ColorInt int line) {
+        float luminance = (0.2126f * Color.red(line) + 0.7152f * Color.green(line)
+                + 0.0722f * Color.blue(line)) / 255f;
+        return luminance > 0.5f ? Color.BLACK : Color.WHITE;
     }
 
     @ColorInt
@@ -953,6 +973,7 @@ final class LevelIndicator extends View implements SensorEventListener {
 
     /** Draws the path over its halo, faded by alpha, and lit as far as it has joined. */
     private void drawPath(@NonNull Canvas canvas, float alpha, float lit) {
+        mHaloPaint.setColor(blend(mHaloColor, mLevelHaloColor, lit));
         for (int i = 0; i < mHaloWidths.length; i++) {
             mHaloPaint.setStrokeWidth(mHaloWidths[i]);
             mHaloPaint.setAlpha(Math.round(HALO_ALPHA[i] * alpha));

@@ -578,6 +578,24 @@ public class GridAndLevelTest {
         assertGreen(bitmap.getPixel(208, 250));
     }
 
+    /** A light line gets a dark halo and a dark line a light one, so either reads on any scene. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void theHaloStandsTheLineOut() {
+        for (int[] colors : new int[][] {{Color.WHITE, Color.YELLOW, 0}, {0x8A000000,
+                Color.BLUE, 255}}) {
+            LevelIndicator level = new LevelIndicator(context);
+            level.setColors(colors[0], colors[1]);
+            level.layout(0, 0, 400, 400);
+            level.update(0, 1, 0, 0);
+            // Just beyond the line, which is 2.25 px wide along the middle row at mdpi.
+            int halo = drawn(level).getPixel(200, 202);
+            assertTrue(Integer.toHexString(halo), Color.alpha(halo) > 20
+                    && Math.abs(Color.red(halo) - colors[2]) < 40
+                    && Math.abs(Color.blue(halo) - colors[2]) < 40);
+        }
+    }
+
     /** Lets the springs settle and draws the level into a new bitmap. */
     private static Bitmap drawn(LevelIndicator level) {
         frames(1000);
