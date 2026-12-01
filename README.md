@@ -376,6 +376,13 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+Says whether a second CameraView on the other lens can open beside this one, with both previewing
+and each able to record or stream at the same time. Ask before showing the second view, and open
+it before the first starts recording.
+```java
+frontCameraView.setVisibility(
+        mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
+```
 Reports when the camera opens and closes. CameraFragment already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
