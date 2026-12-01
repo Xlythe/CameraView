@@ -73,6 +73,9 @@ class PhotoModeProcessor {
     /** Exif's SceneCaptureType value for a night scene. */
     private static final String SCENE_NIGHT = "3";
 
+    /** Exif's SceneCaptureType value for a portrait. */
+    private static final String SCENE_PORTRAIT = "2";
+
     /** Finds faces, for face retouch and auto. */
     private final FaceFinder mFaces;
 
@@ -614,8 +617,9 @@ class PhotoModeProcessor {
 
     /**
      * Gives the written picture the metadata of the one it was made from, which the camera
-     * tagged: its time, place, optics, orientation and the rest. The scene names the look auto
-     * chose, where it chose night.
+     * tagged: its time, place, optics, orientation and the rest. The scene names the look, as
+     * the camera's own modes are tagged: night for night, and auto where it chose night, and a
+     * portrait for a blurred background.
      */
     private static void copyMetadata(@NonNull File from, @NonNull File to,
             @CameraView.PhotoMode int look) throws IOException {
@@ -628,6 +632,8 @@ class PhotoModeProcessor {
         exif.setAttribute(ExifInterface.TAG_CUSTOM_RENDERED, CUSTOM_PROCESS);
         if (look == CameraView.PhotoMode.NIGHT) {
             exif.setAttribute(ExifInterface.TAG_SCENE_CAPTURE_TYPE, SCENE_NIGHT);
+        } else if (look == CameraView.PhotoMode.BACKGROUND_BLUR) {
+            exif.setAttribute(ExifInterface.TAG_SCENE_CAPTURE_TYPE, SCENE_PORTRAIT);
         }
         exif.save();
     }

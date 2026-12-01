@@ -505,7 +505,8 @@ public final class ExtensionDeviceTest {
             // And with it off again, the camera analyzes, and the mode cannot start beside it.
             camera.setPhotoMode(CameraView.PhotoMode.NONE);
             sleep(SETTLE_MILLIS);
-            if (DeviceState.canFillYuvBuffers()) {
+            if (DeviceState.canFillYuvBuffers() && backend != CameraView.Backend.LEGACY) {
+                // The old camera API has no frames to analyze, mode or not.
                 assertTrue(camera.startFrameAnalysis(frame -> {}));
                 camera.setPhotoMode(photoMode);
                 assertEquals("a mode set while frames are analyzed has to be refused",

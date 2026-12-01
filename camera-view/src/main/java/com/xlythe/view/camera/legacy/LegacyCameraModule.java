@@ -382,10 +382,13 @@ public class LegacyCameraModule extends ICameraModule {
 
     /**
      * Lights the flash as the torch asks, or as the strategy does, in a camera's parameters. A
-     * camera with no flash unit lists no flash modes, and is left alone.
+     * camera with no flash unit lists no flash modes, and is left alone. While a photo mode is
+     * on, neither lights it.
      */
     private void applyFlash(@NonNull Camera.Parameters parameters) {
-        String mode = flashMode(parameters.getSupportedFlashModes(), getFlash(), isTorchEnabled());
+        boolean photoMode = isPhotoModeOn();
+        String mode = flashMode(parameters.getSupportedFlashModes(),
+                photoMode ? CameraView.Flash.OFF : getFlash(), isTorchEnabled() && !photoMode);
         if (mode != null) {
             parameters.setFlashMode(mode);
         }
@@ -517,6 +520,13 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public void setFlash(CameraView.Flash flash) {
         super.setFlash(flash);
+        updateFlash();
+    }
+
+    /** A photo mode keeps the flash and the torch off, and gives them back once it is off. */
+    @MainThread
+    @Override
+    protected void onPhotoModeChanged() {
         updateFlash();
     }
 
@@ -730,12 +740,17 @@ public class LegacyCameraModule extends ICameraModule {
      */
     @NonNull
     private ExifCaptureParameters exifCaptureParameters() {
+        ExifCaptureParameters parameters;
         try {
-            return ExifCaptureParameters.forLegacyCamera(mCamera.getParameters());
+            parameters = ExifCaptureParameters.forLegacyCamera(mCamera.getParameters());
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to read the camera's parameters for a picture's Exif", error);
-            return new ExifCaptureParameters();
+            parameters = new ExifCaptureParameters();
         }
+        // The camera's own scene, unless a photo mode names one.
+        int photoMode = getPhotoModeInUse();
+        return photoMode == CameraView.PhotoMode.NONE ? parameters
+                : parameters.setPhotoMode(photoMode);
     }
 
     /**
