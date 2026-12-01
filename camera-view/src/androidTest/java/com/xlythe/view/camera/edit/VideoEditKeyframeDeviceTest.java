@@ -1,0 +1,563 @@
+package com.xlythe.view.camera.edit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.net.Uri;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.SdkSuppress;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Items moving by keyframes through a real export on a device: a sticker and a line of text over
+ * a recording, written by {@link VideoEditor} through the device's own decoder, GL pipeline and
+ * encoder, then decoded frame by frame. Every frame is measured against where its items stand at
+ * that frame's own presentation time: the sticker's middle, size, turn and opacity, and the
+ * text's middle.
+ *
+ * <p>The recording is grey with a white bar along its bottom that steps 4 pixels right each
+ * frame, so the bar says which frame of the recording each output frame came from. That lets the
+ * trimmed, sped-up export show both clocks at once: the picture from the recording's, and the
+ * items from the output's, which starts at 0.</p>
+ *
+ * <p>The recording is AV1, and the exports are read back with the platform's software decoders.
+ * The API 37 emulator's goldfish H.264 decoder fails its first buffer in an app's own process
+ * ("Failed to send buffer with BufferPool", then "queueCSDInputBuffer failed w/ error 14"),
+ * though it plays in the media server; and its only MPEG-4 encoder stops at 176x144, which
+ * shrank an MPEG-4 recording's export to 160x96. AV1 is decoded and encoded in software there,
+ * at full size.</p>
+ *
+ * <p>The exports and a table of every frame's measurements are kept in the app's external files,
+ * under {@code keyframes}.</p>
+ */
+@RunWith(AndroidJUnit4.class)
+@SdkSuppress(minSdkVersion = 23)
+public final class VideoEditKeyframeDeviceTest {
+    private static final String TAG = "VideoEditKeyframes";
+
+    /** The recording's size, which is also the size of the canvas the items are placed on. */
+    private static final int WIDTH = 640;
+    private static final int HEIGHT = 360;
+    /** The recording's frame rate. */
+    private static final int FPS = 30;
+    /** How far right the bar steps each frame of the recording, and how wide it is. */
+    private static final int BAR_STEP = 4;
+    /** Where the bar runs, in rows of the picture. */
+    private static final int BAR_TOP = 344;
+    private static final int BAR_BOTTOM = 356;
+    /** The sticker's size at a scale of 1: a 2:1 rectangle, so its turn can be measured. */
+    private static final int STICKER_WIDTH = 96;
+    private static final int STICKER_HEIGHT = 48;
+
+    /** The most a measured middle may stray from where the item stands, in pixels. */
+    private static final float POSITION_TOLERANCE = 2.5f;
+    /** The most a measured turn may stray, in degrees. */
+    private static final float TURN_TOLERANCE = 3f;
+    /** The most a measured opacity may stray. */
+    private static final float OPACITY_TOLERANCE = 0.12f;
+    /** The most a measured area may stray, as a share of what it should be. */
+    private static final float AREA_TOLERANCE = 0.12f;
+    /** How long an export may take on a slow emulator. */
+    private static final long EXPORT_TIMEOUT_SECONDS = 300;
+
+    /** Magenta's chroma, as an encoder writes it: Cb and Cr away from grey's 128. */
+    private static final float MAGENTA_U = 84f;
+    private static final float MAGENTA_V = 100f;
+    /** Green's chroma, the other way from grey. */
+    private static final float GREEN_U = -84f;
+    private static final float GREEN_V = -100f;
+    /** Chroma weaker than this share of an item's colour is taken as the grey beneath. */
+    private static final float WEIGHT_FLOOR = 0.1f;
+
+    /** The test's context, whose files hold the recording, the stickers and the exports. */
+    private Context mContext;
+    /** Where the exports and measurements are kept, to pull from the device. */
+    private File mKept;
+
+    @Before
+    public void setUp() {
+        mContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        mKept = new File(mContext.getExternalFilesDir(null), "keyframes");
+        assertTrue(mKept.isDirectory() || mKept.mkdirs());
+    }
+
+    /**
+     * The sticker moves along four keyframes, linear, ease-out and ease-in-out, growing, turning
+     * twice round and fading to half and back; the text slides and turns from half a second in.
+     * Every frame of the export puts both where they stand at its own time.
+     */
+    @Test
+    public void everyFrameShowsTheItemsWhereTheirKeyframesPutThem() throws Exception {
+        List<Overlay> items = items();
+        File output = export(new VideoEdits.Builder()
+                .setOverlays(items, WIDTH, HEIGHT).build(), "moving.mp4");
+
+        List<Frame> frames = decode(output);
+        assertEquals("every frame of the recording is kept", 4 * FPS, frames.size());
+        check(frames, items, /* sourceStartUs= */ 0, /* speed= */ 1f, "moving.tsv");
+
+        // A frame falls on each keyframe of the sticker, and shows it.
+        Overlay sticker = items.get(0);
+        for (Keyframe keyframe : sticker.getKeyframes()) {
+            long timeUs = (sticker.getStartMillis() + keyframe.getTimeMillis()) * 1000;
+            Frame frame = nearest(frames, timeUs);
+            assertTrue("a frame at " + timeUs + " µs, not " + frame.timeUs,
+                    Math.abs(frame.timeUs - timeUs) <= 1000);
+            assertEquals(keyframe.getCenterX(), frame.magenta.x, POSITION_TOLERANCE);
+            assertEquals(keyframe.getCenterY(), frame.magenta.y, POSITION_TOLERANCE);
+        }
+    }
+
+    /**
+     * Trimmed to its last 3 s and played at twice the speed: the picture comes from 1 s into the
+     * recording onwards, two of its frames a frame, while the items are timed by the output,
+     * whose first frame is at 0.
+     */
+    @Test
+    public void aTrimmedSpedUpExportTimesTheItemsByTheOutput() throws Exception {
+        List<Overlay> items = items();
+        File output = export(new VideoEdits.Builder()
+                .setTimeRangeMs(1000, 4000)
+                .setSpeed(2f)
+                .setOverlays(items, WIDTH, HEIGHT).build(), "trimmed-2x.mp4");
+
+        List<Frame> frames = decode(output);
+        assertTrue("about 1.5 s of output, " + frames.size() + " frames",
+                frames.size() >= 40 && frames.size() <= 95);
+        assertEquals("the output starts at 0", 0, frames.get(0).timeUs, 1000);
+        check(frames, items, /* sourceStartUs= */ 1_000_000, /* speed= */ 2f, "trimmed-2x.tsv");
+    }
+
+    /**
+     * Checks each frame: the bar against the recording's clock, and the items against the
+     * output's. Writes every measurement to a table first, so a failure can be read whole.
+     */
+    private void check(@NonNull List<Frame> frames, @NonNull List<Overlay> items,
+            long sourceStartUs, float speed, @NonNull String table) throws IOException {
+        Overlay sticker = items.get(0);
+        Overlay text = items.get(1);
+        try (Writer writer = new FileWriter(new File(mKept, table))) {
+            writer.write("timeUs\tbarX\texpectedBarX\tstickerX\tstickerY\texpectedX\texpectedY"
+                    + "\tturn\texpectedTurn\topacity\texpectedOpacity\tarea\texpectedArea"
+                    + "\ttextX\ttextY\texpectedTextX\texpectedTextY\n");
+            for (Frame frame : frames) {
+                Overlay pose = sticker.atMicros(frame.timeUs);
+                Overlay words = text.atMicros(frame.timeUs);
+                writer.write(String.format(Locale.US, "%d\t%.1f\t%.1f\t%.2f\t%.2f\t%.2f\t%.2f"
+                                + "\t%.1f\t%.1f\t%.3f\t%.3f\t%.0f\t%.0f\t%.2f\t%.2f\t%.2f\t%.2f\n",
+                        frame.timeUs, frame.barX, expectedBarX(frame.timeUs, sourceStartUs, speed),
+                        frame.magenta.x, frame.magenta.y, pose.getCenterX(), pose.getCenterY(),
+                        frame.magenta.turn, pose.getRotationDegrees(),
+                        frame.opacityAt(pose), pose.getOpacity(), frame.magenta.area,
+                        expectedArea(pose), frame.green.x, frame.green.y,
+                        text.isShownAtMicros(frame.timeUs) ? words.getCenterX() : -1,
+                        text.isShownAtMicros(frame.timeUs) ? words.getCenterY() : -1));
+            }
+        }
+        for (Frame frame : frames) {
+            String at = " at " + frame.timeUs + " µs";
+            assertEquals("the picture is the recording's frame" + at,
+                    expectedBarX(frame.timeUs, sourceStartUs, speed), frame.barX, 3f);
+
+            Overlay pose = sticker.atMicros(frame.timeUs);
+            assertEquals("the sticker's middle across" + at,
+                    pose.getCenterX(), frame.magenta.x, POSITION_TOLERANCE);
+            assertEquals("the sticker's middle down" + at,
+                    pose.getCenterY(), frame.magenta.y, POSITION_TOLERANCE);
+            assertEquals("the sticker's turn" + at, 0f,
+                    halfTurnDifference(frame.magenta.turn, pose.getRotationDegrees()),
+                    TURN_TOLERANCE);
+            assertEquals("the sticker's opacity" + at,
+                    pose.getOpacity(), frame.opacityAt(pose), OPACITY_TOLERANCE);
+            float area = expectedArea(pose);
+            assertEquals("the sticker's size" + at, area, frame.magenta.area,
+                    area * AREA_TOLERANCE);
+
+            if (text.isShownAtMicros(frame.timeUs)) {
+                Overlay words = text.atMicros(frame.timeUs);
+                assertEquals("the text's middle across" + at,
+                        words.getCenterX(), frame.green.x, POSITION_TOLERANCE);
+                assertEquals("the text's middle down" + at,
+                        words.getCenterY(), frame.green.y, POSITION_TOLERANCE);
+            } else {
+                assertTrue("no text" + at + ", " + frame.green.weight,
+                        frame.green.weight < 20);
+            }
+        }
+    }
+
+    /**
+     * The sticker, in the top half, and the text, in the bottom half, so neither covers the
+     * other or the bar.
+     */
+    @NonNull
+    private List<Overlay> items() throws IOException {
+        Overlay sticker = Overlay.Builder.image(stickerUri(), "image/png")
+                .setSize(STICKER_WIDTH, STICKER_HEIGHT)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(100, 90).setScale(1)
+                                .setRotationDegrees(0).setOpacity(1).build(),
+                        new Keyframe.Builder(1000).setCenter(540, 90).setScale(1.5f)
+                                .setRotationDegrees(90).build(),
+                        new Keyframe.Builder(2000).setCenter(540, 130).setScale(1)
+                                .setRotationDegrees(180).setOpacity(0.5f)
+                                .setEasing(Keyframe.EASING_OUT).build(),
+                        new Keyframe.Builder(3000).setCenter(100, 110)
+                                .setRotationDegrees(360).setOpacity(1)
+                                .setEasing(Keyframe.EASING_IN_OUT).build()))
+                .build();
+        // Green text on a green block, so it reads as one solid shape to measure.
+        OverlayContent laidOut = OverlayContent.text("MOVE", Color.GREEN, 32);
+        Overlay text = Overlay.Builder.text("MOVE")
+                .setTextColor(Color.GREEN)
+                .setBackground(Overlay.BACKGROUND_SOLID, Color.GREEN)
+                .setSize(laidOut.width(), laidOut.height())
+                .setTimeRangeMillis(500, 3500)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(160, 270).setRotationDegrees(0)
+                                .build(),
+                        new Keyframe.Builder(1500).setCenter(480, 270).setRotationDegrees(20)
+                                .build(),
+                        new Keyframe.Builder(2500).setCenter(320, 250).setRotationDegrees(-10)
+                                .setEasing(Keyframe.EASING_IN_OUT).build()))
+                .build();
+        return Arrays.asList(sticker, text);
+    }
+
+    /** A solid magenta sticker, written as a PNG. */
+    @NonNull
+    private Uri stickerUri() throws IOException {
+        Bitmap bitmap = Bitmap.createBitmap(STICKER_WIDTH, STICKER_HEIGHT,
+                Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(Color.MAGENTA);
+        File file = new File(mContext.getCacheDir(), "keyframe-sticker.png");
+        try (OutputStream out = new FileOutputStream(file)) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+        return Uri.fromFile(file);
+    }
+
+    /** Exports the recording with edits, keeping the result under a name. */
+    @NonNull
+    private File export(@NonNull VideoEdits edits, @NonNull String name) throws Exception {
+        File input = new File(mContext.getCacheDir(), "keyframe-recording.mp4");
+        try (InputStream in = mContext.getAssets().open("keyframes/plain.mp4");
+                OutputStream out = new FileOutputStream(input)) {
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+        File output = new File(mKept, name);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<File> result = new AtomicReference<>();
+        long start = System.currentTimeMillis();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            VideoEditor editor = new VideoEditor(mContext, input, output, edits);
+            editor.setOnVideoEditedListener(new VideoEditor.OnVideoEditedListener() {
+                @Override
+                public void onVideoEdited(File file) {
+                    result.set(file);
+                    done.countDown();
+                }
+
+                @Override
+                public void onFailure() {
+                    done.countDown();
+                }
+            });
+            editor.start();
+        });
+        assertTrue("the export finishes", done.await(EXPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertNotNull("the export succeeds", result.get());
+        Log.i(TAG, name + " took " + (System.currentTimeMillis() - start) + " ms, "
+                + output.length() + " bytes");
+        return output;
+    }
+
+    /** Where the bar is in the output frame at a time, from the recording frame it shows. */
+    private static float expectedBarX(long timeUs, long sourceStartUs, float speed) {
+        double sourceUs = sourceStartUs + timeUs * (double) speed;
+        long frame = Math.round(sourceUs * FPS / 1_000_000.0);
+        return frame * BAR_STEP + BAR_STEP / 2f;
+    }
+
+    /**
+     * How many pixels a sticker at a pose covers, counted at full strength: a sticker at half
+     * opacity counts half.
+     */
+    private static float expectedArea(@NonNull Overlay pose) {
+        return STICKER_WIDTH * STICKER_HEIGHT * pose.getScale() * pose.getScale()
+                * pose.getOpacity();
+    }
+
+    /** How far apart two turns of a 2:1 rectangle look, which repeats every half turn. */
+    private static float halfTurnDifference(float measured, float expected) {
+        float difference = (measured - expected) % 180f;
+        if (difference > 90f) {
+            difference -= 180f;
+        } else if (difference < -90f) {
+            difference += 180f;
+        }
+        return difference;
+    }
+
+    @NonNull
+    private static Frame nearest(@NonNull List<Frame> frames, long timeUs) {
+        Frame nearest = frames.get(0);
+        for (Frame frame : frames) {
+            if (Math.abs(frame.timeUs - timeUs) < Math.abs(nearest.timeUs - timeUs)) {
+                nearest = frame;
+            }
+        }
+        return nearest;
+    }
+
+    /** Decodes every frame of a video, measuring each as it comes. */
+    @NonNull
+    private static List<Frame> decode(@NonNull File file) throws IOException {
+        MediaExtractor extractor = new MediaExtractor();
+        extractor.setDataSource(file.getPath());
+        MediaFormat format = null;
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith("video/")) {
+                extractor.selectTrack(i);
+                format = extractor.getTrackFormat(i);
+                break;
+            }
+        }
+        assertNotNull("a video track in " + file, format);
+        MediaCodec codec = MediaCodec.createByCodecName(
+                softwareDecoder(format.getString(MediaFormat.KEY_MIME)));
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+        codec.configure(format, null, null, 0);
+        codec.start();
+        List<Frame> frames = new ArrayList<>();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inputDone = false;
+        try {
+            while (true) {
+                if (!inputDone) {
+                    int in = codec.dequeueInputBuffer(10_000);
+                    if (in >= 0) {
+                        ByteBuffer buffer = codec.getInputBuffer(in);
+                        int size = buffer == null ? -1 : extractor.readSampleData(buffer, 0);
+                        if (size < 0) {
+                            codec.queueInputBuffer(in, 0, 0, 0,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inputDone = true;
+                        } else {
+                            codec.queueInputBuffer(in, 0, size, extractor.getSampleTime(), 0);
+                            extractor.advance();
+                        }
+                    }
+                }
+                int out = codec.dequeueOutputBuffer(info, 10_000);
+                if (out < 0) {
+                    continue;
+                }
+                if (info.size > 0) {
+                    Image image = codec.getOutputImage(out);
+                    assertNotNull(image);
+                    assertEquals("the export keeps the recording's size",
+                            WIDTH + "x" + HEIGHT, image.getCropRect().width() + "x"
+                                    + image.getCropRect().height());
+                    frames.add(new Frame(info.presentationTimeUs, image));
+                    image.close();
+                }
+                codec.releaseOutputBuffer(out, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    break;
+                }
+            }
+        } finally {
+            codec.stop();
+            codec.release();
+            extractor.release();
+        }
+        return frames;
+    }
+
+    /** The platform's own software decoder for a type, which every device has. */
+    @NonNull
+    private static String softwareDecoder(@NonNull String mime) {
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .getCodecInfos()) {
+            if (info.isEncoder() || !(info.getName().startsWith("c2.android.")
+                    || info.getName().startsWith("OMX.google."))) {
+                continue;
+            }
+            for (String type : info.getSupportedTypes()) {
+                if (type.equalsIgnoreCase(mime)) {
+                    return info.getName();
+                }
+            }
+        }
+        throw new AssertionError("No software decoder for " + mime);
+    }
+
+    /** What one decoded frame shows. */
+    private static final class Frame {
+        /** When the frame shows, in microseconds from the output's start. */
+        final long timeUs;
+        /** The middle of the bar along the bottom, in pixels across. */
+        final float barX;
+        /** The sticker, found by its magenta. */
+        final Shape magenta;
+        /** The text, found by its green. */
+        final Shape green;
+        /** Each chroma sample's share of magenta, from 0 to 1, a row at a time. */
+        final float[] magentaWeights;
+        /** How many chroma samples there are across. */
+        final int chromaWidth;
+
+        Frame(long timeUs, @NonNull Image image) {
+            this.timeUs = timeUs;
+            Rect crop = image.getCropRect();
+            Image.Plane luma = image.getPlanes()[0];
+            Image.Plane blue = image.getPlanes()[1];
+            Image.Plane red = image.getPlanes()[2];
+
+            double barSum = 0;
+            int barCount = 0;
+            for (int y = BAR_TOP; y < BAR_BOTTOM; y++) {
+                for (int x = 0; x < WIDTH; x++) {
+                    if (sample(luma, crop.left + x, crop.top + y) > 200) {
+                        barSum += x + 0.5;
+                        barCount++;
+                    }
+                }
+            }
+            barX = barCount == 0 ? -1 : (float) (barSum / barCount);
+
+            chromaWidth = WIDTH / 2;
+            int chromaHeight = HEIGHT / 2;
+            magentaWeights = new float[chromaWidth * chromaHeight];
+            float[] greenWeights = new float[chromaWidth * chromaHeight];
+            for (int y = 0; y < chromaHeight; y++) {
+                for (int x = 0; x < chromaWidth; x++) {
+                    float u = sample(blue, crop.left / 2 + x, crop.top / 2 + y) - 128f;
+                    float v = sample(red, crop.left / 2 + x, crop.top / 2 + y) - 128f;
+                    magentaWeights[y * chromaWidth + x] =
+                            clamp(Math.min(u / MAGENTA_U, v / MAGENTA_V));
+                    greenWeights[y * chromaWidth + x] =
+                            clamp(Math.min(u / GREEN_U, v / GREEN_V));
+                }
+            }
+            magenta = new Shape(magentaWeights, chromaWidth, chromaHeight);
+            green = new Shape(greenWeights, chromaWidth, chromaHeight);
+        }
+
+        /** How opaque the sticker looks in the middle of where it stands. */
+        float opacityAt(@NonNull Overlay pose) {
+            int centerX = (int) (pose.getCenterX() / 2);
+            int centerY = (int) (pose.getCenterY() / 2);
+            float sum = 0;
+            int count = 0;
+            for (int y = centerY - 3; y <= centerY + 3; y++) {
+                for (int x = centerX - 3; x <= centerX + 3; x++) {
+                    sum += magentaWeights[y * chromaWidth + x];
+                    count++;
+                }
+            }
+            return sum / count;
+        }
+
+        private static float clamp(float weight) {
+            return weight < WEIGHT_FLOOR ? 0f : Math.min(1f, weight);
+        }
+
+        private static int sample(@NonNull Image.Plane plane, int x, int y) {
+            return plane.getBuffer().get(y * plane.getRowStride() + x * plane.getPixelStride())
+                    & 0xFF;
+        }
+    }
+
+    /**
+     * A shape found by its colour's weight in each chroma sample: its middle and area in the
+     * picture's pixels, and the way its long side points, in degrees clockwise.
+     */
+    private static final class Shape {
+        /** The summed weight, in chroma samples. */
+        final float weight;
+        /** The middle, in pixels. */
+        final float x;
+        final float y;
+        /** The area at full strength, in pixels. */
+        final float area;
+        /** Which way the long side points, in degrees clockwise from across, from -90 to 90. */
+        final float turn;
+
+        Shape(@NonNull float[] weights, int width, int height) {
+            double sum = 0;
+            double sumX = 0;
+            double sumY = 0;
+            for (int row = 0; row < height; row++) {
+                for (int column = 0; column < width; column++) {
+                    float w = weights[row * width + column];
+                    sum += w;
+                    sumX += w * (column + 0.5);
+                    sumY += w * (row + 0.5);
+                }
+            }
+            double meanX = sum == 0 ? 0 : sumX / sum;
+            double meanY = sum == 0 ? 0 : sumY / sum;
+            double xx = 0;
+            double yy = 0;
+            double xy = 0;
+            for (int row = 0; row < height; row++) {
+                for (int column = 0; column < width; column++) {
+                    float w = weights[row * width + column];
+                    double dx = column + 0.5 - meanX;
+                    double dy = row + 0.5 - meanY;
+                    xx += w * dx * dx;
+                    yy += w * dy * dy;
+                    xy += w * dx * dy;
+                }
+            }
+            weight = (float) sum;
+            // Each chroma sample covers 2x2 pixels of the picture.
+            x = (float) (meanX * 2);
+            y = (float) (meanY * 2);
+            area = (float) (sum * 4);
+            turn = (float) Math.toDegrees(0.5 * Math.atan2(2 * xy, xx - yy));
+        }
+    }
+}

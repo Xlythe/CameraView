@@ -60,6 +60,7 @@ android {
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
+        sourceSets.androidTest.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
     }
 
     // The device tests read the same freely licensed media the unit tests do.
