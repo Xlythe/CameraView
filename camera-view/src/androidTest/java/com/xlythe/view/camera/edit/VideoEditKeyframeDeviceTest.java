@@ -333,11 +333,14 @@ public final class VideoEditKeyframeDeviceTest {
         return output;
     }
 
-    /** Where the bar is in the output frame at a time, from the recording frame it shows. */
+    /**
+     * Where the bar is in the output frame at a time, from the recording frame it shows. The
+     * recording's first frame has its bar one step in, from 4 to 8 pixels across.
+     */
     private static float expectedBarX(long timeUs, long sourceStartUs, float speed) {
         double sourceUs = sourceStartUs + timeUs * (double) speed;
         long frame = Math.round(sourceUs * FPS / 1_000_000.0);
-        return frame * BAR_STEP + BAR_STEP / 2f;
+        return (frame + 1) * BAR_STEP + BAR_STEP / 2f;
     }
 
     /**
