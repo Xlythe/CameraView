@@ -1561,8 +1561,12 @@ public class SelectionView extends View {
 
     /** The system's animator duration scale, which is 0 when animations are turned off. */
     private float durationScale() {
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 33) {
             return ValueAnimator.getDurationScale();
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+            // Off for this process, which battery saver does without touching the setting.
+            return 0f;
         }
         if (Build.VERSION.SDK_INT >= 17) {
             return Settings.Global.getFloat(getContext().getContentResolver(),
