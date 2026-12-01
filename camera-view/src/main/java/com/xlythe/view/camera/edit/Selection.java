@@ -69,6 +69,22 @@ public final class Selection {
         return new Rect(mBounds);
     }
 
+    /** The mask's alpha, one byte per pixel of the picture, row major; not a copy. */
+    @NonNull
+    byte[] alpha() {
+        return mAlpha;
+    }
+
+    /** The picture's width, and the mask's. */
+    int width() {
+        return mWidth;
+    }
+
+    /** The picture's height, and the mask's. */
+    int height() {
+        return mHeight;
+    }
+
     /** How much of a pixel of the picture is the object, from 0, not at all, to 255. */
     @VisibleForTesting
     int alphaAt(int x, int y) {

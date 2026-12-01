@@ -17,7 +17,7 @@ import com.xlythe.view.camera.edit.SelectionView
  * @param modifier Modifier for layout, over the picture.
  * @param canvasWidth The picture's width in pixels, which the tap and the loop are reported in.
  * @param canvasHeight The picture's height in pixels.
- * @param selection The selection to show as a tint over its object, or null for none.
+ * @param selection The selection to show, or null for none.
  * @param onTap Called with where a tap landed, in the picture's pixels.
  * @param onLoop Called with a loop's points, x then y, in the picture's pixels.
  * @param onView Called once with the view, to change its highlight colour.

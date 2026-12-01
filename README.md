@@ -800,7 +800,7 @@ mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
     executor.execute(() -> show(selector.selectWithin(loop)));
   }
 });
-// show() posts to the main thread: mSelectionView.setSelection(selection), then use
+// show() posts to the main thread: mSelectionView.setSelection(selection), null included, then use
 // selection.getMask(), selection.getCutout() and selection.getBounds().
 ```
 ```kotlin
