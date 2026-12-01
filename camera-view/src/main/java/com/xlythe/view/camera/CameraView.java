@@ -75,9 +75,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link android.app.Activity#onStart()} and {@link #close()} in
  * {@link android.app.Activity#onStop()}.
  *
- * <p>CameraView is used from the main thread, like any View. For apps written against 3.0.0, a
- * call from another thread is posted to the main thread, and a getter read from another thread
- * may be stale. Listeners are called on the main thread, apart from the frame analyzer and the
+ * <p>CameraView is used from the main thread, like any View. A call that changes it from another
+ * thread is posted to the main thread, and a getter read from another thread may be stale. Listeners are called on the main thread, apart from the frame analyzer and the
  * renderers, which say which thread they run on, and the barcode listener, which can be called
  * on the thread reading frames.</p>
  */
@@ -902,9 +901,9 @@ public class CameraView extends FrameLayout {
      * Posts a call made from another thread to the main thread, where it runs as it would have
      * if made there. Returns false on the main thread, where the caller goes on to do the work.
      *
-     * <p>CameraView is used from the main thread, but 3.0.0 did not say so, and an app written
-     * against it may call from anywhere. Posting keeps such an app working where running the
-     * call on its own thread raced the main thread for the camera.</p>
+     * <p>CameraView is used from the main thread, but an app may still call it from another.
+     * Posting keeps such an app working, where running the call on its own thread raced the main
+     * thread for the camera.</p>
      *
      * @param method the method called, which the warning names
      * @param call the same call, made again on the main thread

@@ -252,7 +252,7 @@ public class CameraViewTest {
         }
     }
 
-    /** A mistake made off the main thread is still thrown at the caller, as it was in 3.0.0. */
+    /** A mistake made off the main thread is still thrown at the caller. */
     @Test
     public void aMistakeOffTheMainThreadIsThrownAtTheCaller() throws Exception {
         AtomicReference<IllegalStateException> confirmed = new AtomicReference<>();
