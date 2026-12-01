@@ -56,6 +56,7 @@ import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
@@ -442,17 +443,26 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         boolean wanted = getFrameRenderer() != null || getCameraTextureProvider() != null;
-        boolean running = mEffect != null;
-        if (wanted == running) {
-            if (mEffect != null) {
-                mEffect.setFrameRenderer(getFrameRenderer());
-            }
+        boolean hdrAllowed = wanted && allowsHdrEffect();
+        FrameRenderThread running = mEffect;
+        if (running != null && wanted && running.isHdrInputAllowed() == hdrAllowed) {
+            running.setFrameRenderer(getFrameRenderer());
             return;
+        }
+        if (running == null && !wanted) {
+            return;
+        }
+        if (running != null) {
+            // Gone either way: no longer wanted, or wanted with a context of the other kind,
+            // since only the library's own renderers are drawn in the one that takes HDR.
+            mEffect = null;
+            running.stop();
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
             effect.setCameraTextureProvider(getCameraTextureProvider());
             effect.setFrameRenderer(getFrameRenderer());
+            effect.setHdrInputAllowed(hdrAllowed);
             if (!effect.start()) {
                 // A device whose driver will not give us a context is a device the camera still
                 // has to work on, so the effect is refused and not offered again.
@@ -460,12 +470,6 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
             mEffect = effect;
-        } else {
-            FrameRenderThread effect = mEffect;
-            mEffect = null;
-            if (effect != null) {
-                effect.stop();
-            }
         }
         // The still is built around whether frames are drawn: through the renderer's own input,
         // or straight into the camera's JPEG reader. A picture asked for before the camera has
@@ -479,6 +483,62 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     FrameRenderThread getEffect() {
         return mEffect;
+    }
+
+    /**
+     * Whether an effect may be handed the camera's HLG stream: HDR is wanted, on Android 14 or
+     * later, for an output that is HDR, and the frames are drawn by one of the library's own
+     * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
+     * caller's, is drawn from SDR frames as it always has been.
+     */
+    private boolean allowsHdrEffect() {
+        return Build.VERSION.SDK_INT >= 34 && getDynamicRange() == CameraView.DynamicRange.HDR
+                && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null && drawsHdrOutput();
+    }
+
+    /**
+     * Whether an effect draws into an output that is HDR, which is the only reason for the camera
+     * to stream HLG into it. None is: every output an effect draws is 8-bit, so the camera streams
+     * SDR into the effect and nothing is tone-mapped, exactly as before an effect could draw HLG.
+     * The tone map is measured on one camera, so it stays out of what is already SDR.
+     */
+    @VisibleForTesting
+    boolean drawsHdrOutput() {
+        return false;
+    }
+
+    /**
+     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
+     * to draw it and this camera streams it, and otherwise 8-bit, as before.
+     *
+     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
+     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     */
+    @RequiresApi(33)
+    long effectInputProfile() {
+        FrameRenderThread effect = mEffect;
+        if (effect == null || !effect.isHdrInputReady() || !allowsHdrEffect()) {
+            return STANDARD_PROFILE;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return STANDARD_PROFILE;
+        }
+        DynamicRangeProfiles profiles = characteristics.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+        return profiles != null && streamsBeside(
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
+    }
+
+    /**
+     * Whether a profile whose capture request constraints are these can share a request with an
+     * 8-bit output. An empty set is no constraint at all.
+     */
+    @VisibleForTesting
+    static boolean streamsBeside(@NonNull Set<Long> constraints) {
+        return constraints.isEmpty() || constraints.contains(STANDARD_PROFILE);
     }
 
     /** Whether GL is still worth trying here, which it is until it has failed once. */
@@ -1290,6 +1350,13 @@ public class Camera2Module extends ICameraModule {
         CameraView.DynamicRange before = getDynamicRange();
         super.setDynamicRange(dynamicRange);
         if (getDynamicRange() != before) {
+            // Whether an effect takes HDR is decided by the context it was made with, so one
+            // that has to change is made again, which restarts the session itself.
+            FrameRenderThread effect = mEffect;
+            if (effect != null && effect.isHdrInputAllowed() != allowsHdrEffect()) {
+                runOnMainThread(this::applyFrameEffect);
+                return;
+            }
             // The preview's dynamic range belongs to its output, which the session is built
             // around.
             restartActiveSession();
