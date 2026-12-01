@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -85,6 +86,45 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Whether the file now playing was prepared, so a later error is told from failing to open. */
     private boolean mPreparedFile;
+    /** The volume asked for with {@link #setVolume}, which unmuting goes back to. */
+    private float mVolume = 1f;
+    /** Whether M has silenced the sound. */
+    private boolean mMuted;
+    /**
+     * Holds the media keys of headsets and remotes from the first play until the view is
+     * detached, or null before then and below API 21. Typed loosely so that older releases never
+     * load a class that names the API 21 session.
+     */
+    @Nullable private Object mPlaybackSession;
+    /** Whether the view may hold the media keys at all; off for a camera's confirmation. */
+    private boolean mPlaybackSessionEnabled = true;
+    /** What the keys and the media session work. */
+    private final PlaybackKeys.Player mPlaybackKeysPlayer = new PlaybackKeys.Player() {
+        @Override
+        public boolean isPlaying() {
+            return VideoView.this.isPlaying();
+        }
+
+        @Override
+        public boolean play() {
+            return VideoView.this.play();
+        }
+
+        @Override
+        public boolean pause() {
+            return VideoView.this.pause();
+        }
+
+        @Override
+        public void seekBy(int deltaMillis) {
+            VideoView.this.seekBy(deltaMillis);
+        }
+
+        @Override
+        public void toggleMute() {
+            VideoView.this.toggleMute();
+        }
+    };
 
     /**
      * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
@@ -155,6 +195,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private void init(Context context, @Nullable AttributeSet attrs) {
+        // Focusable, so that a keyboard or a remote can reach the playback keys. Not in touch
+        // mode, where it would take focus from the app's own fields.
+        setFocusable(true);
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.VideoView, 0, 0);
             if (a.hasValue(R.styleable.VideoView_filePath)) {
@@ -712,6 +755,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // nobody can see. Releasing here says it directly. The file is kept, so reattaching
         // prepares again.
         setPlayingState(false);
+        if (Build.VERSION.SDK_INT >= 21 && mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).release();
+        }
+        mPlaybackSession = null;
         switch (mInputType) {
             case FILE:
                 releaseMediaPlayer();
@@ -908,6 +955,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private void setPlayingState(boolean state) {
         if (mIsPlaying != state) {
             mIsPlaying = state;
+            updatePlaybackSession();
             if (mEventListener != null) {
                 if (mIsPlaying) {
                     mEventListener.onPlay();
@@ -943,7 +991,94 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     public void setVolume(float volume) {
         ensureMediaPlayer();
         float clampedVolume = Math.max(0f, Math.min(volume, 1f));
-        Objects.requireNonNull(mMediaPlayer).setVolume(clampedVolume, clampedVolume);
+        mVolume = clampedVolume;
+        float applied = mMuted ? 0f : clampedVolume;
+        Objects.requireNonNull(mMediaPlayer).setVolume(applied, applied);
+    }
+
+    /**
+     * Answers the playback keys while the view has focus: Space or K plays and pauses, J and L
+     * skip ten seconds back and forward, the left and right arrows five, M mutes, and the media
+     * keys do what they say. A stream can only be played and paused. Headsets and remotes reach
+     * the view through a media session from its first play, focused or not.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        return PlaybackKeys.onKeyDown(keyCode, event, mPlaybackKeysPlayer)
+                || super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return PlaybackKeys.onKeyUp(keyCode) || super.onKeyUp(keyCode, event);
+    }
+
+    /** Moves the playhead of a prepared file, within the file. A stream cannot seek. */
+    private void seekBy(int deltaMillis) {
+        MediaPlayer player = mMediaPlayer;
+        if (!isPrepared() || player == null) {
+            return;
+        }
+        try {
+            int duration = player.getDuration();
+            int target = Math.max(0, player.getCurrentPosition() + deltaMillis);
+            player.seekTo(duration > 0 ? Math.min(target, duration) : target);
+        } catch (IllegalStateException e) {
+            if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /** Silences the sound, or puts back the volume it had. */
+    private void toggleMute() {
+        mMuted = !mMuted;
+        MediaPlayer player = mMediaPlayer;
+        if (player != null) {
+            float applied = mMuted ? 0f : mVolume;
+            try {
+                player.setVolume(applied, applied);
+            } catch (IllegalStateException e) {
+                if (DEBUG) e.printStackTrace();
+            }
+        }
+    }
+
+    /** Whether M has silenced the sound, for a test to read. */
+    @VisibleForTesting
+    boolean isMuted() {
+        return mMuted;
+    }
+
+    /** Tells the media session whether a file plays, making one at the first play. */
+    private void updatePlaybackSession() {
+        if (Build.VERSION.SDK_INT < 21 || mInputType != InputType.FILE
+                || !mPlaybackSessionEnabled) {
+            return;
+        }
+        if (mPlaybackSession == null) {
+            if (!mIsPlaying || !isAttachedToWindow()) {
+                return;
+            }
+            mPlaybackSession = PlaybackSession.create(getContext(), mPlaybackKeysPlayer);
+        }
+        if (mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).setPlaying(mIsPlaying);
+        }
+    }
+
+    /**
+     * Lets the view hold the media keys while it plays, or not. A camera showing a recording for
+     * confirmation is not a media player, and the headset's button is still its shutter.
+     */
+    void setPlaybackSessionEnabled(boolean enabled) {
+        mPlaybackSessionEnabled = enabled;
+    }
+
+    /** The media session holding the media keys, or null before the first play. */
+    @VisibleForTesting
+    @Nullable
+    @RequiresApi(21)
+    PlaybackSession getPlaybackSession() {
+        return (PlaybackSession) mPlaybackSession;
     }
 
     private void createTextureView() {

@@ -1,0 +1,189 @@
+package com.xlythe.view.camera;
+
+import android.graphics.Bitmap;
+import android.util.Log;
+
+import androidx.annotation.AnyThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+
+/**
+ * The JPEG XL add-on, camera-view-jxl, where the app includes it.
+ *
+ * <p>No release of Android decodes JPEG XL, and its decoder is native code, so it ships apart.
+ * The library reaches it by reflection, as it reaches CameraX: without it the library builds and
+ * runs as before, and a JPEG XL fails to show as any undecodable picture does.</p>
+ */
+@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+public final class JpegXl {
+    private static final String TAG = "JpegXl";
+
+    /** The add-on's decoder. */
+    private static final String CODEC = "com.xlythe.view.camera.jxl.JxlCodec";
+
+    /** As the add-on's flag: the picture is HDR, with the PQ transfer. */
+    private static final int FLAG_PQ = 1 << 1;
+
+    /** As the add-on's flag: the picture is HDR, with the HLG transfer. */
+    private static final int FLAG_HLG = 1 << 2;
+
+    /** The most of a file read to decode it: far beyond any picture a phone shows. */
+    private static final int MAX_FILE_BYTES = 256 * 1024 * 1024;
+
+    /** The add-on's methods, found by reflection. */
+    private static final class Codec {
+        /** JxlCodec.getInfo(byte[]). */
+        @NonNull
+        final Method getInfo;
+
+        /** JxlCodec.decode(byte[], int, boolean). */
+        @NonNull
+        final Method decode;
+
+        /** JxlCodec.decompress(byte[]). */
+        @NonNull
+        final Method decompress;
+
+        Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress) {
+            this.getInfo = getInfo;
+            this.decode = decode;
+            this.decompress = decompress;
+        }
+    }
+
+    /** The add-on, found the first time it is asked for. */
+    @Nullable
+    private static Codec sCodec;
+
+    /** Whether the add-on has been looked for. */
+    private static boolean sLookedFor;
+
+    /** Stands in for the add-on in tests, or null. */
+    @Nullable
+    private static Class<?> sCodecForTesting;
+
+    private JpegXl() {}
+
+    /** Whether JPEG XL can be decoded here: the add-on is included and its library loads. */
+    @AnyThread
+    public static boolean isAvailable() {
+        return codec() != null;
+    }
+
+    @AnyThread
+    @Nullable
+    private static synchronized Codec codec() {
+        if (!sLookedFor) {
+            sLookedFor = true;
+            try {
+                Class<?> codec = sCodecForTesting != null ? sCodecForTesting
+                        : Class.forName(CODEC);
+                if (Boolean.TRUE.equals(codec.getMethod("isAvailable").invoke(null))) {
+                    sCodec = new Codec(codec.getMethod("getInfo", byte[].class),
+                            codec.getMethod("decode", byte[].class, int.class, boolean.class),
+                            codec.getMethod("decompress", byte[].class));
+                }
+            } catch (Exception | LinkageError missing) {
+                // Not ReflectiveOperationException, which is API 19: a handler for a class the
+                // platform lacks fails verification of the class that holds it.
+                Log.d(TAG, "The JPEG XL add-on is not here", missing);
+            }
+        }
+        return sCodec;
+    }
+
+    /** Uses a class in place of the add-on's decoder, or the add-on again for null. */
+    @VisibleForTesting
+    static synchronized void setCodecForTesting(@Nullable Class<?> codec) {
+        sCodecForTesting = codec;
+        sCodec = null;
+        sLookedFor = false;
+    }
+
+    /**
+     * What a picture is, from its headers.
+     *
+     * @return its width and height, upright, and the add-on's flags, which {@link #isHdr}
+     *     reads; or null if it cannot be read or the add-on is not here
+     */
+    @WorkerThread
+    @Nullable
+    public static int[] getInfo(@NonNull byte[] file) {
+        Codec codec = codec();
+        return codec == null ? null : (int[]) call(codec.getInfo, file);
+    }
+
+    /**
+     * Decodes a picture upright, with its colour profile applied, keeping every sampleSize-th
+     * pixel across and down.
+     *
+     * @param hdr whether an HDR picture may decode into an HDR bitmap where the release has one
+     * @return the picture, or null if it cannot be decoded or the add-on is not here
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap decode(@NonNull byte[] file, int sampleSize, boolean hdr) {
+        Codec codec = codec();
+        return codec == null ? null : (Bitmap) call(codec.decode, file, sampleSize, hdr);
+    }
+
+    /** Whether flags from {@link #getInfo} say the picture is HDR. */
+    @AnyThread
+    public static boolean isHdr(int flags) {
+        return (flags & (FLAG_PQ | FLAG_HLG)) != 0;
+    }
+
+    /**
+     * A Brotli stream decompressed, as a brob box holds the box it stands for.
+     *
+     * @return the contents, or null if they cannot be decompressed or the add-on is not here
+     */
+    @WorkerThread
+    @Nullable
+    static byte[] decompress(@NonNull byte[] brotli) {
+        Codec codec = codec();
+        return codec == null ? null : (byte[]) call(codec.decompress, (Object) brotli);
+    }
+
+    /** A whole file, to decode. */
+    @WorkerThread
+    @NonNull
+    public static byte[] readAll(@NonNull InputStream input) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+            if (out.size() > MAX_FILE_BYTES) {
+                throw new IOException("Too large to be a JPEG XL to decode");
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** Calls one of the add-on's methods, passing on its running out of memory. */
+    @Nullable
+    private static Object call(@NonNull Method method, @NonNull Object... arguments) {
+        try {
+            return method.invoke(null, arguments);
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof OutOfMemoryError) {
+                throw (OutOfMemoryError) e.getCause();
+            }
+            Log.w(TAG, "The JPEG XL add-on failed", e.getCause());
+            return null;
+        } catch (IllegalAccessException | RuntimeException e) {
+            Log.w(TAG, "The JPEG XL add-on cannot be called", e);
+            return null;
+        }
+    }
+}
