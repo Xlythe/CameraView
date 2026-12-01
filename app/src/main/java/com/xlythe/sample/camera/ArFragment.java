@@ -4,8 +4,10 @@ import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.LayoutInflater;
@@ -21,6 +23,7 @@ import androidx.annotation.StringRes;
 import androidx.core.content.ContextCompat;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.color.MaterialColors;
 import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.ArAnchor;
 import com.xlythe.view.camera.CameraView;
@@ -82,6 +85,10 @@ public class ArFragment extends CameraFragment {
         mCameraView = view.findViewById(R.id.camera);
         mStatus = view.findViewById(R.id.ar_status);
         mArButton = view.findViewById(R.id.ar_toggle);
+        // The light takes the theme's accent, as the library's own overlays take the theme's
+        // colours.
+        mRenderer.setColor(MaterialColors.getColor(requireContext(),
+                androidx.appcompat.R.attr.colorAccent, Color.WHITE));
         mCameraView.setFrameRenderer(mRenderer);
         mArButton.setOnClickListener(v -> toggleAr());
         listenForTaps();
@@ -108,6 +115,15 @@ public class ArFragment extends CameraFragment {
             }
             return false;
         });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // Read again here, since the setting can change while the app is away.
+        mRenderer.setDurationScale(Settings.Global.getFloat(
+                requireContext().getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f));
     }
 
     @Override
