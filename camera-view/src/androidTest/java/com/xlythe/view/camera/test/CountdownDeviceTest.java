@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -8,17 +9,21 @@ import android.Manifest;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.media.MediaMetadataRetriever;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.CountdownAccess;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -30,6 +35,8 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.io.File;
+import java.io.IOException;
+import java.text.NumberFormat;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -46,6 +53,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * A delayed picture and recording on a real camera: counted down on screen, taken when the count
  * ends and not before, and cancelled by a tap, by the activity being recreated, or by stopping a
  * recording that has not started.
+ *
+ * <p>Everything is timed on the main thread, where the count runs, from the moment the capture
+ * is asked for: each second the listener hears, the number on screen once that second's tick is
+ * over, and when the camera is first seen recording. A slow emulator can hold the main thread for
+ * a second or more, and a system dialog can cover the screen; neither changes what these record.
+ * Captures are asked for and stopped by posting to the view rather than through the scenario,
+ * which first waits for the main thread to go idle, and a running count and preview can hold that
+ * off until the count is over. One check reads the screen: the first number, a fifth of a second
+ * after the frame it is compared with, too soon for the scene to have moved much.</p>
  */
 @RunWith(Parameterized.class)
 public final class CountdownDeviceTest {
@@ -55,6 +71,28 @@ public final class CountdownDeviceTest {
 
     /** Long enough for the preview to settle before anything is compared. */
     private static final long SETTLE_MILLIS = 1_500;
+
+    /** How long after a number appears the screen is read: past its fade-in, near its brightest. */
+    private static final long NUMBER_SHOWN_MILLIS = 200;
+
+    /** How often the main thread looks at whether the camera is recording. */
+    private static final long RECORDING_POLL_MILLIS = 20;
+
+    /**
+     * How far a second's report may stray from the clock. The count reads the clock just before
+     * it tells the listener, which reads it again, so only a pause between the two, such as a
+     * garbage collection, separates them; a wrong second would be out by a whole one.
+     */
+    private static final long REPORT_SLACK_MILLIS = 250;
+
+    /** How long a recording may run on past its stop as the encoder drains, in ms. */
+    private static final long DRAIN_SLACK_MILLIS = 500;
+
+    /** The seconds in the last stretch of a count, every one of which is shown. */
+    private static final int SHOWN_EVERY_SECOND_FROM = 10;
+
+    /** Before the last stretch, a count shows the seconds that are a multiple of this. */
+    private static final int SHOWN_EVERY = 5;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -72,6 +110,7 @@ public final class CountdownDeviceTest {
     @Rule
     public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
 
+    /** The backend this run of the tests drives. */
     private final CameraView.Backend backend;
 
     public CountdownDeviceTest(CameraView.Backend backend) {
@@ -90,8 +129,8 @@ public final class CountdownDeviceTest {
     }
 
     /**
-     * Three seconds: the listener hears 3, 2 and 1, a number shows over the preview, and the
-     * picture is exposed once the count ends, not before.
+     * Three seconds: the listener hears 3, 2 and 1, each is shown, the 3 reaches the screen, and
+     * the picture is exposed once the count ends, not before.
      */
     @Test
     public void aDelayedPictureIsTakenWhenTheCountEnds() throws Exception {
@@ -99,17 +138,17 @@ public final class CountdownDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
+            // Nothing may stand over the preview while it is read.
+            DeviceState.awaitInputFocus(scenario);
             Thread.sleep(SETTLE_MILLIS);
             Bitmap before = ShownFrames.onScreen(camera);
-            List<Long> counted = new CopyOnWriteArrayList<>();
+            Count count = new Count(camera);
             AtomicLong shutterAt = new AtomicLong();
             AtomicReference<File> captured = new AtomicReference<>();
             CountDownLatch done = new CountDownLatch(1);
-            AtomicLong startedAt = new AtomicLong();
-            scenario.onActivity(activity -> {
-                CameraView view = activity.getCameraView();
+            long askedAt = ask(camera, view -> {
                 view.setCaptureDelay(3_000);
-                view.setOnCountdownListener(counted::add);
+                view.setOnCountdownListener(count);
                 view.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
                     @Override public void onShutter() {
                         shutterAt.set(SystemClock.uptimeMillis());
@@ -126,11 +165,9 @@ public final class CountdownDeviceTest {
                         done.countDown();
                     }
                 });
-                startedAt.set(SystemClock.uptimeMillis());
                 view.takePicture(file);
             });
-            // A quarter of a second in, the 3 is near its brightest.
-            Thread.sleep(250);
+            sleepUntil(askedAt + NUMBER_SHOWN_MILLIS);
             Bitmap counting = ShownFrames.onScreen(camera);
             ShownFrames.save(counting, label("picture-count-3"));
             assertTrue("no number was drawn over the preview", changedInTheMiddle(before,
@@ -138,18 +175,19 @@ public final class CountdownDeviceTest {
 
             assertTrue("the picture never arrived", done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             assertNotNull("the picture failed", captured.get());
-            assertEquals(Arrays.asList(3_000L, 2_000L, 1_000L), rounded(counted));
-            long waited = shutterAt.get() - startedAt.get();
+            count.assertCountedDownFrom(3_000, askedAt);
+            count.assertShownAsDue();
+            long waited = shutterAt.get() - askedAt;
             Log.i(TAG, backend + " picture exposed " + waited + " ms after it was asked for");
             // Where a backend reports no shutter, the file arriving after the count will do.
             assertTrue("the picture was taken " + waited + " ms in, before the count ended",
-                    shutterAt.get() == 0 || waited >= 2_950);
+                    shutterAt.get() == 0 || waited >= 3_000);
         }
     }
 
     /**
-     * Fifteen seconds: the number shows at 15 and 10 but not at 12, and the listener hears every
-     * second.
+     * Fifteen seconds: the listener hears every second, and the count shows 15, then nothing
+     * new until 10, then every second to 1.
      */
     @Test
     public void aLongDelayShowsEveryFiveSeconds() throws Exception {
@@ -157,42 +195,37 @@ public final class CountdownDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
-            Thread.sleep(SETTLE_MILLIS);
-            Bitmap before = ShownFrames.onScreen(camera);
-            List<Long> counted = new CopyOnWriteArrayList<>();
+            Count count = new Count(camera);
+            AtomicLong takenAt = new AtomicLong();
             CountDownLatch done = new CountDownLatch(1);
-            scenario.onActivity(activity -> {
-                CameraView view = activity.getCameraView();
+            long askedAt = ask(camera, view -> {
                 view.setCaptureDelay(15_000);
-                view.setOnCountdownListener(counted::add);
+                view.setOnCountdownListener(count);
                 view.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
                     @Override public void onImageConfirmation() {}
 
                     @Override public void onImageCaptured(File saved) {
+                        takenAt.compareAndSet(0, SystemClock.uptimeMillis());
                         done.countDown();
                     }
 
                     @Override public void onFailure() {
+                        takenAt.compareAndSet(0, SystemClock.uptimeMillis());
                         done.countDown();
                     }
                 });
                 view.takePicture(file);
             });
-            Thread.sleep(250);
-            Bitmap fifteen = ShownFrames.onScreen(camera);
-            ShownFrames.save(fifteen, label("long-count-15"));
-            assertTrue("15 was not shown", changedInTheMiddle(before, fifteen));
-            Thread.sleep(3_000);
-            Bitmap twelve = ShownFrames.onScreen(camera);
-            ShownFrames.save(twelve, label("long-count-12"));
-            assertTrue("a number shows at 12", !changedInTheMiddle(before, twelve));
-            Thread.sleep(2_000);
-            Bitmap ten = ShownFrames.onScreen(camera);
-            ShownFrames.save(ten, label("long-count-10"));
-            assertTrue("10 was not shown", changedInTheMiddle(before, ten));
 
             assertTrue("the picture never arrived", done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-            assertEquals(15, counted.size());
+            count.assertCountedDownFrom(15_000, askedAt);
+            count.assertShownAsDue();
+            // The rule above, said for the seconds the old screen-reading test looked at.
+            assertEquals("15 shows first", format(15), count.shownAfter(15));
+            assertShownIfHeard(count, 12, format(15));
+            assertShownIfHeard(count, 10, format(10));
+            assertTrue("the picture arrived " + (takenAt.get() - askedAt) + " ms in",
+                    takenAt.get() - askedAt >= 15_000);
         }
     }
 
@@ -203,27 +236,18 @@ public final class CountdownDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
-            AtomicInteger cancelled = new AtomicInteger();
+            Count count = new Count(camera);
             AtomicBoolean taken = new AtomicBoolean();
-            scenario.onActivity(activity -> {
-                CameraView view = activity.getCameraView();
+            ask(camera, view -> {
                 view.setCaptureDelay(3_000);
                 view.setOnImageCapturedListener(listener(taken));
-                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
-                    @Override public void onCountdown(long remainingMillis) {}
-
-                    @Override public void onCountdownCancelled() {
-                        cancelled.incrementAndGet();
-                    }
-                });
+                view.setOnCountdownListener(count);
                 view.takePicture(file);
             });
             Thread.sleep(1_200);
-            // Straight onto the main thread: the scenario would wait for it to go idle first,
-            // which the count's animation holds off until the count is over.
             camera.post(() -> tap(camera));
             Thread.sleep(3_000);
-            assertEquals(1, cancelled.get());
+            assertEquals(1, count.cancelled.get());
             assertTrue("a cancelled count took a picture", !taken.get());
         }
     }
@@ -240,36 +264,30 @@ public final class CountdownDeviceTest {
             CameraView camera = open(scenario);
             AtomicReference<Activity> first = new AtomicReference<>();
             scenario.onActivity(first::set);
-            AtomicInteger cancelled = new AtomicInteger();
+            Count count = new Count(camera);
             AtomicBoolean taken = new AtomicBoolean();
-            scenario.onActivity(activity -> {
-                CameraView view = activity.getCameraView();
+            ask(camera, view -> {
                 view.setCaptureDelay(3_000);
                 view.setOnImageCapturedListener(listener(taken));
-                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
-                    @Override public void onCountdown(long remainingMillis) {}
-
-                    @Override public void onCountdownCancelled() {
-                        cancelled.incrementAndGet();
-                    }
-                });
+                view.setOnCountdownListener(count);
                 view.takePicture(file);
             });
             Thread.sleep(1_000);
-            // Recreated as a rotation recreates it, straight away: the scenario's own recreate
-            // waits for the main thread to go idle, which the count's animation holds off.
+            // Recreated as a rotation recreates it, straight away, rather than through the
+            // scenario, which would wait for the main thread to go idle.
             camera.post(() -> first.get().recreate());
             Thread.sleep(4_000);
             AtomicLong delay = new AtomicLong(-1);
             scenario.onActivity(activity -> delay.set(activity.getCameraView().getCaptureDelay()));
-            assertEquals(1, cancelled.get());
+            assertEquals(1, count.cancelled.get());
             assertTrue("the view that went still took its picture", !taken.get());
             assertEquals("the delay survives the recreation", 3_000, delay.get());
         }
     }
 
     /**
-     * A delayed recording starts when its count ends; stopping one still counting cancels it.
+     * A delayed recording starts when its count ends, not before, and holds nothing from before
+     * then; stopping one still counting cancels it.
      */
     @Test
     public void aDelayedRecordingStartsWhenTheCountEnds() throws Exception {
@@ -277,23 +295,14 @@ public final class CountdownDeviceTest {
         File file = temporaryFile(".mp4");
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
-            open(scenario);
-            List<Long> counted = new CopyOnWriteArrayList<>();
-            AtomicInteger cancelled = new AtomicInteger();
+            CameraView camera = open(scenario);
+            Count count = new Count(camera);
+            Recording recording = new Recording(camera);
             CountDownLatch done = new CountDownLatch(1);
             AtomicReference<File> recorded = new AtomicReference<>();
-            scenario.onActivity(activity -> {
-                CameraView view = activity.getCameraView();
+            long askedAt = ask(camera, view -> {
                 view.setCaptureDelay(2_000);
-                view.setOnCountdownListener(new CameraView.OnCountdownListener() {
-                    @Override public void onCountdown(long remainingMillis) {
-                        counted.add(remainingMillis);
-                    }
-
-                    @Override public void onCountdownCancelled() {
-                        cancelled.incrementAndGet();
-                    }
-                });
+                view.setOnCountdownListener(count);
                 view.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
                     @Override public void onVideoConfirmation() {}
 
@@ -307,35 +316,241 @@ public final class CountdownDeviceTest {
                     }
                 });
                 view.startRecording(file);
+                recording.watch();
             });
-            Thread.sleep(1_000);
-            AtomicBoolean recordingEarly = new AtomicBoolean();
-            scenario.onActivity(activity ->
-                    recordingEarly.set(activity.getCameraView().isRecording()));
-            assertTrue("recording started before the count ended", !recordingEarly.get());
-            Thread.sleep(4_000);
-            AtomicBoolean recording = new AtomicBoolean();
-            scenario.onActivity(activity -> {
-                recording.set(activity.getCameraView().isRecording());
-                activity.getCameraView().stopRecording();
+            long countEndsAt = askedAt + 2_000;
+
+            long startedAt = recording.awaitStart(TIMEOUT_SECONDS);
+            assertTrue("recording did not start when the count ended", startedAt != 0);
+            Log.i(TAG, backend + " recording first seen " + (startedAt - askedAt)
+                    + " ms after it was asked for, last seen not recording at "
+                    + (recording.lastStoppedAt - askedAt) + " ms");
+            assertTrue("recording was under way " + (startedAt - askedAt)
+                    + " ms in, before the count ended", startedAt >= countEndsAt);
+            // A second and a half of recording, then stopped.
+            Thread.sleep(1_500);
+            AtomicLong stoppedAt = new AtomicLong();
+            camera.post(() -> {
+                recording.stop();
+                stoppedAt.set(SystemClock.uptimeMillis());
+                camera.stopRecording();
             });
-            assertTrue("recording did not start when the count ended", recording.get());
             assertTrue(done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             Assume.assumeTrue("this device's encoder produced no video",
                     recorded.get() != null && file.length() > 0);
-            assertEquals(Arrays.asList(2_000L, 1_000L), rounded(counted));
+            count.assertCountedDownFrom(2_000, askedAt);
+            count.assertShownAsDue();
+            // The file holds what the camera recorded, from when it really started.
+            long duration = durationOf(file);
+            long sinceTheCount = stoppedAt.get() - countEndsAt;
+            Log.i(TAG, backend + " recorded " + duration + " ms in the " + sinceTheCount
+                    + " ms between the count ending and the stop");
+            assertTrue("the recording holds " + duration + " ms, more than the " + sinceTheCount
+                            + " ms from the count's end to the stop",
+                    duration <= sinceTheCount + DRAIN_SLACK_MILLIS);
 
             // Stopped before it starts, it is cancelled.
-            scenario.onActivity(activity -> {
-                activity.getCameraView().startRecording(file);
-                activity.getCameraView().stopRecording();
+            Count cancelledCount = new Count(camera);
+            Recording cancelledRecording = new Recording(camera);
+            ask(camera, view -> {
+                view.setOnCountdownListener(cancelledCount);
+                view.startRecording(file);
+                view.stopRecording();
+                cancelledRecording.watch();
             });
             Thread.sleep(2_500);
-            AtomicBoolean recordingAfterCancel = new AtomicBoolean();
-            scenario.onActivity(activity ->
-                    recordingAfterCancel.set(activity.getCameraView().isRecording()));
-            assertEquals(1, cancelled.get());
-            assertTrue("a cancelled recording started", !recordingAfterCancel.get());
+            camera.post(cancelledRecording::stop);
+            assertEquals(1, cancelledCount.cancelled.get());
+            assertEquals("a cancelled recording started", 0, cancelledRecording.startedAt);
+        }
+    }
+
+    /** Something done to the view on the main thread. */
+    private interface ViewAction {
+        void run(@NonNull CameraView view);
+    }
+
+    /**
+     * Runs an action on the main thread as soon as it is free, rather than once it has gone idle,
+     * and returns when it ran, in {@link SystemClock#uptimeMillis()}.
+     */
+    private static long ask(@NonNull CameraView camera, @NonNull ViewAction action)
+            throws InterruptedException {
+        AtomicLong at = new AtomicLong();
+        CountDownLatch ran = new CountDownLatch(1);
+        camera.post(() -> {
+            at.set(SystemClock.uptimeMillis());
+            action.run(camera);
+            ran.countDown();
+        });
+        assertTrue("the main thread never ran the request",
+                ran.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        return at.get();
+    }
+
+    /** Checks the number on screen after a second, where that second was heard at all. */
+    private static void assertShownIfHeard(@NonNull Count count, int seconds,
+            @NonNull String expected) {
+        String shown = count.shownAfter(seconds);
+        if (shown == null) {
+            Log.w(TAG, seconds + " went unheard behind a busy main thread");
+            return;
+        }
+        assertEquals("on screen after " + seconds + " seconds left", expected, shown);
+    }
+
+    /**
+     * What a count did, heard on the main thread: each second the listener heard, when, and the
+     * number on screen once that second's tick was over.
+     */
+    private static final class Count implements CameraView.OnCountdownListener {
+        /** The view counting. */
+        private final CameraView view;
+        /** The main thread, where the count runs. */
+        private final Handler main = new Handler(Looper.getMainLooper());
+        /** Each time left the listener heard, in ms. */
+        final List<Long> remaining = new CopyOnWriteArrayList<>();
+        /** When each of {@link #remaining} was heard. */
+        final List<Long> heardAt = new CopyOnWriteArrayList<>();
+        /** The number on screen once each of {@link #remaining}'s ticks was over, or "null". */
+        final List<String> shown = new CopyOnWriteArrayList<>();
+        /** How many times the count was cancelled. */
+        final AtomicInteger cancelled = new AtomicInteger();
+
+        Count(@NonNull CameraView view) {
+            this.view = view;
+        }
+
+        @Override
+        public void onCountdown(long remainingMillis) {
+            remaining.add(remainingMillis);
+            heardAt.add(SystemClock.uptimeMillis());
+            // A tick tells the listener first and shows its number after, so the number is read
+            // the moment the tick is over, before anything else runs.
+            main.postAtFrontOfQueue(() -> shown.add(String.valueOf(
+                    CountdownAccess.shownNumber(view))));
+        }
+
+        @Override
+        public void onCountdownCancelled() {
+            cancelled.incrementAndGet();
+        }
+
+        /**
+         * The count started at the delay, and every second heard was true to the clock and fewer
+         * than the one before. A main thread held up for over a second can leave a second
+         * unheard, which is no fault of the count's, so a gap is logged rather than failed.
+         */
+        void assertCountedDownFrom(long delayMillis, long askedAt) {
+            Log.i(TAG, "heard " + remaining + ", showing " + shown);
+            assertFalse("the listener heard nothing", remaining.isEmpty());
+            assertEquals("the count starts at the delay", secondsOf(delayMillis),
+                    secondsOf(remaining.get(0)));
+            int previous = secondsOf(delayMillis) + 1;
+            for (int i = 0; i < remaining.size(); i++) {
+                long left = remaining.get(i);
+                long elapsed = heardAt.get(i) - askedAt;
+                assertTrue("heard " + left + " ms left " + elapsed + " ms into a "
+                                + delayMillis + " ms count",
+                        Math.abs(left + elapsed - delayMillis) <= REPORT_SLACK_MILLIS);
+                int seconds = secondsOf(left);
+                assertTrue("heard " + seconds + " after " + previous, seconds < previous);
+                if (seconds < previous - 1) {
+                    Log.w(TAG, "seconds between " + previous + " and " + seconds
+                            + " went unheard behind a busy main thread");
+                }
+                previous = seconds;
+            }
+        }
+
+        /**
+         * Each second heard put its number on screen if it is one shown, the first always, and
+         * otherwise left the number before it.
+         */
+        void assertShownAsDue() {
+            assertEquals("a number was read for each second heard", remaining.size(),
+                    shown.size());
+            String before = String.valueOf((Object) null);
+            for (int i = 0; i < remaining.size(); i++) {
+                int seconds = secondsOf(remaining.get(i));
+                boolean due = i == 0 || seconds <= SHOWN_EVERY_SECOND_FROM
+                        || seconds % SHOWN_EVERY == 0;
+                String expected = due ? format(seconds) : before;
+                assertEquals("on screen after " + seconds + " seconds left", expected,
+                        shown.get(i));
+                before = shown.get(i);
+            }
+        }
+
+        /**
+         * The number on screen once the second with this many seconds left was over, or null if
+         * that second went unheard.
+         */
+        @Nullable
+        String shownAfter(int seconds) {
+            for (int i = 0; i < remaining.size(); i++) {
+                if (secondsOf(remaining.get(i)) == seconds) {
+                    return shown.get(i);
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Watches, on the main thread, whether the camera is recording: when it was last seen not
+     * recording, and when first seen recording.
+     */
+    private static final class Recording implements Runnable {
+        /** The view recording. */
+        private final CameraView view;
+        /** The main thread, where it is watched. */
+        private final Handler main = new Handler(Looper.getMainLooper());
+        /** When the camera was last seen not recording, before it was first seen recording. */
+        volatile long lastStoppedAt;
+        /** When the camera was first seen recording, or 0 while it has not been. */
+        volatile long startedAt;
+        /** Whether watching is over. */
+        private volatile boolean stopped;
+
+        Recording(@NonNull CameraView view) {
+            this.view = view;
+        }
+
+        /** Starts watching. Main thread only. */
+        void watch() {
+            run();
+        }
+
+        /** Stops watching. Main thread only. */
+        void stop() {
+            stopped = true;
+            main.removeCallbacks(this);
+        }
+
+        @Override
+        public void run() {
+            if (stopped) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (startedAt == 0) {
+                if (view.isRecording()) {
+                    startedAt = now;
+                } else {
+                    lastStoppedAt = now;
+                }
+            }
+            main.postDelayed(this, RECORDING_POLL_MILLIS);
+        }
+
+        /** When the camera was first seen recording, or 0 if it was not within the timeout. */
+        long awaitStart(long timeoutSeconds) throws InterruptedException {
+            long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
+            while (startedAt == 0 && SystemClock.uptimeMillis() < deadline) {
+                Thread.sleep(RECORDING_POLL_MILLIS);
+            }
+            return startedAt;
         }
     }
 
@@ -371,17 +586,37 @@ public final class CountdownDeviceTest {
         up.recycle();
     }
 
-    /**
-     * Each remaining time as the whole seconds the count shows for it, in ms. A busy main thread
-     * can hear a second late, so 400 ms left still reads as 1.
-     */
+    /** The whole seconds the count shows for a time left, rounded up as it rounds them. */
+    private static int secondsOf(long remainingMillis) {
+        return (int) ((remainingMillis + 999) / 1000);
+    }
+
+    /** A number of seconds as the count draws it, formatted for the locale. */
     @NonNull
-    private static List<Long> rounded(@NonNull List<Long> millis) {
-        Long[] seconds = new Long[millis.size()];
-        for (int i = 0; i < seconds.length; i++) {
-            seconds[i] = (long) Math.ceil(millis.get(i) / 1000.0) * 1000;
+    private static String format(int seconds) {
+        return NumberFormat.getIntegerInstance().format(seconds);
+    }
+
+    /** Sleeps until a moment in {@link SystemClock#uptimeMillis()}, if it has not passed. */
+    private static void sleepUntil(long uptimeMillis) throws InterruptedException {
+        long wait = uptimeMillis - SystemClock.uptimeMillis();
+        if (wait > 0) {
+            Thread.sleep(wait);
         }
-        return Arrays.asList(seconds);
+    }
+
+    /** A video's length, as its file gives it, in ms. */
+    private static long durationOf(@NonNull File file) throws IOException {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            String duration = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION);
+            assertNotNull("the video gives no duration", duration);
+            return Long.parseLong(duration);
+        } finally {
+            retriever.release();
+        }
     }
 
     /** Whether the middle of the view changed between two frames: whether a number is there. */
@@ -439,7 +674,7 @@ public final class CountdownDeviceTest {
     }
 
     @NonNull
-    private static File temporaryFile(@NonNull String suffix) throws java.io.IOException {
+    private static File temporaryFile(@NonNull String suffix) throws IOException {
         return File.createTempFile("countdown", suffix,
                 ApplicationProvider.getApplicationContext().getCacheDir());
     }

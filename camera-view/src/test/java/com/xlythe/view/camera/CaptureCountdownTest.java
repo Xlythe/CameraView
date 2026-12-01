@@ -274,7 +274,10 @@ public class CaptureCountdownTest {
         cameraView.setCaptureDelay(2_000);
         cameraView.startRecording(new File("countdown.mp4"));
         assertEquals("2", countdown().getText());
-        advance(2_000);
+        advance(1_999);
+        assertEquals("the recording waits for the count to end", 0, heard.taken);
+        assertFalse(cameraView.isRecording());
+        advance(1);
         assertEquals(List.of(2_000L, 1_000L), heard.countdown);
         assertEquals("the recording was started at the end of the count", 1, heard.taken);
 
