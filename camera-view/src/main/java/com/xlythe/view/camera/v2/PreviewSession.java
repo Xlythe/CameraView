@@ -22,6 +22,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.NonNull;
@@ -242,12 +243,17 @@ class PreviewSession extends SessionImpl {
 
             FrameRenderThread effect = mCameraView.getEffect();
             if (effect != null) {
-                mThroughGl = initializeThroughGl(effect, texture);
+                // HLG into the effect where it can draw it and show it on the view, which is
+                // then an HLG window, held in HDR like the camera's own HDR preview. Every other
+                // output is tone-mapped by the effect.
+                long profile = Build.VERSION.SDK_INT >= 33 && hlgIntoEffect
+                        ? mCameraView.effectInputProfile() : Camera2Module.STANDARD_PROFILE;
+                boolean hlgWindow = profile != Camera2Module.STANDARD_PROFILE;
+                mThroughGl = initializeThroughGl(effect, texture, hlgWindow);
                 if (mThroughGl) {
-                    if (Build.VERSION.SDK_INT >= 33 && hlgIntoEffect) {
-                        // HLG into the effect where it can draw it. Every output stays SDR,
-                        // tone-mapped by the effect, so no window is held in HDR.
-                        mProfile = mCameraView.effectInputProfile();
+                    mProfile = profile;
+                    if (hlgWindow) {
+                        mHold = mCameraView.hdrStreams().hold();
                     }
                     return;
                 }
@@ -309,7 +315,7 @@ class PreviewSession extends SessionImpl {
          * @return whether the camera has somewhere to write
          */
         private boolean initializeThroughGl(@NonNull FrameRenderThread effect,
-                @NonNull SurfaceTexture preview) {
+                @NonNull SurfaceTexture preview, boolean hlgWindow) {
             SurfaceTexture input = effect.getInputSurfaceTexture();
             if (input == null) {
                 return false;
@@ -320,7 +326,8 @@ class PreviewSession extends SessionImpl {
             effect.addOutput(this, new Surface(preview), size, size,
                     GlMath.ScaleType.FILL_CENTER,
                     (surfaceTextureMatrix, into) ->
-                            System.arraycopy(surfaceTextureMatrix, 0, into, 0, into.length));
+                            System.arraycopy(surfaceTextureMatrix, 0, into, 0, into.length),
+                    hlgWindow ? HdrEglSurface.HLG : HdrEglSurface.NONE);
             return true;
         }
 
