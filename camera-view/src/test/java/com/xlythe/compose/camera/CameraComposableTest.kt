@@ -964,7 +964,7 @@ class CameraComposableTest {
             val reader = requireNotNull(ShadowInjectableImageReader.latestReader())
             ShadowInjectableImageReader.offerImage(reader, FakeImage.jpeg(1920, 1080, JPEG_BYTES))
             compose.waitForIdle()
-            ShadowLooper.idleMainLooper()
+            FakeCamera2.idleMainLooper()
         }
     }
 
@@ -1046,7 +1046,7 @@ class CameraComposableTest {
      * frame, which a paused choreographer gives only as the looper's clock moves on.
      */
     private fun recompose() {
-        ShadowLooper.idleMainLooper()
+        FakeCamera2.idleMainLooper()
         Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeByFrame()
     }
@@ -1065,7 +1065,7 @@ class CameraComposableTest {
         // as soon as it reports, so a passing run is no slower.
         val deadline = System.currentTimeMillis() + 30_000
         while (!done() && System.currentTimeMillis() < deadline) {
-            ShadowLooper.idleMainLooper()
+            FakeCamera2.idleMainLooper()
             Thread.sleep(10)
         }
     }

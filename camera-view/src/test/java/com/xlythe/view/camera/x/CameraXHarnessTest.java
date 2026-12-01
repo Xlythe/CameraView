@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.ColorSpace;
+import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
@@ -40,7 +41,9 @@ import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.shadow.TextureViewResizes;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.Before;
@@ -49,6 +52,8 @@ import org.junit.Test;
 import java.io.File;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -84,7 +89,8 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
         shadows = {ShadowAnnouncingCameraManager.class, ShadowListingCamcorderProfile.class,
-                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class})
+                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class,
+                ShadowFrameSurfaceTexture.class})
 public class CameraXHarnessTest {
     /** The back camera's exposure range. */
     private static final Range<Integer> BACK_EXPOSURE_RANGE = new Range<>(-12, 12);
@@ -95,6 +101,7 @@ public class CameraXHarnessTest {
     public void resetShadows() {
         // Robolectric runs no resetter for a shadow named in a test's own @Config.
         ShadowConfigurableCameraDevice.reset();
+        ShadowFrameSurfaceTexture.reset();
     }
 
     @Test
@@ -130,6 +137,7 @@ public class CameraXHarnessTest {
             assertTrue("CameraX should bind against the shadowed camera service",
                     FakeCameraXHost.awaitBind(module));
             assertNotNull(module.getLifecycle());
+            exercisePreviewBufferAcrossAResize(host);
 
             // Capabilities come from the camera that was actually bound. The fake back camera
             // advertises a flash unit, and a front camera is registered alongside it.
@@ -144,6 +152,7 @@ public class CameraXHarnessTest {
             assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
             assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
             assertFalse(module.isExtensionSupported(CameraView.Extension.BOKEH));
+            exerciseSlowMotionRefusal(module, host);
 
             // Pausing is a flag on this backend, for the reason recorded on pause().
             module.pause();
@@ -157,6 +166,8 @@ public class CameraXHarnessTest {
             assertTrue("expected a rebind on the front camera",
                     FakeCameraXHost.awaitBind(module));
             assertTrue(module.isUsingFrontFacingCamera());
+            assertTrue("a front camera records no slow motion",
+                    module.getSupportedSlowMotionFrameRates().isEmpty());
 
             exerciseControls(module);
             exerciseQueries(module);
@@ -164,6 +175,7 @@ public class CameraXHarnessTest {
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
             exerciseRebinds(module);
+            exerciseUnchangedSettings(module);
             exerciseCapture(module);
             exerciseBurst(module);
             exerciseLensToggle(module);
@@ -185,6 +197,38 @@ public class CameraXHarnessTest {
             host.release();
         }
         exerciseLateRecordingEnd(module, host);
+    }
+
+    /**
+     * A camera CameraX records no slow motion on offers none, and a slow-motion recording asked of
+     * it fails at once, before anything is unbound, leaving the camera as it was.
+     */
+    private static void exerciseSlowMotionRefusal(CameraXModule module, FakeCameraXHost host)
+            throws Exception {
+        assertTrue("the fake camera records no slow motion",
+                module.getSupportedSlowMotionFrameRates().isEmpty());
+        AtomicBoolean failed = new AtomicBoolean();
+        host.getCameraView().setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+
+            @Override public void onFailure() {
+                failed.set(true);
+            }
+        });
+        File video = File.createTempFile("slow-motion", ".mp4");
+        video.deleteOnExit();
+        module.setSlowMotionFrameRate(240);
+
+        module.startRecording(video);
+        FakeCameraXHost.idle();
+
+        assertTrue("a rate the camera does not take fails the recording", failed.get());
+        assertFalse(module.isRecording());
+        assertTrue("and leaves the camera bound", module.isCameraBoundForTesting());
+        assertFalse("no picture is offered beside slow motion",
+                module.isSnapshotWhileRecordingSupported());
+        module.setSlowMotionFrameRate(0);
+        host.getCameraView().setOnVideoCapturedListener(null);
     }
 
     /**
@@ -212,6 +256,24 @@ public class CameraXHarnessTest {
 
         assertTrue("the caller hears how the recording ended", heard.get());
         assertEquals(Lifecycle.State.DESTROYED, module.getLifecycle().getCurrentState());
+    }
+
+    /**
+     * A resize leaves the preview's buffers at the resolution CameraX asked for, rather than the
+     * view's size TextureView resets them to. CameraX reads that size when it configures the
+     * session, so a resize as the camera opens would otherwise decide the preview stream's size.
+     */
+    private static void exercisePreviewBufferAcrossAResize(FakeCameraXHost host) {
+        SurfaceTexture texture = host.getCameraView().getSurfaceTexture();
+        assertTrue("the preview's surface request sizes its buffers", FakeCameraXHost.await(
+                () -> ShadowFrameSurfaceTexture.bufferSizeOf(texture) != null));
+        Size requested = ShadowFrameSurfaceTexture.bufferSizeOf(texture);
+        // No output is this size, so buffers at it can only come from the resize.
+        Size resized = new Size(1037, 1871);
+
+        TextureViewResizes.resize(host.getCameraView(), texture, resized);
+
+        assertEquals(requested, ShadowFrameSurfaceTexture.bufferSizeOf(texture));
     }
 
     /**
@@ -515,9 +577,11 @@ public class CameraXHarnessTest {
         assertTrue("a camera orientation is one of four right angles: " + orientation,
                 orientation == 0 || orientation == 90 || orientation == 180 || orientation == 270);
 
-        // Both are hardware questions this camera answers no to, and both have to answer rather
-        // than throw: an app asks them to decide whether to show a button.
-        module.isSnapshotWhileRecordingSupported();
+        // Answered before any recording starts, as Camera2 answers it: an app asks to decide
+        // whether to show a snapshot button while recording. It used to say no until a
+        // recording had started.
+        assertTrue("the fake camera can hold a preview, a recording and a still",
+                module.isSnapshotWhileRecordingSupported());
 
         // A camera that does not publish that it cannot hold its exposure is asked to, so a
         // sweep's metadata says it was held.
@@ -785,6 +849,53 @@ public class CameraXHarnessTest {
         FakeCameraXHost.idle();
         Thread.sleep(20);
         FakeCameraXHost.idle();
+    }
+
+    /**
+     * A setting given the value it already has leaves the camera bound as it is, setter by
+     * setter: a rebind stalls the preview, and an app restoring its settings in onResume sets
+     * them all (#239). A change still rebinds.
+     */
+    private static void exerciseUnchangedSettings(CameraXModule module) {
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        List<String> rebound = new ArrayList<>();
+        reboundBy(module, "quality", () -> module.setQuality(module.getQuality()), rebound);
+        reboundBy(module, "aspect ratio", () -> module.setMatchPreviewAspectRatio(
+                module.isMatchPreviewAspectRatioEnabled()), rebound);
+        reboundBy(module, "dynamic range",
+                () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
+                rebound);
+        reboundBy(module, "stabilization",
+                () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
+        assertEquals("settings given their own value rebound the camera",
+                Collections.emptyList(), rebound);
+
+        long generation = module.bindGenerationForTesting();
+        CameraView.Quality other = module.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.HIGH : CameraView.Quality.LOW;
+        module.setQuality(other);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed quality rebinds", module.bindGenerationForTesting() > generation);
+        generation = module.bindGenerationForTesting();
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed aspect ratio rebinds",
+                module.bindGenerationForTesting() > generation);
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+    }
+
+    /** Sets a setting and, if that bound the camera again, adds its name to the list. */
+    private static void reboundBy(CameraXModule module, String setting, Runnable set,
+            List<String> rebound) {
+        long generation = module.bindGenerationForTesting();
+        set.run();
+        FakeCameraXHost.idle();
+        assertTrue("unbound by the " + setting, FakeCameraXHost.awaitBind(module));
+        if (module.bindGenerationForTesting() != generation) {
+            rebound.add(setting);
+        }
     }
 
     /** Anything that changes the bound configuration has to survive a rebind. */

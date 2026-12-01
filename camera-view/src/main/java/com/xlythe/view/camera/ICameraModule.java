@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
@@ -83,6 +84,11 @@ public abstract class ICameraModule {
     private boolean mTorchEnabled;
     /** Whether low-light boost is requested. */
     private boolean mLowLightBoostEnabled;
+    /**
+     * How many frames a second the next recording is taken at for slow motion, or 0 to record
+     * normally. Read once when a recording starts. See {@link CameraView#setSlowMotionFrameRate}.
+     */
+    private int mSlowMotionFrameRate;
     /** Whether the camera's sounds are wanted. Set from any thread, read on the camera's. */
     private volatile boolean mShutterSoundEnabled = true;
     /** The click and recording tones, for a backend the platform plays none for. */
@@ -115,6 +121,12 @@ public abstract class ICameraModule {
     private MotionPhotos mMotionPhotos;
 
     /**
+     * Carries the preview between the transforms of the sessions before and after a recording
+     * starts or stops. Touched on the main thread only.
+     */
+    private final PreviewTransition mPreviewTransition;
+
+    /**
      * Writes captures' ambient conditions one at a time, in order, on a thread that ends when
      * idle.
      */
@@ -129,6 +141,8 @@ public abstract class ICameraModule {
 
     public ICameraModule(CameraView view) {
         mView = view;
+        mPreviewTransition = new PreviewTransition(view::setTransform,
+                view.getResources().getInteger(android.R.integer.config_shortAnimTime));
     }
 
     public Context getContext() {
@@ -451,6 +465,27 @@ public abstract class ICameraModule {
         return mView.getSurfaceTexture();
     }
 
+    /**
+     * Sizes the preview's buffers for the stream this backend writes into them, and keeps that
+     * size when the view is resized, which would otherwise reset it to the view's size.
+     *
+     * @param owner the stream writing at this size, which alone can let it go again with
+     *     {@link #clearPreviewBufferSize}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void setPreviewBufferSize(@NonNull Object owner,
+            @NonNull SurfaceTexture texture, int width, int height) {
+        mView.setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at {@code owner}'s size, once it no longer streams. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void clearPreviewBufferSize(@NonNull Object owner) {
+        mView.clearPreviewBufferSize(owner);
+    }
+
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
     }
@@ -469,7 +504,49 @@ public abstract class ICameraModule {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
         } else {
-            mView.setTransform(matrix);
+            mPreviewTransition.set(matrix);
+        }
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * <p>Like {@link #setTransform}, except that the transform of a session rebuilt to start or
+     * stop recording, announced with {@link #expectPreviewTransition}, is reached without the
+     * preview jumping. See {@link PreviewTransition}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, int bufferWidth, int bufferHeight) {
+        setPreviewTransform(matrix, null, bufferWidth, bufferHeight);
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * @param equivalent the transform that shows, on this buffer, what the preview shows now,
+     *     when this buffer is another size than the one before it; null when that is not known
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, @Nullable Matrix equivalent,
+            int bufferWidth, int bufferHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(() -> setPreviewTransform(matrix, equivalent, bufferWidth, bufferHeight));
+        } else {
+            mPreviewTransition.show(matrix, equivalent, bufferWidth, bufferHeight,
+                    mView.getWidth(), mView.getHeight());
+        }
+    }
+
+    /**
+     * Says that the next preview transform comes from a session rebuilt to start or stop
+     * recording, so that it is held or glided to rather than snapped to.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void expectPreviewTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(this::expectPreviewTransition);
+        } else {
+            mPreviewTransition.expect();
         }
     }
 
@@ -1099,6 +1176,35 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** See {@link CameraView#setSlowMotionFrameRate}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            throw new IllegalArgumentException(
+                    "Slow-motion frame rate cannot be negative: " + framesPerSecond);
+        }
+        mSlowMotionFrameRate = framesPerSecond;
+    }
+
+    /** The frame rate the next recording is taken at for slow motion, or 0 to record normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 0)
+    public synchronized int getSlowMotionFrameRate() {
+        return mSlowMotionFrameRate;
+    }
+
+    /**
+     * The frame rates the active camera records slow motion at, slowest first; empty for a
+     * backend or a camera that cannot.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return Collections.emptyList();
+    }
+
     /**
      * Whether the camera is configured and can be used right now.
      *
@@ -1308,6 +1414,17 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onPreviewFrameShown() {}
+
+    /**
+     * Called by the view as it takes each new preview frame, before it draws it, so that a
+     * transform waiting for a new buffer's first frame is drawn with it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void dispatchPreviewFrameShown() {
+        mPreviewTransition.onFrameShown();
+        onPreviewFrameShown();
+    }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;
