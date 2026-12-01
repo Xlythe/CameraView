@@ -4,6 +4,7 @@
     public static *** getInfo(byte[]);
     public static *** decode(byte[], int, boolean);
     public static *** decompress(byte[]);
+    public static *** developLinearRaw(byte[], float[], int);
 }
 # The native library binds its methods by name.
 -keepclasseswithmembernames class com.xlythe.view.camera.jxl.JxlCodec {

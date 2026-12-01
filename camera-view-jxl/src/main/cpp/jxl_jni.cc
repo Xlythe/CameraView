@@ -4,6 +4,10 @@
 // upright, in the colour space and pixel format JxlCodec chose, with its alpha premultiplied as
 // Android draws it. A sample size above 1 keeps every nth pixel of every nth row, so a picture
 // decoded smaller never needs the memory of its full size.
+//
+// A tile of a DNG's linear raw is developed the same way: decoded as floats in the codestream's
+// own colour encoding, which for raw data is only a label, and developed pixel by pixel into an
+// sRGB bitmap by the recipe JxlCodec passes in.
 
 #include <android/bitmap.h>
 #include <android/log.h>
@@ -252,6 +256,144 @@ int ColorFlags(JxlDecoder* decoder) {
   return flags;
 }
 
+// Where each part of a development recipe starts, as JxlCodec lays it out.
+constexpr size_t kRecipeScale = 0;
+constexpr size_t kRecipeOffset = 3;
+constexpr size_t kRecipePolynomials = 6;
+constexpr size_t kPolynomialTerms = 9;
+constexpr size_t kRecipeMatrix = kRecipePolynomials + 3 * kPolynomialTerms;
+constexpr size_t kRecipeTone = kRecipeMatrix + 9;
+
+float Clamp01(float value) {
+  return value < 0.f ? 0.f : value > 1.f ? 1.f : value;
+}
+
+// Where developed rows go, and the recipe's numbers, for the callback libjxl calls from its
+// threads.
+struct Development {
+  uint8_t* pixels;
+  size_t stride;
+  size_t width;
+  size_t height;
+  size_t sample;
+  const float* recipe;
+  size_t toneSize;
+};
+
+// Develops one pixel of linear raw samples: each plane through its black and white levels and
+// its MapPolynomial, the three through the colour matrix, and each colour through the tone
+// table, which ends in sRGB's encoding.
+void DevelopPixel(const Development& d, const float* in, uint8_t* pixel) {
+  const float* r = d.recipe;
+  float linear[3];
+  for (int plane = 0; plane < 3; plane++) {
+    float x = Clamp01(in[plane] * r[kRecipeScale + plane] + r[kRecipeOffset + plane]);
+    const float* terms = r + kRecipePolynomials + plane * kPolynomialTerms;
+    float y = terms[kPolynomialTerms - 1];
+    for (int k = static_cast<int>(kPolynomialTerms) - 2; k >= 0; k--) y = y * x + terms[k];
+    linear[plane] = Clamp01(y);
+  }
+  const float* m = r + kRecipeMatrix;
+  const float* tone = r + kRecipeTone;
+  float last = static_cast<float>(d.toneSize - 1);
+  for (int c = 0; c < 3; c++) {
+    float x = Clamp01(m[c * 3] * linear[0] + m[c * 3 + 1] * linear[1] + m[c * 3 + 2] * linear[2]);
+    float at = x * last;
+    size_t i = static_cast<size_t>(at);
+    if (i > d.toneSize - 2) i = d.toneSize - 2;
+    float y = tone[i] + (tone[i + 1] - tone[i]) * (at - static_cast<float>(i));
+    pixel[c] = static_cast<uint8_t>(Clamp01(y) * 255.f + 0.5f);
+  }
+  pixel[3] = 255;
+}
+
+void OnLinearPixels(void* opaque, size_t x, size_t y, size_t count, const void* pixels) {
+  const Development& d = *static_cast<const Development*>(opaque);
+  if (y % d.sample != 0) return;
+  size_t row = y / d.sample;
+  if (row >= d.height) return;
+  uint8_t* destination = d.pixels + row * d.stride;
+  for (size_t column = (x + d.sample - 1) / d.sample;
+       column < d.width && column * d.sample < x + count; column++) {
+    size_t i = column * d.sample - x;
+    DevelopPixel(d, static_cast<const float*>(pixels) + i * 3, destination + column * 4);
+  }
+}
+
+// Decoded samples kept as they are, for the test hook.
+struct Samples {
+  float* values;
+  size_t width;
+};
+
+void OnSamples(void* opaque, size_t x, size_t y, size_t count, const void* pixels) {
+  const Samples& s = *static_cast<const Samples*>(opaque);
+  std::memcpy(s.values + (y * s.width + x) * 3, pixels, count * 3 * sizeof(float));
+}
+
+// Decodes a codestream of three colour channels as floats, in its own colour encoding: no colour
+// management, since a raw's samples are camera data whatever the codestream calls them. Calls
+// onInfo with its size, and then the callback with its rows, from libjxl's threads.
+template <typename OnInfo>
+bool DecodeLinear(const ByteArray& bytes, OnInfo onInfo, JxlImageOutCallback callback,
+                  void* opaque) {
+  JxlDecoderPtr decoder = JxlDecoderMake(nullptr);
+  JxlResizableParallelRunnerPtr runner = JxlResizableParallelRunnerMake(nullptr);
+  if (!decoder || !runner ||
+      JxlDecoderSetParallelRunner(decoder.get(), JxlResizableParallelRunner, runner.get()) !=
+          JXL_DEC_SUCCESS ||
+      JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING |
+                                                    JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+      JxlDecoderSetInput(decoder.get(), bytes.data(), bytes.size()) != JXL_DEC_SUCCESS) {
+    return false;
+  }
+  JxlDecoderCloseInput(decoder.get());
+  JxlBasicInfo info;
+  JxlPixelFormat format = {3, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0};
+  for (;;) {
+    JxlDecoderStatus status = JxlDecoderProcessInput(decoder.get());
+    switch (status) {
+      case JXL_DEC_BASIC_INFO:
+        if (JxlDecoderGetBasicInfo(decoder.get(), &info) != JXL_DEC_SUCCESS ||
+            info.num_color_channels != 3 || !onInfo(info.xsize, info.ysize)) {
+          __android_log_print(ANDROID_LOG_WARN, kTag, "Not a linear raw this develops");
+          return false;
+        }
+        JxlResizableParallelRunnerSetThreads(
+            runner.get(), JxlResizableParallelRunnerSuggestThreads(info.xsize, info.ysize));
+        break;
+      case JXL_DEC_COLOR_ENCODING: {
+        // A lossy codestream is decoded from XYB into the encoding it was given, which libjxl
+        // does exactly without a colour management system. One that an ICC profile alone
+        // describes could only come out converted, so it is not developed.
+        JxlColorEncoding original;
+        if (JxlDecoderGetColorAsEncodedProfile(decoder.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL,
+                                               &original) == JXL_DEC_SUCCESS) {
+          if (!info.uses_original_profile &&
+              JxlDecoderSetPreferredColorProfile(decoder.get(), &original) != JXL_DEC_SUCCESS) {
+            return false;
+          }
+        } else if (!info.uses_original_profile) {
+          __android_log_print(ANDROID_LOG_WARN, kTag, "A raw in XYB with an ICC profile");
+          return false;
+        }
+        break;
+      }
+      case JXL_DEC_NEED_IMAGE_OUT_BUFFER:
+        if (JxlDecoderSetImageOutCallback(decoder.get(), &format, callback, opaque) !=
+            JXL_DEC_SUCCESS) {
+          return false;
+        }
+        break;
+      case JXL_DEC_FULL_IMAGE:
+        return true;
+      default:
+        __android_log_print(ANDROID_LOG_DEBUG, kTag, "Unable to decode a raw: %d", status);
+        return false;
+    }
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -368,6 +510,53 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDecode
         return JNI_FALSE;
     }
   }
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelopLinear(
+    JNIEnv* env, jclass, jbyteArray tile, jfloatArray recipe, jobject bitmap, jint sampleSize) {
+  if (sampleSize < 1) return JNI_FALSE;
+  ByteArray bytes(env, tile);
+  LockedBitmap locked(env, bitmap);
+  jsize recipeSize = env->GetArrayLength(recipe);
+  if (!bytes.ok() || !locked.ok() || locked.info().format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+      recipeSize < static_cast<jsize>(kRecipeTone + 2)) {
+    __android_log_print(ANDROID_LOG_WARN, kTag, "The bitmap or recipe does not suit a develop");
+    return JNI_FALSE;
+  }
+  std::vector<float> numbers(static_cast<size_t>(recipeSize));
+  env->GetFloatArrayRegion(recipe, 0, recipeSize, numbers.data());
+  Development development{locked.pixels(), locked.info().stride, locked.info().width,
+                          locked.info().height, static_cast<size_t>(sampleSize), numbers.data(),
+                          numbers.size() - kRecipeTone};
+  auto fits = [&development](size_t width, size_t height) {
+    if ((width + development.sample - 1) / development.sample != development.width ||
+        (height + development.sample - 1) / development.sample != development.height) {
+      __android_log_print(ANDROID_LOG_WARN, kTag, "The bitmap is the wrong size");
+      return false;
+    }
+    return true;
+  };
+  return DecodeLinear(bytes, fits, OnLinearPixels, &development) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDecodeLinear(
+    JNIEnv* env, jclass, jbyteArray tile) {
+  ByteArray bytes(env, tile);
+  if (!bytes.ok()) return nullptr;
+  std::vector<float> values;
+  Samples samples{nullptr, 0};
+  auto size = [&values, &samples](size_t width, size_t height) {
+    values.resize(width * height * 3);
+    samples.values = values.data();
+    samples.width = width;
+    return true;
+  };
+  if (!DecodeLinear(bytes, size, OnSamples, &samples)) return nullptr;
+  jfloatArray answer = env->NewFloatArray(static_cast<jsize>(values.size()));
+  if (answer != nullptr) {
+    env->SetFloatArrayRegion(answer, 0, static_cast<jsize>(values.size()), values.data());
+  }
+  return answer;
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDecompress(
