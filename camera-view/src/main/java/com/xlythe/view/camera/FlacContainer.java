@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.location.Location;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
@@ -12,9 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A FLAC: Vorbis comments in its VORBIS_COMMENT block and the cover in a PICTURE block. FLAC
- * keeps no XMP. New blocks go in place of the old ones, padded to their size when they fit, and
- * otherwise the file is rewritten with room to spare.
+ * A FLAC: Vorbis comments in its VORBIS_COMMENT block, the location among them, and the cover
+ * in a PICTURE block. FLAC keeps no XMP. New blocks go in place of the old ones, padded to their
+ * size when they fit, and otherwise the file is rewritten with room to spare.
  */
 final class FlacContainer extends MediaContainer {
     /** The block types this reads and writes. */
@@ -141,7 +143,7 @@ final class FlacContainer extends MediaContainer {
     @Override
     boolean hasNativeHome(@Field int field) {
         return VorbisComments.nameOf(field) != null || field == CAPTURE_TIME
-                || field == COVER_ART;
+                || field == LOCATION || field == COVER_ART;
     }
 
     @Nullable
@@ -168,6 +170,18 @@ final class FlacContainer extends MediaContainer {
     @Override
     long captureTime() {
         return mComments.date();
+    }
+
+    @Nullable
+    @Override
+    Location location() {
+        return mComments.location();
+    }
+
+    @Override
+    void setLocation(@Nullable Location location) {
+        mComments.setLocation(location);
+        markDirty();
     }
 
     @Override
