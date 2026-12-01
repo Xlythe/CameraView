@@ -52,6 +52,10 @@
          show it -->
     <string name="hdr">HDR</string>
     <string name="motion_photo">Motion photo</string>
+    <!-- Starts the self-timer when a palm is raised -->
+    <string name="palm_timer">Palm timer</string>
+    <!-- The palm timer's model could not be downloaded or read, so the timer is off -->
+    <string name="palm_timer_unavailable">The palm timer could not start</string>
 
     <!-- The viewer before a file is picked -->
     <string name="viewer_empty">Take a picture, or open any picture, video or recording</string>

@@ -163,6 +163,16 @@
                 android:contentDescription="@string/motion_photo"
                 android:visibility="gone" />
 
+            <!-- The palm timer, shown by MainFragment where it can run -->
+            <CheckBox
+                android:id="@+id/palm_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:button="@drawable/palm_timer_toggle"
+                android:contentDescription="@string/palm_timer"
+                android:visibility="gone" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/view_last"
                 android:layout_width="wrap_content"
