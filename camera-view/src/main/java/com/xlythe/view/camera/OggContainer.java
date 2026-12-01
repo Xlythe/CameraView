@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.location.Location;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -260,7 +262,7 @@ final class OggContainer extends MediaContainer {
     @Override
     boolean hasNativeHome(@Field int field) {
         return mCodec != OTHER && (VorbisComments.nameOf(field) != null
-                || field == CAPTURE_TIME || field == COVER_ART);
+                || field == CAPTURE_TIME || field == LOCATION || field == COVER_ART);
     }
 
     @Nullable
@@ -286,6 +288,18 @@ final class OggContainer extends MediaContainer {
     @Override
     long captureTime() {
         return mComments.date();
+    }
+
+    @Nullable
+    @Override
+    Location location() {
+        return mComments.location();
+    }
+
+    @Override
+    void setLocation(@Nullable Location location) {
+        mComments.setLocation(location);
+        markDirty();
     }
 
     @Override
