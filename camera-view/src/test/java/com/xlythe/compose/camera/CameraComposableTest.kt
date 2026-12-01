@@ -8,7 +8,9 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.media.FakeImage
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -296,6 +298,69 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /**
+     * The gestures asked for reach the view, and a swipe on it comes back through onGesture,
+     * which is where a caller switches the lens.
+     */
+    @Test
+    fun aSwipeIsReportedOnceAskedFor() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val gestures = mutableStateOf(setOf(Gesture.SWIPE_VERTICAL))
+        val heard = mutableListOf<Gesture>()
+        compose.setContent {
+            Camera(controller = controller, gestures = gestures.value,
+                    onGesture = { heard.add(it) })
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertTrue(camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        assertFalse(camera.isGestureEnabled(CameraView.Gesture.DOUBLE_TAP))
+
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+
+        gestures.value = emptySet()
+        compose.waitForIdle()
+        assertFalse("a gesture taken out of the set is turned off",
+                camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+    }
+
+    /** Leaving gestures out leaves the camera exactly as it was. */
+    @Test
+    fun noGestureIsOnByDefault() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+
+        val camera = requireCameraView()
+        for (gesture in CameraView.Gesture.entries) {
+            assertFalse(camera.isGestureEnabled(gesture))
+        }
+    }
+
+    /**
+     * A swipe 400 pixels up, as a finger draws one: past a tenth of any height the view can have
+     * in this window, and handed straight to the view, so wherever it was laid out.
+     */
+    private fun swipeUp(camera: CameraView) {
+        val down = SystemClock.uptimeMillis()
+        val x = 100f
+        val fromY = 450f
+        val toY = 50f
+        val events = listOf(
+            MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, fromY, 0),
+            MotionEvent.obtain(down, down + 50, MotionEvent.ACTION_MOVE, x, (fromY + toY) / 2, 0),
+            MotionEvent.obtain(down, down + 100, MotionEvent.ACTION_UP, x, toY, 0),
+        )
+        for (event in events) {
+            camera.onTouchEvent(event)
+            event.recycle()
+        }
+        compose.waitForIdle()
     }
 
     /** A capture asked for before the camera can deliver is reported as a failure, not thrown. */

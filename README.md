@@ -509,6 +509,75 @@ mCameraView.setFaceDetectionListener((faces, faceToView) -> {
 mCameraView.setFaceDetectionListener(null);
 ```
 
+Gestures
+-----------------
+CameraView reports the gestures people know from other camera apps once you turn them on: a swipe
+up or down across the preview (Samsung's camera switches lenses on it) and a double tap (Instagram
+and Snapchat do). Each is off by default, and one left off leaves tap-to-focus, clicks and
+pinch-to-zoom exactly as they were. The view does nothing with a gesture itself.
+```java
+mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
+mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
+```
+In Compose, pass the gestures and onGesture to Camera.
+```kotlin
+Camera(
+    controller = cameraController,
+    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
+    onGesture = { cameraController.value?.toggleCamera() },
+)
+```
+
+SmileDetector reports when everyone in frame has smiled for a moment, for a smile shutter. It is a
+frame analyzer, and it needs ML Kit's face detection in your own dependencies:
+`com.google.mlkit:face-detection`, or `com.google.android.gms:play-services-mlkit-face-detection`.
+```java
+if (SmileDetector.isAvailable()) {
+  mSmiles = new SmileDetector(() -> mCameraView.takePicture());
+  mCameraView.startFrameAnalysis(mSmiles, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+}
+// Later
+mCameraView.stopFrameAnalysis();
+mSmiles.close();
+```
+
+PalmDetector reports an open palm held up for a moment, for a palm timer: start your countdown in
+onPalm. It is a frame analyzer too, and reports once per raised hand. It needs MediaPipe's gesture
+recognizer in your own dependencies, `com.google.mediapipe:tasks-vision`, and Google's
+`gesture_recognizer.task` model, in your assets or a file you downloaded.
+```java
+if (PalmDetector.isAvailable()) {
+  mPalms = new PalmDetector(context, () -> startCountdown());
+  mCameraView.startFrameAnalysis(mPalms, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+}
+// Later
+mCameraView.stopFrameAnalysis();
+mPalms.close();
+```
+
+VoiceCommands listens for phrases you choose, in your user's language, and reports each one it
+hears. It needs RECORD_AUDIO, and a manifest that can see the speech recognizer. A recording needs
+the microphone too, so stop listening before one starts.
+```xml
+<queries>
+  <intent>
+    <action android:name="android.speech.RecognitionService" />
+  </intent>
+</queries>
+```
+```java
+mVoice = new VoiceCommands(context, List.of("cheese", "record video"), phrase -> {
+  if (phrase.equals("cheese")) {
+    mCameraView.takePicture();
+  } else {
+    mVoice.stop();
+    mCameraView.startRecording();
+  }
+});
+mVoice.start();
+```
+
 Zoom
 -----------------
 Zoom is a ratio in the camera's own terms, where 1 is the main lens. getMinZoomRatio is below 1 on
