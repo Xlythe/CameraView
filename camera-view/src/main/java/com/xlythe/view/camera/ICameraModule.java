@@ -782,7 +782,18 @@ public abstract class ICameraModule {
             mMotion = new MotionRecorder(getContext());
         }
         mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale(),
-                getRelativeCameraOrientation());
+                uprightRecordingTurn());
+    }
+
+    /**
+     * How far the sensor's picture turns clockwise to stand upright, unmirrored, with the screen
+     * as it is now: the turn a recorder that stores the sensor's picture tags its file with. Not
+     * the preview's turn, which the old camera API takes the other way round for a front camera,
+     * because it mirrors that preview after turning it.
+     */
+    int uprightRecordingTurn() {
+        return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(),
+                isUsingFrontFacingCamera(), false);
     }
 
     /**
