@@ -48,8 +48,12 @@ class PhotoModeProcessor {
     /** How many frames auto averages, enough for whichever mode it picks. */
     static final int AUTO_FRAMES = 4;
 
-    /** How many rows of the full picture are merged at a time. */
-    static final int STRIP_ROWS = 128;
+    /**
+     * How many rows of the full picture are merged at a time. Each strip of each frame is a
+     * region decoded on its own, which reads the JPEG down to it, so fewer, taller strips decode
+     * faster, while each strip's sums take memory for every pixel in it.
+     */
+    static final int STRIP_ROWS = 256;
 
     /** The longest side of the upright copy faces and the subject are found on, in pixels. */
     static final int DETECTION_SIDE = 640;
