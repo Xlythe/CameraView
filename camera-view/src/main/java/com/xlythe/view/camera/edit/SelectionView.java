@@ -206,7 +206,7 @@ public class SelectionView extends View {
     /** How long a reveal lasts, to the end of the sweep. */
     private static final long REVEAL_MILLIS = SWEEP_DELAY_MILLIS + SWEEP_MILLIS;
     /** How long a cleared selection takes to let go and fade away, in milliseconds. */
-    private static final long CLEAR_MILLIS = 300;
+    private static final long CLEAR_MILLIS = 360;
     /**
      * How far back towards where it came from an outline goes as it clears: the reveal run
      * partly backwards, so letting go reads as the opposite of pulling tight.
@@ -1089,7 +1089,7 @@ public class SelectionView extends View {
         float t = clearing ? mClearedAt : elapsed(now, mShowingTime, mShowingScale);
         float letGo = clearing
                 ? Math.min(1f, elapsed(now, mShowingTime, mShowingScale) / CLEAR_MILLIS) : 0f;
-        float visible = 1f - letGo * letGo;
+        float visible = 1f - letGo * letGo * letGo;
         float density = mDensity;
         float morph = morphAt(t, letGo);
         float settle = easeInOut(Math.min(1f, t / MORPH_MILLIS));
@@ -1239,7 +1239,8 @@ public class SelectionView extends View {
      * @param letGo how far through clearing, from 0 to 1
      */
     private static float morphAt(float t, float letGo) {
-        float eased = letGo * letGo * letGo;
+        // Back at a pace that reads before it fades, which it does mostly at the end.
+        float eased = letGo * letGo * (3 - 2 * letGo);
         return spring(Math.min(1f, t / MORPH_MILLIS)) * (1f - CLEAR_REVERSE * eased);
     }
 
