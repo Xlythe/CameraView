@@ -52,7 +52,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The recording is grey with a white bar along its bottom that steps 4 pixels right each
  * frame, so the bar says which frame of the recording each output frame came from. That lets the
  * trimmed, sped-up export show both clocks at once: the picture from the recording's, and the
- * items from the output's, which starts at 0.</p>
+ * items from the output's, which starts at 0. A second copy of the recording says to turn it a
+ * quarter, as a phone held upright records, and its items are placed on the upright picture.</p>
  *
  * <p>The recording is AV1, and the exports are read back with the platform's software decoders.
  * The API 37 emulator's goldfish H.264 decoder fails its first buffer in an app's own process
@@ -69,14 +70,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class VideoEditKeyframeDeviceTest {
     private static final String TAG = "VideoEditKeyframes";
 
-    /** The recording's size, which is also the size of the canvas the items are placed on. */
-    private static final int WIDTH = 640;
-    private static final int HEIGHT = 360;
-    /** The recording's frame rate. */
+    /** The recording as it is stored: its size in pixels and its frame rate. */
+    private static final int CODED_WIDTH = 640;
+    private static final int CODED_HEIGHT = 360;
     private static final int FPS = 30;
-    /** How far right the bar steps each frame of the recording, and how wide it is. */
+    /** How far right the bar steps each frame of the recording. */
     private static final int BAR_STEP = 4;
-    /** Where the bar runs, in rows of the picture. */
+    /** Where the bar runs, in rows of the recording as stored. */
     private static final int BAR_TOP = 344;
     private static final int BAR_BOTTOM = 356;
     /** The sticker's size at a scale of 1: a 2:1 rectangle, so its turn can be measured. */
@@ -122,9 +122,9 @@ public final class VideoEditKeyframeDeviceTest {
      */
     @Test
     public void everyFrameShowsTheItemsWhereTheirKeyframesPutThem() throws Exception {
-        List<Overlay> items = items();
-        File output = export(new VideoEdits.Builder()
-                .setOverlays(items, WIDTH, HEIGHT).build(), "moving.mp4");
+        List<Overlay> items = items(CODED_WIDTH, CODED_HEIGHT);
+        File output = export("plain.mp4", new VideoEdits.Builder()
+                .setOverlays(items, CODED_WIDTH, CODED_HEIGHT).build(), "moving.mp4");
 
         List<Frame> frames = decode(output);
         assertEquals("every frame of the recording is kept", 4 * FPS, frames.size());
@@ -149,11 +149,11 @@ public final class VideoEditKeyframeDeviceTest {
      */
     @Test
     public void aTrimmedSpedUpExportTimesTheItemsByTheOutput() throws Exception {
-        List<Overlay> items = items();
-        File output = export(new VideoEdits.Builder()
+        List<Overlay> items = items(CODED_WIDTH, CODED_HEIGHT);
+        File output = export("plain.mp4", new VideoEdits.Builder()
                 .setTimeRangeMs(1000, 4000)
                 .setSpeed(2f)
-                .setOverlays(items, WIDTH, HEIGHT).build(), "trimmed-2x.mp4");
+                .setOverlays(items, CODED_WIDTH, CODED_HEIGHT).build(), "trimmed-2x.mp4");
 
         List<Frame> frames = decode(output);
         assertTrue("about 1.5 s of output, " + frames.size() + " frames",
@@ -163,8 +163,27 @@ public final class VideoEditKeyframeDeviceTest {
     }
 
     /**
-     * Checks each frame: the bar against the recording's clock, and the items against the
-     * output's. Writes every measurement to a table first, so a failure can be read whole.
+     * A recording that says to turn it a quarter, as a phone held upright records, shows 360
+     * wide and 640 tall. Its items are placed on that upright picture, as an OverlayView over its
+     * player places them, and stay there in the export however the export is stored.
+     */
+    @Test
+    public void aTurnedRecordingKeepsItsItemsOnTheUprightPicture() throws Exception {
+        List<Overlay> items = items(CODED_HEIGHT, CODED_WIDTH);
+        File output = export("turned.mp4", new VideoEdits.Builder()
+                .setOverlays(items, CODED_HEIGHT, CODED_WIDTH).build(), "turned.mp4");
+
+        List<Frame> frames = decode(output);
+        assertEquals(4 * FPS, frames.size());
+        assertEquals("upright, 360 wide and 640 tall", CODED_HEIGHT + "x" + CODED_WIDTH,
+                frames.get(0).displayWidth + "x" + frames.get(0).displayHeight);
+        check(frames, items, /* sourceStartUs= */ -1, /* speed= */ 1f, "turned.tsv");
+    }
+
+    /**
+     * Checks each frame: the bar against the recording's clock, unless the source start is
+     * negative, and the items against the output's. Writes every measurement to a table first,
+     * so a failure can be read whole.
      */
     private void check(@NonNull List<Frame> frames, @NonNull List<Overlay> items,
             long sourceStartUs, float speed, @NonNull String table) throws IOException {
@@ -190,8 +209,10 @@ public final class VideoEditKeyframeDeviceTest {
         }
         for (Frame frame : frames) {
             String at = " at " + frame.timeUs + " µs";
-            assertEquals("the picture is the recording's frame" + at,
-                    expectedBarX(frame.timeUs, sourceStartUs, speed), frame.barX, 3f);
+            if (sourceStartUs >= 0) {
+                assertEquals("the picture is the recording's frame" + at,
+                        expectedBarX(frame.timeUs, sourceStartUs, speed), frame.barX, 3f);
+            }
 
             Overlay pose = sticker.atMicros(frame.timeUs);
             assertEquals("the sticker's middle across" + at,
@@ -222,21 +243,21 @@ public final class VideoEditKeyframeDeviceTest {
 
     /**
      * The sticker, in the top half, and the text, in the bottom half, so neither covers the
-     * other or the bar.
+     * other or the bar, on an upright picture of a size.
      */
     @NonNull
-    private List<Overlay> items() throws IOException {
+    private List<Overlay> items(int width, int height) throws IOException {
         Overlay sticker = Overlay.Builder.image(stickerUri(), "image/png")
                 .setSize(STICKER_WIDTH, STICKER_HEIGHT)
                 .setKeyframes(Arrays.asList(
-                        new Keyframe.Builder(0).setCenter(100, 90).setScale(1)
-                                .setRotationDegrees(0).setOpacity(1).build(),
-                        new Keyframe.Builder(1000).setCenter(540, 90).setScale(1.5f)
-                                .setRotationDegrees(90).build(),
-                        new Keyframe.Builder(2000).setCenter(540, 130).setScale(1)
-                                .setRotationDegrees(180).setOpacity(0.5f)
+                        new Keyframe.Builder(0).setCenter(0.16f * width, 0.25f * height)
+                                .setScale(1).setRotationDegrees(0).setOpacity(1).build(),
+                        new Keyframe.Builder(1000).setCenter(0.84f * width, 0.25f * height)
+                                .setScale(1.5f).setRotationDegrees(90).build(),
+                        new Keyframe.Builder(2000).setCenter(0.84f * width, 0.36f * height)
+                                .setScale(1).setRotationDegrees(180).setOpacity(0.5f)
                                 .setEasing(Keyframe.EASING_OUT).build(),
-                        new Keyframe.Builder(3000).setCenter(100, 110)
+                        new Keyframe.Builder(3000).setCenter(0.16f * width, 0.3f * height)
                                 .setRotationDegrees(360).setOpacity(1)
                                 .setEasing(Keyframe.EASING_IN_OUT).build()))
                 .build();
@@ -248,11 +269,12 @@ public final class VideoEditKeyframeDeviceTest {
                 .setSize(laidOut.width(), laidOut.height())
                 .setTimeRangeMillis(500, 3500)
                 .setKeyframes(Arrays.asList(
-                        new Keyframe.Builder(0).setCenter(160, 270).setRotationDegrees(0)
-                                .build(),
-                        new Keyframe.Builder(1500).setCenter(480, 270).setRotationDegrees(20)
-                                .build(),
-                        new Keyframe.Builder(2500).setCenter(320, 250).setRotationDegrees(-10)
+                        new Keyframe.Builder(0).setCenter(0.25f * width, 0.75f * height)
+                                .setRotationDegrees(0).build(),
+                        new Keyframe.Builder(1500).setCenter(0.75f * width, 0.75f * height)
+                                .setRotationDegrees(20).build(),
+                        new Keyframe.Builder(2500).setCenter(0.5f * width, 0.69f * height)
+                                .setRotationDegrees(-10)
                                 .setEasing(Keyframe.EASING_IN_OUT).build()))
                 .build();
         return Arrays.asList(sticker, text);
@@ -271,11 +293,12 @@ public final class VideoEditKeyframeDeviceTest {
         return Uri.fromFile(file);
     }
 
-    /** Exports the recording with edits, keeping the result under a name. */
+    /** Exports one of the recordings with edits, keeping the result under a name. */
     @NonNull
-    private File export(@NonNull VideoEdits edits, @NonNull String name) throws Exception {
-        File input = new File(mContext.getCacheDir(), "keyframe-recording.mp4");
-        try (InputStream in = mContext.getAssets().open("keyframes/plain.mp4");
+    private File export(@NonNull String recording, @NonNull VideoEdits edits,
+            @NonNull String name) throws Exception {
+        File input = new File(mContext.getCacheDir(), "keyframe-" + recording);
+        try (InputStream in = mContext.getAssets().open("keyframes/" + recording);
                 OutputStream out = new FileOutputStream(input)) {
             byte[] buffer = new byte[16 * 1024];
             int read;
@@ -348,7 +371,7 @@ public final class VideoEditKeyframeDeviceTest {
         return nearest;
     }
 
-    /** Decodes every frame of a video, measuring each as it comes. */
+    /** Decodes every frame of a video, measuring each, upright, as it comes. */
     @NonNull
     private static List<Frame> decode(@NonNull File file) throws IOException {
         MediaExtractor extractor = new MediaExtractor();
@@ -363,6 +386,9 @@ public final class VideoEditKeyframeDeviceTest {
             }
         }
         assertNotNull("a video track in " + file, format);
+        int rotation = format.containsKey(MediaFormat.KEY_ROTATION)
+                ? format.getInteger(MediaFormat.KEY_ROTATION) : 0;
+        Log.i(TAG, file.getName() + ": " + format);
         MediaCodec codec = MediaCodec.createByCodecName(
                 softwareDecoder(format.getString(MediaFormat.KEY_MIME)));
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
@@ -396,10 +422,7 @@ public final class VideoEditKeyframeDeviceTest {
                 if (info.size > 0) {
                     Image image = codec.getOutputImage(out);
                     assertNotNull(image);
-                    assertEquals("the export keeps the recording's size",
-                            WIDTH + "x" + HEIGHT, image.getCropRect().width() + "x"
-                                    + image.getCropRect().height());
-                    frames.add(new Frame(info.presentationTimeUs, image));
+                    frames.add(new Frame(info.presentationTimeUs, image, rotation));
                     image.close();
                 }
                 codec.releaseOutputBuffer(out, false);
@@ -433,42 +456,58 @@ public final class VideoEditKeyframeDeviceTest {
         throw new AssertionError("No software decoder for " + mime);
     }
 
-    /** What one decoded frame shows. */
+    /** What one decoded frame shows, measured on the picture as it shows upright. */
     private static final class Frame {
         /** When the frame shows, in microseconds from the output's start. */
         final long timeUs;
-        /** The middle of the bar along the bottom, in pixels across. */
+        /** The picture's size as it shows upright. */
+        final int displayWidth;
+        final int displayHeight;
+        /** The middle of the bar along the bottom, in pixels across, or -1 if not measured. */
         final float barX;
         /** The sticker, found by its magenta. */
         final Shape magenta;
         /** The text, found by its green. */
         final Shape green;
-        /** Each chroma sample's share of magenta, from 0 to 1, a row at a time. */
+        /** Each stored chroma sample's share of magenta, from 0 to 1, a row at a time. */
         final float[] magentaWeights;
-        /** How many chroma samples there are across. */
+        /** How many chroma samples there are across and down, as stored. */
         final int chromaWidth;
+        final int chromaHeight;
+        /** How far the stored picture turns clockwise to show upright, in degrees. */
+        final int rotation;
 
-        Frame(long timeUs, @NonNull Image image) {
+        Frame(long timeUs, @NonNull Image image, int rotation) {
             this.timeUs = timeUs;
+            this.rotation = rotation;
             Rect crop = image.getCropRect();
+            int width = crop.width();
+            int height = crop.height();
+            boolean sideways = rotation % 180 != 0;
+            displayWidth = sideways ? height : width;
+            displayHeight = sideways ? width : height;
             Image.Plane luma = image.getPlanes()[0];
             Image.Plane blue = image.getPlanes()[1];
             Image.Plane red = image.getPlanes()[2];
 
-            double barSum = 0;
-            int barCount = 0;
-            for (int y = BAR_TOP; y < BAR_BOTTOM; y++) {
-                for (int x = 0; x < WIDTH; x++) {
-                    if (sample(luma, crop.left + x, crop.top + y) > 200) {
-                        barSum += x + 0.5;
-                        barCount++;
+            if (rotation == 0 && width == CODED_WIDTH && height == CODED_HEIGHT) {
+                double barSum = 0;
+                int barCount = 0;
+                for (int y = BAR_TOP; y < BAR_BOTTOM; y++) {
+                    for (int x = 0; x < width; x++) {
+                        if (sample(luma, crop.left + x, crop.top + y) > 200) {
+                            barSum += x + 0.5;
+                            barCount++;
+                        }
                     }
                 }
+                barX = barCount == 0 ? -1 : (float) (barSum / barCount);
+            } else {
+                barX = -1;
             }
-            barX = barCount == 0 ? -1 : (float) (barSum / barCount);
 
-            chromaWidth = WIDTH / 2;
-            int chromaHeight = HEIGHT / 2;
+            chromaWidth = width / 2;
+            chromaHeight = height / 2;
             magentaWeights = new float[chromaWidth * chromaHeight];
             float[] greenWeights = new float[chromaWidth * chromaHeight];
             for (int y = 0; y < chromaHeight; y++) {
@@ -481,23 +520,27 @@ public final class VideoEditKeyframeDeviceTest {
                             clamp(Math.min(u / GREEN_U, v / GREEN_V));
                 }
             }
-            magenta = new Shape(magentaWeights, chromaWidth, chromaHeight);
-            green = new Shape(greenWeights, chromaWidth, chromaHeight);
+            magenta = new Shape(magentaWeights, chromaWidth, chromaHeight, rotation);
+            green = new Shape(greenWeights, chromaWidth, chromaHeight, rotation);
         }
 
         /** How opaque the sticker looks in the middle of where it stands. */
         float opacityAt(@NonNull Overlay pose) {
-            int centerX = (int) (pose.getCenterX() / 2);
-            int centerY = (int) (pose.getCenterY() / 2);
+            float[] stored = stored(pose.getCenterX(), pose.getCenterY(), rotation,
+                    chromaWidth * 2, chromaHeight * 2);
+            int centerX = (int) (stored[0] / 2);
+            int centerY = (int) (stored[1] / 2);
             float sum = 0;
             int count = 0;
             for (int y = centerY - 3; y <= centerY + 3; y++) {
                 for (int x = centerX - 3; x <= centerX + 3; x++) {
-                    sum += magentaWeights[y * chromaWidth + x];
-                    count++;
+                    if (x >= 0 && y >= 0 && x < chromaWidth && y < chromaHeight) {
+                        sum += magentaWeights[y * chromaWidth + x];
+                        count++;
+                    }
                 }
             }
-            return sum / count;
+            return count == 0 ? 0 : sum / count;
         }
 
         private static float clamp(float weight) {
@@ -511,21 +554,54 @@ public final class VideoEditKeyframeDeviceTest {
     }
 
     /**
+     * Where a point of the stored picture shows once turned upright, for a stored picture of a
+     * size turned clockwise by a rotation.
+     */
+    @NonNull
+    private static float[] upright(float x, float y, int rotation, int width, int height) {
+        switch (rotation) {
+            case 90:
+                return new float[] {height - y, x};
+            case 180:
+                return new float[] {width - x, height - y};
+            case 270:
+                return new float[] {y, width - x};
+            default:
+                return new float[] {x, y};
+        }
+    }
+
+    /** Where a point of the upright picture is stored, the other way from {@link #upright}. */
+    @NonNull
+    private static float[] stored(float x, float y, int rotation, int width, int height) {
+        switch (rotation) {
+            case 90:
+                return new float[] {y, height - x};
+            case 180:
+                return new float[] {width - x, height - y};
+            case 270:
+                return new float[] {width - y, x};
+            default:
+                return new float[] {x, y};
+        }
+    }
+
+    /**
      * A shape found by its colour's weight in each chroma sample: its middle and area in the
-     * picture's pixels, and the way its long side points, in degrees clockwise.
+     * upright picture's pixels, and the way its long side points, in degrees clockwise.
      */
     private static final class Shape {
         /** The summed weight, in chroma samples. */
         final float weight;
-        /** The middle, in pixels. */
+        /** The middle, in pixels of the upright picture. */
         final float x;
         final float y;
         /** The area at full strength, in pixels. */
         final float area;
-        /** Which way the long side points, in degrees clockwise from across, from -90 to 90. */
+        /** Which way the long side points, in degrees clockwise from across, upright. */
         final float turn;
 
-        Shape(@NonNull float[] weights, int width, int height) {
+        Shape(@NonNull float[] weights, int width, int height, int rotation) {
             double sum = 0;
             double sumX = 0;
             double sumY = 0;
@@ -554,10 +630,12 @@ public final class VideoEditKeyframeDeviceTest {
             }
             weight = (float) sum;
             // Each chroma sample covers 2x2 pixels of the picture.
-            x = (float) (meanX * 2);
-            y = (float) (meanY * 2);
+            float[] middle = upright((float) (meanX * 2), (float) (meanY * 2), rotation,
+                    width * 2, height * 2);
+            x = middle[0];
+            y = middle[1];
             area = (float) (sum * 4);
-            turn = (float) Math.toDegrees(0.5 * Math.atan2(2 * xy, xx - yy));
+            turn = (float) Math.toDegrees(0.5 * Math.atan2(2 * xy, xx - yy)) + rotation;
         }
     }
 }
