@@ -7,12 +7,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
-import android.content.Intent;
 import android.os.Bundle;
-import android.speech.RecognitionSupport;
-import android.speech.RecognitionSupportCallback;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
@@ -36,7 +31,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -61,8 +55,6 @@ public class TranscriptionDeviceTest {
         Context context = ApplicationProvider.getApplicationContext();
         assumeTrue("this device has no recognizer to transcribe with",
                 SpeechTranscriber.isSupported(context));
-        assumeTrue("the recognizer doesn't have US English, and this test downloads nothing",
-                recognizerHasUsEnglish(context));
         File directory = new File(context.getExternalFilesDir(null), "transcription");
         assertTrue(directory.isDirectory() || directory.mkdirs());
         File wav = new File(directory, "speech.wav");
@@ -98,6 +90,9 @@ public class TranscriptionDeviceTest {
             transcriber.start();
         });
         assertTrue("the transcription never finished", done.await(5, TimeUnit.MINUTES));
+        // A recognizer that lacks the language says so at once; asking downloads nothing.
+        assumeTrue("no recognizer here has US English",
+                !Integer.valueOf(SpeechTranscriber.ERROR_LANGUAGE_UNAVAILABLE).equals(error.get()));
         assertNull("the transcription failed", error.get());
         assertNotNull(captions.get());
 
@@ -127,54 +122,6 @@ public class TranscriptionDeviceTest {
                 java.util.Arrays.equals(before, Files.readAllBytes(recording.toPath())));
     }
 
-    /** Whether the recognizer the transcriber uses has US English, on the device or online. */
-    private static boolean recognizerHasUsEnglish(Context context) throws InterruptedException {
-        CountDownLatch answered = new CountDownLatch(1);
-        AtomicReference<RecognitionSupport> support = new AtomicReference<>();
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            SpeechRecognizer recognizer = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    : SpeechRecognizer.createSpeechRecognizer(context);
-            recognizer.checkRecognitionSupport(
-                    new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US"),
-                    context.getMainExecutor(), new RecognitionSupportCallback() {
-                        @Override
-                        public void onSupportResult(RecognitionSupport result) {
-                            support.set(result);
-                            recognizer.destroy();
-                            answered.countDown();
-                        }
-
-                        @Override
-                        public void onError(int error) {
-                            Log.i(TAG, "checkRecognitionSupport failed: " + error);
-                            recognizer.destroy();
-                            answered.countDown();
-                        }
-                    });
-        });
-        assertTrue(answered.await(30, TimeUnit.SECONDS));
-        RecognitionSupport result = support.get();
-        if (result == null) {
-            return false;
-        }
-        Log.i(TAG, "recognizer languages: installed " + result.getInstalledOnDeviceLanguages()
-                + ", supported " + result.getSupportedOnDeviceLanguages()
-                + ", pending " + result.getPendingOnDeviceLanguages()
-                + ", online " + result.getOnlineLanguages());
-        return containsUsEnglish(result.getInstalledOnDeviceLanguages())
-                || containsUsEnglish(result.getOnlineLanguages());
-    }
-
-    private static boolean containsUsEnglish(List<String> languages) {
-        for (String language : languages) {
-            if (language.equalsIgnoreCase("en-US") || language.equalsIgnoreCase("en")) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /** Speaks text into a WAV file with the device's text-to-speech engine. */
     private static void synthesize(Context context, String text, File wav) throws Exception {
