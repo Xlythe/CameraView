@@ -439,6 +439,17 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /**
+     * Starts the segmenter for the library's own background blur, on a camera that is open, which
+     * took the camera permission, as {@link #open()} does: a backend that segments takes it here
+     * through {@link #startSegmentation}.
+     *
+     * @return whether it started
+     */
+    protected boolean startBlurSegmentation(@NonNull CameraView.SegmentationListener listener) {
+        return false;
+    }
+
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
     @RequiresApi(18)
@@ -1463,7 +1474,7 @@ public abstract class ICameraModule {
         boolean started = false;
         if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED) {
-            started = startSegmentation(blur::setMask);
+            started = startBlurSegmentation(blur::setMask);
         }
         if (!started) {
             Log.w(TAG, "The background cannot be blurred on this device");

@@ -658,6 +658,12 @@ public class Camera2Module extends ICameraModule {
      */
     @RequiresPermission(Manifest.permission.CAMERA)
     @Override
+    protected boolean startBlurSegmentation(@NonNull CameraView.SegmentationListener listener) {
+        return startSegmentation(listener);
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override
     protected boolean startSegmentation(CameraView.SegmentationListener listener) {
         if (listener == null) {
             throw new NullPointerException("listener cannot be null");
