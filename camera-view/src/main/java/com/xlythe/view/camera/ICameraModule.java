@@ -90,6 +90,11 @@ public abstract class ICameraModule {
      * ordinary pictures rather than the library's.
      */
     private boolean mPhotoModeOwnOnly;
+    /** Reconfigures the camera for the mode now asked for. Main thread. */
+    private final Runnable mApplyPhotoMode = () -> {
+        onPhotoModeChanged();
+        applyBlurFallback();
+    };
     /**
      * The pictures being taken in a photo mode the library processes one picture at a time,
      * with the mode each was asked for in, until each is saved. Guarded by itself.
@@ -649,17 +654,14 @@ public abstract class ICameraModule {
                             onImageFailed();
                             return;
                         }
+                        // Made here, on the main thread, where each of them runs.
+                        Runnable delivered = () -> showImageConfirmation(file);
+                        Runnable failed = ICameraModule.this::onImageFailed;
                         PHOTO_MODE_EXECUTOR.execute(() -> {
                             boolean merged = photoModeProcessor().merge(frames, file, photoMode,
                                     quality);
                             deleteFrames(directory);
-                            onMainThread(() -> {
-                                if (merged) {
-                                    showImageConfirmation(file);
-                                } else {
-                                    onImageFailed();
-                                }
-                            });
+                            onMainThread(merged ? delivered : failed);
                         });
                     }
                 });
@@ -712,11 +714,13 @@ public abstract class ICameraModule {
         if (photoMode != null && files.size() == 1) {
             // The library's own processing for the mode, before anything else is written in.
             int quality = getPictureQuality();
+            // Made here, on the main thread, where it runs.
+            Runnable delivered = () -> deliverPicture(file, files);
             PHOTO_MODE_EXECUTOR.execute(() -> {
                 if (!photoModeProcessor().process(file, photoMode, quality)) {
                     Log.w(TAG, "The picture is kept as it was taken, without its photo mode");
                 }
-                onMainThread(() -> deliverPicture(file, files));
+                onMainThread(delivered);
             });
             return;
         }
@@ -1222,10 +1226,7 @@ public abstract class ICameraModule {
             mPhotoMode = photoMode;
             mPhotoModeOwnOnly = ownOnly;
         }
-        onMainThread(() -> {
-            onPhotoModeChanged();
-            applyBlurFallback();
-        });
+        onMainThread(mApplyPhotoMode);
     }
 
     /**
@@ -1444,11 +1445,6 @@ public abstract class ICameraModule {
             // Below it there is no segmenter to blur with, and no blur running to stop.
             return;
         }
-        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            stopBlurFallback();
-            return;
-        }
         boolean wanted = isPhotoModeOn()
                 && getPhotoMode() == CameraView.PhotoMode.BACKGROUND_BLUR
                 && !usesOwnPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR)
@@ -1464,7 +1460,12 @@ public abstract class ICameraModule {
         // Drawn in place of the caller's renderer from the first frame the segmenter sees.
         mBlurFallback = blur;
         onFrameDrawingChanged();
-        if (!startSegmentation(blur::setMask)) {
+        boolean started = false;
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            started = startSegmentation(blur::setMask);
+        }
+        if (!started) {
             Log.w(TAG, "The background cannot be blurred on this device");
             mBlurFallback = null;
             onFrameDrawingChanged();
