@@ -49,6 +49,8 @@ import org.junit.Test;
 import java.io.File;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -167,6 +169,7 @@ public class CameraXHarnessTest {
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
             exerciseRebinds(module);
+            exerciseUnchangedSettings(module);
             exerciseCapture(module);
             exerciseBurst(module);
             exerciseLensToggle(module);
@@ -822,6 +825,53 @@ public class CameraXHarnessTest {
         FakeCameraXHost.idle();
         Thread.sleep(20);
         FakeCameraXHost.idle();
+    }
+
+    /**
+     * A setting given the value it already has leaves the camera bound as it is, setter by
+     * setter: a rebind stalls the preview, and an app restoring its settings in onResume sets
+     * them all (#239). A change still rebinds.
+     */
+    private static void exerciseUnchangedSettings(CameraXModule module) {
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        List<String> rebound = new ArrayList<>();
+        reboundBy(module, "quality", () -> module.setQuality(module.getQuality()), rebound);
+        reboundBy(module, "aspect ratio", () -> module.setMatchPreviewAspectRatio(
+                module.isMatchPreviewAspectRatioEnabled()), rebound);
+        reboundBy(module, "dynamic range",
+                () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
+                rebound);
+        reboundBy(module, "stabilization",
+                () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
+        assertEquals("settings given their own value rebound the camera",
+                Collections.emptyList(), rebound);
+
+        long generation = module.bindGenerationForTesting();
+        CameraView.Quality other = module.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.HIGH : CameraView.Quality.LOW;
+        module.setQuality(other);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed quality rebinds", module.bindGenerationForTesting() > generation);
+        generation = module.bindGenerationForTesting();
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed aspect ratio rebinds",
+                module.bindGenerationForTesting() > generation);
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+    }
+
+    /** Sets a setting and, if that bound the camera again, adds its name to the list. */
+    private static void reboundBy(CameraXModule module, String setting, Runnable set,
+            List<String> rebound) {
+        long generation = module.bindGenerationForTesting();
+        set.run();
+        FakeCameraXHost.idle();
+        assertTrue("unbound by the " + setting, FakeCameraXHost.awaitBind(module));
+        if (module.bindGenerationForTesting() != generation) {
+            rebound.add(setting);
+        }
     }
 
     /** Anything that changes the bound configuration has to survive a rebind. */
