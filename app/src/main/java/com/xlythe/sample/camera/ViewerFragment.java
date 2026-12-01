@@ -1,5 +1,7 @@
 package com.xlythe.sample.camera;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.location.Location;
 import android.net.Uri;
@@ -21,6 +23,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 import androidx.core.os.BundleCompat;
 import androidx.fragment.app.Fragment;
 
@@ -214,7 +217,11 @@ public class ViewerFragment extends Fragment {
     @MainThread
     private void transcribe() {
         Uri uri = mUri;
-        if (uri == null || mTranscriber != null) {
+        // The recognizers check for the microphone even when they read a file. The camera asks
+        // for it, so it is granted once a video has been recorded here.
+        if (uri == null || mTranscriber != null || ContextCompat.checkSelfPermission(
+                requireContext(), Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
             return;
         }
         File captions = new File(requireContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES),
