@@ -61,6 +61,7 @@ import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
+import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
 
 import java.io.File;
@@ -2141,6 +2142,8 @@ public class CameraView extends FrameLayout {
         }
         mFaceMask = mask;
         mFaceTracker = tracker;
+        // Comes and goes in the library's motion, which the system's animation scale times.
+        mask.setDurationScale(Motion.durationScale(getContext()));
         // A picture then waits, within a bound, for the faces found at its own moment.
         mask.setTrackedByCamera(true);
         return true;

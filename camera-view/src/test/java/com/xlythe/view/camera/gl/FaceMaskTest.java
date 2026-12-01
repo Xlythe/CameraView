@@ -11,14 +11,17 @@ import android.graphics.Bitmap;
 import android.opengl.GLES20;
 
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.ui.Motion;
 
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
@@ -252,6 +255,49 @@ public class FaceMaskTest {
         mask.setTexture(next);
 
         assertSame(next, mask.getTexture());
+    }
+
+    @Test
+    public void aLostFaceFadesAsItIsLetGoThenTheMeshIsGone() {
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+        mask.onDrawFrame(frame);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(Motion.MORPH_MILLIS));
+        mask.onDrawFrame(frame);
+        assertEquals("drawn whole once grown", 1f, ShadowRecordingGles20.uniform("uOpacity")[0],
+                0f);
+
+        // The shadow's uniforms are kept by name only until a reset, so the draws are counted.
+        int drawn = ShadowRecordingGles20.elementDraws().size();
+        mask.setFaces(FaceMeshFixtures.none(5_000L));
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10));
+        mask.onDrawFrame(frame);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(Motion.CLEAR_MILLIS / 2));
+        mask.onDrawFrame(frame);
+        assertEquals("the last face is still drawn as it lets go", drawn + 2,
+                ShadowRecordingGles20.elementDraws().size());
+        float opacity = ShadowRecordingGles20.uniform("uOpacity")[0];
+        assertTrue("and fades, " + opacity, opacity < 1f && opacity > 0.5f);
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(Motion.CLEAR_MILLIS));
+        mask.onDrawFrame(frame);
+        assertEquals("gone once let go", drawn + 2, ShadowRecordingGles20.elementDraws().size());
+    }
+
+    @Test
+    public void withAnimationsOffALostFaceIsGoneAtOnce() {
+        mask.setDurationScale(0f);
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+        mask.onDrawFrame(frame);
+        assertEquals(1, ShadowRecordingGles20.elementDraws().size());
+
+        mask.setFaces(FaceMeshFixtures.none(5_000L));
+        ShadowRecordingGles20.reset();
+        mask.onDrawFrame(frame);
+        assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
     }
 
     private int[] blendFunctionFor(@FaceMask.BlendMode int mode) {

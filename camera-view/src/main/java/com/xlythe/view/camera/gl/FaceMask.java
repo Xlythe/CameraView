@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import android.graphics.Bitmap;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.IntDef;
@@ -98,9 +99,10 @@ public final class FaceMask implements FrameRenderer {
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n"
             + "uniform sampler2D uTexture;\n"
+            + "uniform float uOpacity;\n"
             + "varying vec2 vTextureCoordinate;\n"
             + "void main() {\n"
-            + "  gl_FragColor = texture2D(uTexture, vTextureCoordinate);\n"
+            + "  gl_FragColor = texture2D(uTexture, vTextureCoordinate) * uOpacity;\n"
             + "}\n";
 
     /** The texture set, kept so a renderer that starts again uploads it again. */
@@ -129,12 +131,20 @@ public final class FaceMask implements FrameRenderer {
     private int mTextureCoordinateHandle;
     /** The location of the texture sampler. */
     private int mTextureHandle;
+    /** The shader's opacity, premultiplied into the texture, as the mask comes and goes. */
+    private int mOpacityHandle;
     /** The 2D texture the mask's texture is uploaded into. */
     private int mTextureName;
     /** Whether {@link #mTextureName} holds the texture yet. */
     private boolean mTextureUploaded;
     /** Whether the program failed to build, after which frames go through unchanged. */
     private boolean mFailed;
+    /** How the mask comes and goes as faces are found and lost. */
+    private final FaceMaskMotion mMotion = new FaceMaskMotion();
+    /** The faces last found, which the mask lets go of once they are lost, or null. */
+    @Nullable private TrackedFaces mShownFaces;
+    /** The system's animator duration scale, which the mask's motion is timed by. */
+    private volatile float mDurationScale = 1f;
     /** Each vertex's position and texture coordinate, sized for the mesh last drawn. */
     @Nullable private FloatBuffer mVertices;
     /** The triangles to draw, sized for the mesh last drawn. */
@@ -230,6 +240,17 @@ public final class FaceMask implements FrameRenderer {
     }
 
     /**
+     * The system's animator duration scale, which the mask's motion is timed by; 0, as with
+     * animations off, puts it on and takes it off at once.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void setDurationScale(float durationScale) {
+        mDurationScale = durationScale;
+    }
+
+    /**
      * Whether the camera finds faces for this mask, so a picture waits, within a bound, for the
      * faces found at its own moment.
      *
@@ -282,6 +303,7 @@ public final class FaceMask implements FrameRenderer {
             mPositionHandle = GLES20.glGetAttribLocation(mProgram, "aPosition");
             mTextureCoordinateHandle = GLES20.glGetAttribLocation(mProgram, "aTextureCoordinate");
             mTextureHandle = GLES20.glGetUniformLocation(mProgram, "uTexture");
+            mOpacityHandle = GLES20.glGetUniformLocation(mProgram, "uOpacity");
             mTextureName = createTexture();
             mFailed = false;
         } catch (RuntimeException error) {
@@ -299,8 +321,18 @@ public final class FaceMask implements FrameRenderer {
         }
         frame.drawCameraFrame();
         uploadPendingTexture();
-        TrackedFaces faces = facesFor(frame.getTimestampNanos());
-        if (!mTextureUploaded || faces == null || faces.getFaces().isEmpty()) {
+        TrackedFaces found = facesFor(frame.getTimestampNanos());
+        boolean anyFound = found != null && !found.getFaces().isEmpty();
+        if (anyFound) {
+            mShownFaces = found;
+        }
+        mMotion.setDurationScale(mDurationScale);
+        boolean shown = mMotion.update(anyFound, SystemClock.uptimeMillis());
+        TrackedFaces faces = mShownFaces;
+        if (!shown) {
+            mShownFaces = null;
+        }
+        if (!mTextureUploaded || !shown || faces == null) {
             return true;
         }
         prepareBuffers(faces.getTopology());
@@ -316,6 +348,7 @@ public final class FaceMask implements FrameRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mTextureName);
         GLES20.glUniform1i(mTextureHandle, 0);
+        GLES20.glUniform1f(mOpacityHandle, mMotion.getOpacity());
         GLES20.glEnable(GLES20.GL_BLEND);
         applyBlendMode(mBlendMode);
 
@@ -325,7 +358,7 @@ public final class FaceMask implements FrameRenderer {
             if (geometry.getIndexCount() == 0) {
                 continue;
             }
-            fillVertices(vertices, topology, geometry.getPoints());
+            fillVertices(vertices, topology, geometry.getPoints(), mMotion.getScale());
             indices.clear();
             indices.put(geometry.getIndices(), 0, geometry.getIndexCount());
             indices.position(0);
@@ -366,6 +399,9 @@ public final class FaceMask implements FrameRenderer {
         mIndices = null;
         mGeometry = null;
         mGeometryTopology = null;
+        // A renderer that starts again reveals the faces afresh.
+        mMotion.reset();
+        mShownFaces = null;
         // The texture went with the context; the next renderer uploads it again, unless a newer
         // one has been set since.
         mPendingTexture.compareAndSet(null, mTexture);
@@ -411,16 +447,26 @@ public final class FaceMask implements FrameRenderer {
     }
 
     /**
-     * Writes each vertex as a clip-space position and its texture coordinate. The texture was
-     * uploaded top row first, so its v is the t to read it with.
+     * Writes each vertex as a clip-space position and its texture coordinate, scaled about the
+     * face's middle as the mask grows onto it or lets go. The texture was uploaded top row first,
+     * so its v is the t to read it with.
      */
-    private static void fillVertices(@NonNull FloatBuffer vertices,
-            @NonNull FaceTopology topology, @NonNull float[] points) {
+    @VisibleForTesting
+    static void fillVertices(@NonNull FloatBuffer vertices, @NonNull FaceTopology topology,
+            @NonNull float[] points, float scale) {
         vertices.clear();
         int count = topology.getVertexCount();
+        float middleX = 0f;
+        float middleY = 0f;
         for (int v = 0; v < count; v++) {
-            float x = points[v * FaceMeshGeometry.FLOATS_PER_POINT];
-            float y = points[v * FaceMeshGeometry.FLOATS_PER_POINT + 1];
+            middleX += points[v * FaceMeshGeometry.FLOATS_PER_POINT] / count;
+            middleY += points[v * FaceMeshGeometry.FLOATS_PER_POINT + 1] / count;
+        }
+        for (int v = 0; v < count; v++) {
+            float x = middleX
+                    + (points[v * FaceMeshGeometry.FLOATS_PER_POINT] - middleX) * scale;
+            float y = middleY
+                    + (points[v * FaceMeshGeometry.FLOATS_PER_POINT + 1] - middleY) * scale;
             // The top of the picture is the top of clip space.
             vertices.put(x * 2f - 1f);
             vertices.put(1f - y * 2f);
