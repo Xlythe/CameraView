@@ -64,4 +64,15 @@ public class PaletteTest {
         assertTrue("whiter when hot", Color.red(hot) > Color.red(cool) + 100);
         assertEquals(255, Color.blue(hot));
     }
+
+    @Test
+    public void aGreyOrBlackThemeColourIsPassedOverForTheSecondStop() {
+        int green = 0xFF388E3C;
+
+        assertEquals("a dark theme's grey primary",
+                0, Palette.second(green, 0xFF1E1E1E, 0xFF43A047));
+        assertEquals("black", 0, Palette.second(0xFF000000, 0, green));
+        assertEquals("a colour with a hue is taken",
+                0xFF1565C0, Palette.second(green, 0xFF1565C0, 0xFF43A047));
+    }
 }
