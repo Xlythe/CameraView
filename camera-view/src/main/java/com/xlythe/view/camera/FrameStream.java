@@ -61,6 +61,19 @@ public final class FrameStream implements Closeable {
     /** Two buffers let the camera fill one while the analyzer reads the other. */
     private static final int BUFFER_COUNT = 2;
 
+    /**
+     * The surface frame analysis reads planes from, as a backend is handed it.
+     *
+     * <p>A backend has to fill it from the camera itself. A camera that shares one stream among
+     * more outputs than it can hold copies the shared frames to each with OpenGL, and OpenGL
+     * cannot write the planes of a buffer that is read as YUV: the reader is handed buffers it
+     * cannot lock, and reading a plane aborts the process.</p>
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public interface FrameSurfaceProvider extends VideoRecorder.SurfaceProvider {}
+
     /** What an analyzer is given for each frame the camera produces. */
     public interface Analyzer {
         /**
@@ -279,7 +292,7 @@ public final class FrameStream implements Closeable {
         // fill, so the reader is made then, on its thread. It asks again whenever it rebuilds its
         // session, a lens switch among them, and a new size gets a new reader.
         Readers readers = new Readers(mParams.getImageFormat());
-        VideoRecorder.SurfaceProvider provider = new VideoRecorder.SurfaceProvider() {
+        VideoRecorder.SurfaceProvider provider = new FrameSurfaceProvider() {
             @Override
             public Surface getSurface(int width, int height, int orientation, boolean flipped) {
                 return readers.surfaceFor(new Configuration(width, height, orientation, flipped));

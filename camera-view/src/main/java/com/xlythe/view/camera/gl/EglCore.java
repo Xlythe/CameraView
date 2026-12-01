@@ -28,6 +28,12 @@ public final class EglCore {
     /** The GLES version the external-texture shader needs, and nothing newer. */
     private static final int GLES_VERSION = 2;
 
+    /** The GLES version that samples raw Y'CbCr and draws into 10-bit textures. */
+    static final int GLES_VERSION_HDR = 3;
+
+    /** EGL_OPENGL_ES3_BIT_KHR, which EGL14 does not name. */
+    private static final int EGL_OPENGL_ES3_BIT = 0x40;
+
     /** The side of the pbuffer that exists only to have a surface to make current against. */
     private static final int OFFSCREEN_SIZE = 1;
 
@@ -35,8 +41,21 @@ public final class EglCore {
     private final EGLDisplay mDisplay;
     /** The RGBA, recordable configuration every surface here is made with. */
     private final EGLConfig mConfig;
-    /** The GLES 2 context everything is drawn in. */
+    /** The context everything is drawn in. */
     private final EGLContext mContext;
+    /** The GLES version of the context: 2, or 3 for an HLG input. */
+    private final int mGlesVersion;
+    /**
+     * The RGBA_1010102 config an HLG window is made with, or null where this context draws none.
+     * A context draws only into surfaces of a config like its own, so an HLG window is drawn by
+     * {@link #mHdrContext} instead.
+     */
+    @Nullable private final EGLConfig mTenBitConfig;
+    /**
+     * An OpenGL ES 3.0 context of {@link #mTenBitConfig} sharing textures and programs with
+     * {@link #mContext}, which draws what that context made onto an HLG window, or null.
+     */
+    @Nullable private final EGLContext mHdrContext;
 
     /**
      * Somewhere to make the context current when no output surface is in play, which is where the
@@ -52,6 +71,18 @@ public final class EglCore {
      *     config and in processes with no GPU access at all
      */
     public EglCore() {
+        this(GLES_VERSION);
+    }
+
+    /**
+     * A context of a GLES version: 2, which every camera effect has drawn in, or 3, which an
+     * effect drawing an HLG frame needs.
+     *
+     * @throws IllegalStateException as {@link #EglCore()} does, and for a version the device
+     *     has no recordable config for
+     */
+    public EglCore(int glesVersion) {
+        mGlesVersion = glesVersion;
         mDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         if (mDisplay == EGL14.EGL_NO_DISPLAY) {
             throw new IllegalStateException("EGL has no default display");
@@ -60,9 +91,9 @@ public final class EglCore {
         if (!EGL14.eglInitialize(mDisplay, version, 0, version, 1)) {
             throw new IllegalStateException("EGL would not initialize: " + lastError());
         }
-        mConfig = chooseConfig(mDisplay);
+        mConfig = chooseConfig(mDisplay, glesVersion);
         int[] contextAttributes = {
-                EGL14.EGL_CONTEXT_CLIENT_VERSION, GLES_VERSION,
+                EGL14.EGL_CONTEXT_CLIENT_VERSION, glesVersion,
                 EGL14.EGL_NONE,
         };
         mContext = EGL14.eglCreateContext(
@@ -80,6 +111,22 @@ public final class EglCore {
         if (mOffscreenSurface == null || mOffscreenSurface == EGL14.EGL_NO_SURFACE) {
             throw new IllegalStateException("EGL would not create a pbuffer: " + lastError());
         }
+        EGLConfig tenBitConfig = null;
+        EGLContext hdrContext = null;
+        if (glesVersion >= GLES_VERSION_HDR && HdrEglSurface.isSupported(HdrEglSurface.HLG)) {
+            tenBitConfig = HdrEglSurface.chooseTenBitConfig(mDisplay);
+            if (tenBitConfig != null) {
+                hdrContext = EGL14.eglCreateContext(mDisplay, tenBitConfig, mContext,
+                        contextAttributes, 0);
+            }
+            if (hdrContext == null || hdrContext == EGL14.EGL_NO_CONTEXT) {
+                // Drawn without HLG windows, as every other context is.
+                hdrContext = null;
+                tenBitConfig = null;
+            }
+        }
+        mTenBitConfig = tenBitConfig;
+        mHdrContext = hdrContext;
     }
 
     /**
@@ -91,13 +138,14 @@ public final class EglCore {
      * with no GL rather than one that works until someone presses record.</p>
      */
     @NonNull
-    private static EGLConfig chooseConfig(@NonNull EGLDisplay display) {
+    private static EGLConfig chooseConfig(@NonNull EGLDisplay display, int glesVersion) {
         int[] attributes = {
                 EGL14.EGL_RED_SIZE, 8,
                 EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, glesVersion >= GLES_VERSION_HDR
+                        ? EGL_OPENGL_ES3_BIT : EGL14.EGL_OPENGL_ES2_BIT,
                 EGLExt.EGL_RECORDABLE_ANDROID, 1,
                 EGL14.EGL_NONE,
         };
@@ -125,6 +173,48 @@ public final class EglCore {
             throw new IllegalStateException("EGL would not wrap the surface: " + lastError());
         }
         return eglSurface;
+    }
+
+    /** The GLES version of the context. */
+    public int getGlesVersion() {
+        return mGlesVersion;
+    }
+
+    /** Whether {@link #createHlgWindowSurface} can be asked for a window here. */
+    public boolean canDrawHlgWindows() {
+        return mHdrContext != null;
+    }
+
+    /**
+     * Wraps a surface to be drawn in BT.2020 HLG, 10 bits a channel, by {@link #makeCurrentHlg}.
+     *
+     * @throws IllegalStateException if there is no HLG context here, or EGL refuses the surface
+     */
+    @NonNull
+    public EGLSurface createHlgWindowSurface(@NonNull Surface surface) {
+        EGLConfig config = mTenBitConfig;
+        if (config == null) {
+            throw new IllegalStateException("This context draws no HLG windows");
+        }
+        EGLSurface eglSurface = EGL14.eglCreateWindowSurface(mDisplay, config, surface,
+                HdrEglSurface.windowAttributes(HdrEglSurface.HLG), 0);
+        if (eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) {
+            throw new IllegalStateException("EGL would not wrap the surface in HLG: "
+                    + lastError());
+        }
+        return eglSurface;
+    }
+
+    /**
+     * Makes the HLG context current against a surface from {@link #createHlgWindowSurface}. The
+     * next {@link #makeCurrent} goes back to the context everything else is drawn in.
+     */
+    public void makeCurrentHlg(@NonNull EGLSurface surface) {
+        EGLContext context = mHdrContext;
+        if (context == null || !EGL14.eglMakeCurrent(mDisplay, surface, surface, context)) {
+            throw new IllegalStateException("EGL would not make the HLG surface current: "
+                    + lastError());
+        }
     }
 
     /** Makes the context current against a surface, which is what every GLES call needs. */
@@ -181,6 +271,9 @@ public final class EglCore {
         EGL14.eglMakeCurrent(mDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
                 EGL14.EGL_NO_CONTEXT);
         releaseSurface(mOffscreenSurface);
+        if (mHdrContext != null) {
+            EGL14.eglDestroyContext(mDisplay, mHdrContext);
+        }
         EGL14.eglDestroyContext(mDisplay, mContext);
         // Releases the thread's EGL bookkeeping as well. Without it a renderer started and stopped
         // repeatedly - which is what a rotation does - leaks a little each time.
