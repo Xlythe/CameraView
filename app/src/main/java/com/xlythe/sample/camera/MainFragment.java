@@ -57,6 +57,9 @@ public class MainFragment extends CameraFragment {
             CameraView.PhotoMode.AUTO,
     };
 
+    /** Saved-state key for the mode picked in the row. */
+    private static final String EXTRA_PICKED_PHOTO_MODE = "picked_photo_mode";
+
     /** The mode picked in the row, or none; while none is, the HDR switch's mode applies. */
     @CameraView.PhotoMode
     private int mPickedPhotoMode = CameraView.PhotoMode.NONE;
@@ -125,6 +128,10 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        if (savedInstanceState != null) {
+            mPickedPhotoMode = savedInstanceState.getInt(
+                    EXTRA_PICKED_PHOTO_MODE, CameraView.PhotoMode.NONE);
+        }
         mCameraView = view.findViewById(R.id.camera);
         // The volume keys take pictures here, as in a phone's camera app, and held they record.
         // Keys reach the focused view, and nothing on this screen takes text, so the camera
@@ -268,6 +275,12 @@ public class MainFragment extends CameraFragment {
         mSpeed = null;
         mViewLast = null;
         super.onDestroyView();
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(EXTRA_PICKED_PHOTO_MODE, mPickedPhotoMode);
     }
 
     @Override
