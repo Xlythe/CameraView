@@ -272,6 +272,55 @@ public final class ExtensionDeviceTest {
     }
 
     /**
+     * A dim scene, the camera's exposure turned all the way down: night through the library
+     * brightens it, and HDR through the library lifts its shadows. Run on the back lens, with
+     * each mode's own pictures compared with one taken without it a moment before.
+     */
+    @Test
+    public void theLibrarysNightAndHdrBrightenADimScene() throws Exception {
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this camera cannot be dimmed",
+                    camera.isExposureCompensationSupported());
+            camera.setExposureCompensation(camera.getMinExposureCompensation());
+            sleep(SETTLE_MILLIS);
+            try {
+                for (int photoMode : new int[] {CameraView.PhotoMode.NIGHT,
+                        CameraView.PhotoMode.HDR}) {
+                    camera.setPhotoMode(CameraView.PhotoMode.NONE);
+                    sleep(SETTLE_MILLIS);
+                    takeAndDescribePicture(camera, CameraView.LensFacing.BACK,
+                            CameraView.PhotoMode.NONE, "-dim-before-" + name(photoMode));
+                    double plainMean = meanLuma(lastPicture);
+                    double plainShadows = shadowLuma(lastPicture);
+                    camera.setPhotoMode(photoMode);
+                    sleep(SETTLE_MILLIS);
+                    boolean library = PhotoModeTesting.processedPhotoMode(camera) == photoMode;
+                    takeAndDescribePicture(camera, CameraView.LensFacing.BACK, photoMode,
+                            "-dim");
+                    double mean = meanLuma(lastPicture);
+                    double shadows = shadowLuma(lastPicture);
+                    Log.i(TAG, String.format(Locale.US, "%s dim %s through %s: mean %.1f to"
+                                    + " %.1f, shadows %.1f to %.1f", backend, name(photoMode),
+                            library ? "the library" : "the camera", plainMean, mean,
+                            plainShadows, shadows));
+                    if (!library) {
+                        continue;
+                    }
+                    if (photoMode == CameraView.PhotoMode.NIGHT) {
+                        Assume.assumeTrue("the scene is not dim: " + plainMean, plainMean < 100);
+                        assertTrue("night brightens a dim scene", mean > plainMean + 10);
+                    } else {
+                        assertTrue("HDR lifts the shadows", shadows >= plainShadows);
+                    }
+                }
+            } finally {
+                camera.setPhotoMode(CameraView.PhotoMode.NONE);
+                camera.setExposureCompensation(0);
+            }
+        });
+    }
+
+    /**
      * Background blur through the library's own blur, forced on a camera that has one of its own
      * so the two can be compared on one phone. With no person in the frame the segmenter takes
      * the whole scene for background, so the picture comes out softer than one without the mode.
