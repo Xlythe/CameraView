@@ -118,6 +118,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
@@ -4283,6 +4284,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             case 0:
             default: return Surface.ROTATION_0;
         }
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+        return LensGeometry.ofCamera2(
+                info.getCameraCharacteristic(
+                        CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                getZoomRatio());
     }
 
     @Override

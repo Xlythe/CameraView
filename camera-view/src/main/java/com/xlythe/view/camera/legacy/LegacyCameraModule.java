@@ -29,6 +29,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
@@ -1525,6 +1526,19 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public float getVerticalFieldOfView() {
         return fieldOfView(false /* horizontal */);
+    }
+
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera.Parameters parameters = camera.getParameters();
+        return LensGeometry.ofViewAngles(parameters.getFocalLength(),
+                parameters.getHorizontalViewAngle(), parameters.getVerticalViewAngle(),
+                getZoomRatio());
     }
 
     private float fieldOfView(boolean horizontal) {

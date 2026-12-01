@@ -188,7 +188,17 @@ public final class VideoMetadata {
         /** The Android release that recorded the file. */
         ANDROID_VERSION(null, "com.android.version"),
         /** The frame rate a slow-motion recording was captured at, before it plays back slower. */
-        CAPTURE_FPS(null, "com.android.capture.fps", TYPE_FLOAT32);
+        CAPTURE_FPS(null, "com.android.capture.fps", TYPE_FLOAT32),
+
+        // Keys Apple's cameras write about the camera that recorded the file.
+        /** Which camera recorded the file: "Back" or "Front". */
+        CAMERA_IDENTIFIER(null, "com.apple.quicktime.camera.identifier"),
+        /**
+         * The focal length the recorded picture has in 35 mm terms, in whole millimetres: the
+         * one that would give a 36 by 24 mm frame the same diagonal field of view.
+         */
+        CAMERA_FOCAL_LENGTH_35MM(null, "com.apple.quicktime.camera.focal_length.35mm_equivalent",
+                TYPE_SIGNED);
 
         /** The three characters after the ©, or null for a field with no user-data box. */
         @Nullable private final String mKey;
