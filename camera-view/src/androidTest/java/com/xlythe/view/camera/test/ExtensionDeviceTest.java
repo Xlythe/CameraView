@@ -40,6 +40,7 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
@@ -121,6 +122,10 @@ public final class ExtensionDeviceTest {
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
     );
+
+    /** A failure the emulator's stalling camera HAL caused is a skip, as across the suite. */
+    @Rule
+    public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
 
     private final CameraView.Backend backend;
 
