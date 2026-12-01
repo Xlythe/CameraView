@@ -10,7 +10,6 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
-import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.io.File;
@@ -61,7 +60,6 @@ final class FrameMotion {
      *
      * @param rates each reading's turn, in radians a second
      */
-    @VisibleForTesting
     static long windowStartUs(@NonNull long[] gyroscopeTimesUs, @NonNull double[][] rates,
             @NonNull long[] frameTimesUs, long clipStartUs) {
         // How much the camera turned up to each reading, so any stretch is a difference.
