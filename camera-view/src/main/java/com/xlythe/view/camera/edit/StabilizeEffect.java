@@ -184,14 +184,23 @@ final class StabilizeEffect implements GlEffect {
                 + "  vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;\n"
                 + "}\n";
 
-        /** Samples each point of the steady picture where the real one shows it. */
+        /**
+         * Samples each point of the steady picture where the real one shows it, through the
+         * homography of the row the sensor read it out with: a blend of the first row's and the
+         * last's, by how far along the readout the point lies.
+         */
         private static final String FRAGMENT_SHADER = ""
                 + "precision highp float;\n"
                 + "uniform sampler2D uTexSampler;\n"
-                + "uniform mat3 uHomography;\n"
+                + "uniform mat3 uFirstRow;\n"
+                + "uniform mat3 uLastRow;\n"
+                + "uniform vec3 uReadout;\n"
                 + "varying vec2 vTexSamplingCoord;\n"
                 + "void main() {\n"
-                + "  vec3 point = uHomography * vec3(vTexSamplingCoord, 1.0);\n"
+                + "  float row = dot(uReadout.xy, vTexSamplingCoord) + uReadout.z;\n"
+                + "  row = clamp(row, 0.0, 1.0);\n"
+                + "  mat3 homography = uFirstRow * (1.0 - row) + uLastRow * row;\n"
+                + "  vec3 point = homography * vec3(vTexSamplingCoord, 1.0);\n"
                 + "  gl_FragColor = texture2D(uTexSampler, clamp(point.xy / point.z, 0.0, 1.0));\n"
                 + "}\n";
 
@@ -207,8 +216,14 @@ final class StabilizeEffect implements GlEffect {
         /** The recording's motion, or null where it has none to steady it by. */
         @Nullable private RecordedMotion mMotion;
 
-        /** Each of the recording's frames' homography in texture coordinates, or null. */
-        @Nullable private float[][] mHomographies;
+        /**
+         * Each of the recording's frames' homographies in texture coordinates, for its first
+         * row read out and its last, or null.
+         */
+        @Nullable private float[][][] mHomographies;
+
+        /** Where along the readout each point lies, as {@link VideoStabilizer#readoutAxis}. */
+        @NonNull private float[] mReadout = {0, 0, 0};
 
         /** The recording's first frame at or after the clip's start. */
         private int mFirstIndex;
@@ -252,19 +267,25 @@ final class StabilizeEffect implements GlEffect {
                         : "its gyroscope does not match its frames (" + sync + ")"));
             } else {
                 Log.d(TAG, "Matched " + mEffect.getFile().getName() + ": " + sync);
-                double[][] homographies = VideoStabilizer.homographies(motion, turn, inputWidth,
-                        inputHeight, sync.offsetUs, sync.lensRatio);
-                float[][] texture = new float[homographies.length][];
+                double[][][] homographies = VideoStabilizer.rowHomographies(motion, turn,
+                        inputWidth, inputHeight, sync.offsetUs, sync.lensRatio);
+                float[][][] texture = new float[homographies.length][2][];
                 for (int i = 0; i < homographies.length; i++) {
-                    texture[i] = VideoStabilizer.textureHomography(homographies[i], inputWidth,
-                            inputHeight);
+                    for (int row = 0; row < 2; row++) {
+                        texture[i][row] = VideoStabilizer.textureHomography(
+                                homographies[i][row], inputWidth, inputHeight);
+                    }
                 }
                 mHomographies = texture;
+                mReadout = VideoStabilizer.readoutAxis(motion.getPictureTurn(),
+                        motion.isMirrored(), turn);
                 mFirstIndex = firstFrameFrom(motion.getFrameTimesUs(), mEffect.getStartUs());
                 Log.d(TAG, "Steadying " + homographies.length + " frames of "
                         + mEffect.getFile().getName() + ", arriving at " + inputWidth + "x"
                         + inputHeight + " turned " + turn + " from " + motion.getWidth() + "x"
-                        + motion.getHeight() + ", from frame " + mFirstIndex);
+                        + motion.getHeight() + ", from frame " + mFirstIndex
+                        + (motion.getReadoutUs() > 0 ? ", reading rows out over "
+                        + motion.getReadoutUs() + " us" : ", as a whole"));
             }
             return new Size(inputWidth, inputHeight);
         }
@@ -273,8 +294,8 @@ final class StabilizeEffect implements GlEffect {
         @Override
         public void drawFrame(int inputTexId, long presentationTimeUs)
                 throws VideoFrameProcessingException {
-            float[] homography = IDENTITY;
-            float[][] homographies = mHomographies;
+            float[][] homography = {IDENTITY, IDENTITY};
+            float[][][] homographies = mHomographies;
             RecordedMotion motion = mMotion;
             if (homographies != null && motion != null) {
                 if (mFirstArrivalUs < 0) {
@@ -286,7 +307,9 @@ final class StabilizeEffect implements GlEffect {
             try {
                 mProgram.use();
                 mProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0);
-                mProgram.setFloatsUniform("uHomography", homography);
+                mProgram.setFloatsUniform("uFirstRow", homography[0]);
+                mProgram.setFloatsUniform("uLastRow", homography[1]);
+                mProgram.setFloatsUniform("uReadout", mReadout);
                 mProgram.bindAttributesAndUniforms();
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4);
             } catch (GlUtil.GlException e) {

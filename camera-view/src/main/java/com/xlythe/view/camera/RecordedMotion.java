@@ -64,9 +64,19 @@ public final class RecordedMotion {
     /** Whether the picture is stored mirrored left to right from how the lens saw it. */
     private final boolean mMirrored;
 
+    /** How long the sensor took to read a frame out, in µs of capture, or 0 if not said. */
+    private final long mReadoutUs;
+
+    /**
+     * How far the stored picture is turned clockwise from the sensor's own, 0, 90, 180 or 270,
+     * which says which way the readout runs across it.
+     */
+    private final int mPictureTurn;
+
     private RecordedMotion(@NonNull long[] gyroscopeTimesUs, @NonNull double[][] gyroscope,
             @NonNull long[] frameTimesUs, double timeScale, int width, int height, int rotation,
-            int focalLength35mm, boolean front, boolean mirrored) {
+            int focalLength35mm, boolean front, boolean mirrored, long readoutUs,
+            int pictureTurn) {
         mGyroscopeTimesUs = gyroscopeTimesUs;
         mGyroscope = gyroscope;
         mFrameTimesUs = frameTimesUs;
@@ -77,6 +87,8 @@ public final class RecordedMotion {
         mFocalLength35mm = focalLength35mm;
         mFront = front;
         mMirrored = mirrored;
+        mReadoutUs = readoutUs;
+        mPictureTurn = pictureTurn;
     }
 
     /** A recording's motion as given, for the steadying worked out from it to be tested. */
@@ -86,8 +98,19 @@ public final class RecordedMotion {
             @NonNull double[][] gyroscope, @NonNull long[] frameTimesUs, double timeScale,
             int width, int height, int rotation, int focalLength35mm, boolean front,
             boolean mirrored) {
+        return of(gyroscopeTimesUs, gyroscope, frameTimesUs, timeScale, width, height,
+                rotation, focalLength35mm, front, mirrored, 0, 0);
+    }
+
+    /** A recording's motion as given, with its readout, for the steadying to be tested. */
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    @NonNull
+    public static RecordedMotion of(@NonNull long[] gyroscopeTimesUs,
+            @NonNull double[][] gyroscope, @NonNull long[] frameTimesUs, double timeScale,
+            int width, int height, int rotation, int focalLength35mm, boolean front,
+            boolean mirrored, long readoutUs, int pictureTurn) {
         return new RecordedMotion(gyroscopeTimesUs, gyroscope, frameTimesUs, timeScale, width,
-                height, rotation, focalLength35mm, front, mirrored);
+                height, rotation, focalLength35mm, front, mirrored, readoutUs, pictureTurn);
     }
 
     /**
@@ -127,7 +150,10 @@ public final class RecordedMotion {
                 sideways ? upright[1] : upright[0], sideways ? upright[0] : upright[1], rotation,
                 focalLength35mm(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM)),
                 front, isMirrored(VideoMetadata.readLibraryKey(file, VideoMetadata.KEY_MIRRORED),
-                        front));
+                        front),
+                wholeNumber(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FRAME_READOUT_TIME)),
+                (int) wholeNumber(VideoMetadata.readLibraryKey(file,
+                        VideoMetadata.KEY_PICTURE_TURN)));
     }
 
     /**
@@ -172,6 +198,18 @@ public final class RecordedMotion {
             }
         }
         return front;
+    }
+
+    /** A whole number the file holds, or 0 where it holds none that is sound. */
+    static long wholeNumber(@Nullable String held) {
+        if (held == null) {
+            return 0;
+        }
+        try {
+            return Math.max(0, Long.parseLong(held.trim()));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** A focal length the file names, or the typical one where it names none that is sound. */
@@ -240,5 +278,15 @@ public final class RecordedMotion {
     /** Whether the picture is stored mirrored left to right from how the lens saw it. */
     public boolean isMirrored() {
         return mMirrored;
+    }
+
+    /** How long the sensor took to read a frame out, in µs of capture, or 0 if not said. */
+    public long getReadoutUs() {
+        return mReadoutUs;
+    }
+
+    /** How far the stored picture is turned clockwise from the sensor's own. */
+    public int getPictureTurn() {
+        return mPictureTurn;
     }
 }
