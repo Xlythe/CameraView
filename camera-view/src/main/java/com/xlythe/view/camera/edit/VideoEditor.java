@@ -2,6 +2,7 @@ package com.xlythe.view.camera.edit;
 
 import android.content.Context;
 import android.graphics.RectF;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,11 +14,17 @@ import androidx.annotation.OptIn;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.SpeedParameters;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SpeedProvider;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.Crop;
+import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.transformer.Composition;
@@ -29,8 +36,14 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoDescription;
 
 import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * Applies a {@link VideoEdits} to a video that has already been recorded, writing the result to a
@@ -40,6 +53,12 @@ import java.io.File;
  * #start()} it, and the result arrives on the main thread through an {@link
  * OnVideoEditedListener}. {@link #cancel()} abandons an export in progress, and reports nothing.
  * Start and cancel on the main thread, which is the one the export itself is driven from.</p>
+ *
+ * <p>An HDR recording stays HDR, with its transfer and 10-bit colour, where the device can
+ * encode it, and is tone mapped to standard range where it cannot. A 360° recording stays one
+ * when the edits keep its whole frame the same way up. What the encoder leaves out of the edited
+ * file's description of its picture, its spherical projection and HDR colour boxes, is copied
+ * back from the recording before the result is reported.</p>
  *
  * <pre>{@code
  * VideoEditor editor = new VideoEditor(context, recording, clip, new VideoEdits.Builder()
@@ -58,10 +77,17 @@ public class VideoEditor {
     /** Delivers the result on the main thread, where the rest of the library's callbacks land. */
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
 
+    /** Reads the items drawn over the video, or null where there are none to read. */
+    @Nullable private final Context mContext;
+    /** Where the recording's description is copied into the edited file, off the main thread. */
+    private final Executor mBackground;
+
     private final File mInput;
     private final File mOutput;
     private final VideoEdits mEdits;
     private final Exporter mExporter;
+    /** Reads how long each clip lasts, for a crossfade. */
+    private final Durations mDurations;
 
     @Nullable private OnVideoEditedListener mOnVideoEditedListener;
 
@@ -79,12 +105,19 @@ public class VideoEditor {
             if (!mRunning) {
                 return;
             }
-            mRunning = false;
-            mMainHandler.post(() -> {
-                OnVideoEditedListener listener = mOnVideoEditedListener;
-                if (listener != null) {
-                    listener.onVideoEdited(mOutput);
-                }
+            mBackground.execute(() -> {
+                describePicture(mInput, mOutput, mEdits);
+                mMainHandler.post(() -> {
+                    // A cancel while the description was being copied reports nothing.
+                    if (!mRunning) {
+                        return;
+                    }
+                    mRunning = false;
+                    OnVideoEditedListener listener = mOnVideoEditedListener;
+                    if (listener != null) {
+                        listener.onVideoEdited(mOutput);
+                    }
+                });
             });
         }
 
@@ -104,17 +137,42 @@ public class VideoEditor {
      * @param edits what to change
      */
     public VideoEditor(Context context, File input, File output, VideoEdits edits) {
-        this(input, output, edits, new TransformerExporter(context));
+        this(context.getApplicationContext(), input, output, edits,
+                new TransformerExporter(context), VideoEditor::readDurationUs, BACKGROUND);
     }
 
     @VisibleForTesting
     VideoEditor(File input, File output, VideoEdits edits, Exporter exporter) {
+        this(null, input, output, edits, exporter, VideoEditor::readDurationUs, Runnable::run);
+    }
+
+    @VisibleForTesting
+    VideoEditor(File input, File output, VideoEdits edits, Exporter exporter,
+            Executor background) {
+        this(null, input, output, edits, exporter, VideoEditor::readDurationUs, background);
+    }
+
+    @VisibleForTesting
+    VideoEditor(@Nullable Context context, File input, File output, VideoEdits edits,
+            Exporter exporter, Durations durations) {
+        this(context, input, output, edits, exporter, durations, Runnable::run);
+    }
+
+    @VisibleForTesting
+    VideoEditor(@Nullable Context context, File input, File output, VideoEdits edits,
+            Exporter exporter, Durations durations, Executor background) {
+        this.mContext = context;
         this.mInput = input;
         this.mOutput = output;
         this.mEdits = edits;
         this.mExporter = exporter;
+        this.mDurations = durations;
+        this.mBackground = background;
         exporter.setCallback(mCallback);
     }
+
+    /** One thread for every editor's file work, which is brief and rare. */
+    private static final Executor BACKGROUND = Executors.newSingleThreadExecutor();
 
     public void setOnVideoEditedListener(@Nullable OnVideoEditedListener listener) {
         mOnVideoEditedListener = listener;
@@ -134,16 +192,31 @@ public class VideoEditor {
         }
         mStarted = true;
 
-        if (!mInput.exists()) {
-            // The exporter would reach the same conclusion, but only after opening the file on
-            // one of its own threads, which puts the failure a long way from the mistake.
-            Log.w(TAG, "Cannot edit " + mInput + ", there is no such file");
+        List<File> inputs = new ArrayList<>();
+        inputs.add(mInput);
+        for (VideoEdits.Clip clip : mEdits.getClips()) {
+            inputs.add(clip.getFile());
+        }
+        for (File input : inputs) {
+            if (!input.exists()) {
+                // The exporter would reach the same conclusion, but only after opening the file
+                // on one of its own threads, which puts the failure a long way from the mistake.
+                Log.w(TAG, "Cannot edit " + input + ", there is no such file");
+                onFailure();
+                return;
+            }
+        }
+
+        Composition composition;
+        try {
+            composition = toComposition(mContext, mInput, mEdits, mDurations);
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot time the clips of " + mInput, e);
             onFailure();
             return;
         }
-
         mRunning = true;
-        mExporter.start(toComposition(mInput, mEdits), mOutput.getAbsolutePath());
+        mExporter.start(composition, mOutput.getAbsolutePath());
     }
 
     /** Abandons an export in progress. No callback follows a cancel. */
@@ -171,56 +244,202 @@ public class VideoEditor {
         });
     }
 
+    /** {@link #toComposition(Context, File, VideoEdits, Durations)} with nothing to read. */
+    @VisibleForTesting
+    static Composition toComposition(File input, VideoEdits edits) {
+        try {
+            return toComposition(null, input, edits, file -> {
+                throw new IOException("No durations to read " + file + " with");
+            });
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Copies what the recording says about its picture into the edited file, where the export
+     * left it out. A failure leaves the edited file as the export wrote it, which is still the
+     * edit asked for.
+     */
+    @WorkerThread
+    @VisibleForTesting
+    static void describePicture(File input, File output, VideoEdits edits) {
+        if (!edits.getClips().isEmpty()) {
+            // Joined clips needn't share the recording's projection or HDR grade, so the edited
+            // file is left as the export wrote it rather than claim either for all of it.
+            return;
+        }
+        try {
+            VideoDescription.carry(input, output, keepsGeometry(edits));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to describe the picture of " + output, e);
+        }
+    }
+
+    /**
+     * Whether the edited frames show the whole recorded frame the same way up, as a 360° video's
+     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame.
+     */
+    @VisibleForTesting
+    static boolean keepsGeometry(VideoEdits edits) {
+        return edits.getCrop() == null && edits.getRotationDegrees() == 0;
+    }
+
     /**
      * Translates the edits into the composition the exporter runs.
      *
-     * <p>The audio replacement is the only edit that needs more than one track: the video keeps
-     * its own sequence and the replacement audio gets a second one, looped. media3 ends a looping
-     * sequence with the longest sequence that is not looping, which here is the video, so the
-     * replacement covers the clip whatever its own length.</p>
+     * <p>The recording and the clips joined after it play one after another in one sequence.
+     * A crossfade needs two at once, so then they alternate between two sequences laid out by a
+     * {@link VideoEditTimeline}, which also tells media3's compositor how to mix them, and each
+     * clip's sound fades in and out where it overlaps its neighbours.</p>
+     *
+     * <p>Replacement audio and music each get a sequence of their own, looped. media3 ends a
+     * looping sequence with the longest sequence that is not looping, which here is the video, so
+     * either covers the clip whatever its own length. media3 mixes every sequence's sound, so
+     * music plays under the recorded sound where a replacement plays alone.</p>
+     *
+     * <p>Items drawn over the video are an effect on the whole composition, after the sequences
+     * are mixed, so they are timed by the output, as an editor's timeline shows it.</p>
+     *
+     * @param context reads the pictures of the items drawn over the video, if there are any
+     * @param durations reads how long a clip lasts, if it is crossfaded and runs to its end
+     * @throws IOException if a clip's length is needed and cannot be read
      */
     @VisibleForTesting
-    static Composition toComposition(File input, VideoEdits edits) {
-        EditedMediaItem video = toVideoItem(input, edits);
-
-        File audioSource = edits.getAudioSource();
-        if (audioSource == null) {
-            return new Composition.Builder(
-                    EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(video)))
-                    .build();
+    static Composition toComposition(@Nullable Context context, File input, VideoEdits edits,
+            Durations durations) throws IOException {
+        List<VideoEdits.Clip> clips = new ArrayList<>();
+        List<File> files = new ArrayList<>();
+        files.add(input);
+        for (VideoEdits.Clip clip : edits.getClips()) {
+            files.add(clip.getFile());
+            clips.add(clip);
         }
 
-        EditedMediaItem audio =
-                new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(audioSource)))
-                        .setRemoveVideo(true)
-                        .build();
-        return new Composition.Builder(
-                EditedMediaItemSequence.withVideoFrom(ImmutableList.of(video)),
-                new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
-                        .addItem(audio)
-                        .setIsLooping(true)
-                        .build())
+        boolean replaced = edits.getAudioSource() != null;
+        VideoEditTimeline timeline = null;
+        if (edits.getCrossfadeMs() > 0 && files.size() > 1) {
+            long[] durationsUs = new long[files.size()];
+            for (int i = 0; i < files.size(); i++) {
+                long startMs = i == 0 ? edits.getStartMs() : clips.get(i - 1).getStartMs();
+                long endMs = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
+                long endUs = endMs == VideoEdits.UNSET_TIME_MS
+                        ? durations.durationUs(files.get(i)) : endMs * 1000;
+                durationsUs[i] = (long) (Math.max(0, endUs - startMs * 1000) / edits.getSpeed());
+            }
+            timeline = VideoEditTimeline.of(durationsUs, edits.getCrossfadeMs() * 1000);
+        }
+
+        List<EditedMediaItem> items = new ArrayList<>();
+        for (int i = 0; i < files.size(); i++) {
+            long startMs = i == 0 ? edits.getStartMs() : clips.get(i - 1).getStartMs();
+            long endMs = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
+            items.add(toVideoItem(files.get(i), startMs, endMs, edits,
+                    timeline == null || replaced || edits.isAudioRemoved()
+                            ? ImmutableList.of() : ImmutableList.of(fadesOf(timeline, i))));
+        }
+
+        List<EditedMediaItemSequence> sequences = new ArrayList<>();
+        if (timeline == null) {
+            sequences.add(replaced
+                    ? EditedMediaItemSequence.withVideoFrom(items)
+                    : EditedMediaItemSequence.withAudioAndVideoFrom(items));
+        } else {
+            ImmutableSet<Integer> trackTypes = replaced || edits.isAudioRemoved()
+                    ? ImmutableSet.of(C.TRACK_TYPE_VIDEO)
+                    : ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO);
+            for (int layer = 0; layer < 2; layer++) {
+                EditedMediaItemSequence.Builder sequence =
+                        new EditedMediaItemSequence.Builder(trackTypes);
+                for (int i = layer; i < items.size(); i += 2) {
+                    long gap = timeline.gapBeforeUs(i);
+                    if (gap > 0) {
+                        sequence.addGap(gap);
+                    }
+                    sequence.addItem(items.get(i));
+                }
+                if (timeline.gapAfterUs(layer) > 0) {
+                    sequence.addGap(timeline.gapAfterUs(layer));
+                }
+                sequences.add(sequence.build());
+            }
+        }
+
+        File audioSource = edits.getAudioSource();
+        if (audioSource != null) {
+            sequences.add(loopingAudio(audioSource, 1f));
+        }
+        File music = edits.getBackgroundMusic();
+        if (music != null) {
+            sequences.add(loopingAudio(music, edits.getBackgroundMusicVolume()));
+        }
+
+        Composition.Builder composition = new Composition.Builder(sequences);
+        if (timeline != null) {
+            composition.setVideoCompositorSettings(timeline);
+        }
+        if (!edits.getOverlays().isEmpty()) {
+            if (context == null) {
+                throw new IllegalStateException("Items over a video need a context to read them");
+            }
+            composition.setEffects(new Effects(ImmutableList.of(), ImmutableList.of(
+                    new OverlayEffect(ImmutableList.of(new VideoEditOverlay(context,
+                            edits.getOverlays(), edits.getOverlayCanvasWidth(),
+                            edits.getOverlayCanvasHeight()))))));
+        }
+        return composition.build();
+    }
+
+    /** A clip's sound fading in from the clip before it and out into the clip after it. */
+    private static AudioProcessor fadesOf(@NonNull VideoEditTimeline timeline, int clip) {
+        long fade = timeline.crossfadeUs();
+        return new VideoEditGain(1f, clip > 0 ? fade : 0,
+                clip < timeline.clipCount() - 1 ? fade : 0, timeline.durationUs(clip));
+    }
+
+    /** A sequence of one file's sound, looped, at a volume. */
+    private static EditedMediaItemSequence loopingAudio(@NonNull File file, float volume) {
+        EditedMediaItem.Builder audio =
+                new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file)))
+                        .setRemoveVideo(true);
+        if (volume != 1f) {
+            audio.setEffects(new Effects(
+                    ImmutableList.of(new VideoEditGain(volume, 0, 0, C.TIME_UNSET)),
+                    ImmutableList.of()));
+        }
+        return new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
+                .addItem(audio.build())
+                .setIsLooping(true)
                 .build();
     }
 
-    private static EditedMediaItem toVideoItem(File input, VideoEdits edits) {
+    // ExperimentalApi for SpeedParameters: media3's stable setSpeed(SpeedProvider) lets the pitch
+    // follow the speed, and only SpeedParameters can say to keep it.
+    @OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
+    private static EditedMediaItem toVideoItem(File input, long startMs, long endMs,
+            VideoEdits edits, List<AudioProcessor> audioProcessors) {
         MediaItem.Builder mediaItem = new MediaItem.Builder().setUri(Uri.fromFile(input));
-        if (edits.getStartMs() > 0 || edits.getEndMs() != VideoEdits.UNSET_TIME_MS) {
+        if (startMs > 0 || endMs != VideoEdits.UNSET_TIME_MS) {
             MediaItem.ClippingConfiguration.Builder clipping =
                     new MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(edits.getStartMs());
-            if (edits.getEndMs() != VideoEdits.UNSET_TIME_MS) {
-                clipping.setEndPositionMs(edits.getEndMs());
+                            .setStartPositionMs(startMs);
+            if (endMs != VideoEdits.UNSET_TIME_MS) {
+                clipping.setEndPositionMs(endMs);
             }
             mediaItem.setClippingConfiguration(clipping.build());
         }
 
         // Only an explicit removal is expressed here; a replacement restricts the sequence to its
         // video track instead.
-        return new EditedMediaItem.Builder(mediaItem.build())
+        EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(ImmutableList.of(), toVideoEffects(edits)))
-                .build();
+                .setEffects(new Effects(audioProcessors, toVideoEffects(edits)));
+        if (edits.getSpeed() != 1f) {
+            // Sonic stretches the sound to the new pace without changing its pitch.
+            item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
+                    /* shouldMaintainPitch= */ true));
+        }
+        return item.build();
     }
 
     /**
@@ -263,6 +482,48 @@ public class VideoEditor {
         return 1f - fractionOfHeight * 2f;
     }
 
+    /** How long a recording lasts, in microseconds, read from the file. */
+    private static long readDurationUs(@NonNull File file) throws IOException {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            String duration =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (duration == null) {
+                throw new IOException(file + " does not say how long it lasts");
+            }
+            return Long.parseLong(duration) * 1000;
+        } catch (RuntimeException e) {
+            throw new IOException("Unable to read how long " + file + " lasts", e);
+        } finally {
+            try {
+                retriever.release();
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Unable to release the reader of " + file, e);
+            }
+        }
+    }
+
+    /** One speed throughout a clip. */
+    private static final class ConstantSpeed implements SpeedProvider {
+        /** How much faster than recorded the clip plays. */
+        private final float mSpeed;
+
+        ConstantSpeed(float speed) {
+            mSpeed = speed;
+        }
+
+        @Override
+        public float getSpeed(long timeUs) {
+            return mSpeed;
+        }
+
+        @Override
+        public long getNextSpeedChangeTimeUs(long timeUs) {
+            return C.TIME_UNSET;
+        }
+    }
+
     /**
      * Reports the edited file, with the same shape as
      * {@link CameraView.OnVideoCapturedListener}. Both methods are called on the main thread.
@@ -270,6 +531,12 @@ public class VideoEditor {
     public interface OnVideoEditedListener {
         void onVideoEdited(File file);
         void onFailure();
+    }
+
+    /** Reads how long a recording lasts, which a crossfade needs to lay out its clips. */
+    interface Durations {
+        /** The length of a recording, in microseconds. */
+        long durationUs(@NonNull File file) throws IOException;
     }
 
     /**
