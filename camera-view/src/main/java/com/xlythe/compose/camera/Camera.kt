@@ -14,10 +14,12 @@ import android.os.Looper
 import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
+import android.view.KeyEvent
 import androidx.annotation.RawRes
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,16 @@ enum class PanoramaMode {
 
     /** Everything, from straight up to straight down. */
     PHOTOSPHERE
+}
+
+/** What holding a shutter key or the stylus's button does. See [CameraController.setKeyHoldAction]. */
+enum class KeyHoldAction {
+    /** Nothing more: the picture is taken when the key is let go. */
+    NONE,
+    /** Records until the key is let go, as Pixel cameras do. Needs RECORD_AUDIO. */
+    RECORD,
+    /** Takes a burst, filed in the gallery, until the key is let go, as Samsung's camera does. */
+    BURST
 }
 
 /** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
@@ -180,7 +192,12 @@ data class CameraState(
     /** Whether [CameraController.enterBackgroundReplacement] is in force. */
     val isReplacingBackground: Boolean = false,
     /** Whether a panorama or photosphere is being swept or saved. */
-    val isCapturingPanorama: Boolean = false
+    val isCapturingPanorama: Boolean = false,
+    /**
+     * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
+     * empty where it cannot record slow motion.
+     */
+    val supportedSlowMotionFrameRates: List<Int> = emptyList()
 )
 
 interface CameraController {
@@ -253,6 +270,14 @@ interface CameraController {
      */
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(): VideoStream?
+
+    /**
+     * Starts a stream shaped by [params]: its size and bit rate, whether it carries audio, the
+     * format the receiving device said it plays, and the speech processing to apply. Null when
+     * there is no camera on screen to stream from.
+     */
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
     fun confirmPicture()
     fun confirmVideo()
@@ -358,6 +383,25 @@ interface CameraController {
 
     /** Stops replacing the background, and draws through [Camera]'s frameRenderer again. */
     fun exitBackgroundReplacement()
+
+    /**
+     * Hands the camera a key, as a phone's camera app hears them: the camera key, Space, Enter
+     * and a headset's button take a picture, held they do what [setKeyHoldAction] says, and the
+     * volume keys do the same once [setVolumeKeysEnabled] turns them on. Pass on what
+     * `Modifier.onKeyEvent` hears, the key going down and coming up.
+     *
+     * @return whether the camera took the key
+     */
+    fun dispatchKeyEvent(event: KeyEvent): Boolean = false
+
+    /**
+     * Lets the volume keys work the shutter, as in Pixel and Samsung cameras and for a Bluetooth
+     * selfie remote. Off until asked for, because it takes the keys from the system's volume.
+     */
+    fun setVolumeKeysEnabled(enabled: Boolean) {}
+
+    /** What holding a shutter key or the stylus's button does: [KeyHoldAction.RECORD] at first. */
+    fun setKeyHoldAction(action: KeyHoldAction) {}
 }
 
 private class CameraControllerImpl(
@@ -470,6 +514,11 @@ private class CameraControllerImpl(
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? {
         return getView()?.stream()
+    }
+
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    override fun stream(params: VideoStream.Params): VideoStream? {
+        return getView()?.stream(params)
     }
 
     override fun toggleCamera() {
@@ -679,6 +728,38 @@ private class CameraControllerImpl(
         frameEffects.restore(view)
         onCameraStateChanged()
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val view = getView() ?: return false
+        // Straight to the view's own handling: a view group only dispatches a key to itself
+        // while it holds the focus, and in a composition the focus is the composable's.
+        val handled = when (event.action) {
+            KeyEvent.ACTION_DOWN -> view.onKeyDown(event.keyCode, event)
+            KeyEvent.ACTION_UP -> view.onKeyUp(event.keyCode, event)
+            else -> false
+        }
+        // A held key may have started or ended a recording, which CameraState reports.
+        onCameraStateChanged()
+        return handled
+    }
+
+    override fun setVolumeKeysEnabled(enabled: Boolean) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for setVolumeKeysEnabled")
+            return
+        }
+        view.isVolumeKeysEnabled = enabled
+    }
+
+    override fun setKeyHoldAction(action: KeyHoldAction) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for setKeyHoldAction")
+            return
+        }
+        view.keyHoldAction = action.toCameraView()
+    }
 }
 
 /**
@@ -727,7 +808,8 @@ private fun CameraView.readCameraState(): CameraState {
         isAnalyzingFrames = isAnalyzingFrames,
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
-        isCapturingPanorama = isCapturingPanorama
+        isCapturingPanorama = isCapturingPanorama,
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
     )
 }
 
@@ -769,6 +851,12 @@ private fun DynamicRange.toCameraView() = when (this) {
 private fun PanoramaMode.toCameraView() = when (this) {
     PanoramaMode.PANORAMA -> CameraView.PanoramaMode.PANORAMA
     PanoramaMode.PHOTOSPHERE -> CameraView.PanoramaMode.PHOTOSPHERE
+}
+
+private fun KeyHoldAction.toCameraView() = when (this) {
+    KeyHoldAction.NONE -> CameraView.KeyHoldAction.NONE
+    KeyHoldAction.RECORD -> CameraView.KeyHoldAction.RECORD
+    KeyHoldAction.BURST -> CameraView.KeyHoldAction.BURST
 }
 
 private fun Extension.toCameraView() = when (this) {
@@ -852,6 +940,13 @@ fun Camera(
             }
         }
     }
+    // Key settings asked of the controller before this camera showed reach it once it binds.
+    val boundController = hoisted?.bound?.value
+    LaunchedEffect(boundController) {
+        if (boundController != null) {
+            hoisted?.applyKeySettings(boundController)
+        }
+    }
     CameraImpl(
         modifier = modifier,
         quality = settings.quality,
@@ -876,6 +971,7 @@ fun Camera(
         stabilizationEnabled = settings.stabilizationEnabled,
         lowLightBoostEnabled = settings.lowLightBoostEnabled,
         motionPhotoEnabled = settings.motionPhotoEnabled,
+        slowMotionFrameRate = settings.slowMotionFrameRate,
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
         controller = bound,
@@ -959,6 +1055,11 @@ fun Camera(
  *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
+ * @param slowMotionFrameRate How many frames a second a recording is taken at for slow motion, one
+ *  of [CameraState.supportedSlowMotionFrameRates], or 0 to record normally. A slow-motion
+ *  recording plays back at 30 frames a second without sound, so 240 plays eight times slower.
+ *  Read when [CameraController.startRecording] is called. A recording at a rate the camera does
+ *  not take, or while a [frameRenderer] draws, fails, and pictures fail while one runs.
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
@@ -1012,6 +1113,7 @@ fun Camera(
     stabilizationEnabled: Boolean = false,
     lowLightBoostEnabled: Boolean = false,
     motionPhotoEnabled: Boolean = false,
+    slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
     frameRenderer: FrameRenderer? = null,
@@ -1056,6 +1158,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = motionPhotoEnabled,
+        slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -1151,6 +1254,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = false,
+        slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -1269,6 +1373,7 @@ private fun CameraImpl(
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
+    slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     controller: MutableState<CameraController?>,
@@ -1516,6 +1621,7 @@ private fun CameraImpl(
         }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
+        view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

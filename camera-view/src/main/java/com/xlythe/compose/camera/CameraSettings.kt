@@ -1,5 +1,6 @@
 package com.xlythe.compose.camera
 
+import androidx.annotation.IntRange
 import androidx.annotation.RawRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -102,6 +103,14 @@ class CameraSettings {
     /** Whether each picture is a motion photo, on a camera that can take one. */
     var motionPhotoEnabled by mutableStateOf(false)
 
+    /**
+     * How many frames a second a recording is taken at for slow motion, one of
+     * [CameraState.supportedSlowMotionFrameRates], or 0 to record at normal speed.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var slowMotionFrameRate by mutableIntStateOf(0)
+
     /** Whether the platform's click and recording tones play, where the law does not require them. */
     var shutterSoundEnabled by mutableStateOf(true)
 
@@ -125,6 +134,7 @@ class CameraSettings {
                     it.pictureFormat.name, it.dynamicRange.name, it.extension.name,
                     it.pictureQuality, it.stabilizationEnabled, it.lowLightBoostEnabled,
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
+                    it.slowMotionFrameRate,
                 )
             },
             restore = { saved ->
@@ -152,6 +162,7 @@ class CameraSettings {
                     motionPhotoEnabled = saved[20] as Boolean
                     shutterSoundEnabled = saved[21] as Boolean
                     shutterSound = saved[22] as Int
+                    slowMotionFrameRate = saved[23] as Int
                 }
             },
         )

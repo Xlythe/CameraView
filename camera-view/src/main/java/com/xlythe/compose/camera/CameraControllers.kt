@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -44,6 +45,15 @@ internal class HoistedCameraController : CameraController {
 
     /** The settings of the [Camera] showing this controller, or null for none. */
     var settings: CameraSettings? = null
+
+    /**
+     * Whether the volume keys work the shutter, as last asked, or null if never asked. Kept so a
+     * camera that shows this controller later, or after a rotation, is given it too.
+     */
+    private var volumeKeysEnabled: Boolean? = null
+
+    /** What holding a shutter key does, as last asked, or null if never asked; kept likewise. */
+    private var keyHoldAction: KeyHoldAction? = null
 
     override val state: CameraState?
         get() = published.value
@@ -91,6 +101,10 @@ internal class HoistedCameraController : CameraController {
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? = target("stream")?.stream()
+
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    override fun stream(params: VideoStream.Params): VideoStream? =
+        target("stream")?.stream(params)
 
     /**
      * Switches the lens in the settings, which are the source of truth, so a recomposition keeps
@@ -177,5 +191,25 @@ internal class HoistedCameraController : CameraController {
 
     override fun exitBackgroundReplacement() {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
+    }
+
+    /** A key while no camera shows this controller is not taken, and goes elsewhere. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        bound.value?.dispatchKeyEvent(event) ?: false
+
+    override fun setVolumeKeysEnabled(enabled: Boolean) {
+        volumeKeysEnabled = enabled
+        bound.value?.setVolumeKeysEnabled(enabled)
+    }
+
+    override fun setKeyHoldAction(action: KeyHoldAction) {
+        keyHoldAction = action
+        bound.value?.setKeyHoldAction(action)
+    }
+
+    /** Gives a camera that has just bound the key settings asked of this controller before. */
+    fun applyKeySettings(controller: CameraController) {
+        volumeKeysEnabled?.let(controller::setVolumeKeysEnabled)
+        keyHoldAction?.let(controller::setKeyHoldAction)
     }
 }
