@@ -261,6 +261,16 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
     private static final String EXTRA_SHUTTER_SOUND_RES = "shutter_sound_res";
+    /**
+     * Stands for a colour the layout did not set: fully transparent with the low bit set, which
+     * no layout means, since nothing would see it.
+     */
+    @ColorInt
+    private static final int UNSET_COLOR = 0x00000001;
+    /** Saved-state key for whether the grid shows. */
+    private static final String EXTRA_GRID = "grid";
+    /** Saved-state key for whether the level shows. */
+    private static final String EXTRA_LEVEL = "level";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -538,6 +548,31 @@ public class CameraView extends FrameLayout {
     @ColorInt
     private int mFocusReticleLockedColor = FocusReticle.DEFAULT_LOCKED_COLOR;
 
+    /** Divides the preview into thirds each way while {@link #mGridEnabled}. */
+    @Nullable
+    private PreviewGrid mGrid;
+    /** Whether the grid shows. Off by default. */
+    private boolean mGridEnabled;
+    /** The grid's colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mGridColor = UNSET_COLOR;
+    /** The grid's line width from the layout, or a negative number for the default. */
+    private float mGridLineWidth = -1;
+    /** Shows how far the phone is from level while {@link #mLevelEnabled}. */
+    @Nullable
+    private LevelIndicator mLevel;
+    /** Whether the level shows. Off by default. */
+    private boolean mLevelEnabled;
+    /** The level's colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mLevelColor = UNSET_COLOR;
+    /** The level's colour once level, from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mLevelActivatedColor = UNSET_COLOR;
+    /** The level's pitch guide colour, from the layout, or {@link #UNSET_COLOR} for green. */
+    @ColorInt
+    private int mLevelGuideColor = UNSET_COLOR;
+
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
     private boolean mVolumeKeysEnabled;
@@ -783,6 +818,14 @@ public class CameraView extends FrameLayout {
                     R.styleable.CameraView_focusReticleColor, FocusReticle.DEFAULT_FOCUSING_COLOR);
             mFocusReticleLockedColor = a.getColor(
                     R.styleable.CameraView_focusReticleLockedColor, FocusReticle.DEFAULT_LOCKED_COLOR);
+            mGridEnabled = a.getBoolean(R.styleable.CameraView_gridEnabled, false);
+            mGridColor = a.getColor(R.styleable.CameraView_gridColor, UNSET_COLOR);
+            mGridLineWidth = a.getDimension(R.styleable.CameraView_gridLineWidth, -1);
+            mLevelEnabled = a.getBoolean(R.styleable.CameraView_levelEnabled, false);
+            mLevelColor = a.getColor(R.styleable.CameraView_levelColor, UNSET_COLOR);
+            mLevelActivatedColor = a.getColor(
+                    R.styleable.CameraView_levelActivatedColor, UNSET_COLOR);
+            mLevelGuideColor = a.getColor(R.styleable.CameraView_levelGuideColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -809,6 +852,24 @@ public class CameraView extends FrameLayout {
             return;
         }
         addView(mCameraView = new TextureView(getContext()));
+        // The grid and the level are drawn over the preview and under a capture awaiting
+        // confirmation, which covers them, since neither means anything over a still.
+        addView(mGrid = new PreviewGrid(getContext()));
+        if (mGridColor != UNSET_COLOR) {
+            mGrid.setLineColor(mGridColor);
+        }
+        if (mGridLineWidth >= 0) {
+            mGrid.setLineWidth(mGridLineWidth);
+        }
+        mGrid.setVisibility(mGridEnabled ? View.VISIBLE : View.GONE);
+        addView(mLevel = new LevelIndicator(getContext()));
+        mLevel.setColors(mLevelColor != UNSET_COLOR ? mLevelColor : mLevel.getColor(),
+                mLevelActivatedColor != UNSET_COLOR
+                        ? mLevelActivatedColor : mLevel.getLevelColor());
+        if (mLevelGuideColor != UNSET_COLOR) {
+            mLevel.setGuideColor(mLevelGuideColor);
+        }
+        mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
         addView(mImagePreview = new ImageView(getContext()));
         addView(mVideoPreview = new VideoView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
@@ -857,6 +918,8 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
+        state.putBoolean(EXTRA_GRID, isGridEnabled());
+        state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -898,6 +961,8 @@ public class CameraView extends FrameLayout {
             setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
+            setGridEnabled(state.getBoolean(EXTRA_GRID));
+            setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -3113,6 +3178,60 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Whether to draw a grid over the preview, two lines each way that divide what the user sees
+     * of it into thirds. Off by default.
+     *
+     * <p>The lines are the theme's {@code colorControlNormal}, 1dp wide, over a faint shadow so
+     * they show on a bright scene too. The {@code gridColor} and {@code gridLineWidth} attributes
+     * change them.</p>
+     */
+    @MainThread
+    public void setGridEnabled(boolean enabled) {
+        mGridEnabled = enabled;
+        if (mGrid != null) {
+            mGrid.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @MainThread
+    public boolean isGridEnabled() {
+        return mGridEnabled;
+    }
+
+    /**
+     * Whether to show a level over the preview. Off by default.
+     *
+     * <p>Held nearly upright, in portrait or landscape, a thin ring sits in the middle of the
+     * preview, with a line across it that follows the horizon as the phone rolls, fixed marks
+     * either side, and a ladder of dashes for how far the camera points up or down. Within a
+     * degree of level the line settles on the marks and lights up, and the phone ticks once if
+     * the user has touch feedback on. The dash nearest the camera's pitch lights in a guide
+     * colour, and within a degree of pointing level the middle of the ladder lights instead,
+     * whatever the roll. Rolled past 10 degrees it fades out with the roll. Pointed at the floor
+     * or the ceiling, a dot marks straight down (or up) inside the ring; within a degree of flat
+     * it drops into a small target in the middle and lights up, with the same tick. At other
+     * angles it fades away. It reads the phone's motion sensors only while it can be seen.</p>
+     *
+     * <p>The lines are white, lit amber once aligned, and the guide is green. Amber rather
+     * than the theme's accent, because aligned is a status an accent can't carry: a green one
+     * is lost beside the guide, a red one reads as an error, a blue one as information. The
+     * {@code levelColor}, {@code levelActivatedColor} and {@code levelGuideColor} attributes
+     * change them.</p>
+     */
+    @MainThread
+    public void setLevelEnabled(boolean enabled) {
+        mLevelEnabled = enabled;
+        if (mLevel != null) {
+            mLevel.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @MainThread
+    public boolean isLevelEnabled() {
+        return mLevelEnabled;
+    }
+
+    /**
      * Plays the platform's camera sounds: a click as a picture is taken, and a tone as a
      * recording starts and stops. A burst plays its own: a click looped while it runs, and a tone
      * once it ends. On by default, as in the platform's own camera app.
@@ -3523,6 +3642,19 @@ public class CameraView extends FrameLayout {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
+        // The preview fills its texture view, cropped to it, so that is what the user sees of it.
+        if (mGrid != null) {
+            mGrid.setArea(mCameraView.getLeft() - mGrid.getLeft(),
+                    mCameraView.getTop() - mGrid.getTop(),
+                    mCameraView.getRight() - mGrid.getLeft(),
+                    mCameraView.getBottom() - mGrid.getTop());
+        }
+        if (mLevel != null) {
+            mLevel.setArea(mCameraView.getLeft() - mLevel.getLeft(),
+                    mCameraView.getTop() - mLevel.getTop(),
+                    mCameraView.getRight() - mLevel.getLeft(),
+                    mCameraView.getBottom() - mLevel.getTop());
+        }
         if (changed) {
             // The transform is re-aimed on every pass, so the preview keeps showing the scene at
             // the right shape throughout. Reconfiguring the camera waits: a resize arrives as a
