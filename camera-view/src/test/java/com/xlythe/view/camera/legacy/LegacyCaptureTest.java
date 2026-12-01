@@ -30,6 +30,7 @@ import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.ShadowPreviewlessCamera;
+import com.xlythe.view.camera.shadow.ShadowRecordingCamera;
 
 import org.junit.After;
 import org.junit.Before;
@@ -39,6 +40,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLooper;
@@ -381,6 +383,36 @@ public class LegacyCaptureTest {
         module.stopRecording();
         idle();
         assertFalse("stopping has to leave it not recording", module.isRecording());
+    }
+
+    /**
+     * A recording turns the camera's preview callback off, and whatever reads preview frames gets
+     * them again once it stops, without the camera being reopened.
+     */
+    @Test
+    @Config(shadows = ShadowRecordingCamera.class)
+    public void previewFramesCarryOnAfterARecording() throws IOException {
+        AtomicInteger frames = new AtomicInteger();
+        module.open();
+        idle();
+        module.setPreviewFrameListener(
+                (nv21, width, height, rotationDegrees, frontFacing) -> frames.incrementAndGet());
+        ShadowRecordingCamera camera = Shadow.extract(ReflectionHelpers.getField(module, "mCamera"));
+        byte[] frame = new byte[1280 * 720 * 3 / 2];
+        camera.deliverPreviewFrame(frame);
+        assertEquals(1, frames.get());
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        camera.deliverPreviewFrame(frame);
+        assertEquals("the recording has the camera's frames", 1, frames.get());
+        module.stopRecording();
+        idle();
+        camera.deliverPreviewFrame(frame);
+
+        assertEquals("frames flow again once the recording stops", 2, frames.get());
     }
 
     /** Every quality picks a profile, and the fall-through has to land somewhere. */
