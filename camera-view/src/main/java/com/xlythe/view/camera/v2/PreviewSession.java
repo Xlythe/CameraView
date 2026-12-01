@@ -239,7 +239,7 @@ class PreviewSession extends SessionImpl {
                         "Expected a SurfaceTexture to exist, but none does. "
                             + "Was the SurfaceTexture already closed?");
             }
-            texture.setDefaultBufferSize(getWidth(), getHeight());
+            mCameraView.sizePreviewBuffer(this, texture, getWidth(), getHeight());
 
             FrameRenderThread effect = mCameraView.getEffect();
             if (effect != null) {
@@ -355,6 +355,7 @@ class PreviewSession extends SessionImpl {
                 mHold.release();
                 mHold = null;
             }
+            mCameraView.forgetPreviewBufferSize(this);
             mProfile = Camera2Module.STANDARD_PROFILE;
         }
     }

@@ -819,6 +819,7 @@ What shows depends on what the device decodes:
 | Animated WebP, HEIF and HEIC | Android 9 and newer |
 | AVIF, and animated AVIF | Android 12 and newer |
 | DNG | Android 7.0 and newer; before that, the preview it carries, if any |
+| DNG 1.7 whose raw image is JPEG XL, as ProRAW and Expert RAW can write | as the largest preview it carries: a JPEG XL one with the [JPEG XL add-on](#jpeg-xl), a JPEG one without; not shown if it has neither |
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |

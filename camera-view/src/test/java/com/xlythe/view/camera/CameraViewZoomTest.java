@@ -606,6 +606,7 @@ public class CameraViewZoomTest {
     }
 
     private static void idle() {
-        ShadowLooper.idleMainLooper();
+        // After the Camera2 backend's closing thread, whose onClosed a lens switch waits for.
+        FakeCamera2.idleMainLooper();
     }
 }
