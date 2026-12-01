@@ -2094,6 +2094,11 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void setQuality(CameraView.Quality quality) {
+        if (quality == getQuality()) {
+            // The session already has these dimensions; rebuilding it would only stall the
+            // preview, as an app restoring its settings in onResume would every time.
+            return;
+        }
         super.setQuality(quality);
 
         // The dimensions belong to the session, so it is rebuilt with them - except while
