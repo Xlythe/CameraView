@@ -24,7 +24,10 @@ final class JxlDngFiles {
     private static final int IFD0 = 8;
 
     /** Where each of IFD0's SubIFDs starts, in order. */
-    private static final int[] SUB_IFDS = {159978, 163076, 163652, 164056, 164774, 165316};
+    static final int[] SUB_IFDS = {159978, 163076, 163652, 164056, 164774, 165316};
+
+    /** Where the 2048x1365 linear raw's OpcodeList2 starts. */
+    private static final int SUBIFD3_OPCODE_LIST_2 = 164518;
 
     /** The TIFF tag of what an IFD's image is. */
     private static final int NEW_SUBFILE_TYPE = 254;
@@ -40,10 +43,25 @@ final class JxlDngFiles {
 
     private JxlDngFiles() {}
 
+    /**
+     * The fixture made with its CFA raw, the main image, in lossless JPEG XL rather than lossless
+     * JPEG, every tag kept (see NOTICE.md).
+     */
+    static final String CFA_NAME = "rawpixls_canon_eos7dmk2_jxl_cfa_crop.dng";
+
     /** The fixture as it is. */
     static byte[] real() throws IOException {
-        try (InputStream in = JxlDngFiles.class.getResourceAsStream("/media/" + NAME)) {
-            assertNotNull(NAME, in);
+        return read(NAME);
+    }
+
+    /** The fixture with its CFA raw in JPEG XL. */
+    static byte[] cfa() throws IOException {
+        return read(CFA_NAME);
+    }
+
+    private static byte[] read(String name) throws IOException {
+        try (InputStream in = JxlDngFiles.class.getResourceAsStream("/media/" + name)) {
+            assertNotNull(name, in);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[64 * 1024];
             int read;
@@ -72,6 +90,36 @@ final class JxlDngFiles {
         for (int i = 3; i < 6; i++) {
             set(file, SUB_IFDS[i], PHOTOMETRIC, 2);
         }
+        return file;
+    }
+
+    /**
+     * The fixture with its 2048x1365 JPEG XL linear raw as the main image (NewSubFileType 1 made
+     * 0), as ProRAW keeps its linear raw, and its CFA raw a reduced-resolution one (0 made 1).
+     * Its 1024x683 JPEG preview stays, smaller than the raw.
+     *
+     * @param orientation the Exif orientation IFD0 gives the picture
+     */
+    static byte[] linearRawMain(int orientation) throws IOException {
+        byte[] file = real();
+        set(file, IFD0, ORIENTATION, orientation);
+        set(file, SUB_IFDS[0], NEW_SUBFILE_TYPE, 1);
+        set(file, SUB_IFDS[3], NEW_SUBFILE_TYPE, 0);
+        return file;
+    }
+
+    /**
+     * The fixture with the first MapPolynomial of its 2048x1365 linear raw's OpcodeList2 cut to
+     * the top 100 rows, which the development doesn't do, and which may not be skipped.
+     */
+    static byte[] partialPolynomial() throws IOException {
+        byte[] file = real();
+        // The list's count, then the opcode's ID, version, flags and size, then its top and
+        // left, then its bottom: big-endian, as opcode lists always are.
+        int bottom = SUBIFD3_OPCODE_LIST_2 + 4 + 16 + 8;
+        assertEquals(1365, (file[bottom + 2] & 0xFF) << 8 | (file[bottom + 3] & 0xFF));
+        file[bottom + 2] = 0;
+        file[bottom + 3] = 100;
         return file;
     }
 

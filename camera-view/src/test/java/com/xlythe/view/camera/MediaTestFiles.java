@@ -19,6 +19,11 @@ public final class MediaTestFiles {
         JpegXl.setCodecForTesting(fake ? FakeJxlCodec.class : null);
     }
 
+    /** Stands in a fake for an add-on from before it developed raws, which only decodes. */
+    public static void useOldFakeJpegXl() {
+        JpegXl.setCodecForTesting(OldFakeJxlCodec.class);
+    }
+
     /** A movie with one video track. */
     public static byte[] movie() {
         return MediaTagsBoxTest.movie(new byte[0]);
