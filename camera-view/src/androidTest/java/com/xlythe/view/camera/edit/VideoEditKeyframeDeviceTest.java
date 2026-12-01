@@ -387,7 +387,10 @@ public final class VideoEditKeyframeDeviceTest {
             long sourceStartUs, float speed, @NonNull String table) throws IOException {
         Overlay sticker = items.get(0);
         Overlay text = items.get(1);
+        float strength = fullStrength(frames, sticker);
+        Log.i(TAG, table + ": the sticker's colour comes out at " + strength + " of BT.709's");
         try (Writer writer = new FileWriter(new File(mKept, table))) {
+            writer.write("# the sticker's full colour is " + strength + " of BT.709's\n");
             writer.write("timeUs\tbarX\texpectedBarX\tstickerX\tstickerY\texpectedX\texpectedY"
                     + "\tturn\texpectedTurn\topacity\texpectedOpacity\tarea\texpectedArea"
                     + "\ttextX\ttextY\texpectedTextX\texpectedTextY\n");
@@ -399,8 +402,9 @@ public final class VideoEditKeyframeDeviceTest {
                         frame.timeUs, frame.barX, expectedBarX(frame.timeUs, sourceStartUs, speed),
                         frame.magenta.x, frame.magenta.y, pose.getCenterX(), pose.getCenterY(),
                         frame.magenta.turn, pose.getRotationDegrees(),
-                        frame.opacityAt(pose), pose.getOpacity(), frame.magenta.area,
-                        expectedArea(pose), frame.green.x, frame.green.y,
+                        frame.opacityAt(pose) / strength, pose.getOpacity(),
+                        frame.magenta.area / strength, expectedArea(pose), frame.green.x,
+                        frame.green.y,
                         text.isShownAtMicros(frame.timeUs) ? words.getCenterX() : -1,
                         text.isShownAtMicros(frame.timeUs) ? words.getCenterY() : -1));
             }
@@ -421,9 +425,9 @@ public final class VideoEditKeyframeDeviceTest {
                     halfTurnDifference(frame.magenta.turn, pose.getRotationDegrees()),
                     TURN_TOLERANCE);
             assertEquals("the sticker's opacity" + at,
-                    pose.getOpacity(), frame.opacityAt(pose), OPACITY_TOLERANCE);
+                    pose.getOpacity(), frame.opacityAt(pose) / strength, OPACITY_TOLERANCE);
             float area = expectedArea(pose);
-            assertEquals("the sticker's size" + at, area, frame.magenta.area,
+            assertEquals("the sticker's size" + at, area, frame.magenta.area / strength,
                     area * AREA_TOLERANCE);
 
             if (text.isShownAtMicros(frame.timeUs)) {
@@ -437,6 +441,29 @@ public final class VideoEditKeyframeDeviceTest {
                         frame.green.weight < 20);
             }
         }
+    }
+
+    /**
+     * How strong the sticker's magenta comes out where it is fully opaque, against magenta's
+     * chroma under BT.709: the median over the frames where it stands at full opacity. Encoders
+     * write different colour matrices (under BT.601 magenta's chroma is about 0.88 of BT.709's)
+     * and do not always say which, so opacity and size are read against this. It is checked to
+     * be near 1, so a sticker drawn faded throughout still fails.
+     */
+    private static float fullStrength(@NonNull List<Frame> frames, @NonNull Overlay sticker) {
+        List<Float> strengths = new ArrayList<>();
+        for (Frame frame : frames) {
+            Overlay pose = sticker.atMicros(frame.timeUs);
+            if (pose.getOpacity() >= 0.999f) {
+                strengths.add(frame.opacityAt(pose));
+            }
+        }
+        assertTrue("frames with the sticker fully opaque", !strengths.isEmpty());
+        Collections.sort(strengths);
+        float strength = strengths.get(strengths.size() / 2);
+        assertTrue("magenta comes out as magenta, at " + strength + " of BT.709's",
+                strength > 0.8f && strength < 1.1f);
+        return strength;
     }
 
     /**

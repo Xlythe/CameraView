@@ -189,7 +189,8 @@ final class VideoEditSyntheticRecording {
         }
         if (format == null) {
             extractor.release();
-            return "no video track";
+            // As AV1 in MP4 is to the platform's extractor before Android 10.
+            return "no video track the platform reads in " + file.getName();
         }
         // Without the frame rate, which some releases refuse to match on.
         MediaFormat match = MediaFormat.createVideoFormat(
