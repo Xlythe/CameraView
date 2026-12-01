@@ -47,7 +47,7 @@ public class MotionTest {
     public void lettingGoRunsThePullPartlyBackwards() {
         assertEquals(1f, Motion.pull(Motion.ENDED, 0f), 0f);
         assertEquals(1f - Motion.CLEAR_REVERSE, Motion.pull(Motion.ENDED, 1f), 1e-5f);
-        assertTrue("slowly at first", Motion.pull(Motion.ENDED, 0.3f) > 0.97f);
+        assertTrue("easing out of the hold", Motion.pull(Motion.ENDED, 0.1f) > 0.97f);
     }
 
     @Test

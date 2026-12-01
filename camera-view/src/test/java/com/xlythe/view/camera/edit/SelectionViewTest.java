@@ -256,7 +256,7 @@ public class SelectionViewTest {
 
         assertNull(view.getSelection());
         assertEquals(SelectionView.SHOWING_CLEARING, view.getShowingState());
-        idle(350);
+        idle(400);
         assertEquals(SelectionView.SHOWING_NOTHING, view.getShowingState());
         assertEquals(0, view.getOutlines().length);
         assertEquals("nothing left on the picture", 0, Color.alpha(drawn().getPixel(160, 100)));
@@ -275,7 +275,7 @@ public class SelectionViewTest {
         float morph = view.getMorph();
         assertEquals(SelectionView.SHOWING_CLEARING, view.getShowingState());
         assertTrue("part way back: " + morph, morph < 0.9f && morph > 0.4f);
-        idle(150);
+        idle(200);
         assertEquals(SelectionView.SHOWING_NOTHING, view.getShowingState());
     }
 

@@ -937,7 +937,7 @@ public class SelectionView extends View {
         float t = clearing ? mClearedAt : elapsed(now, mShowingTime, mShowingScale);
         float letGo = clearing
                 ? Math.min(1f, elapsed(now, mShowingTime, mShowingScale) / CLEAR_MILLIS) : 0f;
-        float visible = 1f - letGo * letGo;
+        float visible = 1f - letGo * letGo * letGo;
         float density = mDensity;
         float morph = Motion.pull(t, letGo);
         float settle = easeInOut(Math.min(1f, t / MORPH_MILLIS));

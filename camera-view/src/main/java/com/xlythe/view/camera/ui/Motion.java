@@ -38,7 +38,7 @@ public final class Motion {
     /** How long a reveal lasts, to the end of its sweep, in milliseconds. */
     public static final long REVEAL_MILLIS = SWEEP_DELAY_MILLIS + SWEEP_MILLIS;
     /** How long a highlight takes to let go and fade away when cleared, in milliseconds. */
-    public static final long CLEAR_MILLIS = 300;
+    public static final long CLEAR_MILLIS = 360;
     /** How long an abandoned gesture takes to fade away, in milliseconds. */
     public static final long FADE_MILLIS = 220;
     /** How long a waiting gesture waits for its answer before it lets go, in milliseconds. */
@@ -117,7 +117,8 @@ public final class Motion {
      * @param letGo how far through clearing, from 0 to 1
      */
     public static float pull(float t, float letGo) {
-        float back = CLEAR_REVERSE * letGo * letGo * letGo;
+        // Back at a pace that reads before it fades, which it does mostly at the end.
+        float back = CLEAR_REVERSE * letGo * letGo * (3 - 2 * letGo);
         return spring(Math.min(1f, t / MORPH_MILLIS)) * (1f - back);
     }
 
