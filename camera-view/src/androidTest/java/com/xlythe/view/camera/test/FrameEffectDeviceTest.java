@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -249,23 +250,25 @@ public final class FrameEffectDeviceTest {
             AtomicReference<Bitmap> preview = new AtomicReference<>();
 
             boolean opened = withOpenCamera(new Quarters(), lensFacing, camera -> {
-                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                    @Override public void onVideoConfirmation() {}
+                onMain(() -> {
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
 
-                    @Override public void onVideoCaptured(File saved) {
-                        recorded.set(saved);
-                        finished.countDown();
-                    }
+                        @Override public void onVideoCaptured(File saved) {
+                            recorded.set(saved);
+                            finished.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        finished.countDown();
-                    }
+                        @Override public void onFailure() {
+                            finished.countDown();
+                        }
+                    });
+                    camera.startRecording(file);
                 });
-                camera.startRecording(file);
                 Thread.sleep(1_500);
                 preview.set(drawnPreview(camera));
                 Thread.sleep(1_500);
-                camera.stopRecording();
+                onMain(camera::stopRecording);
                 assertTrue("the recording never reported",
                         finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             });
@@ -340,38 +343,40 @@ public final class FrameEffectDeviceTest {
             AtomicReference<Bitmap> preview = new AtomicReference<>();
 
             boolean opened = withOpenCamera(new TopBand(), lensFacing, camera -> {
-                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override public void onImageConfirmation() {}
+                onMain(() -> {
+                    camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                        @Override public void onImageConfirmation() {}
 
-                    @Override public void onImageCaptured(File saved) {
-                        savedPicture.set(saved);
-                        pictured.countDown();
-                    }
+                        @Override public void onImageCaptured(File saved) {
+                            savedPicture.set(saved);
+                            pictured.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        pictured.countDown();
-                    }
-                });
-                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                    @Override public void onVideoConfirmation() {}
+                        @Override public void onFailure() {
+                            pictured.countDown();
+                        }
+                    });
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
 
-                    @Override public void onVideoCaptured(File saved) {
-                        savedVideo.set(saved);
-                        recorded.countDown();
-                    }
+                        @Override public void onVideoCaptured(File saved) {
+                            savedVideo.set(saved);
+                            recorded.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        recorded.countDown();
-                    }
+                        @Override public void onFailure() {
+                            recorded.countDown();
+                        }
+                    });
                 });
                 Thread.sleep(1_000);
                 preview.set(drawnPreview(camera));
-                camera.takePicture(picture);
+                onMain(() -> camera.takePicture(picture));
                 assertTrue("the capture never reported",
                         pictured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-                camera.startRecording(video);
+                onMain(() -> camera.startRecording(video));
                 Thread.sleep(3_000);
-                camera.stopRecording();
+                onMain(camera::stopRecording);
                 assertTrue("the recording never reported",
                         recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             });
@@ -440,21 +445,23 @@ public final class FrameEffectDeviceTest {
             AtomicReference<Bitmap> preview = new AtomicReference<>();
 
             boolean opened = withOpenCamera(new Quarters(), lensFacing, camera -> {
-                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override public void onImageConfirmation() {}
+                onMain(() -> {
+                    camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                        @Override public void onImageConfirmation() {}
 
-                    @Override public void onImageCaptured(File saved) {
-                        captured.set(saved);
-                        finished.countDown();
-                    }
+                        @Override public void onImageCaptured(File saved) {
+                            captured.set(saved);
+                            finished.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        finished.countDown();
-                    }
+                        @Override public void onFailure() {
+                            finished.countDown();
+                        }
+                    });
                 });
                 Thread.sleep(1_000);
                 preview.set(drawnPreview(camera));
-                camera.takePicture(file);
+                onMain(() -> camera.takePicture(file));
                 assertTrue("the capture never reported",
                         finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             });
@@ -481,8 +488,8 @@ public final class FrameEffectDeviceTest {
     public void ultraHdrIsNotOfferedWhileDrawing() throws Exception {
         AtomicReference<Boolean> offered = new AtomicReference<>();
 
-        withOpenCamera(new FloodFill(), camera -> offered.set(
-                camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)));
+        withOpenCamera(new FloodFill(), camera -> offered.set(onMain(
+                () -> camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR))));
 
         assertFalse("Ultra HDR offered while a renderer is drawing", offered.get());
     }
@@ -496,19 +503,21 @@ public final class FrameEffectDeviceTest {
         AtomicReference<File> captured = new AtomicReference<>();
 
         withOpenCamera(renderer, camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
             });
-            camera.takePicture(file);
             assertTrue("the capture never reported", finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
 
@@ -538,21 +547,23 @@ public final class FrameEffectDeviceTest {
         AtomicReference<File> recorded = new AtomicReference<>();
 
         withOpenCamera(renderer, camera -> {
-            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                @Override public void onVideoConfirmation() {}
+            onMain(() -> {
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
 
-                @Override public void onVideoCaptured(File saved) {
-                    recorded.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onVideoCaptured(File saved) {
+                        recorded.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.startRecording(file);
             });
-            camera.startRecording(file);
             Thread.sleep(5_000);
-            camera.stopRecording();
+            onMain(camera::stopRecording);
             assertTrue("the recording never reported",
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
@@ -748,17 +759,19 @@ public final class FrameEffectDeviceTest {
             AtomicReference<File> single = new AtomicReference<>();
 
             boolean opened = withOpenCamera(new Quarters(), lensFacing, camera -> {
-                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override public void onImageConfirmation() {}
+                onMain(() -> {
+                    camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                        @Override public void onImageConfirmation() {}
 
-                    @Override public void onImageCaptured(File saved) {
-                        single.set(saved);
-                        singleFinished.countDown();
-                    }
+                        @Override public void onImageCaptured(File saved) {
+                            single.set(saved);
+                            singleFinished.countDown();
+                        }
 
-                    @Override public void onFailure() {
-                        singleFinished.countDown();
-                    }
+                        @Override public void onFailure() {
+                            singleFinished.countDown();
+                        }
+                    });
                 });
                 Thread.sleep(1_000);
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
@@ -771,7 +784,8 @@ public final class FrameEffectDeviceTest {
                                 }));
                 assertTrue("the drawn burst never finished",
                         burstFinished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-                camera.takePicture(temporaryFile(".jpg"));
+                File singleFile = temporaryFile(".jpg");
+                onMain(() -> camera.takePicture(singleFile));
                 assertTrue("the single picture never reported",
                         singleFinished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             });
@@ -992,19 +1006,21 @@ public final class FrameEffectDeviceTest {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
         withOpenCamera(renderer, camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
             });
-            camera.takePicture(file);
             assertTrue("the capture never reported",
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
@@ -1095,24 +1111,26 @@ public final class FrameEffectDeviceTest {
         AtomicLong peak = new AtomicLong();
 
         withOpenCamera(renderer, camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
             });
             // Settled first, so the heaps measured are the picture's and not the camera's.
             Thread.sleep(1_000);
             HeapSampler sampler = new HeapSampler(finished);
             sampler.start();
             long started = SystemClock.elapsedRealtime();
-            camera.takePicture(file);
+            onMain(() -> camera.takePicture(file));
             assertTrue("the capture never reported",
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             millis.set(SystemClock.elapsedRealtime() - started);
@@ -1309,8 +1327,10 @@ public final class FrameEffectDeviceTest {
                 });
                 return false;
             }
-            DeviceState.turnTheFlashOff(camera);
-            camera.setShutterSoundEnabled(false);
+            onMain(() -> {
+                DeviceState.turnTheFlashOff(camera);
+                camera.setShutterSoundEnabled(false);
+            });
             try {
                 action.run(camera);
             } finally {
