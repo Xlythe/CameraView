@@ -130,13 +130,19 @@ final class Equirect {
                 }
             }
         }
-        int top = Math.max(0, (int) Math.floor(minY) - 1);
-        int bottom = Math.min(height - 1, (int) Math.ceil(maxY) + 1);
+        // A bent frame reaches past where its rotation alone puts its edges.
+        int margin = 1;
+        if (frame.mesh != null) {
+            margin += (int) Math.ceil(Math.toDegrees(frame.mesh.largest() / frame.focal)
+                    * width / 360.0);
+        }
+        int top = Math.max(0, (int) Math.floor(minY) - margin);
+        int bottom = Math.min(height - 1, (int) Math.ceil(maxY) + margin);
         if (pole || maxX - minX >= width - 2) {
             return new int[] {0, width, top, bottom - top + 1};
         }
-        int left = (int) Math.floor(minX) - 1;
-        int right = (int) Math.ceil(maxX) + 1;
+        int left = (int) Math.floor(minX) - margin;
+        int right = (int) Math.ceil(maxX) + margin;
         return new int[] {left, right - left + 1, top, bottom - top + 1};
     }
 

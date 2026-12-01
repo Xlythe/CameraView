@@ -58,6 +58,8 @@ final class Xmp {
     static final String NS_APPLE_PIXEL_DATA = "http://ns.apple.com/pixeldatainfo/1.0/";
     static final String NS_XMP_NOTE = "http://ns.adobe.com/xmp/note/";
     static final String NS_SPHERICAL = "http://ns.google.com/videos/1.0/spherical/";
+    /** This library's own fields, for what no standard has one for, such as the light. */
+    static final String NS_CAMERA_VIEW = "http://ns.xlythe.com/cameraview/1.0/";
 
     /** The prefix each well-known namespace is written with, so a packet reads as people expect. */
     private static final Map<String, String> PREFIXES = new HashMap<>();
@@ -81,6 +83,7 @@ final class Xmp {
         PREFIXES.put(NS_APPLE_PIXEL_DATA, "apdi");
         PREFIXES.put(NS_XMP_NOTE, "xmpNote");
         PREFIXES.put(NS_SPHERICAL, "GSpherical");
+        PREFIXES.put(NS_CAMERA_VIEW, "CameraView");
     }
 
     /** What every packet this writes begins with: the wrapper XMP readers scan files for. */
@@ -141,7 +144,7 @@ final class Xmp {
             factory.setExpandEntityReferences(false);
             disallowDoctype(factory);
             DocumentBuilder builder = factory.newDocumentBuilder();
-            document = builder.parse(new InputSource(new StringReader(text)));
+            document = builder.parse(new InputSource(new StringReader(markup(text))));
             if (rdf(document) == null) {
                 document = null;
             }
@@ -150,6 +153,60 @@ final class Xmp {
             document = null;
         }
         return new Xmp(document, text);
+    }
+
+    /**
+     * The part of a packet's text the tree is read from: everything up to the end of its root
+     * element. What follows the root, such as the xpacket instruction that closes a packet and
+     * the padding before it, is no part of the tree, and the parser of Android 4.0 fails with
+     * "Unexpected EOF" on a document that ends in a processing instruction.
+     *
+     * @return the text cut after the root's end tag, or as it is when the root has none
+     */
+    @NonNull
+    static String markup(@NonNull String text) {
+        int at = 0;
+        int root;
+        while (true) {
+            root = text.indexOf('<', at);
+            if (root < 0 || root + 1 >= text.length()) {
+                return text;
+            }
+            int close;
+            if (text.startsWith("<?", root)) {
+                close = text.indexOf("?>", root + 2);
+                at = close + 2;
+            } else if (text.startsWith("<!--", root)) {
+                close = text.indexOf("-->", root + 4);
+                at = close + 3;
+            } else if (text.charAt(root + 1) == '!') {
+                close = text.indexOf('>', root + 2);
+                at = close + 1;
+            } else {
+                break;
+            }
+            if (close < 0) {
+                return text;
+            }
+        }
+        int nameEnd = root + 1;
+        while (nameEnd < text.length() && !Character.isWhitespace(text.charAt(nameEnd))
+                && text.charAt(nameEnd) != '/' && text.charAt(nameEnd) != '>') {
+            nameEnd++;
+        }
+        String endTag = "</" + text.substring(root + 1, nameEnd);
+        int end = text.lastIndexOf(endTag);
+        if (end <= root) {
+            return text;
+        }
+        int after = end + endTag.length();
+        while (after < text.length() && Character.isWhitespace(text.charAt(after))) {
+            after++;
+        }
+        if (after >= text.length() || text.charAt(after) != '>') {
+            return text;
+        }
+        return text.substring(0, after + 1);
     }
 
     /** XMP never needs a document type, and one is how entity expansion attacks begin. */
