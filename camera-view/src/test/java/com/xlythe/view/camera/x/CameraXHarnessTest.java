@@ -144,6 +144,7 @@ public class CameraXHarnessTest {
             assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
             assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
             assertFalse(module.isExtensionSupported(CameraView.Extension.BOKEH));
+            exerciseSlowMotionRefusal(module, host);
 
             // Pausing is a flag on this backend, for the reason recorded on pause().
             module.pause();
@@ -157,6 +158,8 @@ public class CameraXHarnessTest {
             assertTrue("expected a rebind on the front camera",
                     FakeCameraXHost.awaitBind(module));
             assertTrue(module.isUsingFrontFacingCamera());
+            assertTrue("a front camera records no slow motion",
+                    module.getSupportedSlowMotionFrameRates().isEmpty());
 
             exerciseControls(module);
             exerciseQueries(module);
@@ -185,6 +188,38 @@ public class CameraXHarnessTest {
             host.release();
         }
         exerciseLateRecordingEnd(module, host);
+    }
+
+    /**
+     * A camera CameraX records no slow motion on offers none, and a slow-motion recording asked of
+     * it fails at once, before anything is unbound, leaving the camera as it was.
+     */
+    private static void exerciseSlowMotionRefusal(CameraXModule module, FakeCameraXHost host)
+            throws Exception {
+        assertTrue("the fake camera records no slow motion",
+                module.getSupportedSlowMotionFrameRates().isEmpty());
+        AtomicBoolean failed = new AtomicBoolean();
+        host.getCameraView().setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+
+            @Override public void onFailure() {
+                failed.set(true);
+            }
+        });
+        File video = File.createTempFile("slow-motion", ".mp4");
+        video.deleteOnExit();
+        module.setSlowMotionFrameRate(240);
+
+        module.startRecording(video);
+        FakeCameraXHost.idle();
+
+        assertTrue("a rate the camera does not take fails the recording", failed.get());
+        assertFalse(module.isRecording());
+        assertTrue("and leaves the camera bound", module.isCameraBoundForTesting());
+        assertFalse("no picture is offered beside slow motion",
+                module.isSnapshotWhileRecordingSupported());
+        module.setSlowMotionFrameRate(0);
+        host.getCameraView().setOnVideoCapturedListener(null);
     }
 
     /**
@@ -515,9 +550,11 @@ public class CameraXHarnessTest {
         assertTrue("a camera orientation is one of four right angles: " + orientation,
                 orientation == 0 || orientation == 90 || orientation == 180 || orientation == 270);
 
-        // Both are hardware questions this camera answers no to, and both have to answer rather
-        // than throw: an app asks them to decide whether to show a button.
-        module.isSnapshotWhileRecordingSupported();
+        // Answered before any recording starts, as Camera2 answers it: an app asks to decide
+        // whether to show a snapshot button while recording. It used to say no until a
+        // recording had started.
+        assertTrue("the fake camera can hold a preview, a recording and a still",
+                module.isSnapshotWhileRecordingSupported());
 
         // A camera that does not publish that it cannot hold its exposure is asked to, so a
         // sweep's metadata says it was held.
