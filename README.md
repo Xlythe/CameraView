@@ -325,6 +325,7 @@ own mode and the preview shows tone-mapped, exactly as before.
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
+Call them from the main thread, as you would any View's.
 
 Takes a picture and files it in the gallery, under Pictures
 ```java
