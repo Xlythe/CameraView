@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -138,6 +139,12 @@ final class Mp4Container extends MediaContainer {
 
     /** Whole tracks to add to the moov, each numbered from the movie header's next number. */
     private final List<byte[]> mAddedTracks = new ArrayList<>();
+
+    /** Whole boxes to add at the end of the video track's first sample entry. */
+    private final List<byte[]> mAddedEntryBoxes = new ArrayList<>();
+
+    /** Whole boxes to add at the end of the video track itself. */
+    private final List<byte[]> mAddedTrackBoxes = new ArrayList<>();
 
     private Mp4Container(@NonNull ByteSource source, boolean writable, int format, int kind,
             @NonNull List<IsoBoxes.Box> topLevel, @Nullable IsoBoxes.Box moovBox,
@@ -1068,6 +1075,65 @@ final class Mp4Container extends MediaContainer {
         return null;
     }
 
+    /**
+     * A box of a type in the video track's first sample entry, whole, or null. A colour box is
+     * only one that names its colours by code, as nclx and nclc do, not an ICC profile.
+     */
+    @Nullable
+    byte[] videoEntryBox(@NonNull String type) {
+        IsoBoxes.Box entry = videoSampleEntry();
+        if (entry == null) {
+            return null;
+        }
+        for (IsoBoxes.Box child : IsoBoxes.children(mMoov, entry, 78)) {
+            if (!type.equals(child.type)) {
+                continue;
+            }
+            if ("colr".equals(type)) {
+                String kind = child.dataSize() >= 4 ? Bytes.fourCc(mMoov, (int) child.data())
+                        : "";
+                if (!"nclx".equals(kind) && !"nclc".equals(kind)) {
+                    continue;
+                }
+            }
+            return IsoBoxes.bytes(mMoov, child);
+        }
+        return null;
+    }
+
+    /** The video track's version 1 spherical box, a uuid box of XMP, whole, or null. */
+    @Nullable
+    byte[] sphericalV1Box() {
+        IsoBoxes.Box track = videoTrack();
+        if (track == null) {
+            return null;
+        }
+        for (IsoBoxes.Box child : IsoBoxes.children(mMoov, track, 0)) {
+            if ("uuid".equals(child.type)
+                    && Arrays.equals(SPHERICAL_UUID, IsoBoxes.uuid(mMoov, child))) {
+                return IsoBoxes.bytes(mMoov, child);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Stages whole boxes to add to the video: at the end of its track's first sample entry, and
+     * at the end of the track itself.
+     *
+     * @return false, with nothing staged, if the file has no video sample entry or cannot be
+     *     written
+     */
+    boolean addVideoBoxes(@NonNull List<byte[]> entryBoxes, @NonNull List<byte[]> trackBoxes) {
+        if (!canWrite() || videoSampleEntry() == null) {
+            return false;
+        }
+        mAddedEntryBoxes.addAll(entryBoxes);
+        mAddedTrackBoxes.addAll(trackBoxes);
+        markDirty();
+        return true;
+    }
+
     /** Version 2 of the spherical video metadata, from its sv3d box. */
     @Nullable
     private MediaTags.SphericalVideo sphericalV2(@NonNull IsoBoxes.Box sv3d, int stereo) {
@@ -1145,7 +1211,8 @@ final class Mp4Container extends MediaContainer {
     void save(@NonNull File file) throws IOException {
         byte[] moov = mMoov != null && (!mUserData.isEmpty() || !mKeys.isEmpty()
                 || !mItems.isEmpty() || mHeaderTime != null || mRotation != null
-                || !mAddedTracks.isEmpty()) ? editedMoov() : null;
+                || !mAddedTracks.isEmpty() || !mAddedEntryBoxes.isEmpty()
+                || !mAddedTrackBoxes.isEmpty()) ? editedMoov() : null;
         byte[] xmp = null;
         boolean removeXmp = false;
         if (mXmpDirty) {
@@ -1171,6 +1238,8 @@ final class Mp4Container extends MediaContainer {
         mHeaderTime = null;
         mRotation = null;
         mAddedTracks.clear();
+        mAddedEntryBoxes.clear();
+        mAddedTrackBoxes.clear();
         mXmpDirty = false;
         saved();
     }
@@ -1466,6 +1535,7 @@ final class Mp4Container extends MediaContainer {
         List<byte[]> children = new ArrayList<>();
         int udtaIndex = -1;
         int metaIndex = -1;
+        IsoBoxes.Box video = videoTrack();
         for (IsoBoxes.Box child : IsoBoxes.children(moov, root, 0)) {
             if ("udta".equals(child.type) && udtaIndex < 0) {
                 udtaIndex = children.size();
@@ -1473,7 +1543,12 @@ final class Mp4Container extends MediaContainer {
                     && MDTA.equals(metaHandler(moov, child))) {
                 metaIndex = children.size();
             }
-            children.add(IsoBoxes.bytes(moov, child));
+            if (video != null && child.offset == video.offset
+                    && (!mAddedEntryBoxes.isEmpty() || !mAddedTrackBoxes.isEmpty())) {
+                children.add(editedVideoTrack(moov, child));
+            } else {
+                children.add(IsoBoxes.bytes(moov, child));
+            }
         }
         if (!mUserData.isEmpty() || !mItems.isEmpty()) {
             byte[] udta = udtaIndex >= 0 ? children.get(udtaIndex) : IsoBoxes.box("udta");
@@ -1512,6 +1587,59 @@ final class Mp4Container extends MediaContainer {
             }
         }
         return IsoBoxes.box("moov", children);
+    }
+
+    /** Where a sample entry's own fields end and its boxes begin, in a visual sample entry. */
+    private static final int VISUAL_SAMPLE_ENTRY_FIELDS = 78;
+
+    /** Where an stsd's own fields end and its sample entries begin. */
+    private static final int STSD_FIELDS = 8;
+
+    /** The containers from a track down to its sample descriptions. */
+    private static final String[] PATH_TO_STSD = {"mdia", "minf", "stbl", "stsd"};
+
+    /**
+     * The video track with the staged boxes added: at the end of its first sample entry, which
+     * means rebuilding every box from the track down to it, and at the end of the track.
+     */
+    @NonNull
+    private byte[] editedVideoTrack(@NonNull byte[] moov, @NonNull IsoBoxes.Box track) {
+        return rebuilt(moov, track, 0, 0, mAddedTrackBoxes);
+    }
+
+    /**
+     * A box rebuilt down the path to its first sample entry: at each level the child next on
+     * the path is rebuilt in turn and the rest kept as they are, with boxes added at the end of
+     * the sample entry, and some at the end of the box this began from.
+     *
+     * @param skip how many bytes of the box's own fields come before its children
+     * @param depth how far along the path the box is
+     * @param added boxes to add at the end of this box's children
+     */
+    @NonNull
+    private byte[] rebuilt(@NonNull byte[] moov, @NonNull IsoBoxes.Box box, int skip, int depth,
+            @NonNull List<byte[]> added) {
+        List<byte[]> parts = new ArrayList<>();
+        parts.add(Arrays.copyOfRange(moov, (int) box.data(), (int) box.data() + skip));
+        boolean descended = false;
+        for (IsoBoxes.Box child : IsoBoxes.children(moov, box, skip)) {
+            if (!descended && depth < PATH_TO_STSD.length
+                    && PATH_TO_STSD[depth].equals(child.type)) {
+                boolean stsd = depth == PATH_TO_STSD.length - 1;
+                parts.add(rebuilt(moov, child, stsd ? STSD_FIELDS : 0, depth + 1,
+                        Collections.<byte[]>emptyList()));
+                descended = true;
+            } else if (!descended && depth == PATH_TO_STSD.length) {
+                // The first sample entry, which the added boxes describe.
+                parts.add(rebuilt(moov, child, VISUAL_SAMPLE_ENTRY_FIELDS, depth + 1,
+                        mAddedEntryBoxes));
+                descended = true;
+            } else {
+                parts.add(IsoBoxes.bytes(moov, child));
+            }
+        }
+        parts.addAll(added);
+        return IsoBoxes.box(box.type, parts);
     }
 
     /** The a, b, c and d of a matrix that turns a picture clockwise by a right angle. */

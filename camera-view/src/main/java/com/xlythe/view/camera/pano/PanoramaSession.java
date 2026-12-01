@@ -288,6 +288,12 @@ public final class PanoramaSession implements GuideState.Source {
     private volatile boolean mExposureLockUsed;
 
     /**
+     * When the frame the preview shows was captured, on the elapsed-realtime clock, or 0 before
+     * the preview has said.
+     */
+    private volatile long mPreviewCaptureNanos;
+
+    /**
      * @param sensorHorizontalFov the lens's angle of view across the sensor's width
      * @param sensorVerticalFov its angle of view down the sensor's height
      */
@@ -388,6 +394,19 @@ public final class PanoramaSession implements GuideState.Source {
         }
     }
 
+    /**
+     * Hears which frame the preview shows, by the timestamp its texture carries, so the guide is
+     * drawn for the moment that frame was captured.
+     */
+    @UiThread
+    public void onPreviewFrame(long timestamp) {
+        long captured = TimeBase.toElapsedRealtime(timestamp, SystemClock.elapsedRealtimeNanos(),
+                System.nanoTime());
+        if (captured != TimeBase.UNKNOWN && captured > mPreviewCaptureNanos) {
+            mPreviewCaptureNanos = captured;
+        }
+    }
+
     /** Takes a frame, now. Its image need only stay open until this returns. */
     @WorkerThread
     public void onFrame(@NonNull PanoramaFrame frame) {
@@ -452,6 +471,8 @@ public final class PanoramaSession implements GuideState.Source {
                 if (mCalibration.isDone()) {
                     pose = recalibrate(pose, rotation);
                 }
+            } else if (speed <= STILL_DEGREES_PER_SECOND) {
+                refineFocalLength(image, rotation, pose);
             }
             painted = true;
         } else if (mPhotosphere && !tooFast && !mCalibration.isDone()
@@ -591,6 +612,21 @@ public final class PanoramaSession implements GuideState.Source {
                 newest.width, newest.height, newest.focal * scale);
     }
 
+    /**
+     * Refines the focal length from a frame taken while the phone was held still. The frames
+     * after it are placed with what it finds, and so is the guide; those already painted stay
+     * as they are, since the stitch measures the lens again from all of them.
+     */
+    private void refineFocalLength(@NonNull ArgbImage image, @NonNull float[] rotation,
+            @NonNull CameraPose pose) {
+        float scale = mCalibration.refine(image, rotation, pose, mFocalScale);
+        if (!Float.isNaN(scale)) {
+            Log.i(TAG, "The lens's focal length, refined, is " + scale
+                    + " of what it publishes");
+            mFocalScale = scale;
+        }
+    }
+
     /** Sets the sweep up around the first frame: it is the middle of the picture. */
     private void begin(@NonNull CameraPose pose) {
         if (!mBegun) {
@@ -688,9 +724,16 @@ public final class PanoramaSession implements GuideState.Source {
     public boolean getDisplayRotation(@NonNull float[] matrix) {
         float[] quaternion = new float[4];
         OrientationHistory history = mSensor.history;
-        // The preview on screen is as far behind the sensor as the frames are, so the guide is
-        // drawn for that moment and stays put on what it marks.
-        long shown = SystemClock.elapsedRealtimeNanos() - mLatencyNanos;
+        // Drawn for the moment the frame on screen was captured, the guide moves with the
+        // picture, a frame at a time, rather than ahead of it between frames. The frames this
+        // session is handed are no guide to which that is: on the emulator they arrive well
+        // before the preview shows them. Without word from the preview lately, the guide is
+        // drawn as far behind the sensor as frames arrive.
+        long now = SystemClock.elapsedRealtimeNanos();
+        long shown = mPreviewCaptureNanos;
+        if (shown <= 0 || now - shown > MAX_LATENCY_NANOS) {
+            shown = now - mLatencyNanos;
+        }
         if (!history.sample(shown, quaternion) && !history.sample(history.newestTime(),
                 quaternion)) {
             return false;
@@ -791,7 +834,8 @@ public final class PanoramaSession implements GuideState.Source {
             if (result != null && stitched[0] != null) {
                 bitmap = stitched[0];
                 metadata = metadata(result.grid.width, result.grid.height,
-                        (float) result.grid.yawOrigin, mKeyframeRecords.size(), result.region);
+                        (float) result.grid.yawOrigin, mKeyframeRecords.size(), result.region,
+                        result.painted);
             } else {
                 if (stitched[0] != null) {
                     stitched[0].recycle();
@@ -804,7 +848,7 @@ public final class PanoramaSession implements GuideState.Source {
                 }
                 bitmap = paintedPicture(canvas, region);
                 metadata = metadata(canvas.width, canvas.height, canvas.yawOrigin,
-                        canvas.getFramesPainted(), region);
+                        canvas.getFramesPainted(), region, null);
             }
             canvas.release();
             mCanvas = null;
@@ -902,10 +946,13 @@ public final class PanoramaSession implements GuideState.Source {
      * canvas: the canvas's left edge is just wherever the sweep started opposite, and a region
      * across it would otherwise have to run off the right of the full panorama and back in on the
      * left, which viewers do not follow. The heading says where the middle is instead.</p>
+     *
+     * @param painted when the hole under the camera was filled in, the part of the picture the
+     *     frames painted, which is then its largest valid rectangle; otherwise null
      */
     @NonNull
     private MediaTags.Panorama metadata(int fullWidth, int fullHeight, float yawOrigin,
-            int photos, @NonNull int[] region) {
+            int photos, @NonNull int[] region, @Nullable int[] painted) {
         int width = region[2];
         int height = region[3];
         int left = (fullWidth - width) / 2;
@@ -920,6 +967,14 @@ public final class PanoramaSession implements GuideState.Source {
                 .setFullPanoHeightPixels(fullHeight)
                 .setCroppedAreaLeftPixels(left)
                 .setCroppedAreaTopPixels(region[1]);
+        if (painted != null) {
+            // A front lens's picture is saved mirrored, and the rectangle with it.
+            int validLeft = mFrontFacing ? width - painted[0] - painted[2] : painted[0];
+            metadata.setLargestValidInteriorRectLeft(validLeft)
+                    .setLargestValidInteriorRectTop(painted[1])
+                    .setLargestValidInteriorRectWidth(painted[2])
+                    .setLargestValidInteriorRectHeight(painted[3]);
+        }
 
         float degreesPerPixel = 360f / fullWidth;
         float middleYaw = yawOrigin
