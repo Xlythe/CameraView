@@ -20,15 +20,13 @@ dependencies {
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
-If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`, which leaves out the parts that
-cannot reach that far back and covers API 14 and up. This is not hypothetical: `camera-camera2`
-pulls in `camera-camera2-pipe`, which declares a minSdk of 24, and a dependency's floor becomes
-your app's floor whatever this library declares. In that build, barcode scanning needs API 21 and
-`com.google.mlkit:barcode-scanning` in your own dependencies, background replacement API 21 and
-`com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
-and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
-`startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`onFailure`.
+If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
+covers API 14 and up, and leaves out the parts that cannot reach that far back: barcode scanning
+needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, background
+replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
+API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
+`enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
+`startRecording` reports `onFailure`.
 
 Permissions
 -----------------
@@ -74,9 +72,16 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can
-do all of these, so CameraState below says which this one supports.
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], frameRenderer [FrameRenderer,
+see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera
+can do all of these, so CameraState below says which this one supports.
+
+While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
+preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
+can stream it. The window is put into HDR colour mode meanwhile, and the mode it had before comes
+back when the HDR preview ends, the camera closes or the Camera leaves the composition. The
+preview is drawn as an SDR one is, so every modifier applies to it as before. While the window is
+in HDR colour mode, a fade over a saturated colour blends a little differently.
 
 Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
 opens, and is republished when the camera reconfigures, so ask it before offering a control: a
@@ -102,7 +107,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground and isCapturingPanorama.
+isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -317,6 +322,14 @@ exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
+While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
+ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
+CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
+comes back when the HDR preview ends, the camera closes or the view is removed from the window.
+The preview is drawn as an SDR one is, so the view and its parents clip, turn and mirror it as
+before. While the view or a parent is faded, or the window is translucent, the window keeps its
+own mode and the preview shows tone-mapped, exactly as before.
+
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
 
@@ -410,13 +423,31 @@ mCameraView.stopBurst();
 
 Video snapshot
 -----------------
-takePicture works during a recording, where the camera can hold a preview, a recording and a still
-at once - which is most of them, but not a LEGACY camera2 device. Ask before showing the button;
-where it is false the picture is refused and the recording carries on.
+takePicture works during a recording on a camera that can hold a preview, a recording and a still
+at once, which most can. Ask before showing the button; where it is false the picture is refused
+and the recording carries on.
 ```java
 if (mCameraView.isSnapshotWhileRecordingSupported()) {
   mCameraView.takePicture(file);
 }
+```
+
+Slow motion
+-----------------
+Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
+second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
+reports, which are none on many cameras and on front cameras. The rate is read when a recording
+starts, and pictures are refused while a slow-motion recording runs.
+```java
+List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
+if (!rates.isEmpty()) {
+  mCameraView.setSlowMotionFrameRate(rates.get(rates.size() - 1));
+  mCameraView.startRecording();
+}
+```
+```kotlin
+Camera(controller = cameraController, state = cameraState,
+    slowMotionFrameRate = cameraState.value?.supportedSlowMotionFrameRates?.lastOrNull() ?: 0)
 ```
 
 Focus
@@ -513,6 +544,20 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
+A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
+then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
+setIntensity takes it from none to full.
+```java
+ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
+Look look = new Look.Builder()
+    .setToneCurve(ToneCurve.fade(0.3f))
+    .setLut(lut)
+    .setVignette(0.4f, 0.5f)
+    .setGrain(0.5f, 0.002f)
+    .build();
+mCameraView.setFrameRenderer(new LookFilter(look));
+```
+
 A renderer draws the picture the right way up as it is shown. Whatever it draws at the top is at
 the top of the preview, the recording and the picture, and left stays left, from either camera
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
@@ -530,6 +575,12 @@ mCameraView.exitBackgroundReplacement();
 ```
 To use a segmentation model of your own, set a BackgroundReplacer with setFrameRenderer and hand
 it each SegmentationMask with setMask.
+
+setBackgroundLook keeps the camera's own background and draws it through a Look instead: grey
+behind a subject in colour, or darkened behind a clean one.
+```java
+replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
@@ -658,11 +709,39 @@ A stream runs until you close it, and closing the camera does not close it. When
 the background the video stops, since another app may want the camera, but the audio keeps
 running, so a call carries on.
 
+When the stream goes to another device, ask that device what it can play and pass the answer
+along, and the audio is compressed into the best format the two share. Without it the audio is
+sent uncompressed, which every version of the library plays, so two devices on different versions
+still understand each other.
+```java
+// On the device that will play the stream. Send these bytes however your app asks the other
+// device to start streaming.
+byte[] capabilities = VideoStream.getPlaybackCapabilities();
+
+// On the device with the camera.
+VideoStream stream = mCameraView.stream(new VideoStream.Params.Builder()
+    .setPlaybackCapabilities(capabilities)
+    .setEchoCancellationEnabled(true)
+    .setNoiseSuppressionEnabled(true)
+    .setAutomaticGainControlEnabled(true)
+    .build());
+```
+A lossy stream lowers its bit rate when whoever reads it falls behind and raises it again,
+gradually, once they catch up. Below about 150kbps it sends fewer frames, and then smaller ones,
+rather than blurrier ones. If your link confirms what arrived, report it and the stream notices a
+slowdown sooner.
+```java
+stream.reportVideoReceived(totalBytesReceived);
+```
+In Compose, pass the same parameters to `cameraController.stream(params)`.
+
 
 Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
-more to do. MediaTags reads and writes it afterwards, the same way for pictures, videos and sound:
+more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
+of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
+pictures, videos and sound:
 JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
 and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
 ```java
@@ -670,7 +749,7 @@ MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
 tags.setAuthor("A. Photographer");
 tags.setLocation(null);                   // removes it
-tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).build());
+tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).setIlluminance(320).build());
 tags.save();
 ```
 Each setter returns false when the file cannot keep that field. A field the format has no place
@@ -707,6 +786,12 @@ mVideoView.play();
 mVideoView.pause();
 ```
 
+An HDR video, one whose frames are HLG or PQ, plays in HDR from Android 14 on a display that can
+show it, and the window is in HDR colour mode while it does. It is drawn as an SDR video is, so
+the view and its parents clip, turn and mirror it as before. While the view or a parent is faded,
+or the window is translucent, it plays tone-mapped, exactly as before, and so it does before
+Android 14.
+
 Viewing pictures
 -----------------
 Three views show the pictures the camera takes, from a file or from a uri such as the one
@@ -739,8 +824,8 @@ Viewing any media
 MediaView shows whatever a file turns out to be, worked out from its contents: a picture to zoom
 into, a panorama to pan along, a photo sphere to look around, a video, a motion photo whose clip
 plays while it is held, a 360° video, a recording, or an animated picture. A tap plays and pauses;
-a thin line along the bottom shows how far it has played. HDR pictures show in HDR
-where the screen can; an HDR video puts the window in HDR mode, but is drawn in standard range.
+a thin line along the bottom shows how far it has played. HDR pictures and videos, 360° videos
+included, show in HDR where the screen can.
 ```java
 mMediaView.setUri(uri);                  // or setFile(file)
 mMediaView.setMediaListener(new MediaListener() {
@@ -768,6 +853,8 @@ What shows depends on what the device decodes:
 | DNG | Android 7.0 and newer; before that, the preview it carries, if any |
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
+| HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
+| HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
 | TIFF, JPEG XL, AVI | not shown |
@@ -776,8 +863,9 @@ Editing pictures
 -----------------
 PictureEditor writes an edited copy of a picture, leaving the original alone and keeping its
 metadata. Describe the changes with PictureEdits: a perspective, a quarter turn, flips, a
-straightening, a crop, a colour matrix, and a drawing or stickers to lay over it. It can write
-JPEG, PNG, WebP, and HEIF or AVIF where the device has an encoder for them.
+straightening, a crop, a colour matrix, a Look, and a drawing or stickers to lay over it. A Look
+comes out as LookFilter showed it live. It can write JPEG, PNG, WebP, and HEIF or AVIF where the
+device has an encoder for them.
 ```java
 PictureEditor editor = new PictureEditor(context, uri, output, new PictureEdits.Builder()
     .setRotationDegrees(90)
@@ -796,10 +884,11 @@ new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).buil
 ```
 
 Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
-straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars,
-and common proportions. FilterStripView offers filters as thumbnails of the picture. DrawingView is
-drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush. OverlayView places
-stickers, animated ones included, and text. EditHistory gives them one undo.
+straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars, and
+common proportions. It draws the filter and overlay of the edits it is given over the picture, so
+the frame crops what will be saved. FilterStripView offers filters as thumbnails of the picture.
+DrawingView is drawn on with a pen, a finger or a mouse, and BrushPanelView picks its brush.
+OverlayView places stickers, animated ones included, and text. EditHistory gives them one undo.
 ```java
 EditHistory history = new EditHistory();
 history.attach(mCropView);
@@ -846,6 +935,33 @@ The listener is called on the main thread, with onVideoEdited(File) or onFailure
 abandoned while it runs, and reports nothing when it is.
 ```java
 editor.cancel();
+```
+It also joins recordings, fading each into the next or cutting, plays them faster or slower with
+voices kept at their pitch, and mixes music under the recorded sound. Stickers and text from an
+OverlayView are drawn over the video, each for its own time, and move by keyframes: where an item
+is, how large, how turned and how opaque at a moment, eased between.
+```java
+Overlay caption = new Overlay.Builder(mOverlayView.getOverlays().get(0))
+    .setTimeRangeMillis(1000, 4000)
+    .setKeyframes(Arrays.asList(
+        new Keyframe.Builder(0).setCenter(100, 900).setOpacity(0).build(),
+        new Keyframe.Builder(500).setCenter(540, 900).setOpacity(1)
+            .setEasing(Keyframe.EASING_OUT).build()))
+    .build();
+
+new VideoEdits.Builder()
+    .addClip(secondRecording, 0, VideoEdits.UNSET_TIME_MS)
+    .setCrossfadeMs(500)
+    .setSpeed(1.5f)
+    .setBackgroundMusic(music, 0.3f)
+    .setOverlays(Collections.singletonList(caption), width, height)
+    .build();
+```
+A still from a video is the frame on screen at a moment, at full resolution, with the video's
+metadata, edited as a picture.
+```java
+new PictureEditor(context, videoUri, positionMillis, output, new PictureEdits.Builder().build())
+    .start();
 ```
 
 License

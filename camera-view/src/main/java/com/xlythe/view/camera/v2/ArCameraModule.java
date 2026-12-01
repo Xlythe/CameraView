@@ -32,6 +32,7 @@ import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -273,8 +274,9 @@ public class ArCameraModule extends Camera2Module {
      * records in sRGB.</p>
      */
     @Override
-    void createCaptureSession(@NonNull List<Surface> surfaces,
+    void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
+        List<Surface> surfaces = session.getSurfaces();
         CameraDevice device = getCameraDevice();
         if (device == null) {
             throw new IllegalStateException("Camera has no device to configure");
@@ -444,6 +446,12 @@ public class ArCameraModule extends Camera2Module {
         return 0f;
     }
 
+    /** Held exposure is a request of the module's own, which ARCore's requests replace. */
+    @Override
+    public boolean canLockExposure() {
+        return false;
+    }
+
     @Override
     public boolean isStabilizationSupported() {
         return false;
@@ -467,6 +475,13 @@ public class ArCameraModule extends Camera2Module {
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
         return false;
+    }
+
+    /** Slow motion needs a high-speed session of its own, and AR records nothing. */
+    @NonNull
+    @Override
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return Collections.emptyList();
     }
 
     @Override

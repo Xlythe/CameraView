@@ -11,6 +11,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
@@ -38,6 +39,7 @@ import android.widget.ImageView;
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
@@ -236,6 +238,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_LOW_LIGHT_BOOST = "low_light_boost";
     /** Saved-state key for whether pictures are motion photos. */
     private static final String EXTRA_MOTION_PHOTO = "motion_photo";
+    /** Saved-state key for the slow-motion frame rate. */
+    private static final String EXTRA_SLOW_MOTION_FRAME_RATE = "slow_motion_frame_rate";
     /** Saved-state key for whether the camera's sounds play. */
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
@@ -440,7 +444,12 @@ public class CameraView extends FrameLayout {
             if (state == Status.OPEN || state == Status.OPENING
                     || state == Status.WAITING_FOR_SURFACE) {
                 Log.w(TAG, "Surface destroyed while camera was active.");
-                close();
+                mSurfaceDestroying = true;
+                try {
+                    close();
+                } finally {
+                    mSurfaceDestroying = false;
+                }
             }
             return true;
         }
@@ -448,6 +457,17 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.onPreviewFrameShown();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
+                    && mPanoramaSession != null) {
+                // The new frame is latched once this one is drawn, so its timestamp is read at
+                // the start of the next, before the guide draws again.
+                postOnAnimation(() -> {
+                    PanoramaSession session = mPanoramaSession;
+                    if (session != null) {
+                        session.onPreviewFrame(texture.getTimestamp());
+                    }
+                });
+            }
         }
     };
 
@@ -531,6 +551,9 @@ public class CameraView extends FrameLayout {
     /** Follows the device's location while the camera is open, for the backend to tag captures. */
     private final LocationTracker mLocationTracker = new LocationTracker(getContext());
 
+    /** Follows the ambient sensors while the camera is open, for the backend to record. */
+    private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
+
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
@@ -542,6 +565,8 @@ public class CameraView extends FrameLayout {
     private Burst mBurst;
 
     private TextureView mCameraView;
+    /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
+    private final HdrStreams mHdrStreams = new HdrStreams(this);
     private ImageView mImagePreview;
     private VideoView mVideoPreview;
 
@@ -593,6 +618,13 @@ public class CameraView extends FrameLayout {
     // loss), it's especially important since calling removeView(TextureView) after
     // onSaveInstanceState() will trigger a NPE on Android N.
     private boolean mHasSavedState = false;
+
+    /**
+     * Whether the preview's TextureView is telling us its surface is going, as it does while it
+     * leaves the window. Swapping it for a new one then would detach it again from inside its own
+     * detach, and the outer detach would release a surface the inner one already let go of.
+     */
+    private boolean mSurfaceDestroying;
 
     public CameraView(Context context) {
         this(context, null);
@@ -775,6 +807,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
+        state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         if (mImagePendingConfirmation != null) {
@@ -815,6 +848,7 @@ public class CameraView extends FrameLayout {
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
+            setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
 
@@ -963,12 +997,28 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * How far the device's screen is turned from its natural orientation, which is how far the
+     * camera's frames are turned back to stand upright.
+     *
+     * <p>That is the device's own screen even when this view is on another display, such as a TV
+     * a {@link android.app.Presentation} shows the preview on. The camera is in the device, so
+     * how the device is held decides which way is up in its frames; the other display's rotation,
+     * usually 0 whichever way the device is held, says nothing about that.</p>
+     *
      * @return One of 0, 90, 180, 270.
      */
     protected int getDisplayRotation() {
         Display display;
         if (Build.VERSION.SDK_INT >= 17) {
             display = getDisplay();
+            if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                Display device = ((DisplayManager) getContext()
+                        .getSystemService(Context.DISPLAY_SERVICE))
+                        .getDisplay(Display.DEFAULT_DISPLAY);
+                if (device != null) {
+                    display = device;
+                }
+            }
         } else {
             display = ((WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
         }
@@ -1000,6 +1050,12 @@ public class CameraView extends FrameLayout {
 
     public TextureView asTextureView() {
         return mCameraView;
+    }
+
+    /** Shows a preview stream that carries HDR as HDR, where the display can. */
+    @NonNull
+    HdrStreams getHdrStreams() {
+        return mHdrStreams;
     }
 
     @UiThread
@@ -1347,12 +1403,19 @@ public class CameraView extends FrameLayout {
         return mLocationTracker;
     }
 
+    /** Read by {@link ICameraModule#getAmbientConditions}, for a capture to record. */
+    @NonNull
+    AmbientSensors getAmbientSensors() {
+        return mAmbientSensors;
+    }
+
     protected void onOpen() {
         mCameraModule.loadSounds();
         mCameraModule.open();
         resumeBackgroundReplacement();
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
+        mAmbientSensors.start();
     }
 
     /**
@@ -1374,14 +1437,16 @@ public class CameraView extends FrameLayout {
         exitBarcodeScanner();
         stopFrameAnalysis();
         mLocationTracker.stop();
+        mAmbientSensors.stop();
         finishZoomAnimation();
         mCameraModule.close();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
         mCameraModule.releaseSounds();
+        mHdrStreams.reset();
 
-        if (!mHasSavedState) {
+        if (!mHasSavedState && !mSurfaceDestroying) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
             // because the TextureView will continue to show a bitmap of the old view until the camera
             // is able to draw to it again. We'd rather clear the TextureView, but since there's no such
@@ -1873,6 +1938,8 @@ public class CameraView extends FrameLayout {
         }
         mReplacingBackground = true;
         mBackgroundReplacer = replacer;
+        // A picture then waits, within a bound, for the mask made at its own moment.
+        replacer.setSegmentedByCamera(true);
         return true;
     }
 
@@ -1906,6 +1973,10 @@ public class CameraView extends FrameLayout {
             return;
         }
         mReplacingBackground = false;
+        BackgroundReplacer replacer = mBackgroundReplacer;
+        if (replacer != null) {
+            replacer.setSegmentedByCamera(false);
+        }
         mBackgroundReplacer = null;
         mCameraModule.stopSegmentation();
         setFrameRenderer(null);
@@ -2039,12 +2110,12 @@ public class CameraView extends FrameLayout {
      * of it. {@link #addArAnchor} finds places in the room to draw at. Pictures are drawn as the
      * preview shows them, at the preview's resolution, with whatever the renderer draws.</p>
      *
-     * <p>AR uses the back camera and reopens it. While it runs the camera does not record,
-     * stream, analyze or scan frames, replace the background, zoom, light its flash or torch,
-     * compensate exposure, focus on a tapped point, report faces, steady the picture, brighten it
-     * in low light or switch lenses; it takes JPEG pictures in sRGB only, and a
-     * {@link #setCameraTextureProvider texture provider} is set aside. Each of these reports
-     * itself unsupported, and comes back when AR ends.</p>
+     * <p>AR uses the back camera and reopens it. While it runs the camera does not record (slow
+     * motion included), stream, analyze or scan frames, replace the background, zoom, light its
+     * flash or torch, compensate exposure, focus on a tapped point, report faces, steady
+     * the picture, brighten it in low light or switch lenses; it takes JPEG pictures in sRGB
+     * only, and a {@link #setCameraTextureProvider texture provider} is set aside. Each of these
+     * reports itself unsupported, and comes back when AR ends.</p>
      *
      * @return whether AR is starting. False, changing nothing, where it cannot run here, while
      *     recording, analyzing frames, scanning barcodes or replacing the background.
@@ -2442,6 +2513,7 @@ public class CameraView extends FrameLayout {
             if (mSession != null && mSession == mPanoramaSession) {
                 // Every frame from here on is exposed and coloured as this one.
                 mCameraModule.setExposureLocked(true);
+                mSession.setExposureLockUsed(mCameraModule.canLockExposure());
             }
         }
 
@@ -2613,6 +2685,40 @@ public class CameraView extends FrameLayout {
      */
     public boolean isSnapshotWhileRecordingSupported() {
         return mCameraModule.isSnapshotWhileRecordingSupported();
+    }
+
+    /**
+     * Records in slow motion: how many frames a second the camera takes, one of
+     * {@link #getSupportedSlowMotionFrameRates()}, or 0, the default, to record normally.
+     *
+     * <p>The recording plays back at 30 frames a second, so one taken at 120 plays four times
+     * slower than it happened and one taken at 240 eight times. It has no sound, since sound
+     * slowed that far is noise. A maximum duration is the length of the video, not the time it
+     * took to record.</p>
+     *
+     * <p>Read when a recording starts, so a change waits for the next one. A recording started at
+     * a rate the active camera does not take, or while a {@link FrameRenderer} or a
+     * {@link CameraTextureProvider} is set, reports a failure. While a slow-motion recording
+     * runs, {@link #takePicture} reports a failure and the recording continues.</p>
+     */
+    public void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        mCameraModule.setSlowMotionFrameRate(framesPerSecond);
+    }
+
+    /** Returns how many frames a second the next recording is taken at, or 0 for normally. */
+    @IntRange(from = 0)
+    public int getSlowMotionFrameRate() {
+        return mCameraModule.getSlowMotionFrameRate();
+    }
+
+    /**
+     * Returns the frame rates the active camera records slow motion at, slowest first, or an
+     * empty list for a camera that cannot. Cameras on one device can differ, so read it once the
+     * camera has opened, and again after a lens switch.
+     */
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return mCameraModule.getSupportedSlowMotionFrameRates();
     }
 
     /**
@@ -2872,6 +2978,17 @@ public class CameraView extends FrameLayout {
     /** Returns whether the active backend and lens support the requested dynamic range. */
     public boolean isDynamicRangeSupported(DynamicRange dynamicRange) {
         return mCameraModule.isDynamicRangeSupported(dynamicRange);
+    }
+
+    /**
+     * Whether the camera now open can show its preview in HDR on this display, as it does while
+     * it frames HDR. For tests: whether the preview shows in HDR is the media's and the display's
+     * to decide.
+     */
+    @VisibleForTesting
+    @UiThread
+    boolean isHdrPreviewSupported() {
+        return mCameraModule.isHdrPreviewSupported();
     }
 
     /** Sets the optional CameraX photo-processing extension. */
@@ -3175,6 +3292,8 @@ public class CameraView extends FrameLayout {
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
+        // The window outlives the view, and should not stay in HDR on its behalf.
+        mHdrStreams.reset();
     }
 
     @Override

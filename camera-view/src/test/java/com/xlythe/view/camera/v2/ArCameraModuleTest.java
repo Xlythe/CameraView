@@ -278,6 +278,8 @@ public class ArCameraModuleTest {
         assertFalse(module.isFocusSupported());
         assertFalse(module.hasFlash());
         assertFalse(module.isExposureCompensationSupported());
+        assertFalse(module.canLockExposure());
+        assertTrue(module.getSupportedSlowMotionFrameRates().isEmpty());
         assertEquals(0, module.getMinExposureCompensation());
         assertEquals(0, module.getMaxExposureCompensation());
         assertEquals(0f, module.getExposureCompensationStep(), 0f);

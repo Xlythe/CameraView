@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.v2;
 
+import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -7,6 +8,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.os.Build;
 import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
@@ -16,11 +18,14 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import static com.xlythe.view.camera.ICameraModule.DEBUG;
@@ -44,15 +49,45 @@ class PreviewSession extends SessionImpl {
         return mPreviewSurface;
     }
 
+    /**
+     * Holds the preview to one size instead of choosing one for the view, for a constrained
+     * high-speed session, which takes every surface at the size published for it.
+     */
+    void requirePreviewSize(@NonNull Size size) {
+        mPreviewSurface.mRequiredSize = size;
+    }
+
     @Override
     public void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException {
-        mPreviewSurface.initialize(map);
+        mPreviewSurface.initialize(map, recordsHdr(), framesHdr());
         transformPreview(mPreviewSurface.getWidth(), mPreviewSurface.getHeight());
     }
 
     @Override
     public void onLayoutChanged() throws CameraAccessException {
         transformPreview(mPreviewSurface.getWidth(), mPreviewSurface.getHeight());
+    }
+
+    @Override
+    public long getDynamicRangeProfile(@NonNull Surface surface) {
+        return surface == mPreviewSurface.getSurface()
+                ? mPreviewSurface.getDynamicRangeProfile() : super.getDynamicRangeProfile(surface);
+    }
+
+    /**
+     * Whether the session records in HDR, which the preview then streams in too, shown as HDR
+     * where the display can and tone-mapped where it cannot.
+     */
+    protected boolean recordsHdr() {
+        return false;
+    }
+
+    /**
+     * Whether what this session captures is HDR, so that the preview is worth showing in HDR on a
+     * display that can: an HDR recording is being framed, or an Ultra HDR picture.
+     */
+    protected boolean framesHdr() {
+        return getModule().recordsHdr();
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
@@ -150,14 +185,38 @@ class PreviewSession extends SessionImpl {
         /** Whether the camera is writing into the renderer rather than into the view. */
         private boolean mThroughGl;
 
+        /** The one size this preview may be, or null to choose one for the view. */
+        @Nullable
+        private Size mRequiredSize;
+
+        /** The dynamic range profile the camera streams the preview in. */
+        private long mProfile = Camera2Module.STANDARD_PROFILE;
+
+        /**
+         * The preview's hold on the window's HDR colour mode while it streams HDR, or null while
+         * it streams SDR.
+         */
+        @Nullable
+        private HdrStreams.Hold mHold;
+
         PreviewSurface(Camera2Module cameraView) {
             super(cameraView);
         }
 
         @Override
         void initialize(StreamConfigurationMap map) {
+            initialize(map, false, false);
+        }
+
+        /**
+         * @param recordsHdr whether the session records in HDR, which the preview then streams in
+         * @param framesHdr whether the session captures HDR, which makes the preview worth showing
+         *     in HDR where the display can
+         */
+        void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
-            super.initialize(chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
+            super.initialize(mRequiredSize != null ? mRequiredSize
+                    : chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
 
             SurfaceTexture texture = mCameraView.getSurfaceTexture();
             if (texture == null) {
@@ -179,8 +238,46 @@ class PreviewSession extends SessionImpl {
                 Log.w(TAG, "The renderer has no input, so this preview goes round it");
             }
 
+            if (Build.VERSION.SDK_INT >= 33) {
+                mProfile = chooseProfile(recordsHdr, framesHdr);
+                if (mProfile != Camera2Module.STANDARD_PROFILE) {
+                    // Shown as HDR where the display can, and tone-mapped where it cannot.
+                    mHold = mCameraView.hdrStreams().hold();
+                }
+            }
+
             // This is the output Surface we need to start the preview.
             mSurface = new Surface(texture);
+        }
+
+        /**
+         * The profile to stream the preview in: the recording's while the session records HDR,
+         * HDR where HDR is captured and the display shows it, and otherwise 8-bit.
+         */
+        @RequiresApi(33)
+        private long chooseProfile(boolean recordsHdr, boolean framesHdr) {
+            long hdr = Camera2Module.hdrProfile(mCameraView.getCameraCharacteristics());
+            if (hdr == Camera2Module.STANDARD_PROFILE) {
+                return hdr;
+            }
+            if (recordsHdr) {
+                return hdr;
+            }
+            if (!framesHdr || !mCameraView.showsHdrPreview()) {
+                return Camera2Module.STANDARD_PROFILE;
+            }
+            int stillFormat = mCameraView.getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                    ? ImageFormat.JPEG_R : ImageFormat.JPEG;
+            if (!mCameraView.supportsHdrPreview(new Size(getWidth(), getHeight()), stillFormat)) {
+                Log.d(TAG, "This camera cannot stream an HDR preview beside its still");
+                return Camera2Module.STANDARD_PROFILE;
+            }
+            return hdr;
+        }
+
+        /** The profile the preview streams in. */
+        long getDynamicRangeProfile() {
+            return mProfile;
         }
 
         /**
@@ -229,6 +326,11 @@ class PreviewSession extends SessionImpl {
                 mSurface.release();
                 mSurface = null;
             }
+            if (mHold != null) {
+                mHold.release();
+                mHold = null;
+            }
+            mProfile = Camera2Module.STANDARD_PROFILE;
         }
     }
 }

@@ -9,8 +9,9 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!--
-      So ArDeviceTest can move the emulator's virtual scene camera, through the emulator's gRPC
-      endpoint on the host. AR only starts tracking a camera that moves.
+      For the stream tests that run one end on each of two devices, joined by a socket the host
+      forwards between them. Also so ArDeviceTest can move the emulator's virtual scene camera,
+      through the emulator's gRPC endpoint on the host: AR only starts tracking a camera that moves.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
 
