@@ -34,17 +34,21 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 
 /**
- * The level {@link CameraView} draws over its preview. It has two modes, and fades between them.
+ * The level {@link CameraView} draws over its preview: a thin instrument in the middle of the
+ * preview, with two modes it fades between.
  *
- * <p><b>Upright,</b> in portrait or landscape: a line along the real horizon, which turns as the
- * phone rolls, between two fixed marks along the screen's own horizontal. Within a degree of
- * level the line straightens and grows to meet the marks, so the three join into one line; it
- * eases from white into the theme's {@code colorControlActivated}, a little bolder, and the phone
- * ticks once. Leaving level undoes it all.</p>
+ * <p><b>Upright,</b> in portrait or landscape: a thin ring, open at either side where two short
+ * fixed marks run along the screen's horizontal. A longer line along the real horizon turns with
+ * the phone and crosses the ring. Inside the ring a ladder of faint dashes, three above the middle
+ * and three below, is the scale for pitch. Within a degree of level the horizon line settles onto
+ * the marks and eases from white into the theme's {@code colorControlActivated}, the phone ticks
+ * once, and the ladder lights: its dashes brighten, and a short dash in the same colour marks where
+ * the horizon is, rising as the camera points down and sinking as it points up, 10 degrees to the
+ * outermost dash. Rolled past 10 degrees the level fades with the roll, and is gone by 20.</p>
  *
- * <p><b>Top-down,</b> pointing at the floor or the ceiling: a fixed crosshair with an open centre
- * and a small moving one, which marks where straight down (or up) is. Within a degree of flat the
- * moving one slots into the hole and the two join into one cross, lit, with the same tick.</p>
+ * <p><b>Top-down,</b> pointing at the floor or the ceiling: the same ring, a small target circle in
+ * its middle, and a dot marking where straight down (or up) is. Within a degree of flat the dot
+ * drops into the target and they light, with the same tick.</p>
  *
  * <p>Everything eases towards the sensor with critically damped springs, stepped on every frame,
  * and jumps straight to where it is heading when the system turns animation off. It reads the
@@ -52,11 +56,17 @@ import java.lang.annotation.RetentionPolicy;
  * attached, shown and its window is visible.</p>
  */
 final class LevelIndicator extends View implements SensorEventListener {
-    /** How far from upright the screen may lean, towards or away, while the upright level shows. */
+    /**
+     * How far from upright the screen may lean, towards or away, while the upright level shows:
+     * the pitch the ladder spans.
+     */
     static final float UPRIGHT_DEGREES = 10f;
 
-    /** How far from portrait or landscape the phone may roll while the upright level shows. */
-    static final float ROLL_DEGREES = 20f;
+    /** How far from portrait or landscape the phone may roll before the upright level fades. */
+    static final float ROLL_FADE_START_DEGREES = 10f;
+
+    /** How far it may roll before the upright level has faded out. */
+    static final float ROLL_FADE_END_DEGREES = 20f;
 
     /**
      * How far from flat the phone may tilt, facing the floor or the ceiling, while the top-down
@@ -67,7 +77,7 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** How much further any of those limits must be crossed to leave a mode that shows. */
     static final float HYSTERESIS_DEGREES = 2f;
 
-    /** Within this many degrees of level, or of flat, the level joins up and lights. */
+    /** Within this many degrees of level, or of flat, the level lights. */
     static final float LEVEL_DEGREES = 1f;
 
     /**
@@ -75,6 +85,9 @@ final class LevelIndicator extends View implements SensorEventListener {
      * level never flickers, or ticks twice, at the threshold.
      */
     static final float LEVEL_HYSTERESIS_DEGREES = 0.5f;
+
+    /** The pitch, either way, that puts the ladder's mark on its outermost dash. */
+    static final float PITCH_RANGE_DEGREES = 10f;
 
     /**
      * How much of each gravity or accelerometer reading is taken, the rest being the readings
@@ -89,8 +102,8 @@ final class LevelIndicator extends View implements SensorEventListener {
      */
     static final float FOLLOW_RATE = 20f;
 
-    /** How fast the level joins up and lights, and comes apart, likewise; a little brisker. */
-    static final float JOIN_RATE = 26f;
+    /** How fast the level lights, and goes out, likewise; a little brisker. */
+    static final float LIGHT_RATE = 26f;
 
     /** The step for the first frame of a run, when there is no frame before to measure from. */
     private static final float FIRST_FRAME_SECONDS = 1 / 60f;
@@ -104,44 +117,71 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Below this, a mode has faded out, and comes back where the phone is rather than easing. */
     private static final float FADED = 0.02f;
 
-    /** The turning line's length, as a fraction of the preview's shorter side. */
-    static final float LINE_FRACTION = 0.30f;
+    /** The ring's radius, in dp: about a sixth of a phone's width across. */
+    static final float RING_DP = 33f;
 
-    /** The gap between the turning line's ends and the fixed marks while not level, in dp. */
-    static final float GAP_DP = 8f;
+    /** Half the angle of each opening in the ring, where a fixed mark runs through it. */
+    static final float RING_OPENING_DEGREES = 9f;
 
-    /** Each fixed mark's length, in dp. */
-    static final float MARK_DP = 32f;
+    /** How far the horizon line reaches either side of the middle, in dp: past the ring. */
+    static final float HORIZON_DP = 47f;
 
-    /** How wide the lines are, in dp. */
-    static final float LINE_DP = 2.25f;
+    /** Where each fixed mark starts, from the middle, in dp: just inside the ring. */
+    static final float MARK_START_DP = 29f;
 
-    /** How wide the lines grow once level, in dp, so the lit line is the bolder. */
-    static final float LIT_LINE_DP = 2.5f;
+    /** How far apart the ladder's dashes are, in dp. */
+    static final float LADDER_STEP_DP = 5.5f;
 
-    /** Where the fixed crosshair's arms start, from its centre, in dp: the hole left open. */
-    static final float CROSS_HOLE_DP = 18f;
+    /** The ladder's dashes' lengths, in dp, from the middle outwards: wider further out. */
+    static final float[] LADDER_DASH_DP = {8f, 14f, 24f};
 
-    /** Where the fixed crosshair's arms end, from its centre, in dp. */
-    static final float CROSS_DP = 40f;
+    /** The ladder mark's length, in dp. */
+    static final float PITCH_MARK_DP = 8f;
 
-    /** How long the moving crosshair's arms are, from its centre, while not flat, in dp. */
-    static final float MOVING_ARM_DP = 12f;
+    /** The small target circle's radius in the top-down level, in dp. */
+    static final float TARGET_DP = 7f;
 
-    /** How far the moving crosshair sits from the centre for each degree from flat, in dp. */
-    static final float OFFSET_DP_PER_DEGREE = 5f;
+    /** The top-down level's dot's radius, in dp. */
+    static final float DOT_DP = 3.5f;
 
-    /** The farthest the moving crosshair goes, as a fraction of the preview's shorter side. */
-    private static final float MAX_OFFSET_FRACTION = 0.4f;
+    /** How far the dot sits from the middle for each degree from flat, in dp. */
+    static final float OFFSET_DP_PER_DEGREE = 3.3f;
+
+    /** The farthest the dot goes, in ring radii. */
+    private static final float MAX_OFFSET_RINGS = 1.8f;
+
+    /** How wide the horizon line is, in dp. */
+    static final float LINE_DP = 1.25f;
+
+    /** How wide the horizon line grows once level, in dp. */
+    static final float LIT_LINE_DP = 1.5f;
+
+    /** How wide the ring, the marks and the ladder are, in dp. */
+    static final float THIN_DP = 1f;
+
+    /** How wide the ladder's mark is, in dp: wider than the horizon line it sits on when level. */
+    static final float PITCH_MARK_WIDTH_DP = 2.5f;
+
+    /** How strongly the ring shows, from 0 to 1: the faintest part, for context. */
+    private static final float RING_ALPHA = 0.6f;
+
+    /** How strongly the fixed marks show, from 0 to 1. */
+    private static final float MARK_ALPHA = 0.8f;
+
+    /** How strongly the ladder shows until the phone is level, from 0 to 1. */
+    private static final float LADDER_ALPHA = 0.35f;
+
+    /** How strongly the ladder shows once it lights, from 0 to 1. */
+    private static final float LIT_LADDER_ALPHA = 0.85f;
 
     /** How far the shadow under the lines reaches beyond each side before it blurs, in dp. */
-    private static final float SHADOW_SPREAD_DP = 1.75f;
+    private static final float SHADOW_SPREAD_DP = 0.75f;
 
     /** How far the shadow's blur softens it, in dp. */
-    private static final float SHADOW_RADIUS_DP = 2.25f;
+    private static final float SHADOW_RADIUS_DP = 1.75f;
 
-    /** How dark the shadow is where it is darkest, from 0 to 1. */
-    private static final float SHADOW_STRENGTH = 0.75f;
+    /** How dark the shadow is where it is darkest, from 0 to 1: enough for a thin line. */
+    private static final float SHADOW_STRENGTH = 0.55f;
 
     /**
      * The lines' colour while not level, unless the layout says: white, not the theme's
@@ -162,10 +202,10 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Neither: the phone is held at an angle that neither level helps with. */
     static final int MODE_NONE = 0;
 
-    /** The line along the horizon, while the phone is nearly upright. */
+    /** The ring, horizon and ladder, while the phone is nearly upright. */
     static final int MODE_UPRIGHT = 1;
 
-    /** The crosshairs, while the phone points nearly straight down or up. */
+    /** The ring, target and dot, while the phone points nearly straight down or up. */
     static final int MODE_TOP_DOWN = 2;
 
     /** Draws the lines. */
@@ -174,11 +214,11 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Draws the soft shadow under the lines. */
     private final StrokeShadow mShadow;
 
-    /**
-     * Every line of one mode, rebuilt each frame. One path, so where lines meet their shadows are
-     * drawn once rather than darkening the join.
-     */
+    /** One part of the level at a time, rebuilt each frame. */
     private final Path mPath = new Path();
+
+    /** The ring's bounds, for its arcs. Reused each frame. */
+    private final RectF mRingBounds = new RectF();
 
     /** The part of the view the preview shows in, whose middle the level sits in. */
     private final RectF mArea = new RectF();
@@ -203,34 +243,64 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Whether readings are smoothed here: those from gravity or the accelerometer. */
     private final boolean mSmoothed;
 
-    /** The drawn roll of the turning line from the fixed marks, in degrees clockwise. */
+    /** The drawn roll of the horizon line from the fixed marks, in degrees clockwise. */
     private final Spring mRoll = new Spring(FOLLOW_RATE, 0.01f);
 
-    /** How far the upright level has joined up and lit, from 0 to 1. */
-    private final Spring mUprightJoin = new Spring(JOIN_RATE, 0.001f);
+    /** The drawn pitch the ladder's mark shows, in degrees, positive with the camera down. */
+    private final Spring mPitch = new Spring(FOLLOW_RATE, 0.01f);
 
-    /** How much the upright level shows, from 0 to 1. */
+    /** How far the upright level has lit, from 0 to 1. */
+    private final Spring mRollLit = new Spring(LIGHT_RATE, 0.001f);
+
+    /** How much the upright level shows, from 0 to 1, before its fade with the roll. */
     private final Spring mUprightAlpha = new Spring(FOLLOW_RATE, 0.001f);
 
-    /** Where the moving crosshair is drawn across the view, in degrees from flat. */
+    /** Where the dot is drawn across the view, in degrees from flat. */
     private final Spring mOffsetX = new Spring(FOLLOW_RATE, 0.01f);
 
-    /** Where the moving crosshair is drawn down the view, in degrees from flat. */
+    /** Where the dot is drawn down the view, in degrees from flat. */
     private final Spring mOffsetY = new Spring(FOLLOW_RATE, 0.01f);
 
-    /** How far the crosshairs have joined up and lit, from 0 to 1. */
-    private final Spring mFlatJoin = new Spring(JOIN_RATE, 0.001f);
+    /** How far the top-down level has lit, from 0 to 1. */
+    private final Spring mFlatLit = new Spring(LIGHT_RATE, 0.001f);
 
     /** How much the top-down level shows, from 0 to 1. */
     private final Spring mTopDownAlpha = new Spring(FOLLOW_RATE, 0.001f);
 
     /** Every spring, to step them together. */
-    private final Spring[] mSprings = {mRoll, mUprightJoin, mUprightAlpha, mOffsetX, mOffsetY,
-            mFlatJoin, mTopDownAlpha};
+    private final Spring[] mSprings = {mRoll, mPitch, mRollLit, mUprightAlpha, mOffsetX, mOffsetY,
+            mFlatLit, mTopDownAlpha};
 
     /** Steps the springs where there is no Choreographer, before API 16. */
     private final Runnable mFallbackFrame =
             () -> onFrame(SystemClock.uptimeMillis() * 1_000_000L);
+
+    /** {@link #RING_DP} in pixels. */
+    private final float mRing;
+
+    /** {@link #HORIZON_DP} in pixels. */
+    private final float mHorizon;
+
+    /** {@link #MARK_START_DP} in pixels. */
+    private final float mMarkStart;
+
+    /** {@link #LADDER_STEP_DP} in pixels. */
+    private final float mLadderStep;
+
+    /** {@link #LADDER_DASH_DP} in pixels. */
+    private final float[] mLadderDashes = new float[LADDER_DASH_DP.length];
+
+    /** {@link #PITCH_MARK_DP} in pixels. */
+    private final float mPitchMark;
+
+    /** {@link #TARGET_DP} in pixels. */
+    private final float mTarget;
+
+    /** {@link #DOT_DP} in pixels. */
+    private final float mDot;
+
+    /** {@link #OFFSET_DP_PER_DEGREE} in pixels. */
+    private final float mOffsetPerDegree;
 
     /** {@link #LINE_DP} in pixels. */
     private final float mLineWidth;
@@ -238,23 +308,11 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** {@link #LIT_LINE_DP} in pixels. */
     private final float mLitLineWidth;
 
-    /** {@link #GAP_DP} in pixels. */
-    private final float mGap;
+    /** {@link #THIN_DP} in pixels. */
+    private final float mThinWidth;
 
-    /** {@link #MARK_DP} in pixels. */
-    private final float mMark;
-
-    /** {@link #CROSS_HOLE_DP} in pixels. */
-    private final float mCrossHole;
-
-    /** {@link #CROSS_DP} in pixels. */
-    private final float mCross;
-
-    /** {@link #MOVING_ARM_DP} in pixels. */
-    private final float mMovingArm;
-
-    /** {@link #OFFSET_DP_PER_DEGREE} in pixels. */
-    private final float mOffsetPerDegree;
+    /** {@link #PITCH_MARK_WIDTH_DP} in pixels. */
+    private final float mPitchMarkWidth;
 
     /** Steps the springs on each frame from API 16; null until the first frame is asked for. */
     @Nullable
@@ -284,13 +342,19 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Whether the phone is level (upright) or flat (top-down), with the hysteresis applied. */
     private boolean mLevel;
 
+    /** Whether the camera points level, neither up nor down, with the hysteresis applied. */
+    private boolean mPitchLevel;
+
     /** Where the horizon runs across the view, in degrees clockwise from the view's horizontal. */
     private float mHorizonDegrees;
 
     /** The quarter turn of the view's horizontal the horizon is nearest, in degrees. */
     private float mReferenceDegrees;
 
-    /** The quarter turn the fixed marks are drawn along; it holds while the upright level fades. */
+    /** The camera's pitch from level, in degrees, positive pointing down. */
+    private float mPitchDegrees;
+
+    /** The quarter turn the level is drawn along; it holds while the upright level fades. */
     private float mDrawnReferenceDegrees;
 
     /** Whether a frame is asked for and not yet run. */
@@ -301,19 +365,26 @@ final class LevelIndicator extends View implements SensorEventListener {
 
     LevelIndicator(@NonNull Context context) {
         super(context);
+        mRing = dp(RING_DP);
+        mHorizon = dp(HORIZON_DP);
+        mMarkStart = dp(MARK_START_DP);
+        mLadderStep = dp(LADDER_STEP_DP);
+        for (int i = 0; i < LADDER_DASH_DP.length; i++) {
+            mLadderDashes[i] = dp(LADDER_DASH_DP[i]);
+        }
+        mPitchMark = dp(PITCH_MARK_DP);
+        mTarget = dp(TARGET_DP);
+        mDot = dp(DOT_DP);
+        mOffsetPerDegree = dp(OFFSET_DP_PER_DEGREE);
         mLineWidth = dp(LINE_DP);
         mLitLineWidth = dp(LIT_LINE_DP);
+        mThinWidth = dp(THIN_DP);
+        mPitchMarkWidth = dp(PITCH_MARK_WIDTH_DP);
         mShadow = new StrokeShadow(dp(SHADOW_SPREAD_DP), dp(SHADOW_RADIUS_DP), SHADOW_STRENGTH);
-        mGap = dp(GAP_DP);
-        mMark = dp(MARK_DP);
-        mCrossHole = dp(CROSS_HOLE_DP);
-        mCross = dp(CROSS_DP);
-        mMovingArm = dp(MOVING_ARM_DP);
-        mOffsetPerDegree = dp(OFFSET_DP_PER_DEGREE);
         mLinePaint.setStyle(Paint.Style.STROKE);
         mLinePaint.setStrokeCap(Paint.Cap.ROUND);
         mLinePaint.setStrokeJoin(Paint.Join.ROUND);
-        // A theme's accent may be translucent; over a scene the lit line should be solid.
+        // A theme's accent may be translucent; over a scene the lit level should be solid.
         setColors(DEFAULT_COLOR, 0xFF000000 | PreviewGrid.themeColor(context,
                 android.R.attr.colorControlActivated, PreviewGrid.themeColor(context,
                         android.R.attr.colorAccent, FALLBACK_LEVEL_COLOR)));
@@ -416,6 +487,7 @@ final class LevelIndicator extends View implements SensorEventListener {
             mUp[0] = mUp[1] = mUp[2] = 0;
             mMode = MODE_NONE;
             mLevel = false;
+            mPitchLevel = false;
             mUprightAlpha.jumpTo(0);
             mTopDownAlpha.jumpTo(0);
             stopFrames();
@@ -490,9 +562,11 @@ final class LevelIndicator extends View implements SensorEventListener {
         if (inPlane == 0 && z == 0) {
             return;
         }
-        // How far the screen leans from upright: none when up lies in the screen's plane, and 90
-        // degrees flat on a table. Its complement is how far the phone is from flat.
-        float lean = (float) Math.toDegrees(Math.atan2(Math.abs(z), inPlane));
+        // The camera's pitch: none when up lies in the screen's plane, positive when up leans
+        // out of the screen, which points the camera, on the back, down; 90 degrees flat on a
+        // table. Its complement is how far the phone is from flat.
+        float pitch = (float) Math.toDegrees(Math.atan2(z, inPlane));
+        float lean = Math.abs(pitch);
         float tilt = 90f - lean;
         // The horizon runs at right angles to up. In the screen's coordinates, which run down
         // rather than up, that is this many degrees clockwise from across, in the natural
@@ -502,8 +576,9 @@ final class LevelIndicator extends View implements SensorEventListener {
         float roll = horizon - reference;
         mHorizonDegrees = horizon;
         mReferenceDegrees = reference;
+        mPitchDegrees = pitch;
 
-        @Mode int mode = chooseMode(inPlane, lean, roll, tilt);
+        @Mode int mode = chooseMode(inPlane, lean, tilt);
         boolean entering = mode != mMode;
         float levelLimit = LEVEL_DEGREES + (mLevel && !entering ? LEVEL_HYSTERESIS_DEGREES : 0);
         boolean level = mode == MODE_UPRIGHT ? Math.abs(roll) < levelLimit
@@ -517,26 +592,33 @@ final class LevelIndicator extends View implements SensorEventListener {
 
         switch (mode) {
             case MODE_UPRIGHT:
+                mPitchLevel = Math.abs(pitch) < LEVEL_DEGREES
+                        + (mPitchLevel && !entering ? LEVEL_HYSTERESIS_DEGREES : 0);
                 boolean turned = reference != mDrawnReferenceDegrees;
                 mDrawnReferenceDegrees = reference;
                 mRoll.setTarget(level ? 0 : roll);
-                mUprightJoin.setTarget(level ? 1 : 0);
-                if (entering && (turned || mUprightAlpha.getValue() < FADED)) {
-                    // Back after fading out, it starts where the phone is, not where it was.
+                mPitch.setTarget(mPitchLevel ? 0 : pitch);
+                mRollLit.setTarget(level ? 1 : 0);
+                if (turned || (entering && mUprightAlpha.getValue() < FADED)) {
+                    // Back after fading out, or turned between portrait and landscape where it
+                    // has faded with the roll, it starts where the phone is, not where it was.
                     mRoll.jumpTo(mRoll.getTarget());
-                    mUprightJoin.jumpTo(mUprightJoin.getTarget());
+                    mPitch.jumpTo(mPitch.getTarget());
+                    mRollLit.jumpTo(mRollLit.getTarget());
+                }
+                if (entering && mUprightAlpha.getValue() < FADED) {
                     mUprightAlpha.jumpTo(0);
                 }
                 mUprightAlpha.setTarget(1);
                 mTopDownAlpha.setTarget(0);
                 break;
             case MODE_TOP_DOWN:
-                setCrossTarget(x, y, z, inPlane, tilt, displayDegrees, level);
-                mFlatJoin.setTarget(level ? 1 : 0);
+                setDotTarget(x, y, z, inPlane, tilt, displayDegrees, level);
+                mFlatLit.setTarget(level ? 1 : 0);
                 if (entering && mTopDownAlpha.getValue() < FADED) {
                     mOffsetX.jumpTo(mOffsetX.getTarget());
                     mOffsetY.jumpTo(mOffsetY.getTarget());
-                    mFlatJoin.jumpTo(mFlatJoin.getTarget());
+                    mFlatLit.jumpTo(mFlatLit.getTarget());
                 }
                 mTopDownAlpha.setTarget(1);
                 mUprightAlpha.setTarget(0);
@@ -551,12 +633,14 @@ final class LevelIndicator extends View implements SensorEventListener {
         animateToTargets();
     }
 
-    /** Which level the phone is held for, holding on to the one showing within the margins. */
+    /**
+     * Which level the phone is held for, holding on to the one showing within the margins. How
+     * far it rolls doesn't decide: the upright level fades with the roll instead.
+     */
     @Mode
-    private int chooseMode(float inPlane, float lean, float roll, float tilt) {
+    private int chooseMode(float inPlane, float lean, float tilt) {
         float upright = mMode == MODE_UPRIGHT ? HYSTERESIS_DEGREES : 0;
-        if (inPlane > 0 && lean <= UPRIGHT_DEGREES + upright
-                && Math.abs(roll) <= ROLL_DEGREES + upright) {
+        if (inPlane > 0 && lean <= UPRIGHT_DEGREES + upright) {
             return MODE_UPRIGHT;
         }
         float flat = mMode == MODE_TOP_DOWN ? HYSTERESIS_DEGREES : 0;
@@ -564,11 +648,11 @@ final class LevelIndicator extends View implements SensorEventListener {
     }
 
     /**
-     * Aims the moving crosshair at where straight down is - or straight up, when the phone faces
-     * the ceiling - as seen through the back camera, so it moves with the scene as the phone
-     * tilts: raise the phone's top and it slides towards the bottom of the screen.
+     * Aims the dot at where straight down is - or straight up, when the phone faces the ceiling
+     * - as seen through the back camera, so it moves with the scene as the phone tilts: raise the
+     * phone's top and it slides towards the bottom of the screen.
      */
-    private void setCrossTarget(float x, float y, float z, float inPlane, float tilt,
+    private void setDotTarget(float x, float y, float z, float inPlane, float tilt,
             int displayDegrees, boolean flat) {
         float across = 0;
         float down = 0;
@@ -606,7 +690,22 @@ final class LevelIndicator extends View implements SensorEventListener {
                 ? HapticFeedbackConstants.CLOCK_TICK : HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
-    /** Whether the upright level shows, for tests. */
+    /** How much the upright level shows at a roll from level, from 0 to 1: its fade. */
+    @VisibleForTesting
+    static float rollFade(float rollDegrees) {
+        float past = (Math.abs(rollDegrees) - ROLL_FADE_START_DEGREES)
+                / (ROLL_FADE_END_DEGREES - ROLL_FADE_START_DEGREES);
+        if (past <= 0) {
+            return 1;
+        }
+        if (past >= 1) {
+            return 0;
+        }
+        // Eased at both ends, so it starts and finishes fading without a visible edge.
+        return 1 - past * past * (3 - 2 * past);
+    }
+
+    /** Whether the upright level shows, for tests: upright, if perhaps faded with the roll. */
     @VisibleForTesting
     boolean isLevelShown() {
         return mMode == MODE_UPRIGHT;
@@ -624,6 +723,12 @@ final class LevelIndicator extends View implements SensorEventListener {
         return mLevel;
     }
 
+    /** Whether the camera points level, neither up nor down, for tests. */
+    @VisibleForTesting
+    boolean isPitchLevel() {
+        return mPitchLevel;
+    }
+
     /** Where the horizon runs across the view, in degrees clockwise, for tests. */
     @VisibleForTesting
     float getHorizonDegrees() {
@@ -636,45 +741,57 @@ final class LevelIndicator extends View implements SensorEventListener {
         return mReferenceDegrees;
     }
 
-    /** The drawn roll of the turning line from the marks, in degrees, for tests. */
+    /** The camera's pitch, in degrees, positive pointing down, for tests. */
+    @VisibleForTesting
+    float getPitchDegrees() {
+        return mPitchDegrees;
+    }
+
+    /** The drawn roll of the horizon line from the marks, in degrees, for tests. */
     @VisibleForTesting
     float getDrawnRollDegrees() {
         return mRoll.getValue();
     }
 
-    /** How far the upright level has joined up and lit, from 0 to 1, for tests. */
+    /** The drawn pitch the ladder's mark shows, in degrees, for tests. */
     @VisibleForTesting
-    float getUprightJoin() {
-        return mUprightJoin.getValue();
+    float getDrawnPitchDegrees() {
+        return mPitch.getValue();
     }
 
-    /** How far the crosshairs have joined up and lit, from 0 to 1, for tests. */
+    /** How far the upright level has lit, ladder included, from 0 to 1, for tests. */
     @VisibleForTesting
-    float getFlatJoin() {
-        return mFlatJoin.getValue();
+    float getRollLit() {
+        return mRollLit.getValue();
     }
 
-    /** How much the upright level shows, from 0 to 1, for tests. */
+    /** How far the top-down level has lit, from 0 to 1, for tests. */
+    @VisibleForTesting
+    float getFlatLit() {
+        return mFlatLit.getValue();
+    }
+
+    /** How much the upright level shows, with its fade, from 0 to 1, for tests. */
     @VisibleForTesting
     float getUprightAlpha() {
-        return mUprightAlpha.getValue();
+        return clamp(mUprightAlpha.getValue()) * rollFade(mRoll.getValue());
     }
 
     /** How much the top-down level shows, from 0 to 1, for tests. */
     @VisibleForTesting
     float getTopDownAlpha() {
-        return mTopDownAlpha.getValue();
+        return clamp(mTopDownAlpha.getValue());
     }
 
-    /** Where the moving crosshair is drawn across the view, in degrees from flat, for tests. */
+    /** Where the dot is drawn across the view, in degrees from flat, for tests. */
     @VisibleForTesting
-    float getCrossAcrossDegrees() {
+    float getDotAcrossDegrees() {
         return mOffsetX.getValue();
     }
 
-    /** Where the moving crosshair is drawn down the view, in degrees from flat, for tests. */
+    /** Where the dot is drawn down the view, in degrees from flat, for tests. */
     @VisibleForTesting
-    float getCrossDownDegrees() {
+    float getDotDownDegrees() {
         return mOffsetY.getValue();
     }
 
@@ -884,8 +1001,8 @@ final class LevelIndicator extends View implements SensorEventListener {
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
-        float upright = clamp(mUprightAlpha.getValue());
-        float topDown = clamp(mTopDownAlpha.getValue());
+        float upright = getUprightAlpha();
+        float topDown = getTopDownAlpha();
         if (upright == 0 && topDown == 0) {
             return;
         }
@@ -895,84 +1012,118 @@ final class LevelIndicator extends View implements SensorEventListener {
         float height = mArea.isEmpty() ? getHeight() : mArea.height();
         float centerX = left + width / 2f;
         float centerY = top + height / 2f;
-        float shortSide = Math.min(width, height);
+        float reference = mDrawnReferenceDegrees;
+        float rollLit = clamp(mRollLit.getValue());
+        float flatLit = clamp(mFlatLit.getValue());
+
+        // The ring both modes share, lit only as the top-down level lights.
+        float ringAlpha = Math.min(1, upright + topDown);
+        float ringLit = topDown == 0 ? 0 : flatLit * topDown / (upright + topDown);
+        mPath.rewind();
+        mRingBounds.set(centerX - mRing, centerY - mRing, centerX + mRing, centerY + mRing);
+        float sweep = 180 - 2 * RING_OPENING_DEGREES;
+        mPath.arcTo(mRingBounds, reference + RING_OPENING_DEGREES, sweep, true);
+        mPath.arcTo(mRingBounds, reference + 180 + RING_OPENING_DEGREES, sweep, true);
+        draw(canvas, mThinWidth, mix(mColor, mLevelColor, ringLit), RING_ALPHA * ringAlpha);
+
         if (upright > 0) {
-            float join = clamp(mUprightJoin.getValue());
-            buildUpright(centerX, centerY, shortSide, join);
-            drawPath(canvas, upright, join);
+            drawUpright(canvas, centerX, centerY, reference, upright, rollLit);
         }
         if (topDown > 0) {
-            float join = clamp(mFlatJoin.getValue());
-            buildTopDown(centerX, centerY, shortSide, join);
-            drawPath(canvas, topDown, join);
+            drawTopDown(canvas, centerX, centerY, topDown, flatLit);
         }
     }
 
     /**
-     * The turning line between the two fixed marks. Joining, the line straightens (its roll
-     * spring heads for 0) and grows by the gap at both ends until it meets the marks.
+     * The fixed marks, the ladder, the horizon line over them, and - as it lights - the ladder's
+     * mark, all along the quarter turn the phone is held nearest.
      */
-    private void buildUpright(float centerX, float centerY, float shortSide, float join) {
-        float half = shortSide * LINE_FRACTION / 2f;
-        float markStart = half + mGap;
-        float markEnd = markStart + mMark;
+    private void drawUpright(@NonNull Canvas canvas, float centerX, float centerY,
+            float reference, float alpha, float lit) {
+        int color = mix(mColor, mLevelColor, lit);
+
         mPath.rewind();
-        addSegment(centerX, centerY, mDrawnReferenceDegrees, -markEnd, -markStart);
-        addSegment(centerX, centerY, mDrawnReferenceDegrees, markStart, markEnd);
-        float turning = half + mGap * join;
-        addSegment(centerX, centerY, mDrawnReferenceDegrees + mRoll.getValue(), -turning,
-                turning);
+        addLine(centerX, centerY, reference, -mHorizon, -mMarkStart, 0);
+        addLine(centerX, centerY, reference, mMarkStart, mHorizon, 0);
+        draw(canvas, mThinWidth, color, MARK_ALPHA * alpha);
+
+        mPath.rewind();
+        for (int i = 0; i < mLadderDashes.length; i++) {
+            float half = mLadderDashes[i] / 2;
+            float across = mLadderStep * (i + 1);
+            addLine(centerX, centerY, reference, -half, half, -across);
+            addLine(centerX, centerY, reference, -half, half, across);
+        }
+        draw(canvas, mThinWidth, mColor,
+                (LADDER_ALPHA + (LIT_LADDER_ALPHA - LADDER_ALPHA) * lit) * alpha);
+
+        mPath.rewind();
+        addLine(centerX, centerY, reference + mRoll.getValue(), -mHorizon, mHorizon, 0);
+        draw(canvas, mLineWidth + (mLitLineWidth - mLineWidth) * lit, color, alpha);
+
+        if (lit > 0) {
+            // The horizon's height: above the middle as the camera points down.
+            float steps = mLadderDashes.length;
+            float across = -mPitch.getValue() / PITCH_RANGE_DEGREES * steps * mLadderStep;
+            float farthest = (steps + 0.5f) * mLadderStep;
+            across = Math.max(-farthest, Math.min(farthest, across));
+            mPath.rewind();
+            addLine(centerX, centerY, reference, -mPitchMark / 2, mPitchMark / 2, across);
+            draw(canvas, mPitchMarkWidth, mLevelColor, lit * alpha);
+        }
     }
 
-    /**
-     * The fixed crosshair, open in the middle, and the moving one. Joining, the moving one's
-     * arms grow until they meet the fixed one's, into one cross.
-     */
-    private void buildTopDown(float centerX, float centerY, float shortSide, float join) {
+    /** The target in the middle and the dot, which drops into it as the phone lies flat. */
+    private void drawTopDown(@NonNull Canvas canvas, float centerX, float centerY, float alpha,
+            float lit) {
+        int color = mix(mColor, mLevelColor, lit);
         mPath.rewind();
-        addSegment(centerX, centerY, 0, mCrossHole, mCross);
-        addSegment(centerX, centerY, 0, -mCross, -mCrossHole);
-        addSegment(centerX, centerY, 90, mCrossHole, mCross);
-        addSegment(centerX, centerY, 90, -mCross, -mCrossHole);
+        mPath.addCircle(centerX, centerY, mTarget, Path.Direction.CW);
+        draw(canvas, mThinWidth, color, MARK_ALPHA * alpha);
+
         float across = mOffsetX.getValue() * mOffsetPerDegree;
         float down = mOffsetY.getValue() * mOffsetPerDegree;
         float distance = (float) Math.sqrt(across * across + down * down);
-        float farthest = shortSide * MAX_OFFSET_FRACTION;
+        float farthest = mRing * MAX_OFFSET_RINGS;
         if (distance > farthest) {
             across *= farthest / distance;
             down *= farthest / distance;
         }
-        float arm = mMovingArm + (mCrossHole - mMovingArm) * join;
-        addSegment(centerX + across, centerY + down, 0, -arm, arm);
-        addSegment(centerX + across, centerY + down, 90, -arm, arm);
-    }
-
-    /** Adds a segment along a line through a point, turned some degrees clockwise. */
-    private void addSegment(float x, float y, float degrees, float from, float to) {
-        double radians = Math.toRadians(degrees);
-        float cos = (float) Math.cos(radians);
-        float sin = (float) Math.sin(radians);
-        mPath.moveTo(x + from * cos, y + from * sin);
-        mPath.lineTo(x + to * cos, y + to * sin);
+        // A disc: a circle half the dot's radius, stroked as wide as that radius.
+        mPath.rewind();
+        mPath.addCircle(centerX + across, centerY + down, mDot / 2, Path.Direction.CW);
+        draw(canvas, mDot, color, alpha);
     }
 
     /**
-     * Draws the path over its shadow, faded by alpha, and lit - coloured and widened - as far as
-     * it has joined.
+     * Adds a segment along a line through a point, turned some degrees clockwise, from one
+     * distance along it to another, shifted some distance across it (down, unturned).
      */
-    private void drawPath(@NonNull Canvas canvas, float alpha, float lit) {
-        float width = mLineWidth + (mLitLineWidth - mLineWidth) * lit;
-        mShadow.draw(canvas, mPath, width, alpha);
+    private void addLine(float x, float y, float degrees, float from, float to, float across) {
+        double radians = Math.toRadians(degrees);
+        float cos = (float) Math.cos(radians);
+        float sin = (float) Math.sin(radians);
+        float startX = x - across * sin;
+        float startY = y + across * cos;
+        mPath.moveTo(startX + from * cos, startY + from * sin);
+        mPath.lineTo(startX + to * cos, startY + to * sin);
+    }
+
+    /** Draws the path over its shadow, so wide, in a colour faded by alpha. */
+    private void draw(@NonNull Canvas canvas, float width, @ColorInt int color, float alpha) {
+        if (alpha <= 0) {
+            return;
+        }
+        float strength = alpha * Color.alpha(color) / 255f;
+        mShadow.draw(canvas, mPath, width, strength);
         mLinePaint.setStrokeWidth(width);
-        int color = blend(mColor, mLevelColor, lit);
-        mLinePaint.setColor((color & 0x00FFFFFF)
-                | (Math.round(Color.alpha(color) * alpha) << 24));
+        mLinePaint.setColor((color & 0x00FFFFFF) | (Math.round(255 * strength) << 24));
         canvas.drawPath(mPath, mLinePaint);
     }
 
     /** A colour part way from one to another, channel by channel, alpha included. */
     @ColorInt
-    private static int blend(@ColorInt int from, @ColorInt int to, float fraction) {
+    private static int mix(@ColorInt int from, @ColorInt int to, float fraction) {
         return Color.argb(
                 Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * fraction),
                 Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * fraction),

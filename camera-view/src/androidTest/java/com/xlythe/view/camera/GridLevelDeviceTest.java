@@ -47,9 +47,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>The grid is found by difference: the same preview with and without it, whose columns and
  * rows differ only where the lines are. The level is fed readings of up directly, as the
- * sensors would, so the test knows what it should show: joined up and lit while level, apart
- * and in its ordinary colour once tilted, the crosshairs pointing down, joined and lit flat,
- * then nothing once the phone leans halfway. Whether the real sensor reaches it is checked
+ * sensors would, so the test knows what it should show: lit, the line on the marks, while
+ * level; in its ordinary colour once tilted; the dot where straight down is pointing down, lit
+ * in the target flat; then nothing once the phone leans halfway. Whether the real sensor reaches it is checked
  * separately, by its listening while shown and not once the activity is in the background.</p>
  */
 @RunWith(Parameterized.class)
@@ -133,8 +133,8 @@ public final class GridLevelDeviceTest {
     }
 
     /**
-     * Fed readings, the level shows joined up and lit while level, in its ordinary colour once
-     * tilted, as crosshairs pointing down, and not at all halfway between; and it reads the real
+     * Fed readings, the level shows lit while level, in its ordinary colour once tilted, as the
+     * ring and dot pointing down, and not at all halfway between; and it reads the real
      * sensor only while it can be seen.
      */
     @Test
@@ -174,12 +174,12 @@ public final class GridLevelDeviceTest {
             int levelColor = level.getLevelColor();
             assertTrue("the level line is not lit at the middle of the preview",
                     nearCentreHas(lit, without, levelColor));
-            // Joined up, the line runs on through where the gap was into the marks.
+            // Level, the horizon line lies on the fixed marks outside the ring, lit with them.
             float density = level.getResources().getDisplayMetrics().density;
-            int gap = Math.round(Math.min(level.getWidth(), level.getHeight())
-                    * LevelIndicator.LINE_FRACTION / 2 + LevelIndicator.GAP_DP * density / 2);
-            assertTrue("the gap is not closed and lit",
-                    near(lit, without, lit.getWidth() / 2 + gap, lit.getHeight() / 2,
+            int mark = Math.round((LevelIndicator.MARK_START_DP + LevelIndicator.HORIZON_DP) / 2
+                    * density);
+            assertTrue("the line does not lie lit on the marks",
+                    near(lit, without, lit.getWidth() / 2 + mark, lit.getHeight() / 2,
                             levelColor));
 
             // Tilted five degrees clockwise: the line turns and is no longer lit.
@@ -190,22 +190,22 @@ public final class GridLevelDeviceTest {
             assertTrue("the tilted line is not drawn in its ordinary colour",
                     nearCentreHas(tilted, without, level.getColor()));
 
-            // Pointing down at a table with its top raised 10 degrees: the moving crosshair
-            // sits 10 degrees towards the bottom of the screen, in the ordinary colour.
+            // Pointing down at a table with its top raised 10 degrees: the dot sits 10 degrees
+            // towards the bottom of the screen, in the ordinary colour.
             double tilt = Math.toRadians(10);
             feed(level, 0, (float) Math.sin(tilt), (float) Math.cos(tilt));
             Bitmap down = onScreen(camera);
             save(down, "level-top-down");
             int offset = Math.round(10 * LevelIndicator.OFFSET_DP_PER_DEGREE * density);
-            assertTrue("the moving crosshair is not where straight down is",
+            assertTrue("the dot is not where straight down is",
                     near(down, without, down.getWidth() / 2, down.getHeight() / 2 + offset,
                             level.getColor()));
 
-            // Flat: the two crosshairs join into one, lit.
+            // Flat: the dot fills the target, lit.
             feed(level, 0, 0, 1);
             Bitmap flat = onScreen(camera);
             save(flat, "level-flat");
-            assertTrue("the crosshairs are not lit at the middle of the preview",
+            assertTrue("the dot is not lit at the middle of the preview",
                     nearCentreHas(flat, without, levelColor));
 
             // Leant back 30 degrees, as when framing something below: neither shows.

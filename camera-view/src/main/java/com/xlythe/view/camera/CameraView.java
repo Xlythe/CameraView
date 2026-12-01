@@ -2687,12 +2687,14 @@ public class CameraView extends FrameLayout {
     /**
      * Whether to show a level over the preview. Off by default.
      *
-     * <p>Held nearly upright, in portrait or landscape, a line follows the horizon as the phone
-     * rolls, between two marks along the screen's own horizontal. Within a degree of level the
-     * line straightens and joins the marks into one, it lights up, and the phone ticks once if
-     * the user has touch feedback on. Pointed at the floor or the ceiling, a small crosshair
-     * marks straight down (or up) beside a fixed one; within a degree of flat the two join into
-     * one and light up, with the same tick. At other angles it fades away. It reads the phone's
+     * <p>Held nearly upright, in portrait or landscape, a thin ring sits in the middle of the
+     * preview, with a line across it that follows the horizon as the phone rolls, and fixed
+     * marks either side. Within a degree of level the line settles on the marks and lights up,
+     * the phone ticks once if the user has touch feedback on, and a ladder inside the ring lights
+     * to show how far the camera points up or down. Rolled past 10 degrees it fades out with the
+     * roll. Pointed at the floor or the ceiling, a dot marks straight down (or up) inside the
+     * ring; within a degree of flat it drops into a small target in the middle and lights up,
+     * with the same tick. At other angles it fades away. It reads the phone's
      * motion sensors only while it can be seen. The lines are white, and the theme's
      * {@code colorControlActivated}, made opaque, once level; the {@code levelColor} and
      * {@code levelActivatedColor} attributes change them.</p>

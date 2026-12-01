@@ -36,6 +36,7 @@ import org.robolectric.shadows.ShadowSensorManager;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
+import java.util.Arrays;
 
 /** The grid and the level CameraView draws over its preview, both off until asked for. */
 @RunWith(RobolectricTestRunner.class)
@@ -158,19 +159,20 @@ public class GridAndLevelTest {
     }
 
     /**
-     * Held upright in portrait and level from the first reading, it shows already joined up and
-     * lit, fading in, without a tick: nothing arrived.
+     * Held upright in portrait and level from the first reading, it shows already lit, fading in,
+     * without a tick: nothing arrived.
      */
     @Test
-    public void uprightAndLevelItShowsJoinedUp() {
+    public void uprightAndLevelItShowsLit() {
         LevelIndicator level = new LevelIndicator(context);
         level.update(0, 1, 0, 0);
         assertTrue(level.isLevelShown());
         assertFalse(level.isTopDown());
         assertTrue(level.isLevel());
+        assertTrue(level.isPitchLevel());
         assertEquals(0, level.getHorizonDegrees(), 0.01f);
         assertEquals(0, level.getReferenceDegrees(), 0.01f);
-        assertEquals(1, level.getUprightJoin(), 0.001f);
+        assertEquals(1, level.getRollLit(), 0.001f);
         assertEquals("it fades in", 0, level.getUprightAlpha(), 0.001f);
         frames(500);
         assertEquals(1, level.getUprightAlpha(), 0.001f);
@@ -190,7 +192,7 @@ public class GridAndLevelTest {
         assertFalse(level.isLevel());
         assertEquals(-5, level.getHorizonDegrees(), 0.01f);
         assertEquals(-5, level.getDrawnRollDegrees(), 0.01f);
-        assertEquals(0, level.getUprightJoin(), 0.001f);
+        assertEquals(0, level.getRollLit(), 0.001f);
 
         up = up(-0.5f, 0);
         level.update(up[0], up[1], up[2], 0);
@@ -227,12 +229,12 @@ public class GridAndLevelTest {
     }
 
     /**
-     * Arriving at level, the line straightens and grows into the marks and the phone ticks once.
-     * Wobbling within the margin neither comes apart nor ticks again; leaving undoes the join
+     * Arriving at level, the line settles onto the marks, the level lights, and the phone ticks
+     * once. Wobbling within the margin neither goes out nor ticks again; leaving puts it out
      * without a tick; arriving again ticks again.
      */
     @Test
-    public void arrivingAtLevelJoinsUpAndTicksOnce() {
+    public void arrivingAtLevelLightsUpAndTicksOnce() {
         LevelIndicator level = new LevelIndicator(context);
         float[] up = up(5, 0);
         level.update(up[0], up[1], up[2], 0);
@@ -247,11 +249,11 @@ public class GridAndLevelTest {
         // Two frames by hand, 1/60 s and then 50 ms: about a third of the way at that rate.
         level.onFrame(1_000_000_000L);
         level.onFrame(1_050_000_000L);
-        assertTrue("joining, part way: " + level.getUprightJoin(),
-                level.getUprightJoin() > 0.2f && level.getUprightJoin() < 0.9f);
+        assertTrue("lighting, part way: " + level.getRollLit(),
+                level.getRollLit() > 0.2f && level.getRollLit() < 0.9f);
         frames(500);
-        assertEquals(1, level.getUprightJoin(), 0.001f);
-        assertEquals("it straightens", 0, level.getDrawnRollDegrees(), 0.01f);
+        assertEquals(1, level.getRollLit(), 0.001f);
+        assertEquals("it settles onto the marks", 0, level.getDrawnRollDegrees(), 0.01f);
 
         // Robolectric keeps only the last tick, so it is cleared to see whether another comes.
         ReflectionHelpers.setField(shadowOf(level), "hapticFeedbackPerformed", -1);
@@ -264,7 +266,7 @@ public class GridAndLevelTest {
         level.update(up[0], up[1], up[2], 0);
         assertFalse(level.isLevel());
         frames(500);
-        assertEquals(0, level.getUprightJoin(), 0.001f);
+        assertEquals(0, level.getRollLit(), 0.001f);
         assertEquals(-3, level.getDrawnRollDegrees(), 0.01f);
         assertEquals("no tick for wobbling or leaving", -1,
                 shadowOf(level).lastHapticFeedbackPerformed());
@@ -290,19 +292,38 @@ public class GridAndLevelTest {
         }
     }
 
-    /** Rolled too far from portrait or landscape, it hides. */
+    /**
+     * Rolled past 10 degrees it fades with the roll, eased at both ends, and is gone by 20: no
+     * cut at a threshold.
+     */
     @Test
-    public void rolledFarItHides() {
+    public void rollingFarItFadesOut() {
+        assertEquals(1, LevelIndicator.rollFade(10), 0);
+        assertEquals(0.5f, LevelIndicator.rollFade(-15), 0.001f);
+        assertEquals(0, LevelIndicator.rollFade(20), 0);
+        assertTrue(LevelIndicator.rollFade(11) > 0.97f && LevelIndicator.rollFade(19) < 0.03f);
+        float last = 1;
+        for (float roll = 10; roll <= 20; roll += 0.5f) {
+            float fade = LevelIndicator.rollFade(roll);
+            assertTrue("fading at " + roll, fade <= last && last - fade < 0.08f);
+            last = fade;
+        }
+
         LevelIndicator level = new LevelIndicator(context);
-        float[] up = up(35, 0);
+        float[] up = up(15, 0);
         level.update(up[0], up[1], up[2], 0);
-        assertFalse(level.isLevelShown());
-        assertFalse(level.isTopDown());
+        frames(500);
+        assertTrue(level.isLevelShown());
+        assertEquals(0.5f, level.getUprightAlpha(), 0.01f);
+        up = up(30, 0);
+        level.update(up[0], up[1], up[2], 0);
+        frames(500);
+        assertEquals(0, level.getUprightAlpha(), 0);
     }
 
     /**
-     * Leaning more than 10 degrees from upright it hides; once shown, it holds on a little
-     * longer, so it does not flicker at the edge.
+     * Leaning more than 10 degrees from upright - the camera pointing up or down - it hides;
+     * once shown, it holds on a little longer, so it does not flicker at the edge.
      */
     @Test
     public void leaningItHidesWithAMargin() {
@@ -311,25 +332,68 @@ public class GridAndLevelTest {
         level.update(up[0], up[1], up[2], 0);
         assertFalse(level.isLevelShown());
 
-        up = up(0, 9);
+        up = up(0, -9);
         level.update(up[0], up[1], up[2], 0);
         assertTrue(level.isLevelShown());
-        up = up(0, 11);
+        up = up(0, -11);
         level.update(up[0], up[1], up[2], 0);
         assertTrue("it holds on within the margin", level.isLevelShown());
-        up = up(0, 13);
+        up = up(0, -13);
         level.update(up[0], up[1], up[2], 0);
         assertFalse(level.isLevelShown());
         assertFalse("halfway down is neither", level.isTopDown());
     }
 
     /**
-     * Pointed at a table, the crosshairs show, the moving one where straight down is: with the
-     * phone's top raised 10 degrees, 10 degrees down the screen. Flat, it joins up, lights and
-     * ticks. Within 20 degrees of flat it shows, holding on to 22 once shown.
+     * The ladder lights only once the roll is level: then its mark shows the camera's pitch,
+     * positive with the camera down.
      */
     @Test
-    public void pointingDownItShowsTheCrosshairs() {
+    public void theLadderLightsOnlyWhenRollIsLevel() {
+        LevelIndicator level = new LevelIndicator(context);
+        float[] up = up(5, 4);
+        level.update(up[0], up[1], up[2], 0);
+        frames(500);
+        assertEquals(4, level.getPitchDegrees(), 0.01f);
+        assertEquals(0, level.getRollLit(), 0);
+
+        up = up(0.5f, 4);
+        level.update(up[0], up[1], up[2], 0);
+        frames(500);
+        assertEquals(1, level.getRollLit(), 0);
+        assertEquals(4, level.getDrawnPitchDegrees(), 0.01f);
+        assertFalse(level.isPitchLevel());
+
+        up = up(0.5f, -6);
+        level.update(up[0], up[1], up[2], 0);
+        frames(500);
+        assertEquals("pointing up", -6, level.getDrawnPitchDegrees(), 0.01f);
+    }
+
+    /**
+     * Within a degree of level pitch the mark settles on the middle, and holds there to 1.5
+     * degrees.
+     */
+    @Test
+    public void thePitchMarkSettlesInTheMiddle() {
+        LevelIndicator level = new LevelIndicator(context);
+        float[][] steps = {{0.6f, 0}, {1.3f, 0}, {1.7f, 1.7f}, {1.2f, 1.2f}, {-0.8f, 0}};
+        for (float[] step : steps) {
+            float[] up = up(0, step[0]);
+            level.update(up[0], up[1], up[2], 0);
+            frames(500);
+            assertEquals("at " + step[0] + " degrees", step[1], level.getDrawnPitchDegrees(),
+                    0.01f);
+        }
+    }
+
+    /**
+     * Pointed at a table, the top-down level shows, the dot where straight down is: with the
+     * phone's top raised 10 degrees, 10 degrees down the screen. Flat, it lights and ticks.
+     * Within 20 degrees of flat it shows, holding on to 22 once shown.
+     */
+    @Test
+    public void pointingDownItShowsTheDot() {
         LevelIndicator level = new LevelIndicator(context);
         float[] up = up(0, 69);
         level.update(up[0], up[1], up[2], 0);
@@ -340,9 +404,9 @@ public class GridAndLevelTest {
         assertTrue(level.isTopDown());
         assertFalse(level.isLevelShown());
         assertFalse(level.isLevel());
-        assertEquals(0, level.getCrossAcrossDegrees(), 0.01f);
-        assertEquals(10, level.getCrossDownDegrees(), 0.01f);
-        assertEquals(0, level.getFlatJoin(), 0.001f);
+        assertEquals(0, level.getDotAcrossDegrees(), 0.01f);
+        assertEquals(10, level.getDotDownDegrees(), 0.01f);
+        assertEquals(0, level.getFlatLit(), 0.001f);
 
         up = up(0, 69);
         level.update(up[0], up[1], up[2], 0);
@@ -359,30 +423,30 @@ public class GridAndLevelTest {
         assertEquals(HapticFeedbackConstants.CLOCK_TICK,
                 shadowOf(level).lastHapticFeedbackPerformed());
         frames(500);
-        assertEquals(1, level.getFlatJoin(), 0.001f);
-        assertEquals(0, level.getCrossDownDegrees(), 0.01f);
+        assertEquals(1, level.getFlatLit(), 0.001f);
+        assertEquals(0, level.getDotDownDegrees(), 0.01f);
     }
 
     /**
-     * Pointed at the ceiling, the crosshairs show too, the moving one where straight up is; and
-     * in a turned activity the moving one still goes the way the scene does.
+     * Pointed at the ceiling, the top-down level shows too, the dot where straight up is; and in
+     * a turned activity the dot still goes the way the scene does.
      */
     @Test
-    public void theCrosshairsFollowTheSceneEitherWayUp() {
+    public void theDotFollowsTheSceneEitherWayUp() {
         LevelIndicator level = new LevelIndicator(context);
         // Facing the ceiling with the phone's top raised 10 degrees: up is behind the screen.
         double tilt = Math.toRadians(10);
         level.update(0, (float) Math.sin(tilt), (float) -Math.cos(tilt), 0);
         assertTrue(level.isTopDown());
-        assertEquals(0, level.getCrossAcrossDegrees(), 0.01f);
-        assertEquals("straight up is up the screen", -10, level.getCrossDownDegrees(), 0.01f);
+        assertEquals(0, level.getDotAcrossDegrees(), 0.01f);
+        assertEquals("straight up is up the screen", -10, level.getDotDownDegrees(), 0.01f);
 
         // Facing the floor in landscape, the activity turned with it, and the edge that is now
         // the top of the screen - the device's right - raised.
         LevelIndicator turned = new LevelIndicator(context);
         turned.update((float) Math.sin(tilt), 0, (float) Math.cos(tilt), 90);
-        assertEquals(0, turned.getCrossAcrossDegrees(), 0.01f);
-        assertEquals(10, turned.getCrossDownDegrees(), 0.01f);
+        assertEquals(0, turned.getDotAcrossDegrees(), 0.01f);
+        assertEquals(10, turned.getDotDownDegrees(), 0.01f);
     }
 
     /** Going from upright to pointing down, one fades out as the other fades in. */
@@ -403,7 +467,7 @@ public class GridAndLevelTest {
         frames(500);
         assertEquals(0, level.getUprightAlpha(), 0.001f);
         assertEquals(1, level.getTopDownAlpha(), 0.001f);
-        assertEquals("the line holds while it fades", 1, level.getUprightJoin(), 0.001f);
+        assertEquals("the upright level holds while it fades", 1, level.getRollLit(), 0.001f);
     }
 
     /** With the system's animator duration scale at 0, it shows only where it ends up. */
@@ -412,13 +476,14 @@ public class GridAndLevelTest {
         setAnimatorDurationScale(0);
         try {
             LevelIndicator level = new LevelIndicator(context);
-            float[] up = up(5, 0);
+            float[] up = up(5, 3);
             level.update(up[0], up[1], up[2], 0);
             assertEquals(1, level.getUprightAlpha(), 0f);
-            up = up(0.5f, 0);
+            up = up(0.5f, 3);
             level.update(up[0], up[1], up[2], 0);
-            assertEquals(1, level.getUprightJoin(), 0f);
+            assertEquals(1, level.getRollLit(), 0f);
             assertEquals(0, level.getDrawnRollDegrees(), 0f);
+            assertEquals(3, level.getDrawnPitchDegrees(), 0.01f);
             level.update(0, 0, 1, 0);
             assertEquals(0, level.getUprightAlpha(), 0f);
             assertEquals(1, level.getTopDownAlpha(), 0f);
@@ -449,6 +514,24 @@ public class GridAndLevelTest {
         level.update(0, -1, 0, 0);
         assertTrue(level.isLevelShown());
         assertEquals(180, Math.abs(level.getReferenceDegrees()), 0.01f);
+    }
+
+    /**
+     * Turning from portrait to landscape it measures against the new edge without swinging the
+     * line round through level: it has faded with the roll by then.
+     */
+    @Test
+    public void turningIntoLandscapeDoesNotSwingTheLine() {
+        LevelIndicator level = new LevelIndicator(context);
+        float[] up = up(44, 0);
+        level.update(up[0], up[1], up[2], 0);
+        frames(500);
+        assertEquals(-44, level.getDrawnRollDegrees(), 0.01f);
+        up = up(46, 0);
+        level.update(up[0], up[1], up[2], 0);
+        assertEquals(-90, level.getReferenceDegrees(), 0.01f);
+        assertEquals(44, level.getDrawnRollDegrees(), 0.01f);
+        assertEquals(0, level.getUprightAlpha(), 0);
     }
 
     /**
@@ -521,62 +604,88 @@ public class GridAndLevelTest {
     }
 
     /**
-     * Drawn level, the line and the marks are one line in the level colour, gap included. Off
-     * level, they are three in the ordinary colour, with the gaps open.
+     * Drawn level, the horizon line lies on the fixed marks in the level colour, the ladder and
+     * the ring around it. Off level, the line turns away from the marks in the ordinary colour,
+     * the ladder faint, and the ring is open where the marks run through it.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void levelTheLineAndMarksAreDrawnAsOne() {
+    public void levelTheLineLiesOnTheMarksLit() {
         LevelIndicator level = new LevelIndicator(context);
         level.setColors(Color.GREEN, Color.BLUE);
-        level.layout(0, 0, 400, 400);
-        // At mdpi the turning line reaches 60 px either side of the middle, the gaps run to 68
-        // and the marks to 100.
+        // Odd, so the middle is a pixel's middle: at mdpi the ring has a 33 px radius, the
+        // marks run 29 to 47 px out, and the ladder's dashes are 5.5 px apart.
+        level.layout(0, 0, 401, 401);
         level.update(0, 1, 0, 0);
         Bitmap bitmap = drawn(level);
-        assertBlue(bitmap.getPixel(200, 200));
-        assertBlue(bitmap.getPixel(264, 200));
-        assertBlue(bitmap.getPixel(136, 200));
-        assertBlue(bitmap.getPixel(116, 200));
-        assertBlue(bitmap.getPixel(284, 200));
+        assertTinted("the middle", Color.BLUE, bitmap.getPixel(200, 200));
+        assertTinted("the right mark", Color.BLUE, bitmap.getPixel(238, 200));
+        assertTinted("the left mark", Color.BLUE, bitmap.getPixel(162, 200));
+        assertTinted("the second dash up", Color.GREEN, bitmap.getPixel(200, 189));
+        assertTinted("the ring's top", Color.GREEN, bitmap.getPixel(200, 167));
+        assertTinted("the ring below the opening", Color.GREEN, bitmap.getPixel(231, 211));
+        assertNotLine("the opening", bitmap.getPixel(233, 203));
 
         float[] up = up(10, 0);
         level.update(up[0], up[1], up[2], 0);
         bitmap = drawn(level);
-        assertGreen(bitmap.getPixel(200, 200));
-        assertGreen(bitmap.getPixel(116, 200));
-        assertGreen(bitmap.getPixel(284, 200));
-        assertNotLine("the gap is open", bitmap.getPixel(264, 200));
-        // The turning line runs along the horizon, ten degrees anticlockwise.
-        assertGreen(bitmap.getPixel(250, Math.round(200 - 50 * (float) Math.tan(
-                Math.toRadians(10)))));
+        assertTinted("the middle", Color.GREEN, bitmap.getPixel(200, 200));
+        assertTinted("the right mark", Color.GREEN, bitmap.getPixel(238, 200));
+        int dash = bitmap.getPixel(200, 189);
+        assertTinted("the second dash up", Color.GREEN, dash);
+        assertTrue("faint: " + Color.alpha(dash), Color.alpha(dash) < 160);
+        // The horizon line runs ten degrees anticlockwise, away from the marks.
+        assertTinted("the line", Color.GREEN, bitmap.getPixel(240,
+                Math.round(200 - 39.5f * (float) Math.tan(Math.toRadians(10)))));
     }
 
     /**
-     * Drawn flat, the crosshairs are one cross in the level colour, centre filled. Off flat, the
-     * fixed one's centre is open and the moving one sits where straight down is.
+     * Once level, the ladder's mark sits at the horizon's height: with the camera 6.7 degrees
+     * down, two of three dashes up. Off level it is not drawn.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void flatTheCrosshairsAreDrawnAsOne() {
+    public void theLaddersMarkShowsThePitch() {
         LevelIndicator level = new LevelIndicator(context);
         level.setColors(Color.GREEN, Color.BLUE);
-        level.layout(0, 0, 400, 400);
+        level.layout(0, 0, 401, 401);
+        float[] up = up(0.5f, 20 / 3f);
+        level.update(up[0], up[1], up[2], 0);
+        Bitmap bitmap = drawn(level);
+        assertTinted("the mark", Color.BLUE, bitmap.getPixel(200, 189));
+        assertTinted("the dash below", Color.GREEN, bitmap.getPixel(200, 211));
+        assertTinted("the line", Color.BLUE, bitmap.getPixel(200, 200));
+
+        up = up(5, 20 / 3f);
+        level.update(up[0], up[1], up[2], 0);
+        bitmap = drawn(level);
+        assertTinted("only the dash", Color.GREEN, bitmap.getPixel(200, 189));
+    }
+
+    /**
+     * Drawn flat, the dot fills the target in the level colour, and the ring lights. Off flat,
+     * the target is empty and the dot sits where straight down is.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void flatTheDotFillsTheTarget() {
+        LevelIndicator level = new LevelIndicator(context);
+        level.setColors(Color.GREEN, Color.BLUE);
+        level.layout(0, 0, 401, 401);
         level.update(0, 0, 1, 0);
         Bitmap bitmap = drawn(level);
-        assertBlue(bitmap.getPixel(200, 200));
-        assertBlue(bitmap.getPixel(210, 200));
-        assertBlue(bitmap.getPixel(230, 200));
-        assertBlue(bitmap.getPixel(200, 170));
+        assertTinted("the dot", Color.BLUE, bitmap.getPixel(200, 200));
+        assertTinted("the target", Color.BLUE, bitmap.getPixel(200, 193));
+        assertTinted("the ring", Color.BLUE, bitmap.getPixel(200, 167));
 
-        // The top raised 10 degrees: the moving cross is 50 px (10 degrees) down at mdpi.
+        // The top raised 10 degrees: the dot is 33 px (10 degrees) down at mdpi.
         float[] up = up(0, 80);
         level.update(up[0], up[1], up[2], 0);
         bitmap = drawn(level);
-        assertNotLine("the centre is open", bitmap.getPixel(200, 200));
-        assertGreen(bitmap.getPixel(230, 200));
-        assertGreen(bitmap.getPixel(200, 250));
-        assertGreen(bitmap.getPixel(208, 250));
+        assertNotLine("the target's middle", bitmap.getPixel(200, 200));
+        assertTinted("the target", Color.GREEN, bitmap.getPixel(200, 193));
+        assertTinted("the dot", Color.GREEN, bitmap.getPixel(200, 233));
+        assertTinted("the dot's edge", Color.GREEN, bitmap.getPixel(202, 233));
     }
 
     /**
@@ -598,46 +707,20 @@ public class GridAndLevelTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void theShadowIsSoftAndDark() {
         LevelIndicator level = new LevelIndicator(context);
-        level.layout(0, 0, 400, 400);
+        level.layout(0, 0, 401, 401);
         level.update(0, 1, 0, 0);
         Bitmap bitmap = drawn(level);
-        // The lit line is 2.5 px wide along the middle row at mdpi; below it, the shadow.
-        int last = 256;
-        for (int y = 202; y <= 205; y++) {
-            int shadow = bitmap.getPixel(200, y);
-            assertTrue("dark at " + y + ": " + Integer.toHexString(shadow),
+        // The lit line is 1.5 px wide along the middle row at mdpi; below it, clear of the
+        // ladder and the ring, the shadow.
+        int[] alphas = new int[3];
+        for (int i = 0; i < alphas.length; i++) {
+            int shadow = bitmap.getPixel(220, 202 + i);
+            assertTrue("dark at " + (202 + i) + ": " + Integer.toHexString(shadow),
                     Color.red(shadow) < 30 && Color.green(shadow) < 30 && Color.blue(shadow) < 30);
-            assertTrue("fading at " + y + ": " + Color.alpha(shadow) + " after " + last,
-                    Color.alpha(shadow) < last && Color.alpha(shadow) > 0);
-            last = Color.alpha(shadow);
+            alphas[i] = Color.alpha(shadow);
         }
-        assertTrue("dark enough to read: " + Color.alpha(bitmap.getPixel(200, 202)),
-                Color.alpha(bitmap.getPixel(200, 202)) > 60);
-    }
-
-    /**
-     * Where the canvas can't blur, the rings stack into an even fade: darkest at the line,
-     * thinning out with no jump between neighbouring pixels.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void theShadowsRingsFadeEvenly() {
-        StrokeShadow shadow = new StrokeShadow(10, 14, 0.75f);
-        Path path = new Path();
-        path.moveTo(20, 50);
-        path.lineTo(180, 50);
-        Bitmap bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
-        shadow.drawRings(new Canvas(bitmap), path, 4, 1);
-        int last = Color.alpha(bitmap.getPixel(100, 50));
-        assertTrue("about 3/4 dark at the line: " + last, last > 170 && last < 210);
-        // The rings reach 2 + 10 + 14 px from the middle.
-        for (int y = 53; y <= 76; y++) {
-            int alpha = Color.alpha(bitmap.getPixel(100, y));
-            assertTrue("fading at " + y + ": " + alpha + " after " + last, alpha <= last);
-            assertTrue("a step at " + y + ": " + alpha + " after " + last, last - alpha < 32);
-            last = alpha;
-        }
-        assertEquals("gone beyond its reach", 0, Color.alpha(bitmap.getPixel(100, 80)));
+        assertTrue(Arrays.toString(alphas), alphas[0] > 30 && alphas[0] > alphas[1]
+                && alphas[1] > alphas[2] && alphas[2] < 25);
     }
 
     /** Lets the springs settle and draws the level into a new bitmap. */
@@ -649,14 +732,16 @@ public class GridAndLevelTest {
         return bitmap;
     }
 
-    private static void assertBlue(int pixel) {
-        assertTrue(Integer.toHexString(pixel), Color.blue(pixel) > 200 && Color.green(pixel) < 60
-                && Color.alpha(pixel) > 200);
-    }
-
-    private static void assertGreen(int pixel) {
-        assertTrue(Integer.toHexString(pixel), Color.green(pixel) > 200 && Color.blue(pixel) < 60
-                && Color.alpha(pixel) > 200);
+    /**
+     * That a pixel is drawn in a colour - pure green or pure blue - if blended with the shadow
+     * or partly covered: that channel stands well clear of the other two.
+     */
+    private static void assertTinted(String what, int color, int pixel) {
+        int[] channels = {Color.red(pixel), Color.green(pixel), Color.blue(pixel)};
+        int want = color == Color.BLUE ? 2 : 1;
+        int other = Math.max(channels[(want + 1) % 3], channels[(want + 2) % 3]);
+        assertTrue(what + ": " + Integer.toHexString(pixel),
+                Color.alpha(pixel) > 40 && channels[want] - other > 100);
     }
 
     /** Neither colour of line: empty, or only the halo's grey. */
