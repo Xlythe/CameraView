@@ -833,7 +833,7 @@ public class Camera2Module extends ICameraModule {
                 mOpened = true;
                 if (!mIsOpen || generation != mGeneration) {
                     Log.w(TAG, "Ignoring a stale Camera2 open callback");
-                    cameraDevice.close();
+                    DeviceCloser.close(cameraDevice);
                     return;
                 }
 
@@ -941,7 +941,8 @@ public class Camera2Module extends ICameraModule {
     private void handleCameraFailure(@NonNull CameraDevice cameraDevice, int generation,
             String message, boolean busy, boolean permanent) {
         Log.e(TAG, message);
-        cameraDevice.close();
+        // Off the main thread: a device that failed may be one whose HAL has stalled.
+        DeviceCloser.close(cameraDevice);
         if (generation != mGeneration) {
             Log.w(TAG, "Ignoring a stale Camera2 failure callback");
             return;
@@ -1404,6 +1405,19 @@ public class Camera2Module extends ICameraModule {
         return getHdrStreams();
     }
 
+    /** Sizes the preview's buffers for a stream, through resizes; see setPreviewBufferSize. */
+    @MainThread
+    void sizePreviewBuffer(@NonNull Object owner, @NonNull SurfaceTexture texture, int width,
+            int height) {
+        setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at a stream's size, once it no longer streams. */
+    @MainThread
+    void forgetPreviewBufferSize(@NonNull Object owner) {
+        clearPreviewBufferSize(owner);
+    }
+
     /**
      * Whether the camera would stream a 10-bit preview of this size beside its largest still in
      * a format. Anything but a clear yes is a no.
@@ -1513,11 +1527,9 @@ public class Camera2Module extends ICameraModule {
             closeSession(activeSession);
         }
         if (cameraDevice != null) {
-            try {
-                cameraDevice.close();
-            } catch (RuntimeException e) {
-                Log.e(TAG, "Failed to close Camera2 device", e);
-            }
+            // Off the main thread, and not waited for: closing returns only once the HAL has torn
+            // the device down, which a stalled one never does. A lens switch waits for onClosed.
+            DeviceCloser.close(cameraDevice);
         }
         mIsPaused = false;
         mIsRecording = false;
@@ -2095,6 +2107,11 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void setQuality(CameraView.Quality quality) {
+        if (quality == getQuality()) {
+            // The session already has these dimensions; rebuilding it would only stall the
+            // preview, as an app restoring its settings in onResume would every time.
+            return;
+        }
         super.setQuality(quality);
 
         // The dimensions belong to the session, so it is rebuilt with them - except while
@@ -3253,12 +3270,17 @@ public class Camera2Module extends ICameraModule {
         }
 
         mIsRecording = true;
+        // Both sessions size the preview alike, so this is a no-op unless a camera gives the
+        // recording's session another preview, as a slow-motion session can; then the preview is
+        // carried across, not snapped.
+        expectPreviewTransition();
         setSession(new VideoSession(this, file, highSpeed));
     }
 
     @Override
     public void stopRecording() {
         mIsRecording = false;
+        expectPreviewTransition();
         setSession(newPictureSession());
     }
 
@@ -3315,6 +3337,8 @@ public class Camera2Module extends ICameraModule {
         }
         int displayOrientation = getDisplayRotation();
         int cameraOrientation = getSensorOrientation(getActiveCamera());
+        int bufferWidth = previewWidth;
+        int bufferHeight = previewHeight;
 
         // Camera2 rotates the preview to always face in portrait mode, even if the phone is
         // currently in landscape. This is great for portrait mode, because there's less work to be done.
@@ -3401,7 +3425,7 @@ public class Camera2Module extends ICameraModule {
                     newWidth, newHeight, scaleX, scaleY, scale, translateX, translateY, rotation));
         }
 
-        setTransform(matrix);
+        setPreviewTransform(matrix, bufferWidth, bufferHeight);
 
         FrameRenderThread effect = mEffect;
         if (effect != null) {

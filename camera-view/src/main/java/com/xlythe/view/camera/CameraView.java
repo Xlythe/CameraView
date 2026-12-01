@@ -437,7 +437,12 @@ public class CameraView extends FrameLayout {
         }
 
         @Override
-        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
+        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+            // TextureView has just reset the texture's buffers to the view's own size, which it
+            // does on every size change. The camera's stream is not the view's size, so it gets
+            // its own size back before a session can be configured from the reset one.
+            applyPreviewBufferSize(texture);
+        }
 
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -457,7 +462,7 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            mCameraModule.onPreviewFrameShown();
+            mCameraModule.dispatchPreviewFrameShown();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
@@ -471,6 +476,12 @@ public class CameraView extends FrameLayout {
             }
         }
     };
+
+    /**
+     * The size the camera streams the preview at, which TextureView's resets are undone to, or
+     * null while no camera stream has asked for one.
+     */
+    @Nullable private PreviewBuffer mPreviewBuffer;
 
     /** The current internal camera lifecycle status. Guarded by this CameraView monitor. */
     private Status mStatus = Status.CLOSED;
@@ -1080,6 +1091,65 @@ public class CameraView extends FrameLayout {
     @UiThread
     public SurfaceTexture getSurfaceTexture() {
         return mCameraView.getSurfaceTexture();
+    }
+
+    /**
+     * Sizes the preview's buffers for the camera stream that writes into them, and keeps that
+     * size when the view is resized.
+     *
+     * <p>TextureView resets its SurfaceTexture's buffers to the view's own size on every size
+     * change. A camera reads that size while it configures a session: from a reset texture it
+     * streams at whatever supported size is nearest the view, not the size it chose, and on
+     * Android 17 a reset that lands while the session is being created leaves the camera
+     * framework with no record of the preview output, so the session's first request fails and
+     * the camera closes. Each reset is undone from {@code onSurfaceTextureSizeChanged}.</p>
+     *
+     * @param owner the stream writing at this size, which alone can let it go again
+     */
+    @UiThread
+    void setPreviewBufferSize(@NonNull Object owner, @NonNull SurfaceTexture texture,
+            int width, int height) {
+        mPreviewBuffer = new PreviewBuffer(owner, width, height);
+        applyPreviewBufferSize(texture);
+    }
+
+    /**
+     * Stops keeping the preview's buffers at the size {@code owner} asked for, once it no longer
+     * writes into them. A size asked for since by another stream is kept.
+     */
+    @UiThread
+    void clearPreviewBufferSize(@NonNull Object owner) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        if (buffer != null && buffer.mOwner == owner) {
+            mPreviewBuffer = null;
+        }
+    }
+
+    /** Gives the texture's buffers the camera stream's size, if a stream has asked for one. */
+    @UiThread
+    private void applyPreviewBufferSize(@NonNull SurfaceTexture texture) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        // Below API 15 a texture's buffer size can't be set, and the old camera API, the only
+        // backend there, sizes its stream from its parameters regardless.
+        if (buffer != null && Build.VERSION.SDK_INT >= 15) {
+            texture.setDefaultBufferSize(buffer.mWidth, buffer.mHeight);
+        }
+    }
+
+    /** A size a camera stream writes the preview at, and the stream that asked for it. */
+    private static final class PreviewBuffer {
+        /** The stream writing at this size, compared by identity. */
+        @NonNull final Object mOwner;
+        /** The width of the buffers the stream writes. */
+        final int mWidth;
+        /** The height of the buffers the stream writes. */
+        final int mHeight;
+
+        PreviewBuffer(@NonNull Object owner, int width, int height) {
+            mOwner = owner;
+            mWidth = width;
+            mHeight = height;
+        }
     }
 
     @UiThread

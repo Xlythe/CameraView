@@ -279,6 +279,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
     /**
+     * The resolution of the preview whose transform was last put on screen. Unlike
+     * {@link #mPreviewResolution} it outlives an unbind, so a rebind can be measured from it.
+     */
+    @Nullable private Size mShownPreviewResolution;
+    /** That preview's transformation info, kept for the same reason. */
+    @Nullable private SurfaceRequest.TransformationInfo mShownTransformationInfo;
+    /**
      * How the recording under way is made in slow motion, or null for an ordinary one. Set as a
      * slow-motion recording starts, and bound as a session of its own; see
      * {@link #bindSlowMotion}.
@@ -961,6 +968,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mGeneration++;
     }
 
+    /** Whether the bind after a recording keeps the lens it recorded with. */
+    private boolean keepsLensAfterRecording() {
+        Boolean frontFacing = mPendingFrontFacing;
+        return frontFacing == null || frontFacing == mFrontFacing || !isLensAvailable(frontFacing);
+    }
+
+    /**
+     * Binds the picture session again once a recording is over. On the same lens the preview is
+     * carried back to the picture session's crop; a new lens is a new picture, which snaps.
+     */
+    @MainThread
+    private void rebindAfterRecording(boolean sameLens) {
+        if (sameLens) expectPreviewTransition();
+        reconcileUseCases(false);
+    }
+
     /** Whether a followed subject holds the camera's regions, so letting it go owes a cancel. */
     private boolean mSubjectAreaActive;
 
@@ -1226,6 +1249,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void setDynamicRange(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) throw new NullPointerException("dynamicRange cannot be null");
+        // Unchanged, a rebind would only stall the preview.
+        if (dynamicRange == getDynamicRange()) return;
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
                 && !supportsHdr(mActiveCamera.getCameraInfo())) {
             Log.w(TAG, "Ignoring HDR request because the active camera does not support it");
@@ -1325,6 +1350,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public void setExtension(CameraView.Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
         runOnMainThread(() -> {
+            // Unchanged, a rebind would only stall the preview.
+            if (extension == getExtension()) return;
             if (extension != CameraView.Extension.NONE && mExtensionsManager != null
                     && !isExtensionAvailableInternal(extension)) {
                 Log.w(TAG, "Ignoring unsupported CameraX extension " + extension);
@@ -1375,6 +1402,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setStabilizationEnabled(boolean enabled) {
+        // Unchanged, a rebind would only stall the preview.
+        if (enabled == isStabilizationEnabled()) return;
         if (enabled && mActiveCamera != null && !isStabilizationSupported()) {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
@@ -1612,6 +1641,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setQuality(CameraView.Quality quality) {
+        // Unchanged, a rebind would only stall the preview.
+        if (quality == getQuality()) return;
         super.setQuality(quality);
         runOnMainThread(() -> {
             if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
@@ -1619,6 +1650,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setMatchPreviewAspectRatio(boolean enabled) {
+        // Unchanged, a rebind would only stall the preview.
+        if (enabled == isMatchPreviewAspectRatioEnabled()) return;
         super.setMatchPreviewAspectRatio(enabled);
         runOnMainThread(() -> {
             if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
@@ -2389,6 +2422,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             mVideoCapture = videoBuilder.build();
         }
+        // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
+        // narrows, so the preview is carried to the new crop rather than snapped to it.
+        expectPreviewTransition();
         if (!reconcileUseCases(false)) {
             mVideoCapture = null;
             mSlowMotion = null;
@@ -2477,6 +2513,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoCapture = null;
         mSlowMotion = null;
         mVideoFile = null;
+        boolean sameLens = keepsLensAfterRecording();
         applyPendingLensFacing();
         if (mCriticalCameraFailure) {
             releaseAllUseCases();
@@ -2484,7 +2521,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.ERROR;
         } else if (mOpenRequested && isHostActive()) {
             mState = State.OPEN;
-            if (!mPaused) reconcileUseCases(false);
+            if (!mPaused) rebindAfterRecording(sameLens);
         } else {
             releaseAllUseCases();
             moveLifecycleTo(Lifecycle.State.CREATED);
@@ -2532,10 +2569,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSlowMotion = null;
             mVideoFile = null;
             cancelRecordingTimeouts();
+            boolean sameLens = keepsLensAfterRecording();
             applyPendingLensFacing();
             if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
                 mState = State.OPEN;
-                if (!mPaused) reconcileUseCases(false);
+                if (!mPaused) rebindAfterRecording(sameLens);
             } else {
                 releaseAllUseCases();
                 moveLifecycleTo(Lifecycle.State.CREATED);
@@ -2581,10 +2619,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to close timed-out CameraX recording", error);
             }
+            boolean sameLens = keepsLensAfterRecording();
             applyPendingLensFacing();
             if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
                 mState = State.OPEN;
-                if (!mPaused) reconcileUseCases(false);
+                if (!mPaused) rebindAfterRecording(sameLens);
             } else {
                 releaseAllUseCases();
                 moveLifecycleTo(Lifecycle.State.CREATED);
@@ -3528,7 +3567,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         HdrStreams.Hold hdrHold = isTenBitHdr(request.getDynamicRange())
                 ? getHdrStreams().hold() : null;
         Size resolution = request.getResolution();
-        texture.setDefaultBufferSize(resolution.getWidth(), resolution.getHeight());
+        // CameraX reads the texture's size when it configures the session, after this returns,
+        // so the size is kept through any resize until then and for as long as the stream lasts.
+        setPreviewBufferSize(request, texture, resolution.getWidth(), resolution.getHeight());
         request.setTransformationInfoListener(mMainExecutor, information -> {
             if (generation != mGeneration) return;
             mPreviewResolution = resolution;
@@ -3539,6 +3580,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
+            clearPreviewBufferSize(request);
             if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
@@ -3888,6 +3930,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
         releaseFrameEffect();
+        mShownPreviewResolution = null;
+        mShownTransformationInfo = null;
         setTransform(new Matrix());
     }
 
@@ -4462,15 +4506,38 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Size resolution = mPreviewResolution;
         SurfaceRequest.TransformationInfo information = mTransformationInfo;
         if (resolution == null || information == null) return;
-        setTransform(CameraXMath.createTextureTransform(
+        Matrix equivalent = null;
+        Size shownResolution = mShownPreviewResolution;
+        SurfaceRequest.TransformationInfo shown = mShownTransformationInfo;
+        if (shownResolution != null && shown != null && !shownResolution.equals(resolution)) {
+            // A rebind can hand the preview a buffer of another size. What the old one showed
+            // is found in the new one through the sensor, so the preview carries on from there.
+            Rect crop = CameraXMath.cropInAnotherBuffer(shown.getCropRect(),
+                    shown.getSensorToBufferTransform(), information.getSensorToBufferTransform());
+            if (crop != null) {
+                equivalent = CameraXMath.createTextureTransform(
+                        resolution, crop, information.getRotationDegrees(),
+                        information.isMirroring(), information.hasCameraTransform(),
+                        getSensorOrientation(), getWidth(), getHeight());
+            }
+        }
+        mShownPreviewResolution = resolution;
+        mShownTransformationInfo = information;
+        setPreviewTransform(CameraXMath.createTextureTransform(
                 resolution, information.getCropRect(), information.getRotationDegrees(),
                 information.isMirroring(), information.hasCameraTransform(),
-                getSensorOrientation(), getWidth(), getHeight()));
+                getSensorOrientation(), getWidth(), getHeight()),
+                equivalent, resolution.getWidth(), resolution.getHeight());
     }
 
     /** Returns whether an atomic CameraX bind is active; used only by device validation. */
     boolean isCameraBoundForTesting() {
         return mActiveCamera != null && !mBoundUseCases.isEmpty();
+    }
+
+    /** How many binds have been started, which every rebind moves on; used only by tests. */
+    long bindGenerationForTesting() {
+        return mGeneration;
     }
 
     /** The flash mode the bound still capture would use, or -1 for none; used only by tests. */

@@ -12,6 +12,13 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The debug variant is what the device tests run, on real pictures. At the NDK's debug -O0,
+# libjxl decodes tens of times slower: a 2048x1365 preview in 24 tiles took over 20 seconds on an
+# emulator and timed a test out. So the debug build is optimised too, keeping its debug info; the
+# later -O2 is the one the compiler follows.
+string(APPEND CMAKE_C_FLAGS_DEBUG " -O2")
+string(APPEND CMAKE_CXX_FLAGS_DEBUG " -O2")
+
 function(cameraview_jxl_option name value)
   set(${name} ${value} CACHE BOOL "" FORCE)
 endfunction()
