@@ -54,6 +54,8 @@ public final class VideoEdits {
     /** The size of the canvas the items are placed on, stretched over each frame. */
     private final float mOverlayCanvasWidth;
     private final float mOverlayCanvasHeight;
+    /** Whether each recording is steadied from the camera motion recorded with it. */
+    private final boolean mStabilized;
 
     private VideoEdits(@NonNull Builder builder) {
         this.mStartMs = builder.mStartMs;
@@ -73,6 +75,7 @@ public final class VideoEdits {
         this.mOverlays = Collections.unmodifiableList(new ArrayList<>(builder.mOverlays));
         this.mOverlayCanvasWidth = builder.mOverlayCanvasWidth;
         this.mOverlayCanvasHeight = builder.mOverlayCanvasHeight;
+        this.mStabilized = builder.mStabilized;
     }
 
     /** Where the clip starts, in milliseconds from the start of the recording. */
@@ -169,6 +172,11 @@ public final class VideoEdits {
     }
 
     /** A recording joined after the first, and the part of it to keep. Clips are immutable. */
+    /** Whether each recording is steadied; see {@link Builder#setStabilized}. */
+    public boolean isStabilized() {
+        return mStabilized;
+    }
+
     public static final class Clip {
         /** The recording, which is never written to. */
         @NonNull private final File mFile;
@@ -218,6 +226,8 @@ public final class VideoEdits {
         @NonNull private List<Overlay> mOverlays = Collections.emptyList();
         private float mOverlayCanvasWidth;
         private float mOverlayCanvasHeight;
+        /** Whether each recording is steadied from the camera motion recorded with it. */
+        private boolean mStabilized;
 
         /**
          * Keeps only the part of the recording between two timestamps.
@@ -331,6 +341,17 @@ public final class VideoEdits {
             mOverlays = new ArrayList<>(overlays);
             mOverlayCanvasWidth = canvasWidth;
             mOverlayCanvasHeight = canvasHeight;
+            return this;
+        }
+
+        /**
+         * Steadies each recording from the camera's motion recorded with it, as CameraView
+         * records with every video: the camera's shake is taken out and its intended movement
+         * kept. Each frame is cropped by 5% on every side to leave room to move it, and scaled
+         * back to its size. A recording with no camera motion is left as it is.
+         */
+        public Builder setStabilized(boolean stabilized) {
+            mStabilized = stabilized;
             return this;
         }
 
