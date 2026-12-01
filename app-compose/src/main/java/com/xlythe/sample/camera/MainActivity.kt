@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
-import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -281,14 +280,24 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
     val cameraController = remember { mutableStateOf<CameraController?>(null) }
     val cameraState = remember { mutableStateOf<CameraState?>(null) }
-    var photoMode by remember { mutableStateOf(PhotoMode.NONE) }
+    // The mode picked in the row; while none is, the HDR switch's mode applies.
+    var pickedPhotoMode by remember { mutableStateOf(PhotoMode.NONE) }
     // A DNG beside each JPEG, where the camera can write one.
     var raw by remember { mutableStateOf(false) }
     val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
-    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
+    // means Ultra HDR pictures, through the HDR photo mode, which runs through the phone maker's
+    // HDR where it has one. The preview follows on its own where the display shows HDR.
     var hdr by remember { mutableStateOf(false) }
-    val hdrSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    val ultraHdrSupported =
+        cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    val supportedPhotoModes = cameraState.value?.supportedPhotoModes.orEmpty()
+    val hdrSupported = ultraHdrSupported || PhotoMode.HDR in supportedPhotoModes
+    val photoMode = when {
+        pickedPhotoMode in supportedPhotoModes -> pickedPhotoMode
+        hdr && PhotoMode.HDR in supportedPhotoModes -> PhotoMode.HDR
+        else -> PhotoMode.NONE
+    }
     // Pictures with the moments around the shutter, where the camera can take them.
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
@@ -376,7 +385,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     photoMode = photoMode,
                     controller = cameraController,
                     pictureFormat = when {
-                        hdr && hdrSupported -> PictureFormat.ULTRA_HDR
+                        hdr && ultraHdrSupported -> PictureFormat.ULTRA_HDR
                         raw && rawSupported -> PictureFormat.RAW_JPEG
                         else -> PictureFormat.JPEG
                     },
@@ -395,9 +404,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 )
 
                 PhotoModeToggles(
-                    supported = cameraState.value?.supportedPhotoModes.orEmpty(),
-                    selected = photoMode,
-                    onSelected = { photoMode = it },
+                    supported = supportedPhotoModes,
+                    selected = pickedPhotoMode,
+                    onSelected = { pickedPhotoMode = it },
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                 )
             }
@@ -524,8 +533,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 }
 
 /**
- * An icon for each photo mode the camera has. Tapping one turns its mode on, and tapping it
- * again turns it off; the one that is on takes the theme's primary colour.
+ * An icon for each photo mode the camera has, but HDR, which is part of the HDR switch. Tapping
+ * one turns its mode on, and tapping it again turns it off; the one that is on takes the theme's
+ * primary colour.
  */
 @Composable
 fun PhotoModeToggles(
@@ -535,7 +545,9 @@ fun PhotoModeToggles(
     modifier: Modifier = Modifier
 ) {
     Row(modifier = modifier) {
-        PhotoMode.entries.filter { it != PhotoMode.NONE && it in supported }.forEach { mode ->
+        PhotoMode.entries.filter {
+            it != PhotoMode.NONE && it != PhotoMode.HDR && it in supported
+        }.forEach { mode ->
             IconToggleButton(
                 checked = mode == selected,
                 onCheckedChange = { checked -> onSelected(if (checked) mode else PhotoMode.NONE) }
@@ -553,10 +565,9 @@ fun PhotoModeToggles(
 /** The icon for a photo mode's button. */
 private fun PhotoMode.icon(): ImageVector = when (this) {
     PhotoMode.BACKGROUND_BLUR -> Icons.Default.BlurOn
-    PhotoMode.HDR -> Icons.Default.HdrOn
     PhotoMode.NIGHT -> Icons.Default.Nightlight
     PhotoMode.FACE_RETOUCH -> Icons.Default.FaceRetouchingNatural
-    PhotoMode.AUTO, PhotoMode.NONE -> Icons.Default.AutoAwesome
+    PhotoMode.AUTO, PhotoMode.HDR, PhotoMode.NONE -> Icons.Default.AutoAwesome
 }
 
 @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])

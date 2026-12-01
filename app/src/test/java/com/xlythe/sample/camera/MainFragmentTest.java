@@ -30,12 +30,14 @@ public class MainFragmentTest {
         assertEquals("0 EV", MainFragment.formatExposure(context, 0, 1 / 3f));
     }
 
-    /** Each photo mode has an icon and a description of its own, for its button in the row. */
+    /**
+     * Each photo mode in the row has an icon and a description of its own. HDR has no button: it
+     * is part of the HDR switch.
+     */
     @Test
     public void everyPhotoModeHasItsOwnIconAndDescription() {
         int[] modes = {
                 CameraView.PhotoMode.BACKGROUND_BLUR,
-                CameraView.PhotoMode.HDR,
                 CameraView.PhotoMode.NIGHT,
                 CameraView.PhotoMode.FACE_RETOUCH,
                 CameraView.PhotoMode.AUTO,
