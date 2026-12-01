@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
@@ -38,6 +39,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -82,6 +84,12 @@ public final class FaceMaskDeviceTest {
     private static final long SETTLE_MILLIS = 1_500;
     /** The mask's colour, opaque green, which the emulator's scene has none of. */
     private static final int GREEN = 0xFF00FF00;
+    /** The live mask's colour, magenta light, which the portrait's scene has none of. */
+    private static final int MAGENTA = 0xFFFF00FF;
+    /** How long the live face is filmed: the camera's video runs 12 s, then loops. */
+    private static final long LIVE_FILM_MILLIS = 13_000;
+    /** How many lit grid pixels a masked face makes on screen at the least. */
+    private static final int MASKED_PIXELS = 400;
     /** How far a channel may stray from green, for JPEG and the display's colour handling. */
     private static final int TOLERANCE = 60;
 
@@ -214,6 +222,136 @@ public final class FaceMaskDeviceTest {
             shown.get().recycle();
             picture.recycle();
         }
+    }
+
+    /**
+     * A real face, live: the emulator's camera plays a video of MediaPipe's sample portrait that
+     * slides in, turns a little and slides out (run with {@code -e liveFace true}; elsewhere it is
+     * skipped). The mask comes onto the face once it is found and goes once it leaves, on the
+     * preview and in a picture, and again after the camera closes and opens. A frame every
+     * 100 ms is kept in Pictures/live-face-BACKEND for the proof's video.
+     */
+    @Test
+    public void aLiveFaceIsFoundAndMasked() throws Exception {
+        Assume.assumeTrue("needs a face in front of the camera: -e liveFace true", "true".equals(
+                InstrumentationRegistry.getArguments().getString("liveFace")));
+        FaceMask mask = lightMask();
+        AtomicReference<File> captured = new AtomicReference<>();
+        List<Integer> lit = new ArrayList<>();
+        List<Integer> litAfterReopen = new ArrayList<>();
+        AtomicInteger pictureLit = new AtomicInteger(-1);
+        withOpenCamera((scenario, camera) -> {
+            AtomicBoolean started = new AtomicBoolean();
+            scenario.onActivity(activity -> started.set(activity.getCameraView()
+                    .enterFaceMask(mask)));
+            assertTrue("the mask started", started.get());
+            film(camera, "live-face-" + backend, LIVE_FILM_MILLIS, lit);
+
+            // A picture once the face is masked on screen.
+            long deadline = SystemClock.elapsedRealtime() + LIVE_FILM_MILLIS;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                Bitmap now = ShownFrames.onScreen(camera);
+                int count = litPixels(now);
+                now.recycle();
+                if (count > MASKED_PIXELS) {
+                    captured.set(takePicture(camera));
+                    break;
+                }
+                Thread.sleep(50);
+            }
+
+            // Closed and opened again with the mask still on, as a lifecycle does.
+            CountDownLatch reopened = new CountDownLatch(1);
+            scenario.onActivity(activity -> {
+                CameraView view = activity.getCameraView();
+                view.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override public void onCameraOpened() {
+                                reopened.countDown();
+                            }
+
+                            @Override public void onCameraClosed() {}
+                        });
+                view.close();
+                view.open();
+            });
+            assertTrue("reopened", reopened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            film(camera, "live-face-" + backend + "-reopened", LIVE_FILM_MILLIS, litAfterReopen);
+        });
+        if (captured.get() != null) {
+            Bitmap picture = ShownFrames.ofPicture(captured.get());
+            pictureLit.set(litPixels(picture));
+            save(picture, "live-face-" + backend + "-picture.png");
+            picture.recycle();
+        }
+        Log.i(TAG, backend + " live face: lit pixels per frame " + lit + "; after reopening "
+                + litAfterReopen + "; picture " + pictureLit.get());
+        assertTrue("the face was masked", Collections.max(lit) > MASKED_PIXELS);
+        assertTrue("and unmasked once it left", Collections.min(lit) < MASKED_PIXELS / 10);
+        assertTrue("masked again after reopening",
+                Collections.max(litAfterReopen) > MASKED_PIXELS);
+        assertNotNull("a picture was taken while masked", captured.get());
+        assertTrue("the picture has the mask", pictureLit.get() > MASKED_PIXELS / 4);
+    }
+
+    /** Keeps a frame of the preview every 100 ms for a while, counting the mask's light in each. */
+    private static void film(@NonNull CameraView camera, @NonNull String name, long millis,
+            @NonNull List<Integer> lit) throws InterruptedException {
+        Context context = ApplicationProvider.getApplicationContext();
+        File directory = new File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES),
+                name);
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        long start = SystemClock.elapsedRealtime();
+        int index = 0;
+        while (SystemClock.elapsedRealtime() - start < millis) {
+            long frameStart = SystemClock.elapsedRealtime();
+            Bitmap shown = ShownFrames.onScreen(camera);
+            lit.add(litPixels(shown));
+            Bitmap small = Bitmap.createScaledBitmap(shown, 360,
+                    Math.max(1, shown.getHeight() * 360 / shown.getWidth()), true);
+            File file = new File(directory,
+                    String.format(Locale.US, "%04d-%d.jpg", index++, frameStart - start));
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                small.compress(Bitmap.CompressFormat.JPEG, 85, out);
+            } catch (IOException e) {
+                Log.w(TAG, "Unable to keep a frame", e);
+            }
+            small.recycle();
+            shown.recycle();
+            Thread.sleep(Math.max(0, 100 - (SystemClock.elapsedRealtime() - frameStart)));
+        }
+    }
+
+    /**
+     * How many pixels, on a sparse grid, are lit by the mask: magenta screened over skin keeps the
+     * skin's green and raises its red and blue to full, which nothing in the portrait's scene is.
+     */
+    private static int litPixels(@NonNull Bitmap bitmap) {
+        int count = 0;
+        for (int y = 0; y < bitmap.getHeight(); y += 4) {
+            for (int x = 0; x < bitmap.getWidth(); x += 4) {
+                int pixel = bitmap.getPixel(x, y);
+                if (Color.red(pixel) >= 235 && Color.blue(pixel) >= 235
+                        && Color.green(pixel) <= 200) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * A mask of magenta light, screened onto the face as light is added to a picture: the face
+     * keeps its own shading and glows, rather than being painted over.
+     */
+    @NonNull
+    private static FaceMask lightMask() {
+        Bitmap texture = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        texture.eraseColor(MAGENTA);
+        FaceMask mask = new FaceMask(texture);
+        mask.setBlendMode(FaceMask.BLEND_SCREEN);
+        mask.setModel(model());
+        return mask;
     }
 
     /** Asserts the face's middle is green and the frame's corners are not. */
