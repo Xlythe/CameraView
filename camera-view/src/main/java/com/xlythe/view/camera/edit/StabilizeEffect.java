@@ -30,6 +30,11 @@ import java.util.Arrays;
  * each frame is drawn through its own homography, cropped by the stabilizer's margin and scaled
  * back to its size. A recording with no motion track is drawn as it is.
  *
+ * <p>Before steadying, the recording's gyroscope is matched against the motion in its own
+ * frames ({@link MotionSync}), which finds how far the track is out of step and the picture's
+ * focal length. Where the match is weak, the recording is drawn as it is: a track that does not
+ * fit its frames would shake them more, not less.</p>
+ *
  * <p>The frames arrive with media3's timestamps, which start wherever the composition puts the
  * recording. The first frame to arrive is the recording's first at or after the clip's start,
  * and every later one is that far after it on the recording's clock, at the edit's speed.</p>
@@ -142,6 +147,33 @@ final class StabilizeEffect implements GlEffect {
         return -1;
     }
 
+    /**
+     * Matches a recording's gyroscope against the motion in its frames, in the picture as the
+     * file stores it.
+     */
+    @WorkerThread
+    @NonNull
+    static MotionSync.Result sync(@NonNull File file, @NonNull RecordedMotion motion,
+            long startUs) {
+        long[] times = motion.getGyroscopeTimesUs();
+        double[][] rates = new double[times.length][];
+        for (int i = 0; i < rates.length; i++) {
+            rates[i] = VideoStabilizer.arrivalRates(motion.getGyroscope()[i], 0,
+                    motion.isMirrored());
+        }
+        long from = FrameMotion.windowStartUs(times, rates, motion.getFrameTimesUs(), startUs);
+        FrameMotion measured = FrameMotion.measure(file, motion.getFrameTimesUs(), from,
+                motion.getWidth(), motion.getHeight());
+        if (measured == null) {
+            return new MotionSync.Result(0, 0, 1, false, "its frames could not be decoded");
+        }
+        return MotionSync.match(times,
+                VideoStabilizer.integrate(times, rates, motion.getTimeScale()),
+                VideoStabilizer.exposureTimesUs(measured.frameTimesUs), measured.shifts,
+                VideoStabilizer.focalLengthPixels(motion.getFocalLength35mm(), motion.getWidth(),
+                        motion.getHeight()));
+    }
+
     /** Draws each frame through its homography. */
     private static final class ShaderProgram extends BaseGlShaderProgram {
         /** Passes the frame's corners through, with each one's texture coordinate. */
@@ -212,13 +244,17 @@ final class StabilizeEffect implements GlEffect {
             }
             RecordedMotion motion = mMotion;
             int turn = motion == null ? -1 : arrivalTurn(motion, inputWidth, inputHeight);
-            if (motion == null || turn < 0) {
+            MotionSync.Result sync = motion == null || turn < 0 ? null
+                    : sync(mEffect.getFile(), motion, mEffect.getStartUs());
+            if (motion == null || turn < 0 || !sync.trusted) {
                 Log.w(TAG, "Leaving " + mEffect.getFile() + " as it is: "
-                        + (motion == null ? "it has no motion track"
-                        : "its frames arrive at " + inputWidth + "x" + inputHeight));
+                        + (motion == null ? "it has no motion track" : turn < 0
+                        ? "its frames arrive at " + inputWidth + "x" + inputHeight
+                        : "its gyroscope does not match its frames (" + sync + ")"));
             } else {
+                Log.d(TAG, "Matched " + mEffect.getFile().getName() + ": " + sync);
                 double[][] homographies = VideoStabilizer.homographies(motion, turn, inputWidth,
-                        inputHeight);
+                        inputHeight, sync.offsetUs, sync.lensRatio);
                 float[][] texture = new float[homographies.length][];
                 for (int i = 0; i < homographies.length; i++) {
                     texture[i] = VideoStabilizer.textureHomography(homographies[i], inputWidth,

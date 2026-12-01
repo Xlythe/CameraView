@@ -58,12 +58,15 @@ public final class RecordedMotion {
     /** The picture's focal length in 35 mm terms, in millimetres, as the file says or typical. */
     private final int mFocalLength35mm;
 
-    /** Whether a front camera recorded it, which stores its picture mirrored as it is shown. */
+    /** Whether a front camera recorded it. */
     private final boolean mFront;
+
+    /** Whether the picture is stored mirrored left to right from how the lens saw it. */
+    private final boolean mMirrored;
 
     private RecordedMotion(@NonNull long[] gyroscopeTimesUs, @NonNull double[][] gyroscope,
             @NonNull long[] frameTimesUs, double timeScale, int width, int height, int rotation,
-            int focalLength35mm, boolean front) {
+            int focalLength35mm, boolean front, boolean mirrored) {
         mGyroscopeTimesUs = gyroscopeTimesUs;
         mGyroscope = gyroscope;
         mFrameTimesUs = frameTimesUs;
@@ -73,6 +76,7 @@ public final class RecordedMotion {
         mRotation = rotation;
         mFocalLength35mm = focalLength35mm;
         mFront = front;
+        mMirrored = mirrored;
     }
 
     /** A recording's motion as given, for the steadying worked out from it to be tested. */
@@ -80,9 +84,10 @@ public final class RecordedMotion {
     @NonNull
     public static RecordedMotion of(@NonNull long[] gyroscopeTimesUs,
             @NonNull double[][] gyroscope, @NonNull long[] frameTimesUs, double timeScale,
-            int width, int height, int rotation, int focalLength35mm, boolean front) {
+            int width, int height, int rotation, int focalLength35mm, boolean front,
+            boolean mirrored) {
         return new RecordedMotion(gyroscopeTimesUs, gyroscope, frameTimesUs, timeScale, width,
-                height, rotation, focalLength35mm, front);
+                height, rotation, focalLength35mm, front, mirrored);
     }
 
     /**
@@ -116,11 +121,13 @@ public final class RecordedMotion {
         }
         int rotation = tags.getRotation();
         boolean sideways = rotation % 180 != 0;
+        boolean front = FRONT.equals(tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER));
         return new RecordedMotion(gyroscopeTimesUs, rates.toArray(new double[0][]), frames,
                 timeScale(tags.getVideoTag(VideoMetadata.Tag.CAPTURE_FPS), frames),
                 sideways ? upright[1] : upright[0], sideways ? upright[0] : upright[1], rotation,
                 focalLength35mm(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM)),
-                FRONT.equals(tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER)));
+                front, isMirrored(VideoMetadata.readLibraryKey(file, VideoMetadata.KEY_MIRRORED),
+                        front));
     }
 
     /**
@@ -147,6 +154,24 @@ public final class RecordedMotion {
         }
         double shown = (frameTimesUs.length - 1) * 1_000_000.0 / spanUs;
         return capture > 2 * shown ? capture / shown : 1;
+    }
+
+    /**
+     * Whether a recording's picture is stored mirrored: as the library said when it recorded
+     * it, or for a recording from elsewhere, mirrored where a front camera took it, as most
+     * cameras store a front camera's picture as its preview showed it.
+     *
+     * @param said the library's own key, or null where the file has none
+     */
+    static boolean isMirrored(@Nullable String said, boolean front) {
+        if (said != null) {
+            try {
+                return Integer.parseInt(said.trim()) != 0;
+            } catch (NumberFormatException e) {
+                // Not a number, so the camera that took it decides.
+            }
+        }
+        return front;
     }
 
     /** A focal length the file names, or the typical one where it names none that is sound. */
@@ -207,8 +232,13 @@ public final class RecordedMotion {
         return mFocalLength35mm;
     }
 
-    /** Whether a front camera recorded it, so that its picture is stored mirrored. */
+    /** Whether a front camera recorded it. */
     public boolean isFront() {
         return mFront;
+    }
+
+    /** Whether the picture is stored mirrored left to right from how the lens saw it. */
+    public boolean isMirrored() {
+        return mMirrored;
     }
 }

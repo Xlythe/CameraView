@@ -154,6 +154,15 @@ public class RecordedMotionTest {
         assertNull(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM));
     }
 
+    /** The focal length is a whole number in the file, typed as one, as Apple writes it. */
+    @Test
+    public void theFocalLengthIsWrittenAsAWholeNumber() {
+        byte[] value = VideoMetadata.metadataValue(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM,
+                "27");
+        // Type 21, a signed big-endian integer, then the number.
+        assertArrayEquals(VideoMetadata.typed(21, new byte[] {0, 0, 0, 27}), value);
+    }
+
     // ---------- Reading it back ----------
 
     @Test
@@ -214,7 +223,8 @@ public class RecordedMotionTest {
 
     @Test
     public void aRecordingThatNamesNoLensTakesATypicalOne() {
-        assertEquals(RecordedMotion.TYPICAL_FOCAL_LENGTH_35MM, RecordedMotion.focalLength35mm(null));
+        assertEquals(RecordedMotion.TYPICAL_FOCAL_LENGTH_35MM,
+                RecordedMotion.focalLength35mm(null));
         assertEquals(RecordedMotion.TYPICAL_FOCAL_LENGTH_35MM, RecordedMotion.focalLength35mm("0"));
         assertEquals(RecordedMotion.TYPICAL_FOCAL_LENGTH_35MM,
                 RecordedMotion.focalLength35mm("wide"));

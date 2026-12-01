@@ -76,6 +76,14 @@ public final class VideoMetadata {
     private static final long MAX_MOOV_BYTES = 64L * 1024 * 1024;
 
     /** QuickTime's well-known data types, which say how a keyed value's bytes are read. */
+    /**
+     * The key that says whether a recording's picture is stored mirrored left to right, as a
+     * front camera's preview shows it (1), or as the lens saw it (0). Only this library writes
+     * and reads it: the old camera API stores a front camera's picture as the lens saw it, while
+     * the others store it mirrored, and the video editor steadies each the right way round.
+     */
+    static final String KEY_MIRRORED = "com.xlythe.camera.mirrored";
+
     private static final int TYPE_UTF8 = 1;
     private static final int TYPE_JPEG = 13;
     private static final int TYPE_PNG = 14;
@@ -244,6 +252,9 @@ public final class VideoMetadata {
         /** The cover image, already encoded, or null to leave the file's as it is. */
         @Nullable private byte[] mArtwork;
 
+        /** Keys only this library reads, with their values already typed, in the order set. */
+        private final Map<String, byte[]> mLibraryKeys = new LinkedHashMap<>();
+
         /**
          * Sets a field. Null or empty leaves it as it is in the file. A field that holds a
          * number, such as {@link Tag#RATING}, takes it as text.
@@ -291,6 +302,16 @@ public final class VideoMetadata {
             return this;
         }
 
+        /**
+         * Sets a key that only this library reads, such as {@link #KEY_MIRRORED}, to a whole
+         * number.
+         */
+        @NonNull
+        Builder setLibraryKey(@NonNull String key, int value) {
+            mLibraryKeys.put(key, typed(TYPE_SIGNED, ByteBuffer.allocate(4).putInt(value).array()));
+            return this;
+        }
+
         @NonNull
         @VisibleForTesting
         Map<Tag, String> fields() {
@@ -310,11 +331,12 @@ public final class VideoMetadata {
             if (mArtwork != null) {
                 metadata.put(KEY_ARTWORK, typed(imageType(mArtwork), mArtwork));
             }
+            metadata.putAll(mLibraryKeys);
             return metadata;
         }
 
         boolean isEmpty() {
-            return mFields.isEmpty() && mArtwork == null;
+            return mFields.isEmpty() && mArtwork == null && mLibraryKeys.isEmpty();
         }
     }
 
@@ -351,6 +373,25 @@ public final class VideoMetadata {
             return field == null ? null : textOf(field);
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Unable to read " + tag + " from " + file, error);
+            return null;
+        }
+    }
+
+    /**
+     * Reads a key that only this library writes, as text, or null when the file has none or is
+     * not an MP4. Read as the other fields are, on any thread.
+     */
+    @Nullable
+    static String readLibraryKey(@NonNull File file, @NonNull String key) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long[] moovBox = findMoov(raf);
+            if (moovBox == null) {
+                return null;
+            }
+            byte[] data = findMetadata(readBox(raf, moovBox[0], moovBox[1]), key);
+            return data == null ? null : valueOf(data);
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Unable to read " + key + " from " + file, error);
             return null;
         }
     }
@@ -823,6 +864,9 @@ public final class VideoMetadata {
                     throw new IllegalArgumentException(tag + " holds 0 to 255, not " + value);
                 }
                 return typed(TYPE_UNSIGNED, new byte[] {(byte) number});
+            case TYPE_SIGNED:
+                return typed(TYPE_SIGNED,
+                        ByteBuffer.allocate(4).putInt(Integer.parseInt(value.trim())).array());
             default:
                 return typed(TYPE_UTF8, value.getBytes(UTF_8));
         }
