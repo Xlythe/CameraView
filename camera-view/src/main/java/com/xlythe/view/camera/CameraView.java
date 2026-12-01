@@ -39,6 +39,7 @@ import android.widget.ImageView;
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
@@ -235,6 +236,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_LOW_LIGHT_BOOST = "low_light_boost";
     /** Saved-state key for whether pictures are motion photos. */
     private static final String EXTRA_MOTION_PHOTO = "motion_photo";
+    /** Saved-state key for the slow-motion frame rate. */
+    private static final String EXTRA_SLOW_MOTION_FRAME_RATE = "slow_motion_frame_rate";
     /** Saved-state key for whether the camera's sounds play. */
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
@@ -785,6 +788,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
+        state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         if (mImagePendingConfirmation != null) {
@@ -825,6 +829,7 @@ public class CameraView extends FrameLayout {
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
+            setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
 
@@ -2443,6 +2448,40 @@ public class CameraView extends FrameLayout {
      */
     public boolean isSnapshotWhileRecordingSupported() {
         return mCameraModule.isSnapshotWhileRecordingSupported();
+    }
+
+    /**
+     * Records in slow motion: how many frames a second the camera takes, one of
+     * {@link #getSupportedSlowMotionFrameRates()}, or 0, the default, to record normally.
+     *
+     * <p>The recording plays back at 30 frames a second, so one taken at 120 plays four times
+     * slower than it happened and one taken at 240 eight times. It has no sound, since sound
+     * slowed that far is noise. A maximum duration is the length of the video, not the time it
+     * took to record.</p>
+     *
+     * <p>Read when a recording starts, so a change waits for the next one. A recording started at
+     * a rate the active camera does not take, or while a {@link FrameRenderer} or a
+     * {@link CameraTextureProvider} is set, reports a failure. While a slow-motion recording
+     * runs, {@link #takePicture} reports a failure and the recording continues.</p>
+     */
+    public void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        mCameraModule.setSlowMotionFrameRate(framesPerSecond);
+    }
+
+    /** Returns how many frames a second the next recording is taken at, or 0 for normally. */
+    @IntRange(from = 0)
+    public int getSlowMotionFrameRate() {
+        return mCameraModule.getSlowMotionFrameRate();
+    }
+
+    /**
+     * Returns the frame rates the active camera records slow motion at, slowest first, or an
+     * empty list for a camera that cannot. Cameras on one device can differ, so read it once the
+     * camera has opened, and again after a lens switch.
+     */
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return mCameraModule.getSupportedSlowMotionFrameRates();
     }
 
     /**
