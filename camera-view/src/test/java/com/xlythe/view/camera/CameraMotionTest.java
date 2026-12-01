@@ -505,11 +505,11 @@ public class CameraMotionTest {
         // Frames heard of as the camera captured them are every frame it captured: none is
         // counted on, however far the stop is.
         MotionRecorder.Anchors captured = new MotionRecorder.Anchors(first, lastShown,
-                lastShown + 3 * frame, false, 10 * SECOND_NS, 1, 0, false);
+                lastShown + 3 * frame, false, 10 * SECOND_NS, 1, 0, false, new long[0]);
         assertEquals(lastShown, MotionRecorder.lastCapturedNs(captured, frame / 1000));
         // Nor past more than half a second unheard of: the camera itself paused.
         MotionRecorder.Anchors paused = new MotionRecorder.Anchors(first, lastShown,
-                lastShown + 600_000_000L, true, 10 * SECOND_NS, 1, 0, false);
+                lastShown + 600_000_000L, true, 10 * SECOND_NS, 1, 0, false, new long[0]);
         assertEquals(lastShown, MotionRecorder.lastCapturedNs(paused, frame / 1000));
         // The next recording forgets that this one's frames were shown.
         recorder.start(90, false, 1, 90);
@@ -571,7 +571,7 @@ public class CameraMotionTest {
                 new MotionRecorder.Reading(MediaTags.MotionSample.TYPE_ACCELEROMETER,
                         start + 10_000_000L, new double[] {-9.8, 0, 0.5}));
         MotionRecorder.Anchors portrait = new MotionRecorder.Anchors(start, -1, -1, false,
-                start, 1, 90, false);
+                start, 1, 90, false, new long[0]);
         File tagged = copy("chromium_bear_rotate_90.mp4");
         assertEquals(90, MediaTags.open(tagged).getRotation());
         assertTrue(MotionRecorder.writeQuietly(tagged, readings, portrait));
@@ -591,6 +591,49 @@ public class CameraMotionTest {
         recorder.start(270, true, 1, 270);
         assertTrue(recorder.getAnchors(true).mirrored);
         assertFalse(recorder.getAnchors(false).mirrored);
+    }
+
+    /**
+     * An encoder that falls behind drops the movie's last frames, so counting back from the
+     * last frame heard of before the stop starts it too late. A camera that captures unevenly
+     * leaves a pattern of frame times that only the movie's real first frame fits.
+     */
+    @Test
+    public void theMoviesFramesAreMatchedAgainstThoseHeardOf() {
+        java.util.Random random = new java.util.Random(159);
+        long[] heard = new long[120];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        // The movie kept frames 5 to 100: the encoder dropped five at the start, and the last
+        // nineteen, of which the last four were captured before the stop.
+        long[] movieUs = new long[96];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (heard[5 + i] - heard[5]) / 1000;
+        }
+        long counted = heard[104] - movieUs[movieUs.length - 1] * 1000;
+        assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, movieUs, 1));
+
+        // Even frames fit every start alike, so the count stands, on its nearest frame.
+        long[] even = new long[120];
+        for (int i = 0; i < even.length; i++) {
+            even[i] = 10 * SECOND_NS + i * 33_333_333L;
+        }
+        long[] evenMovieUs = new long[90];
+        for (int i = 0; i < evenMovieUs.length; i++) {
+            evenMovieUs[i] = (even[i] - even[0]) / 1000;
+        }
+        assertEquals(even[12],
+                MotionRecorder.matchFrames(even[12] + 4_000_000L, even, evenMovieUs, 1));
+        // With no frame heard of, the count is all there is.
+        assertEquals(counted, MotionRecorder.matchFrames(counted, new long[0], movieUs, 1));
+        // A slow-motion movie's frames are spread over more of its clock than they took.
+        long[] slowUs = new long[movieUs.length];
+        for (int i = 0; i < slowUs.length; i++) {
+            slowUs[i] = movieUs[i] * 8;
+        }
+        assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, slowUs, 8));
     }
 
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
