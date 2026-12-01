@@ -1914,8 +1914,10 @@ public final class MediaTags {
     /**
      * One reading of a camera's motion, as Google's Camera Motion Metadata defines it: what it
      * is, when it was taken on the video's clock, and its values in the order the spec gives
-     * them. Directions are in the camera's axes: x to the right of the picture its sensor
-     * captures, y down it and z out of the lens.
+     * them. Directions are in the camera's axes: x to the right of the picture the video stores,
+     * before any turn a player gives it, y down it and z out of the lens. A picture stored
+     * mirrored, as a front camera's preview is, is taken flipped back across its width, since
+     * mirrored axes would not be right-handed.
      */
     public static final class MotionSample {
         /** What a sample holds. */

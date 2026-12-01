@@ -297,7 +297,8 @@ public class AmbientMetadataTest {
         Sensor gyroscope = add(Sensor.TYPE_GYROSCOPE);
         cameraView.getAmbientSensors().start();
         report(temperature, 30f);
-        File video = resource("androidx_h265_bframes.mp4");
+        // Tagged with the quarter turn the old API's recorder tags a 90 degree sensor's with.
+        File video = resource("chromium_bear_rotate_90.mp4");
         List<File> handedOn = new ArrayList<>();
         cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
             @Override

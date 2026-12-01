@@ -182,7 +182,7 @@ public class CameraMotionTest {
         // Out of order, and at the same moment as a gyroscope reading.
         readings.add(0, new MotionRecorder.Reading(MediaTags.MotionSample.TYPE_ACCELEROMETER,
                 start + 40_000_000L, new double[] {0, 9.75, 0}));
-        assertTrue(MotionRecorder.write(video, readings, start, 1));
+        assertTrue(MotionRecorder.write(video, readings, start, 1, 0));
 
         // The video's own samples are where they were, and the motion follows them.
         List<byte[]> after = mdats(video);
@@ -212,7 +212,7 @@ public class CameraMotionTest {
         assertEquals(40_000, gravity.getTimeUs(), 1);
 
         // A recording has one motion track.
-        assertFalse(MotionRecorder.write(video, readings, start, 1));
+        assertFalse(MotionRecorder.write(video, readings, start, 1, 0));
     }
 
     @Test
@@ -287,7 +287,7 @@ public class CameraMotionTest {
     @Test
     public void readingsAreTimedFromTheFirstFrameTheRecorderTakes() throws IOException {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.setStartNs(10 * SECOND_NS);
         // The recorder starts 200 ms after the sensors, as an encoder does.
         long started = 10 * SECOND_NS + 200_000_000L;
@@ -307,7 +307,7 @@ public class CameraMotionTest {
         readings.add(gyroscope(first + 67_000_000L));
         File video = copy("androidx_h265_bframes.mp4");
         assertEquals(0, Mp4Container.firstVideoFrameUs(video));
-        assertTrue(MotionRecorder.write(video, readings, recorder.getStartNs(), 1));
+        assertTrue(MotionRecorder.write(video, readings, recorder.getStartNs(), 1, 0));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
         assertEquals(0, samples.get(0).getTimeUs());
@@ -323,7 +323,7 @@ public class CameraMotionTest {
     @Test
     public void theFirstFrameIsCountedBackFromTheLast() throws IOException {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.setStartNs(10 * SECOND_NS);
         long started = 10 * SECOND_NS + 200_000_000L;
         recorder.onRecorderStarted(started);
@@ -338,7 +338,7 @@ public class CameraMotionTest {
         recorder.onRecorderStopping(last + 5_000_000L);
         recorder.onFrame(last + frame, now, now, false);
         recorder.onFrame(last + 2 * frame, now, now, false);
-        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
         assertEquals(first, anchors.firstFrameNs);
         assertEquals(last, anchors.lastFrameNs);
 
@@ -373,7 +373,7 @@ public class CameraMotionTest {
     @Test
     public void aRecorderThatStoppedAtALimitIsTimedFromItsStart() {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.setStartNs(10 * SECOND_NS);
         recorder.onRecorderStarted(11 * SECOND_NS);
         long now = 20 * SECOND_NS;
@@ -383,19 +383,19 @@ public class CameraMotionTest {
         recorder.onFrame(13 * SECOND_NS, now, now, false);
         recorder.onRecorderStopping(14 * SECOND_NS);
 
-        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
         assertEquals(-1, anchors.lastFrameNs);
         assertEquals(11 * SECOND_NS + 1_000_000L,
                 MotionRecorder.firstFrameNs(anchors, 500_000, -1));
 
         // Nor is a recording that was never told to stop, and the next one starts afresh.
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.onRecorderStarted(30 * SECOND_NS);
         recorder.onFrame(30 * SECOND_NS + 1_000_000L, now + 20 * SECOND_NS,
                 now + 20 * SECOND_NS, false);
-        assertEquals(-1, recorder.getAnchors().lastFrameNs);
+        assertEquals(-1, recorder.getAnchors(false).lastFrameNs);
         recorder.onRecorderStopping(31 * SECOND_NS);
-        assertEquals(30 * SECOND_NS + 1_000_000L, recorder.getAnchors().lastFrameNs);
+        assertEquals(30 * SECOND_NS + 1_000_000L, recorder.getAnchors(false).lastFrameNs);
     }
 
     /**
@@ -415,7 +415,7 @@ public class CameraMotionTest {
                 elapsedNow));
 
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.onRecorderStarted(captured - 10_000_000L);
         recorder.onFrame(captured - slept, monotonicNow, elapsedNow, false);
         assertEquals(captured, recorder.getStartNs());
@@ -424,7 +424,7 @@ public class CameraMotionTest {
     @Test
     public void withoutFramesTheRecorderStartIsTheOrigin() {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.setStartNs(10 * SECOND_NS);
         // No backend said when its recorder started: the sensors' start is all there is.
         recorder.onFrame(11 * SECOND_NS, 11 * SECOND_NS, 11 * SECOND_NS, false);
@@ -432,7 +432,7 @@ public class CameraMotionTest {
         recorder.onRecorderStarted(12 * SECOND_NS);
         assertEquals(12 * SECOND_NS, recorder.getStartNs());
         // A new recording forgets the last one's.
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.setStartNs(20 * SECOND_NS);
         assertEquals(20 * SECOND_NS, recorder.getStartNs());
     }
@@ -477,7 +477,7 @@ public class CameraMotionTest {
     @Test
     public void framesThePreviewNeverShowedAreCountedOnToTheStop() throws IOException {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(90, false, 1);
+        recorder.start(90, false, 1, 90);
         recorder.setStartNs(10 * SECOND_NS);
         recorder.onRecorderStarted(10 * SECOND_NS + 100_000_000L);
         long frame = 62_500_000L;
@@ -492,7 +492,7 @@ public class CameraMotionTest {
         recorder.onRecorderStopping(lastCaptured + 20_000_000L);
         // Shown once the stop returned, so captured after it.
         recorder.onFrame(lastCaptured + 4 * frame, now, now, true);
-        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
         assertTrue(anchors.framesShown);
         assertEquals(lastShown, anchors.lastFrameNs);
         assertEquals(lastCaptured, MotionRecorder.lastCapturedNs(anchors, frame / 1000));
@@ -505,19 +505,19 @@ public class CameraMotionTest {
         // Frames heard of as the camera captured them are every frame it captured: none is
         // counted on, however far the stop is.
         MotionRecorder.Anchors captured = new MotionRecorder.Anchors(first, lastShown,
-                lastShown + 3 * frame, false, 10 * SECOND_NS, 1);
+                lastShown + 3 * frame, false, 10 * SECOND_NS, 1, 0, false);
         assertEquals(lastShown, MotionRecorder.lastCapturedNs(captured, frame / 1000));
         // Nor past more than half a second unheard of: the camera itself paused.
         MotionRecorder.Anchors paused = new MotionRecorder.Anchors(first, lastShown,
-                lastShown + 600_000_000L, true, 10 * SECOND_NS, 1);
+                lastShown + 600_000_000L, true, 10 * SECOND_NS, 1, 0, false);
         assertEquals(lastShown, MotionRecorder.lastCapturedNs(paused, frame / 1000));
         // The next recording forgets that this one's frames were shown.
-        recorder.start(90, false, 1);
+        recorder.start(90, false, 1, 90);
         recorder.onRecorderStarted(30 * SECOND_NS);
         recorder.onFrame(30 * SECOND_NS + frame, now + 20 * SECOND_NS, now + 20 * SECOND_NS,
                 false);
         recorder.onRecorderStopping(30 * SECOND_NS + 3 * frame);
-        assertFalse(recorder.getAnchors().framesShown);
+        assertFalse(recorder.getAnchors(false).framesShown);
 
         // The movie's frame interval near its end, and its span, from a real movie's frames.
         long[] frames = Mp4Container.videoFrameTimesUs(copy("androidx_h265_bframes.mp4"));
@@ -532,6 +532,65 @@ public class CameraMotionTest {
         assertNull(Mp4Container.videoFrameTimesUs(copy("androidx_bbb_1ch_8kHz_aac_lc.m4a")));
         assertEquals(-1, MotionRecorder.spanUs(null));
         assertEquals(-1, MotionRecorder.endFrameIntervalUs(new long[] {5}));
+    }
+
+    /**
+     * The track is in the axes of the picture the video stores. A recorder that stores the
+     * sensor's picture tags it with the turn that stands it upright, so its readings stay in the
+     * sensor's axes; one that turns the picture upright itself, as CameraX does, gets them
+     * turned with it; a mirrored front picture is taken flipped back.
+     */
+    @Test
+    public void theTrackIsInTheAxesOfTheStoredPicture() throws IOException {
+        // A 90 degree back sensor, upright in portrait.
+        assertEquals(0, MotionRecorder.pictureTurn(90, 90, false));
+        assertEquals(90, MotionRecorder.pictureTurn(90, 0, false));
+        assertEquals(0, MotionRecorder.pictureTurn(0, 0, false));
+        assertEquals(270, MotionRecorder.pictureTurn(0, 90, false));
+        // A 270 degree front sensor: stored as the sensor gives it and unmirrored, as the old
+        // API does; mirrored across the upright picture and tagged, as Camera2 does; mirrored
+        // and turned upright, as CameraX does.
+        assertEquals(0, MotionRecorder.pictureTurn(270, 270, false));
+        assertEquals(180, MotionRecorder.pictureTurn(270, 270, true));
+        assertEquals(270, MotionRecorder.pictureTurn(270, 0, true));
+        // A turn that is not a whole quarter is taken to the nearest.
+        assertEquals(90, MotionRecorder.pictureTurn(95, 0, false));
+
+        // Gravity along the 90 degree sensor's -x is along the upright picture's -y.
+        assertArrayEquals(new double[] {0, -9.8, 1},
+                MotionRecorder.turned(new double[] {-9.8, 0, 1}, 90), 1e-9);
+        assertArrayEquals(new double[] {9.8, 0, 1},
+                MotionRecorder.turned(new double[] {-9.8, 0, 1}, 180), 1e-9);
+        assertArrayEquals(new double[] {1, 2, 3},
+                MotionRecorder.turned(new double[] {1, 2, 3}, 360), 1e-9);
+
+        // Written into a movie tagged with a quarter turn, the sensor's axes stay; into one the
+        // recorder turned upright itself, they turn too.
+        long start = 5 * SECOND_NS;
+        List<MotionRecorder.Reading> readings = Collections.singletonList(
+                new MotionRecorder.Reading(MediaTags.MotionSample.TYPE_ACCELEROMETER,
+                        start + 10_000_000L, new double[] {-9.8, 0, 0.5}));
+        MotionRecorder.Anchors portrait = new MotionRecorder.Anchors(start, -1, -1, false,
+                start, 1, 90, false);
+        File tagged = copy("chromium_bear_rotate_90.mp4");
+        assertEquals(90, MediaTags.open(tagged).getRotation());
+        assertTrue(MotionRecorder.writeQuietly(tagged, readings, portrait));
+        assertArrayEquals(new double[] {-9.8, 0, 0.5},
+                MediaTags.open(tagged).getMotionSamples().get(0).getValues(), 1e-5);
+        File turned = copy("androidx_h265_bframes.mp4");
+        assertEquals(0, MediaTags.open(turned).getRotation());
+        assertTrue(MotionRecorder.writeQuietly(turned, readings, portrait));
+        assertArrayEquals(new double[] {0, -9.8, 0.5},
+                MediaTags.open(turned).getMotionSamples().get(0).getValues(), 1e-5);
+
+        // The recorder says whether the picture is mirrored only for a front camera.
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(90, false, 1, 90);
+        assertFalse(recorder.getAnchors(true).mirrored);
+        assertEquals(90, recorder.getAnchors(true).uprightTurn);
+        recorder.start(270, true, 1, 270);
+        assertTrue(recorder.getAnchors(true).mirrored);
+        assertFalse(recorder.getAnchors(false).mirrored);
     }
 
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
@@ -562,7 +621,7 @@ public class CameraMotionTest {
                 MotionRecorder.timesUs(readings, first, 0, 8));
 
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(90, false, 8);
+        recorder.start(90, false, 8, 90);
         recorder.setStartNs(10 * SECOND_NS);
         recorder.onRecorderStarted(10 * SECOND_NS);
         long frame = 4_166_667L;
@@ -572,7 +631,7 @@ public class CameraMotionTest {
         }
         long last = 11 * SECOND_NS + 240 * frame;
         recorder.onRecorderStopping(last + 1_000_000L);
-        MotionRecorder.Anchors anchors = recorder.getAnchors();
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
         assertEquals(8, anchors.timeScale, 0);
         // The movie shows the second of capture over eight.
         assertEquals(last - SECOND_NS,
@@ -580,7 +639,7 @@ public class CameraMotionTest {
 
         // Written into a real movie, readings a millisecond of capture apart are eight apart.
         File video = copy("androidx_h265_bframes.mp4");
-        assertTrue(MotionRecorder.write(video, readings, first, 8));
+        assertTrue(MotionRecorder.write(video, readings, first, 8, 0));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         // The first was read before the movie starts, and the last, two seconds in, after it
         // ends.
@@ -606,7 +665,7 @@ public class CameraMotionTest {
         shadowOf(sensors).addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER));
         MotionRecorder recorder = new MotionRecorder(context);
 
-        recorder.start(90, false, 1);
+        recorder.start(90, false, 1, 90);
         assertTrue(recorder.isRecording());
         assertTrue(shadowOf(sensors).hasListener(recorder));
         recorder.setStartNs(1_000_000_000L);
@@ -630,7 +689,7 @@ public class CameraMotionTest {
         assertArrayEquals(new double[] {-9.8, 0, 0}, samples.get(1).getValues(), 1e-5);
 
         // A recording that failed writes nothing, and the next starts afresh.
-        recorder.start(0, false, 1);
+        recorder.start(0, false, 1, 0);
         recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, Long.MAX_VALUE / 2,
                 new float[] {1, 1, 1});
         recorder.discard();
@@ -645,7 +704,7 @@ public class CameraMotionTest {
     @Test
     public void aDeviceWithoutTheSensorsRecordsNothing() throws IOException {
         MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
-        recorder.start(90, false, 1);
+        recorder.start(90, false, 1, 90);
         assertFalse(recorder.isRecording());
         assertTrue(recorder.takeReadings().isEmpty());
     }

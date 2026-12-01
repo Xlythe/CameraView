@@ -31,10 +31,12 @@ import java.util.List;
  * the way phone makers steady theirs, from the camera's own motion.
  *
  * <p>Readings are turned from the device's axes into the camera's, as CAMM defines them: x to
- * the right of the picture the sensor captures, y down it and z out of the lens, with the
- * sensor's orientation and which way the lens faces taken into account. A mirrored front
- * camera's recording keeps the sensor's own axes, since mirrored axes would not be
- * right-handed.</p>
+ * the right of the picture the video stores, y down it and z out of the lens, with the sensor's
+ * orientation and which way the lens faces taken into account. A recorder stores either the
+ * sensor's own picture, tagged with the turn that stands it upright, or the picture already
+ * turned, so which one it stored is read from the file's turn once it is written. A picture
+ * stored mirrored, as a front camera's preview is, is taken flipped back, since mirrored axes
+ * would not be right-handed.</p>
  *
  * <p>Each reading's time is its sensor event's, on the elapsed-realtime clock, counted from the
  * capture of the video's first frame, and put where that frame is on the movie's clock, so the
@@ -127,6 +129,16 @@ final class MotionRecorder implements SensorEventListener {
     private double mTimeScale = 1;
 
     /**
+     * How far the sensor's picture turns clockwise to stand upright, unmirrored, as the
+     * recording starts: the turn a recorder that stores the sensor's picture tags its file with.
+     * Guarded by this recorder.
+     */
+    private int mUprightTurn;
+
+    /** Whether the recording's camera faces the same way as the screen. Guarded by this. */
+    private boolean mFront;
+
+    /**
      * Whether the frames heard of are those the preview showed, which come late and skip some,
      * rather than every frame the camera captured. Guarded by this recorder.
      */
@@ -202,14 +214,25 @@ final class MotionRecorder implements SensorEventListener {
          */
         final double timeScale;
 
+        /**
+         * How far the sensor's picture turned clockwise to stand upright, unmirrored, as the
+         * recording started.
+         */
+        final int uprightTurn;
+
+        /** Whether the recorder stored the picture mirrored, as a front camera's preview is. */
+        final boolean mirrored;
+
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
-                long earliestNs, double timeScale) {
+                long earliestNs, double timeScale, int uprightTurn, boolean mirrored) {
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
             this.stopNs = stopNs;
             this.framesShown = framesShown;
             this.earliestNs = earliestNs;
             this.timeScale = timeScale;
+            this.uprightTurn = uprightTurn;
+            this.mirrored = mirrored;
         }
     }
 
@@ -224,15 +247,20 @@ final class MotionRecorder implements SensorEventListener {
      * @param front whether the camera faces the same way as the screen
      * @param timeScale how much longer the movie shows a moment than it took: the capture rate
      *     over the rate it plays at for slow motion, and 1 otherwise
+     * @param uprightTurn how far the sensor's picture turns clockwise to stand upright,
+     *     unmirrored, as the recording starts
      */
     @AnyThread
-    synchronized void start(int sensorOrientation, boolean front, double timeScale) {
+    synchronized void start(int sensorOrientation, boolean front, double timeScale,
+            int uprightTurn) {
         stop();
         synchronized (mReadings) {
             mReadings.clear();
         }
         mAxes = axes(sensorOrientation, front);
         mTimeScale = timeScale > 0 ? timeScale : 1;
+        mUprightTurn = uprightTurn;
+        mFront = front;
         mFramesShown = false;
         mStartNs = now();
         mRecorderStartNs = -1;
@@ -400,15 +428,18 @@ final class MotionRecorder implements SensorEventListener {
     }
 
     /**
-     * Where the recording's motion is timed from, as it stands now. Read once every frame
-     * captured before the stop has been heard.
+     * Where the recording's motion is timed from, and how its picture was stored, as it stands
+     * now. Read once every frame captured before the stop has been heard.
+     *
+     * @param frontMirrored whether the recorder stores a front camera's picture mirrored
      */
     @AnyThread
     @NonNull
-    synchronized Anchors getAnchors() {
+    synchronized Anchors getAnchors(boolean frontMirrored) {
         boolean stopKnown = mRecorderStopNs >= 0 && !mRecorderStoppedItself;
         return new Anchors(getStartNs(), stopKnown ? mLastFrameNs : -1,
-                stopKnown ? mRecorderStopNs : -1, mFramesShown, mStartNs, mTimeScale);
+                stopKnown ? mRecorderStopNs : -1, mFramesShown, mStartNs, mTimeScale,
+                mUprightTurn, mFront && frontMirrored);
     }
 
     /**
@@ -446,7 +477,8 @@ final class MotionRecorder implements SensorEventListener {
     @WorkerThread
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             long startNs) {
-        return writeQuietly(video, readings, new Anchors(startNs, -1, -1, false, startNs, 1));
+        return writeQuietly(video, readings,
+                new Anchors(startNs, -1, -1, false, startNs, 1, 0, false));
     }
 
     /**
@@ -464,13 +496,18 @@ final class MotionRecorder implements SensorEventListener {
             long spanUs = spanUs(frameTimesUs);
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long firstFrameNs = firstFrameNs(anchors, spanUs, frameUs);
+            int fileTurn = MediaTags.open(video).getRotation();
+            int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
+            Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
+                    + " degrees: upright at " + anchors.uprightTurn + ", the file turned "
+                    + fileTurn + (anchors.mirrored ? ", mirrored" : ""));
             Log.d(TAG, "Timing the camera's motion from " + firstFrameNs + " ns: the last frame "
                     + lastCapturedNs(anchors, frameUs) + " ns (heard of " + anchors.lastFrameNs
                     + " ns, stop " + anchors.stopNs + " ns" + (anchors.framesShown
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
                     + anchors.timeScale + "x, or the first frame after the recorder started, "
                     + anchors.firstFrameNs + " ns");
-            return write(video, readings, firstFrameNs, anchors.timeScale);
+            return write(video, readings, firstFrameNs, anchors.timeScale, pictureTurn);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
@@ -546,6 +583,41 @@ final class MotionRecorder implements SensorEventListener {
 
     private static int[] negate(@NonNull int[] vector) {
         return new int[] {-vector[0], -vector[1], -vector[2]};
+    }
+
+    /**
+     * How far the picture a recorder stored is turned clockwise from the sensor's picture, a
+     * whole number of quarter turns. A recorder that stores the sensor's picture tags the file
+     * with the turn that stands it upright, and one that turns the picture itself tags it with
+     * what is left, so the turn it made is the difference. A mirrored picture is mirrored across
+     * the upright picture, so flipped back across its own width it is turned by the sum.
+     *
+     * @param uprightTurn how far the sensor's picture turns clockwise to stand upright,
+     *     unmirrored
+     * @param fileTurn how far the file says to turn its picture clockwise to show it
+     * @param mirrored whether the stored picture is mirrored
+     */
+    @VisibleForTesting
+    static int pictureTurn(int uprightTurn, int fileTurn, boolean mirrored) {
+        int turn = mirrored ? uprightTurn + fileTurn : uprightTurn - fileTurn;
+        int quarters = Math.round(turn / 90f);
+        return ((quarters % 4) + 4) % 4 * 90;
+    }
+
+    /**
+     * Values along the sensor picture's axes, along the axes of that picture turned clockwise:
+     * each quarter turn makes the old y the new -x and the old x the new y, about the same z.
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[] turned(@NonNull double[] values, int turn) {
+        double[] out = values.clone();
+        for (int i = 0; i < turn / 90 % 4; i++) {
+            double x = out[0];
+            out[0] = -out[1];
+            out[1] = x;
+        }
+        return out;
     }
 
     /** A device reading along the camera's axes. */
@@ -644,11 +716,13 @@ final class MotionRecorder implements SensorEventListener {
      * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
      *     clock
      * @param timeScale how much longer the movie shows a moment than it took
+     * @param pictureTurn how far the stored picture is turned clockwise from the sensor's, whose
+     *     axes the readings are in
      */
     @WorkerThread
     @VisibleForTesting
     static boolean write(@NonNull File video, @NonNull List<Reading> readings, long firstFrameNs,
-            double timeScale) throws IOException {
+            double timeScale, int pictureTurn) throws IOException {
         List<Reading> sorted = new ArrayList<>(readings);
         Collections.sort(sorted, new Comparator<Reading>() {
             @Override
@@ -662,7 +736,8 @@ final class MotionRecorder implements SensorEventListener {
         List<Long> times = new ArrayList<>();
         for (int i = 0; i < sorted.size(); i++) {
             if (timesUs[i] >= 0) {
-                samples.add(CameraMotionTrack.encode(sorted.get(i).type, sorted.get(i).values));
+                samples.add(CameraMotionTrack.encode(sorted.get(i).type,
+                        turned(sorted.get(i).values, pictureTurn)));
                 times.add(timesUs[i]);
             }
         }

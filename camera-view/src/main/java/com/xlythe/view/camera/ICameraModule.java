@@ -704,7 +704,7 @@ public abstract class ICameraModule {
         MotionRecorder recorder = mMotion;
         Runnable confirmation = videoConfirmation(file);
         new Handler(Looper.getMainLooper()).post(() -> {
-            MotionRecorder.Anchors anchors = recorder.getAnchors();
+            MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
             MOTION_WRITER.execute(() -> {
                 MotionRecorder.writeQuietly(file, motion, anchors);
                 onMainThread(confirmation);
@@ -741,7 +741,8 @@ public abstract class ICameraModule {
         if (mMotion == null) {
             mMotion = new MotionRecorder(getContext());
         }
-        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale());
+        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale(),
+                getRelativeCameraOrientation());
     }
 
     /**
