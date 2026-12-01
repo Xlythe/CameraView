@@ -758,7 +758,7 @@ public class Camera2Module extends ICameraModule {
                 mOpened = true;
                 if (!mIsOpen || generation != mGeneration) {
                     Log.w(TAG, "Ignoring a stale Camera2 open callback");
-                    cameraDevice.close();
+                    DeviceCloser.close(cameraDevice);
                     return;
                 }
 
@@ -866,7 +866,8 @@ public class Camera2Module extends ICameraModule {
     private void handleCameraFailure(@NonNull CameraDevice cameraDevice, int generation,
             String message, boolean busy, boolean permanent) {
         Log.e(TAG, message);
-        cameraDevice.close();
+        // Off the main thread: a device that failed may be one whose HAL has stalled.
+        DeviceCloser.close(cameraDevice);
         if (generation != mGeneration) {
             Log.w(TAG, "Ignoring a stale Camera2 failure callback");
             return;
@@ -1431,11 +1432,9 @@ public class Camera2Module extends ICameraModule {
             closeSession(activeSession);
         }
         if (cameraDevice != null) {
-            try {
-                cameraDevice.close();
-            } catch (RuntimeException e) {
-                Log.e(TAG, "Failed to close Camera2 device", e);
-            }
+            // Off the main thread, and not waited for: closing returns only once the HAL has torn
+            // the device down, which a stalled one never does. A lens switch waits for onClosed.
+            DeviceCloser.close(cameraDevice);
         }
         mIsPaused = false;
         mIsRecording = false;
