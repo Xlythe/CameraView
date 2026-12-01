@@ -45,6 +45,17 @@ public final class EglCore {
     private final EGLContext mContext;
     /** The GLES version of the context: 2, or 3 for an HLG input. */
     private final int mGlesVersion;
+    /**
+     * The RGBA_1010102 config an HLG window is made with, or null where this context draws none.
+     * A context draws only into surfaces of a config like its own, so an HLG window is drawn by
+     * {@link #mHdrContext} instead.
+     */
+    @Nullable private final EGLConfig mTenBitConfig;
+    /**
+     * An OpenGL ES 3.0 context of {@link #mTenBitConfig} sharing textures and programs with
+     * {@link #mContext}, which draws what that context made onto an HLG window, or null.
+     */
+    @Nullable private final EGLContext mHdrContext;
 
     /**
      * Somewhere to make the context current when no output surface is in play, which is where the
@@ -100,6 +111,22 @@ public final class EglCore {
         if (mOffscreenSurface == null || mOffscreenSurface == EGL14.EGL_NO_SURFACE) {
             throw new IllegalStateException("EGL would not create a pbuffer: " + lastError());
         }
+        EGLConfig tenBitConfig = null;
+        EGLContext hdrContext = null;
+        if (glesVersion >= GLES_VERSION_HDR && HdrEglSurface.isSupported(HdrEglSurface.HLG)) {
+            tenBitConfig = HdrEglSurface.chooseTenBitConfig(mDisplay);
+            if (tenBitConfig != null) {
+                hdrContext = EGL14.eglCreateContext(mDisplay, tenBitConfig, mContext,
+                        contextAttributes, 0);
+            }
+            if (hdrContext == null || hdrContext == EGL14.EGL_NO_CONTEXT) {
+                // Drawn without HLG windows, as every other context is.
+                hdrContext = null;
+                tenBitConfig = null;
+            }
+        }
+        mTenBitConfig = tenBitConfig;
+        mHdrContext = hdrContext;
     }
 
     /**
@@ -153,6 +180,43 @@ public final class EglCore {
         return mGlesVersion;
     }
 
+    /** Whether {@link #createHlgWindowSurface} can be asked for a window here. */
+    public boolean canDrawHlgWindows() {
+        return mHdrContext != null;
+    }
+
+    /**
+     * Wraps a surface to be drawn in BT.2020 HLG, 10 bits a channel, by {@link #makeCurrentHlg}.
+     *
+     * @throws IllegalStateException if there is no HLG context here, or EGL refuses the surface
+     */
+    @NonNull
+    public EGLSurface createHlgWindowSurface(@NonNull Surface surface) {
+        EGLConfig config = mTenBitConfig;
+        if (config == null) {
+            throw new IllegalStateException("This context draws no HLG windows");
+        }
+        EGLSurface eglSurface = EGL14.eglCreateWindowSurface(mDisplay, config, surface,
+                HdrEglSurface.windowAttributes(HdrEglSurface.HLG), 0);
+        if (eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) {
+            throw new IllegalStateException("EGL would not wrap the surface in HLG: "
+                    + lastError());
+        }
+        return eglSurface;
+    }
+
+    /**
+     * Makes the HLG context current against a surface from {@link #createHlgWindowSurface}. The
+     * next {@link #makeCurrent} goes back to the context everything else is drawn in.
+     */
+    public void makeCurrentHlg(@NonNull EGLSurface surface) {
+        EGLContext context = mHdrContext;
+        if (context == null || !EGL14.eglMakeCurrent(mDisplay, surface, surface, context)) {
+            throw new IllegalStateException("EGL would not make the HLG surface current: "
+                    + lastError());
+        }
+    }
+
     /** Makes the context current against a surface, which is what every GLES call needs. */
     public void makeCurrent(@NonNull EGLSurface surface) {
         if (!EGL14.eglMakeCurrent(mDisplay, surface, surface, mContext)) {
@@ -193,6 +257,9 @@ public final class EglCore {
         EGL14.eglMakeCurrent(mDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
                 EGL14.EGL_NO_CONTEXT);
         releaseSurface(mOffscreenSurface);
+        if (mHdrContext != null) {
+            EGL14.eglDestroyContext(mDisplay, mHdrContext);
+        }
         EGL14.eglDestroyContext(mDisplay, mContext);
         // Releases the thread's EGL bookkeeping as well. Without it a renderer started and stopped
         // repeatedly - which is what a rotation does - leaks a little each time.

@@ -46,8 +46,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The library's colour filter, which can draw HLG, on a camera that can stream it, with HDR asked
- * for and nothing HDR to draw: the camera streams SDR into the effect, as it always has, and the
- * preview and the picture look as they do with SDR asked for.
+ * for: what is SDR looks as it does with SDR asked for.
+ *
+ * <p>On a display that shows HDR the camera streams HLG into the effect for the preview, which
+ * {@code HdrEffectPreviewDeviceTest} looks at, and the picture beside it is tone-mapped. On one
+ * that does not, nothing HDR is drawn, so the camera streams SDR, as it always has, and the
+ * preview is SDR too.</p>
  *
  * <p>Each capture is a few looks at the preview and pictures, reduced to the mean colour of each
  * cell of a coarse grid. A scene moves and its exposure drifts between looks, so the looks with
@@ -94,6 +98,11 @@ public final class HdrEffectSdrDeviceTest {
      * is no farther apart than any one of them.
      */
     private static final float TOLERANCE = 4f;
+    /**
+     * And for a picture tone-mapped from HLG. On a Galaxy S25 Ultra, the scene-light tone map
+     * the effect uses brings one to between 2.9 and 4.6 of SDR ones.
+     */
+    private static final float TONE_MAPPED_TOLERANCE = 6f;
 
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
@@ -117,7 +126,7 @@ public final class HdrEffectSdrDeviceTest {
     }
 
     @Test
-    public void aFilterWithHdrAskedForKeepsTheSdrStream() throws Exception {
+    public void aFilterWithHdrAskedForKeepsWhatIsSdr() throws Exception {
         boolean ran = false;
         AssertionError failed = null;
         for (CameraView.LensFacing lens : CameraView.LensFacing.values()) {
@@ -127,7 +136,7 @@ public final class HdrEffectSdrDeviceTest {
             }
             ran = true;
             try {
-                keepsTheSdrStream(lens);
+                keepsWhatIsSdr(lens);
             } catch (AssertionError error) {
                 // The other lens is still measured, so a run says what each of them does.
                 Log.e(TAG, lens + " failed", error);
@@ -142,7 +151,7 @@ public final class HdrEffectSdrDeviceTest {
         }
     }
 
-    private void keepsTheSdrStream(@NonNull CameraView.LensFacing lens) throws Exception {
+    private void keepsWhatIsSdr(@NonNull CameraView.LensFacing lens) throws Exception {
         String name = lens.name().toLowerCase(Locale.US);
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
@@ -165,32 +174,38 @@ public final class HdrEffectSdrDeviceTest {
                         return open.get();
                     }));
             DeviceState.turnTheFlashOff(camera);
+            AtomicReference<Boolean> hdrDisplay = new AtomicReference<>(false);
+            scenario.onActivity(activity -> hdrDisplay.set(
+                    activity.getCameraView().getDisplay().isHdr()));
+            Log.i(TAG, name + " on a display that shows HDR: " + hdrDisplay.get());
             try {
                 settle(camera);
-                float[][][] before = capture(camera, name + "-sdr");
+                float[][][] before = capture(camera, name + "-sdr", false);
                 float scene = mean(before[0][0]);
                 Log.i(TAG, name + " scene brightness " + String.format(Locale.US, "%.1f", scene));
 
                 scenario.onActivity(activity -> activity.getCameraView()
                         .setDynamicRange(CameraView.DynamicRange.HDR));
                 settle(camera);
-                float[][][] hdr = capture(camera, name + "-hdr");
+                float[][][] hdr = capture(camera, name + "-hdr", hdrDisplay.get());
 
                 scenario.onActivity(activity -> activity.getCameraView()
                         .setDynamicRange(CameraView.DynamicRange.SDR));
                 settle(camera);
-                float[][][] after = capture(camera, name + "-sdr-after");
+                float[][][] after = capture(camera, name + "-sdr-after", false);
 
                 String[] what = {"preview", "picture"};
-                for (int i = 0; i < what.length; i++) {
+                // An HDR preview is not SDR, so it is not compared here.
+                for (int i = hdrDisplay.get() ? 1 : 0; i < what.length; i++) {
                     Log.i(TAG, name + " " + what[i] + " sdr-sdrAfter "
                             + describe(differences(before[i], after[i])));
                     float[] strays = differences(hdr[i], before[i], after[i]);
                     Log.i(TAG, name + " " + what[i] + " sdr-hdr " + describe(strays));
                     float stray = least(strays);
+                    float tolerance = hdrDisplay.get() ? TONE_MAPPED_TOLERANCE : TOLERANCE;
                     if (scene >= DARKEST_SCENE) {
                         assertTrue(name + " " + what[i] + " with HDR asked for strays " + stray,
-                                stray <= TOLERANCE);
+                                stray <= tolerance);
                     }
                 }
                 if (scene < DARKEST_SCENE) {
@@ -208,16 +223,23 @@ public final class HdrEffectSdrDeviceTest {
     }
 
     /**
-     * Checks the camera streams no HLG, and reduces {@link #LOOKS} looks at the preview and as
-     * many pictures to their grids: the preview's first, the pictures' second.
+     * Checks the camera streams HLG into the effect only where it was meant to, and reduces
+     * {@link #LOOKS} looks at the preview and as many pictures to their grids: the preview's
+     * first, the pictures' second.
+     *
+     * @param hlg whether the camera is to stream HLG, for an HDR preview
      */
     @NonNull
-    private static float[][][] capture(@NonNull CameraView camera, @NonNull String name)
-            throws Exception {
-        String streams = HdrDeviceEvidence.shell("dumpsys media.camera");
-        int hlg = streams.indexOf("Dynamic Range Profile: " + HLG10);
-        Log.i(TAG, name + " streams HLG10: " + (hlg >= 0));
-        assertFalse("the camera streams HLG with nothing HDR to draw", hlg >= 0);
+    private static float[][][] capture(@NonNull CameraView camera, @NonNull String name,
+            boolean hlg) throws Exception {
+        boolean streamsHlg = HdrDeviceEvidence.shell("dumpsys media.camera")
+                .contains("Dynamic Range Profile: " + HLG10);
+        Log.i(TAG, name + " streams HLG10: " + streamsHlg);
+        if (hlg) {
+            assertTrue("the camera streams no HLG for an HDR preview", streamsHlg);
+        } else {
+            assertFalse("the camera streams HLG with nothing HDR to draw", streamsHlg);
+        }
         float[][][] looks = new float[2][LOOKS][];
         for (int look = 0; look < LOOKS; look++) {
             Bitmap preview = ShownFrames.onScreen(camera);

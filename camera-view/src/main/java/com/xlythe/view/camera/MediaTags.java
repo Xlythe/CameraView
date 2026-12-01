@@ -58,9 +58,10 @@ import java.util.regex.Pattern;
  * }</pre>
  *
  * <p>The format is told from the file's first bytes, never its name. Pictures can be JPEG, PNG,
- * WebP, HEIF or AVIF, and DNG, TIFF or a camera's other raw formats to read; video can be MP4,
- * QuickTime or 3GP, and Matroska or WebM to read; sound can be M4A, MP3, WAV, FLAC, Ogg Vorbis or
- * Opus. A GIF says only whether it is animated. Any other file opens with no fields.</p>
+ * WebP, HEIF, AVIF or JPEG XL, and DNG, TIFF or a camera's other raw formats to read; video can
+ * be MP4, QuickTime or 3GP, and Matroska or WebM to read; sound can be M4A, MP3, WAV, FLAC, Ogg
+ * Vorbis or Opus. A GIF says only whether it is animated. Any other file opens with no
+ * fields.</p>
  *
  * <p>A file opened from a content Uri is written where the app may write that Uri: a document it
  * was granted write access to, or, from Android 10, a MediaStore item it inserted itself. Every
@@ -90,7 +91,7 @@ public final class MediaTags {
     @IntDef({FORMAT_UNKNOWN, FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF,
             FORMAT_DNG, FORMAT_TIFF, FORMAT_GIF, FORMAT_MP4, FORMAT_QUICKTIME, FORMAT_3GP,
             FORMAT_M4A, FORMAT_MATROSKA, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC, FORMAT_OGG,
-            FORMAT_OPUS, FORMAT_AAC, FORMAT_AMR})
+            FORMAT_OPUS, FORMAT_AAC, FORMAT_AMR, FORMAT_JXL})
     @Retention(RetentionPolicy.SOURCE)
     public @interface Format {}
 
@@ -127,6 +128,11 @@ public final class MediaTags {
     public static final int FORMAT_AAC = 19;
     /** AMR speech, which has no fields. */
     public static final int FORMAT_AMR = 20;
+    /**
+     * A JPEG XL picture, a bare codestream or in its container. A bare codestream has no place
+     * for metadata, so it becomes a container when a field is written.
+     */
+    public static final int FORMAT_JXL = 21;
 
     /** Whether a file holds pictures, video or sound. */
     @IntDef({KIND_UNKNOWN, KIND_IMAGE, KIND_VIDEO, KIND_AUDIO})
@@ -224,7 +230,7 @@ public final class MediaTags {
     private static final Set<Integer> WRITTEN_FORMATS = new HashSet<>(Arrays.asList(
             FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF, FORMAT_MP4,
             FORMAT_QUICKTIME, FORMAT_3GP, FORMAT_M4A, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC,
-            FORMAT_OGG, FORMAT_OPUS));
+            FORMAT_OGG, FORMAT_OPUS, FORMAT_JXL));
 
     /**
      * The file edits are made in: the file itself, a copy of a Uri's content once an edit
@@ -387,6 +393,8 @@ public final class MediaTags {
                 return MatroskaContainer.read(source);
             case FORMAT_GIF:
                 return GifContainer.read(source);
+            case FORMAT_JXL:
+                return JxlContainer.read(source, writable);
             default:
                 return new PlainContainer(format);
         }
@@ -406,6 +414,9 @@ public final class MediaTags {
         }
         if (Bytes.startsWith(head, 0, PngContainer.SIGNATURE)) {
             return FORMAT_PNG;
+        }
+        if (JxlContainer.isCodestream(head) || JxlContainer.isContainer(head)) {
+            return FORMAT_JXL;
         }
         if (Bytes.startsWith(head, 0, "RIFF") && Bytes.startsWith(head, 8, "WEBP")) {
             return FORMAT_WEBP;
