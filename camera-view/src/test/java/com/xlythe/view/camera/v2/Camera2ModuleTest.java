@@ -82,7 +82,8 @@ public class Camera2ModuleTest {
 
         switchingModule.toggleCamera();
 
-        Mockito.verify(backDevice).close();
+        // Closed on a thread of its own, which a device that blocks cannot hold the caller on.
+        Mockito.verify(backDevice, Mockito.timeout(5_000)).close();
         Mockito.verify(cameraManager, Mockito.never()).openCamera(eq("front"),
                 any(CameraDevice.StateCallback.class), any(Handler.class));
         callback.getValue().onClosed(backDevice);
@@ -95,6 +96,32 @@ public class Camera2ModuleTest {
     @Test
     public void testLensFacing() {
         assertFalse(module.hasFrontFacingCamera());
+    }
+
+    /** Asked for a lens the device lacks, Camera2 keeps the one it has and reports it. */
+    @Test
+    public void aMissingFrontLensLeavesTheBackOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.LENS_FACING_BACK, 90);
+        Camera2Module backOnly = new Camera2Module(new CameraView(context));
+
+        backOnly.setLensFacing(CameraView.LensFacing.FRONT);
+
+        assertEquals(FakeCamera2.BACK_ID, backOnly.getActiveCamera());
+        assertFalse(backOnly.isUsingFrontFacingCamera());
+    }
+
+    /** And with only a front lens, that is the one it opens, whatever was asked for. */
+    @Test
+    public void aMissingBackLensOpensTheFrontOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.FRONT_ID,
+                CameraCharacteristics.LENS_FACING_FRONT, 270);
+        Camera2Module frontOnly = new Camera2Module(new CameraView(context));
+
+        frontOnly.setLensFacing(CameraView.LensFacing.BACK);
+
+        assertEquals(FakeCamera2.FRONT_ID, frontOnly.getActiveCamera());
+        assertTrue(frontOnly.isUsingFrontFacingCamera());
     }
 
     @Test

@@ -2,3 +2,9 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 include ':app', ':app-compose', ':app-wear', ':camera-view'
+
+// The JPEG XL add-on builds libjxl with the NDK, so it is included only when asked for, with
+// -Pcameraview.jxl=true. Every other build, on any machine with or without an NDK, is as before.
+if (providers.gradleProperty('cameraview.jxl').getOrElse('false').toBoolean()) {
+    include ':camera-view-jxl'
+}
