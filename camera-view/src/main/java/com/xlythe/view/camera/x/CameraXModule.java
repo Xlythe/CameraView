@@ -757,6 +757,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void onProviderReady() {
         try {
             mCameraProvider = mCameraProviderFuture.get();
+            fallBackToALensThereIs(mCameraProvider);
             initializeExtensions();
             publishSnapshot();
             getContext().sendBroadcast(new Intent(CameraView.ACTION_CAMERA_STATE_CHANGED)
@@ -904,6 +905,39 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Log.w(TAG, "Unable to validate requested camera", error);
         }
         return false;
+    }
+
+    /**
+     * Turns to the other lens when the one asked for is missing and the other is there, as Camera2
+     * and the old camera API open the only camera there is. A lens asked for before CameraX could
+     * list its cameras was taken on trust, so this is checked once it can, and again at each bind.
+     */
+    @MainThread
+    private void fallBackToALensThereIs(@NonNull ProcessCameraProvider provider) {
+        boolean opens;
+        try {
+            opens = lensToOpen(mFrontFacing,
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_FRONT)),
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_BACK)));
+        } catch (CameraInfoUnavailableException | RuntimeException error) {
+            Log.w(TAG, "Unable to list the cameras", error);
+            return;
+        }
+        if (opens == mFrontFacing) return;
+        Log.w(TAG, "No camera found for lens facing " + (mFrontFacing ? "FRONT" : "BACK"));
+        mFrontFacing = opens;
+        publishSnapshot();
+    }
+
+    /**
+     * Whether to open the front lens: the one asked for where the device has it, otherwise the
+     * other where it has that. With neither, the request stands, and the bind reports the failure.
+     */
+    @VisibleForTesting
+    static boolean lensToOpen(boolean frontAsked, boolean hasFront, boolean hasBack) {
+        if (frontAsked ? hasFront : hasBack) return frontAsked;
+        if (frontAsked ? hasBack : hasFront) return !frontAsked;
+        return frontAsked;
     }
 
     private void applyPendingLensFacing() {
@@ -2551,6 +2585,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return false;
         }
         if (mVideoRecording != null) return true;
+        fallBackToALensThereIs(provider);
         long generation = ++mGeneration;
         mState = State.BINDING;
         CameraSelector selector = getCameraSelector();
