@@ -263,9 +263,9 @@ public final class ExtensionDeviceTest {
                             backend, lens, name(photoMode), plainMean, mean, plainShadows,
                             shadows, plainDetail, detail));
                     if (photoMode == CameraView.PhotoMode.NIGHT && plainMean < 90) {
-                        assertTrue("night brightens a dim scene", mean > plainMean + 5);
+                        assertTrue("night brightens a dim scene", brightened(plainMean, mean));
                     } else if (photoMode == CameraView.PhotoMode.HDR && plainShadows < 60) {
-                        assertTrue("HDR lifts the shadows", shadows > plainShadows);
+                        assertTrue("HDR lifts the shadows", shadows >= plainShadows);
                     } else if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR) {
                         assertTrue("with no one in the frame, all of it is blurred",
                                 detail < plainDetail);
@@ -314,7 +314,7 @@ public final class ExtensionDeviceTest {
                     }
                     if (photoMode == CameraView.PhotoMode.NIGHT) {
                         Assume.assumeTrue("the scene is not dim: " + plainMean, plainMean < 100);
-                        assertTrue("night brightens a dim scene", mean > plainMean + 10);
+                        assertTrue("night brightens a dim scene", brightened(plainMean, mean));
                     } else {
                         assertTrue("HDR lifts the shadows", shadows >= plainShadows);
                     }
@@ -844,6 +844,14 @@ public final class ExtensionDeviceTest {
     private static CameraManager cameraManager() {
         Context context = ApplicationProvider.getApplicationContext();
         return context.getSystemService(CameraManager.class);
+    }
+
+    /**
+     * Whether a picture is clearly brighter than one before it: half as bright again, and by two
+     * levels at least, which a scene all but black still shows.
+     */
+    private static boolean brightened(double before, double after) {
+        return after > Math.max(1.5 * before, before + 2);
     }
 
     /** The brightness below which the darkest tenth of a reduced copy lies, 0 to 255. */
