@@ -132,6 +132,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -2659,7 +2660,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // combination a camera app's video-snapshot button uses. Analysis is bound beside the
             // still, which every camera can hold with a preview, and gives way to a recording.
             boolean analyzing = mVideoCapture == null && mFrameAnalyzer != null;
-            ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing);
+            ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing,
+                    mVideoCapture != null);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
             List<UseCase> requested = new ArrayList<>();
             requested.add(displayPreview);
@@ -2706,7 +2708,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 requested.remove(imageCapture);
                 imageCapture = null;
             }
-            mSnapshotWhileRecording = mVideoCapture != null && imageCapture != null;
+            mSnapshotWhileRecording = mVideoCapture != null
+                    ? imageCapture != null
+                    : imageCapture != null && canSnapshotWhileRecording(cameraInfo,
+                            displayPreview, drawing, streamPreviews.values());
             if (!streamPreviews.isEmpty()
                     && !provider.getCameraInfo(selector).isSessionConfigSupported(createSessionConfig(requested))) {
                 if (isStabilizationEnabled()) {
@@ -3020,17 +3025,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * The format the still use case is built for: the one asked for, or JPEG while frames are
-     * drawn.
+     * drawn or analysed, or a recording is bound beside it.
      *
      * <p>A drawn still is the JPEG the renderer's drawing is encoded as, and a raw or Ultra HDR
      * still cannot be drawn. So the effect wins, as it does on Camera2: the still is a drawn JPEG,
      * Ultra HDR falls back to it, and a capture asked for as RAW is refused rather than quietly
-     * written as something else.</p>
+     * written as something else. A recording wins the same way, since a camera promises a RAW or
+     * Ultra HDR still beside a preview alone and Camera2 takes neither while recording.</p>
+     *
+     * @param plain whether frames are drawn, or analysed beside the still
+     * @param besideRecording whether a recording is bound beside the still
      */
     @NonNull
     static CameraView.PictureFormat boundPictureFormat(
-            @NonNull CameraView.PictureFormat requested, boolean drawing) {
-        return drawing ? CameraView.PictureFormat.JPEG : requested;
+            @NonNull CameraView.PictureFormat requested, boolean plain,
+            boolean besideRecording) {
+        return plain || besideRecording ? CameraView.PictureFormat.JPEG : requested;
     }
 
     /**
@@ -3097,6 +3107,30 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             releaseFrameEffect();
             reconcileUseCases(false);
         });
+    }
+
+    /**
+     * Whether this camera could take a picture during a recording, asked before one starts: a
+     * caller decides whether to offer the button then, and Camera2 answers as soon as the camera
+     * opens. Asked of CameraX with the use cases a recording would bind, since that is how the
+     * bind for one decides whether the still gives way.
+     */
+    private boolean canSnapshotWhileRecording(@NonNull CameraInfo cameraInfo,
+            @NonNull Preview preview, boolean drawing,
+            @NonNull Collection<Preview> streamPreviews) {
+        List<UseCase> recording = new ArrayList<>();
+        recording.add(preview);
+        recording.add(VideoCapture.withOutput(
+                new Recorder.Builder().setQualitySelector(createQualitySelector()).build()));
+        recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
+                true /* beside a recording */));
+        recording.addAll(streamPreviews);
+        try {
+            return cameraInfo.isSessionConfigSupported(createSessionConfig(recording));
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            if (DEBUG) Log.d(TAG, "CameraX could not say whether it records with a still", error);
+            return false;
+        }
     }
 
     @NonNull private SessionConfig createSessionConfig(@NonNull List<UseCase> useCases) {
@@ -3432,12 +3466,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * @param analyzing whether analysis is bound beside the still. A camera promises a RAW or
      *     Ultra HDR still beside a preview alone, so the still is then a JPEG taken as it is asked
      *     for, as it is beside a Camera2 stream, at the size it would be apart from the analysis.
+     * @param besideRecording whether the still is bound beside a recording, which makes it a JPEG
+     *     too: Camera2 takes neither a RAW nor an Ultra HDR still while recording
      */
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
-    @NonNull private ImageCapture createImageCapture(
-            @NonNull CameraInfo cameraInfo, boolean drawing, boolean analyzing) {
-        boolean plain = drawing || analyzing;
-        CameraView.PictureFormat format = boundPictureFormat(getPictureFormat(), plain);
+    @NonNull private ImageCapture createImageCapture(@NonNull CameraInfo cameraInfo,
+            boolean drawing, boolean analyzing, boolean besideRecording) {
+        CameraView.PictureFormat format =
+                boundPictureFormat(getPictureFormat(), drawing || analyzing, besideRecording);
         int captureMode = getCaptureMode(cameraInfo, format, analyzing);
         boolean keepsFrames = captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG;
         ImageCapture.Builder builder = new ImageCapture.Builder()
@@ -3818,10 +3854,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private List<Size> sizesBesideAnalysis(
             @NonNull CameraInfo cameraInfo, @NonNull CameraView.PictureFormat format) {
+        if (getCaptureMode(cameraInfo, format, false)
+                != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+            return Collections.emptyList();
+        }
+        return keptFrameSizes(cameraInfo);
+    }
+
+    /**
+     * The sizes CameraX takes a still from kept frames at: see {@link #reprocessedSizes}.
+     *
+     * @return empty where they cannot be told
+     */
+    @MainThread
+    @NonNull private List<Size> keptFrameSizes(@NonNull CameraInfo cameraInfo) {
         // Frames are reprocessed from API 23, which is where CameraX starts keeping them.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                || getCaptureMode(cameraInfo, format, false)
-                        != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return Collections.emptyList();
         }
         CameraCharacteristics camera = cameraCharacteristics(cameraInfo);
@@ -3957,12 +4005,41 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
                     .build();
         }
-        builder.setResolutionStrategy(new ResolutionStrategy(imageTargetSize(quality),
-                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER));
-        if (!heldTo.isEmpty()) {
-            builder.setResolutionFilter((sizes, rotationDegrees) -> heldTo(sizes, heldTo));
+        Size bound = imageBound(quality);
+        return builder
+                .setResolutionStrategy(new ResolutionStrategy(imageTargetSize(quality),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                .setResolutionFilter((sizes, rotationDegrees) ->
+                        heldTo(withinBoundFirst(sizes, bound), heldTo))
+                .build();
+    }
+
+    /**
+     * The sizes no larger than a bound either way, in the order CameraX gave them, then the rest.
+     *
+     * <p>CameraX prefers the shape the aspect ratio strategy asks for over the bound, so a LOW
+     * picture on a camera with no small size of that shape came out at the next size of it up -
+     * 1280x720 where 640x480 is listed. Camera2 holds every quality to its bound first, and so
+     * does this; the rest stay as a fallback for a camera with nothing that small.</p>
+     */
+    @NonNull static List<Size> withinBoundFirst(@NonNull List<Size> sizes, @NonNull Size bound) {
+        List<Size> within = new ArrayList<>();
+        List<Size> beyond = new ArrayList<>();
+        for (Size size : sizes) {
+            (fits(size, bound) ? within : beyond).add(size);
         }
-        return builder.build();
+        within.addAll(beyond);
+        return within;
+    }
+
+    /** The largest a still may be at a quality below MAX, the bound Camera2 holds it to. */
+    @NonNull static Size imageBound(@NonNull CameraView.Quality quality) {
+        switch (quality) {
+            case HIGH: return new Size(1920, 1080);
+            case MEDIUM: return new Size(1280, 720);
+            case LOW:
+            default: return new Size(640, 480);
+        }
     }
 
     /** The sizes by area, largest first, which is the order CameraX then tries them in. */
@@ -4049,9 +4126,34 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @NonNull CameraView.PictureFormat format, boolean analyzing) {
         boolean keepsFrames = cameraInfo.isZslSupported()
                 && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
+                && keptFramesFit(getQuality(), keptFrameSizes(cameraInfo))
                 && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)
                         || reprocessesIntoUltraHdr(cameraInfo));
         return captureMode(getQuality(), keepsFrames, format);
+    }
+
+    /**
+     * Whether a still at a quality may be taken from kept frames. CameraX takes it at a size the
+     * frames are reprocessed at, whatever its selector asks for, so below MAX only where one of
+     * those is within the quality's bound: on the API 37 emulator they are 1856x1392 alone, and a
+     * LOW picture taken from them came out at that size, where Camera2 holds LOW to 640x480.
+     * Taken without them, the still keeps its bound as on Camera2.
+     *
+     * @param keptSizes the sizes frames are reprocessed at, or none where that cannot be told
+     */
+    @AnyThread
+    static boolean keptFramesFit(@NonNull CameraView.Quality quality,
+            @NonNull List<Size> keptSizes) {
+        if (quality == CameraView.Quality.MAX || keptSizes.isEmpty()) {
+            return true;
+        }
+        Size bound = imageBound(quality);
+        for (Size size : keptSizes) {
+            if (fits(size, bound)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -4094,6 +4196,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
         }
         return false;
+    }
+
+    /** Whether a size is no larger than a bound either way, turned to match it. */
+    @AnyThread
+    static boolean fits(@NonNull Size size, @NonNull Size bound) {
+        return Math.max(size.getWidth(), size.getHeight())
+                        <= Math.max(bound.getWidth(), bound.getHeight())
+                && Math.min(size.getWidth(), size.getHeight())
+                        <= Math.min(bound.getWidth(), bound.getHeight());
     }
 
     /**
