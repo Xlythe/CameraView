@@ -58,9 +58,9 @@ import java.util.regex.Pattern;
  * }</pre>
  *
  * <p>The format is told from the file's first bytes, never its name. Pictures can be JPEG, PNG,
- * WebP, HEIF, AVIF, GIF, DNG, TIFF or a camera's other raw formats; video can be MP4, QuickTime,
- * 3GP, Matroska or WebM; sound can be M4A, MP3, AAC, WAV, FLAC, Ogg Vorbis, Opus or AMR. Any
- * other file opens with no fields.</p>
+ * WebP, HEIF, AVIF, JPEG XL, GIF, DNG, TIFF or a camera's other raw formats; video can be MP4,
+ * QuickTime, 3GP, Matroska or WebM; sound can be M4A, MP3, AAC, WAV, FLAC, Ogg Vorbis, Opus or
+ * AMR. Any other file opens with no fields.</p>
  *
  * <p>A camera's own raw format, and AMR, which has no place for metadata, are never written
  * into. Opened from a file, their changes go in an XMP sidecar beside it, named as Lightroom
@@ -95,7 +95,7 @@ public final class MediaTags {
     @IntDef({FORMAT_UNKNOWN, FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF,
             FORMAT_DNG, FORMAT_TIFF, FORMAT_GIF, FORMAT_MP4, FORMAT_QUICKTIME, FORMAT_3GP,
             FORMAT_M4A, FORMAT_MATROSKA, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC, FORMAT_OGG,
-            FORMAT_OPUS, FORMAT_AAC, FORMAT_AMR})
+            FORMAT_OPUS, FORMAT_AAC, FORMAT_AMR, FORMAT_JXL})
     @Retention(RetentionPolicy.SOURCE)
     public @interface Format {}
 
@@ -135,6 +135,11 @@ public final class MediaTags {
     public static final int FORMAT_AAC = 19;
     /** AMR speech, which keeps nothing itself, so its fields go in a sidecar. */
     public static final int FORMAT_AMR = 20;
+    /**
+     * A JPEG XL picture, a bare codestream or in its container. A bare codestream has no place
+     * for metadata, so it becomes a container when a field is written.
+     */
+    public static final int FORMAT_JXL = 21;
 
     /** Whether a file holds pictures, video or sound. */
     @IntDef({KIND_UNKNOWN, KIND_IMAGE, KIND_VIDEO, KIND_AUDIO})
@@ -201,6 +206,12 @@ public final class MediaTags {
             ExifInterface.TAG_ORF_PREVIEW_IMAGE_START, ExifInterface.TAG_ORF_THUMBNAIL_IMAGE,
             ExifInterface.TAG_RW2_JPG_FROM_RAW, ExifInterface.TAG_XMP};
 
+    /** The property of this library's own namespace the light is kept in, in lux. */
+    private static final String ILLUMINANCE = "Illuminance";
+
+    /** How far from 0 a reading in thousandths can be before its numerator outgrows a long. */
+    private static final double MAX_RATIONAL_READING = Long.MAX_VALUE / 1000d;
+
     /** An XML name, which a property's name must be. */
     private static final Pattern XML_NAME = Pattern.compile("[A-Za-z_][\\w.-]*");
 
@@ -227,7 +238,7 @@ public final class MediaTags {
             FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF, FORMAT_DNG,
             FORMAT_TIFF, FORMAT_GIF, FORMAT_MP4, FORMAT_QUICKTIME, FORMAT_3GP, FORMAT_M4A,
             FORMAT_MATROSKA, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC, FORMAT_OGG, FORMAT_OPUS,
-            FORMAT_AAC));
+            FORMAT_AAC, FORMAT_JXL));
 
     /**
      * The file edits are made in: the file itself, a copy of a Uri's content once an edit
@@ -396,6 +407,8 @@ public final class MediaTags {
                 return MatroskaContainer.read(source, writable);
             case FORMAT_GIF:
                 return GifContainer.read(source, writable);
+            case FORMAT_JXL:
+                return JxlContainer.read(source, writable);
             default:
                 return new PlainContainer(format);
         }
@@ -415,6 +428,9 @@ public final class MediaTags {
         }
         if (Bytes.startsWith(head, 0, PngContainer.SIGNATURE)) {
             return FORMAT_PNG;
+        }
+        if (JxlContainer.isCodestream(head) || JxlContainer.isContainer(head)) {
+            return FORMAT_JXL;
         }
         if (Bytes.startsWith(head, 0, "RIFF") && Bytes.startsWith(head, 8, "WEBP")) {
             return FORMAT_WEBP;
@@ -1277,7 +1293,26 @@ public final class MediaTags {
         if (conditions == null) {
             conditions = mContainer.ambient();
         }
-        return conditions != null ? conditions : xmpAmbient();
+        if (conditions == null) {
+            conditions = xmpAmbient();
+        }
+        // The light has no home but this library's own namespace, wherever the rest came from.
+        double illuminance = ExifCaptureParameters.number(
+                xmpValue(Xmp.NS_CAMERA_VIEW, ILLUMINANCE));
+        if (!Double.isNaN(illuminance)) {
+            AmbientConditions rest =
+                    conditions != null ? conditions : new AmbientConditions.Builder().build();
+            conditions = new AmbientConditions.Builder()
+                    .setTemperature(rest.getTemperature())
+                    .setHumidity(rest.getHumidity())
+                    .setPressure(rest.getPressure())
+                    .setWaterDepth(rest.getWaterDepth())
+                    .setAcceleration(rest.getAcceleration())
+                    .setCameraElevationAngle(rest.getCameraElevationAngle())
+                    .setIlluminance(illuminance)
+                    .build();
+        }
+        return conditions == null || conditions.isEmpty() ? null : conditions;
     }
 
     /** The conditions the packet says, or null. */
@@ -1300,14 +1335,21 @@ public final class MediaTags {
 
     /**
      * Records the conditions the file was captured in, in place of any recorded before, or
-     * removes them for null.
+     * removes them for null. What Exif defines goes where the format keeps Exif, or in XMP; the
+     * light, which no standard has a field for, goes in this library's own XMP namespace.
      *
-     * @return false, with nothing changed, if the file cannot keep them
+     * @return false, with nothing changed, if the file cannot keep them, which includes a
+     *     reading no field can hold: infinite, too far from 0, or below 0 where Exif's field
+     *     is unsigned, as a humidity's is
      */
     @WorkerThread
     public boolean setAmbientConditions(@Nullable AmbientConditions conditions) {
-        if (!editable()
+        if (!editable() || (conditions != null && !canHold(conditions))
                 || removesFromSidecarFile(conditions == null, mContainer.ambient() != null)) {
+            return false;
+        }
+        double illuminance = conditions == null ? Double.NaN : conditions.getIlluminance();
+        if (!Double.isNaN(illuminance) && writableXmp() == null) {
             return false;
         }
         try {
@@ -1316,14 +1358,53 @@ public final class MediaTags {
                 if (mContainer.xmp().namespaces().contains(Xmp.NS_EXIF_EX)) {
                     editXmp(xmp -> putAmbient(xmp, conditions));
                 }
-                return true;
+            } else if (mContainer.hasNativeHome(MediaContainer.AMBIENT)
+                    || !editXmp(xmp -> putAmbient(xmp, conditions))) {
+                return false;
             }
-            return !mContainer.hasNativeHome(MediaContainer.AMBIENT)
-                    && editXmp(xmp -> putAmbient(xmp, conditions));
+            if (!Double.isNaN(illuminance)
+                    || mContainer.xmp().get(Xmp.NS_CAMERA_VIEW, ILLUMINANCE) != null) {
+                editXmp(xmp -> xmp.set(Xmp.NS_CAMERA_VIEW, ILLUMINANCE,
+                        rational(illuminance)));
+            }
+            return true;
         } catch (IOException e) {
             Log.w(TAG, "Unable to stage the conditions", e);
             return false;
         }
+    }
+
+    /**
+     * Whether every reading can be written: as a rational in XMP, and in Exif's own field for
+     * the readings Exif records, whichever of the two the file keeps them in.
+     */
+    private static boolean canHold(@NonNull AmbientConditions conditions) {
+        double[] readings = {conditions.getTemperature(), conditions.getHumidity(),
+                conditions.getPressure(), conditions.getWaterDepth(),
+                conditions.getAcceleration(), conditions.getCameraElevationAngle(),
+                conditions.getIlluminance()};
+        for (double reading : readings) {
+            if (!Double.isNaN(reading) && rational(reading) == null) {
+                return false;
+            }
+        }
+        return Exif.canHold(conditions);
+    }
+
+    /**
+     * A reading as XMP writes Exif's rationals, to a thousandth, or null for one no rational
+     * of thousandths can hold: NaN, infinite, or so far from 0 that its numerator would
+     * outgrow a long. Math.round saturates there, so writing it anyway would record the
+     * largest long rather than the reading.
+     */
+    @VisibleForTesting
+    @Nullable
+    static String rational(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)
+                || Math.abs(value) >= MAX_RATIONAL_READING) {
+            return null;
+        }
+        return Math.round(value * 1000) + "/1000";
     }
 
     private static void putAmbient(@NonNull Xmp xmp, @Nullable AmbientConditions conditions) {
@@ -1334,8 +1415,7 @@ public final class MediaTags {
                 conditions.getAcceleration(), conditions.getCameraElevationAngle()};
         for (int i = 0; i < names.length; i++) {
             double value = values == null ? Double.NaN : values[i];
-            xmp.set(Xmp.NS_EXIF_EX, names[i], Double.isNaN(value) ? null
-                    : Math.round(value * 1000) + "/1000");
+            xmp.set(Xmp.NS_EXIF_EX, names[i], rational(value));
         }
     }
 

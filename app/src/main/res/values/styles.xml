@@ -18,6 +18,16 @@
         <item name="android:textColor">#FFFFFF</item>
     </style>
 
+    <!-- One of the editor's tool buttons. -->
+    <style name="EditorTool">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="tint">?attr/colorControlNormal</item>
+    </style>
+
     <style name="TextAppearance.App.Headline6" parent="TextAppearance.MaterialComponents.Subtitle1">
         <item name="android:textColor">#FFFFFF</item>
     </style>
