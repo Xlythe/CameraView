@@ -685,4 +685,35 @@ public final class CameraXModuleTest {
         assertNull(burst.nextFile());
         assertFalse("a picture that failed is not left behind", file.exists());
     }
+    /** A crop found in another buffer of the same camera through the sensor both come from. */
+    @Test
+    public void aCropIsFoundInAnotherBufferThroughTheSensor() {
+        // A 4000x3000 sensor: one buffer is all of it at 1440x1080, the other its 16:9 middle at
+        // 1920x1080.
+        Matrix fourThree = new Matrix();
+        fourThree.setRectToRect(new RectF(0, 0, 4000, 3000), new RectF(0, 0, 1440, 1080),
+                Matrix.ScaleToFit.FILL);
+        Matrix sixteenNine = new Matrix();
+        sixteenNine.setRectToRect(new RectF(0, 375, 4000, 2625), new RectF(0, 0, 1920, 1080),
+                Matrix.ScaleToFit.FILL);
+
+        // The 16:9 buffer's whole frame is the middle three quarters of the 4:3 one's height.
+        Rect crop = CameraXMath.cropInAnotherBuffer(
+                new Rect(0, 0, 1920, 1080), sixteenNine, fourThree);
+        assertEquals(new Rect(0, 135, 1440, 945), crop);
+
+        // And a centred 4:3 crop of the 4:3 buffer reaches past the 16:9 one's top and bottom.
+        Rect back = CameraXMath.cropInAnotherBuffer(
+                new Rect(180, 135, 1260, 945), fourThree, sixteenNine);
+        assertEquals(new Rect(240, 0, 1680, 1080), back);
+    }
+
+    /** A buffer that cannot say where it sits on the sensor is not lined up by its corners. */
+    @Test
+    public void aBufferWithoutASensorTransformCannotBeRelated() {
+        Matrix known = new Matrix();
+        known.setScale(0.36f, 0.36f);
+        assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), new Matrix(), known));
+        assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), known, new Matrix()));
+    }
 }

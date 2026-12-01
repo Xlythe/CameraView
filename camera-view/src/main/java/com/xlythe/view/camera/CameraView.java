@@ -462,7 +462,7 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            mCameraModule.onPreviewFrameShown();
+            mCameraModule.dispatchPreviewFrameShown();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
