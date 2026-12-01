@@ -47,7 +47,9 @@
             android:layout_alignParentTop="true"
             android:layout_centerHorizontal="true"
             android:layout_marginTop="16dp"
+            android:background="@drawable/photo_mode_row_background"
             android:orientation="horizontal"
+            android:paddingHorizontal="4dp"
             android:visibility="gone" />
 
         <!-- RAW, shown by MainFragment where the camera can write a DNG beside the JPEG -->
