@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.os.Debug;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
@@ -16,14 +17,17 @@ import android.util.Size;
 import androidx.annotation.NonNull;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.google.android.gms.tasks.Tasks;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
 import com.google.mediapipe.framework.image.ByteBufferExtractor;
 import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.framework.image.MediaImageBuilder;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.core.Delegate;
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter;
 import com.google.mlkit.vision.common.InputImage;
@@ -43,7 +47,9 @@ import org.junit.Test;
 import org.junit.rules.TestRule;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
@@ -54,6 +60,7 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Times the selfie segmenter background replacement uses, ML Kit's, against MediaPipe's image
@@ -63,7 +70,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>The model is not in the repository. Push it to this test app's external files directory
  * first; without it the test is skipped. The timed pictures are drawn, not photographed, so the
  * timings say nothing of how good either mask is; the masks are compared on MediaPipe's sample
- * photo of people, {@code segmentation_input_rotation0.jpg}, pushed beside the model.</p>
+ * photo of people, {@code segmentation_input_rotation0.jpg}, pushed beside the model. Pictures
+ * pushed beside it as {@code segbench-NAME.png} have both masks written to {@code segbench-out},
+ * for the host to score against their true outlines, and {@link #memoryOfOneSegmenter} measures
+ * what one segmenter costs in memory, in a process of its own.</p>
  */
 public final class SegmenterBenchmarkDeviceTest {
     /** The log tag the timings are under. */
@@ -74,6 +84,8 @@ public final class SegmenterBenchmarkDeviceTest {
     private static final int TIMED = 100;
     /** How long each model reads the camera's frames in the live comparison. */
     private static final long LIVE_MILLIS = 10_000;
+    /** How the pictures to score are named, beside the model: segbench-NAME.png. */
+    private static final String PICTURE_PREFIX = "segbench-";
     /** How long the camera is given to open. */
     private static final long TIMEOUT_SECONDS = 30;
 
@@ -123,6 +135,8 @@ public final class SegmenterBenchmarkDeviceTest {
         ImageSegmenter mediaPipe = mediaPipe(Delegate.CPU);
         List<Long> mlKitTimes = Collections.synchronizedList(new ArrayList<>());
         List<Long> mediaPipeTimes = Collections.synchronizedList(new ArrayList<>());
+        List<Long> directTimes = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<RuntimeException> directError = new AtomicReference<>();
         long[] lastMillis = {0};
         try {
             run(frame -> {
@@ -130,6 +144,10 @@ public final class SegmenterBenchmarkDeviceTest {
                 try {
                     Tasks.await(mlKit.process(InputImage.fromMediaImage(frame.getImage(),
                             frame.getRotationDegrees())));
+                } catch (InterruptedException stopping) {
+                    // The stream stopping interrupts a frame still being segmented; it isn't timed.
+                    Thread.currentThread().interrupt();
+                    return;
                 } catch (Exception error) {
                     throw new AssertionError(error);
                 }
@@ -145,6 +163,24 @@ public final class SegmenterBenchmarkDeviceTest {
                         lastMillis[0]);
                 mediaPipeTimes.add(SystemClock.elapsedRealtimeNanos() - start);
             });
+            // MediaPipe handed the camera's YUV image itself, with no conversion of ours.
+            run(frame -> {
+                if (directError.get() != null) {
+                    return;
+                }
+                long start = SystemClock.elapsedRealtimeNanos();
+                lastMillis[0] = Math.max(frame.getImage().getTimestamp() / 1_000_000L,
+                        lastMillis[0] + 1);
+                try {
+                    mediaPipe.segmentForVideo(new MediaImageBuilder(frame.getImage()).build(),
+                            ImageProcessingOptions.builder()
+                                    .setRotationDegrees(frame.getRotationDegrees()).build(),
+                            lastMillis[0]);
+                    directTimes.add(SystemClock.elapsedRealtimeNanos() - start);
+                } catch (RuntimeException error) {
+                    directError.set(error);
+                }
+            });
         } finally {
             mlKit.close();
             mediaPipe.close();
@@ -152,7 +188,9 @@ public final class SegmenterBenchmarkDeviceTest {
         Log.i(TAG, "camera frames: ML Kit " + summary(toArray(mlKitTimes)) + " over "
                 + mlKitTimes.size() + " frames; MediaPipe CPU with conversion "
                 + summary(toArray(mediaPipeTimes)) + " over " + mediaPipeTimes.size()
-                + " frames");
+                + " frames; MediaPipe CPU from the YUV image " + (directError.get() != null
+                ? "refused: " + directError.get() : summary(toArray(directTimes)) + " over "
+                + directTimes.size() + " frames"));
         assertTrue(!mlKitTimes.isEmpty() && !mediaPipeTimes.isEmpty());
     }
 
@@ -210,6 +248,153 @@ public final class SegmenterBenchmarkDeviceTest {
                 100f * mlKitCount / fromMlKit.length, 100f * mediaPipeCount / fromMlKit.length,
                 iou));
         assertTrue("both found someone", mlKitCount > 0 && mediaPipeCount > 0);
+    }
+
+    /**
+     * Each segmenter's confidence mask on every picture pushed to segbench-in, written to
+     * segbench-out as raw floats for the host to score against the pictures' true outlines.
+     * ML Kit runs in its single-picture mode and MediaPipe in its picture mode, as a still is
+     * segmented. Each picture's time is logged too.
+     */
+    @Test
+    public void masksOfPicturesForScoring() throws Exception {
+        // Beside the model, in the directory the app made: a directory the shell made is one the
+        // app can read files from by name but not list.
+        File in = model().getParentFile();
+        File[] pictures = in == null ? null : in.listFiles((dir, name) ->
+                name.startsWith(PICTURE_PREFIX) && name.endsWith(".png"));
+        Assume.assumeTrue("push " + PICTURE_PREFIX + "*.png to " + in,
+                pictures != null && pictures.length > 0);
+        Arrays.sort(pictures);
+        File out = file("segbench-out");
+        assertTrue(out.isDirectory() || out.mkdirs());
+
+        Segmenter mlKit = Segmentation.getClient(new SelfieSegmenterOptions.Builder()
+                .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build());
+        ImageSegmenter mediaPipe = ImageSegmenter.createFromOptions(
+                ApplicationProvider.getApplicationContext(),
+                ImageSegmenter.ImageSegmenterOptions.builder()
+                        .setBaseOptions(BaseOptions.builder()
+                                .setModelAssetBuffer(MediaPipeModels.direct(readModel()))
+                                .setDelegate(Delegate.CPU)
+                                .build())
+                        .setRunningMode(RunningMode.IMAGE)
+                        .setOutputConfidenceMasks(true)
+                        .setOutputCategoryMask(false)
+                        .build());
+        try {
+            for (File picture : pictures) {
+                Bitmap bitmap = BitmapFactory.decodeFile(picture.getPath());
+                String name = picture.getName().substring(PICTURE_PREFIX.length())
+                        .replace(".png", "");
+                // Each runs once unseen, so the time logged is a warm one.
+                Tasks.await(mlKit.process(InputImage.fromBitmap(bitmap, 0)));
+                long start = SystemClock.elapsedRealtimeNanos();
+                SegmentationMask fromMlKit =
+                        Tasks.await(mlKit.process(InputImage.fromBitmap(bitmap, 0)));
+                long mlKitNanos = SystemClock.elapsedRealtimeNanos() - start;
+                write(new File(out, name + "-mlkit.f32"), fromMlKit.getWidth(),
+                        fromMlKit.getHeight(), fromMlKit.getBuffer());
+
+                MPImage image = new BitmapImageBuilder(bitmap).build();
+                mediaPipe.segment(image);
+                start = SystemClock.elapsedRealtimeNanos();
+                MPImage fromMediaPipe = mediaPipe.segment(image).confidenceMasks().get().get(0);
+                long mediaPipeNanos = SystemClock.elapsedRealtimeNanos() - start;
+                write(new File(out, name + "-mediapipe.f32"), fromMediaPipe.getWidth(),
+                        fromMediaPipe.getHeight(), ByteBufferExtractor.extract(fromMediaPipe));
+                Log.i(TAG, String.format(Locale.US, "picture %s %dx%d: ML Kit %.1f ms (mask %dx%d),"
+                                + " MediaPipe %.1f ms (mask %dx%d)", name, bitmap.getWidth(),
+                        bitmap.getHeight(), mlKitNanos / 1e6, fromMlKit.getWidth(),
+                        fromMlKit.getHeight(), mediaPipeNanos / 1e6, fromMediaPipe.getWidth(),
+                        fromMediaPipe.getHeight()));
+            }
+        } finally {
+            mlKit.close();
+            mediaPipe.close();
+        }
+    }
+
+    /**
+     * What one segmenter costs in memory: the process's proportional set size and native heap
+     * before it is made, once it has run 100 frames, and at the most it reached between. Run
+     * each in a process of its own (the {@code segmenter} argument: mlkit, mediapipe-cpu or
+     * mediapipe-gpu), so that one's libraries and caches don't count against the other.
+     */
+    @Test
+    public void memoryOfOneSegmenter() throws Exception {
+        String which = InstrumentationRegistry.getArguments().getString("segmenter");
+        Assume.assumeTrue("say which segmenter, with -e segmenter", which != null);
+        List<Bitmap> pictures = pictures(480, 640, 8);
+        Runtime.getRuntime().gc();
+        SystemClock.sleep(500);
+        long[] before = memory();
+        long[] peak = before.clone();
+        AutoCloseable segmenter;
+        Runnable step;
+        int[] index = {0};
+        if (which.equals("mlkit")) {
+            Segmenter mlKit = Segmentation.getClient(new SelfieSegmenterOptions.Builder()
+                    .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE).build());
+            segmenter = mlKit::close;
+            step = () -> {
+                try {
+                    Tasks.await(mlKit.process(InputImage.fromBitmap(
+                            pictures.get(index[0] % pictures.size()), 0)));
+                } catch (Exception error) {
+                    throw new AssertionError(error);
+                }
+            };
+        } else {
+            ImageSegmenter mediaPipe = mediaPipe(which.endsWith("gpu") ? Delegate.GPU
+                    : Delegate.CPU);
+            segmenter = mediaPipe::close;
+            step = () -> mediaPipe.segmentForVideo(new BitmapImageBuilder(
+                    pictures.get(index[0] % pictures.size())).build(), index[0] + 1);
+        }
+        long[] loaded = memory();
+        try {
+            for (index[0] = 0; index[0] < TIMED; index[0]++) {
+                step.run();
+                if (index[0] % 10 == 9) {
+                    long[] now = memory();
+                    peak[0] = Math.max(peak[0], now[0]);
+                    peak[1] = Math.max(peak[1], now[1]);
+                }
+            }
+        } finally {
+            long[] ran = memory();
+            segmenter.close();
+            Log.i(TAG, String.format(Locale.US, "memory %s: PSS %d KB before, +%d KB made,"
+                            + " +%d KB after %d frames (peak +%d KB); native heap +%d KB made,"
+                            + " +%d KB after (peak +%d KB)", which, before[0],
+                    loaded[0] - before[0], ran[0] - before[0], TIMED, peak[0] - before[0],
+                    (loaded[1] - before[1]) / 1024, (ran[1] - before[1]) / 1024,
+                    (peak[1] - before[1]) / 1024));
+        }
+    }
+
+    /** The process's proportional set size in KB, and its native heap in bytes. */
+    @NonNull
+    private static long[] memory() {
+        Debug.MemoryInfo info = new Debug.MemoryInfo();
+        Debug.getMemoryInfo(info);
+        return new long[] {info.getTotalPss(), Debug.getNativeHeapAllocatedSize()};
+    }
+
+    /** A mask as its width and height, then its floats, little-endian. */
+    private static void write(@NonNull File file, int width, int height,
+            @NonNull ByteBuffer values) throws IOException {
+        FloatBuffer floats = values.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer();
+        ByteBuffer out = ByteBuffer.allocate(8 + 4 * width * height)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        out.putInt(width).putInt(height);
+        for (int i = 0; i < width * height; i++) {
+            out.putFloat(floats.get(i));
+        }
+        try (FileOutputStream stream = new FileOutputStream(file)) {
+            stream.write(out.array());
+        }
     }
 
     /** A mask of any size read onto the photo's pixels, nearest sample, at a half. */
