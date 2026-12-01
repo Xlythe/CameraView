@@ -276,6 +276,17 @@ interface CameraController {
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
+
+    /**
+     * Whether a second [Camera] on the [other] lens can open beside this one, with both showing
+     * their previews and each able to record or stream at the same time. Ask before showing the
+     * second one: where this is false, it may not open, or may take this one's camera.
+     *
+     * False where both could preview but only one could record at a time, and for this camera's
+     * own lens or one the device lacks. While both are open, each streams at most a 720p preview
+     * and 1440p pictures and recordings. Open the second before this one starts recording.
+     */
+    fun canStreamWith(other: LensFacing): Boolean = false
     fun confirmPicture()
     fun confirmVideo()
 
@@ -535,6 +546,10 @@ private class CameraControllerImpl(
         }
         view.toggleCamera()
         onCameraStateChanged()
+    }
+
+    override fun canStreamWith(other: LensFacing): Boolean {
+        return getView()?.canStreamWith(other.toCameraView()) ?: false
     }
 
     override fun confirmPicture() {
@@ -948,6 +963,12 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a delayed capture starts counting down and then once a second,
  *  with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param gridEnabled Draws a grid over the preview, two lines each way dividing what the user sees
+ *  of it into thirds, in the theme's colorControlNormal.
+ * @param levelEnabled Shows a level over the preview: a ring with a line along the horizon and a
+ *  pitch ladder while the phone is held nearly upright, in portrait or landscape, and the ring
+ *  with a dot marking straight down while it points at the floor or the ceiling. Within a degree
+ *  of level, or of pointing level, each part lights up amber.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.
@@ -1000,6 +1021,8 @@ fun Camera(
     captureDelayMillis: Long = 0,
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
     controller: MutableState<CameraController?>,
@@ -1048,6 +1071,8 @@ fun Camera(
         captureDelayMillis = captureDelayMillis,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1069,7 +1094,8 @@ fun Camera(
 }
 
 @Deprecated(
-    "Kept for binary compatibility. The overload with captureDelayMillis replaces it.",
+    "Kept for binary compatibility. The overload with captureDelayMillis, gridEnabled and " +
+        "levelEnabled replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
 @RequiresPermission(Manifest.permission.CAMERA)
@@ -1237,6 +1263,8 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        gridEnabled = false,
+        levelEnabled = false,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1359,6 +1387,8 @@ private fun CameraImpl(
     captureDelayMillis: Long,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
+    gridEnabled: Boolean,
+    levelEnabled: Boolean,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1607,6 +1637,8 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        view.isGridEnabled = gridEnabled
+        view.isLevelEnabled = levelEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.
