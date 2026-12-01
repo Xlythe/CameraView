@@ -12,6 +12,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.os.Vibrator;
 import android.view.Display;
@@ -127,6 +128,22 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     private View mCancel;
 
     private final ProgressBarAnimator mAnimator = new ProgressBarAnimator();
+
+    /**
+     * The photo mode a hold set aside to record, which comes back once the recording has ended,
+     * or {@link CameraView.PhotoMode#NONE}.
+     */
+    @CameraView.PhotoMode
+    private int mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
+
+    /** How often a photo mode set aside for a recording asks whether the recording has ended. */
+    private static final long PHOTO_MODE_RESTORE_POLL_MILLIS = 100;
+
+    /** How long a photo mode set aside for a recording waits for it to end before giving up. */
+    private static final long PHOTO_MODE_RESTORE_TIMEOUT_MILLIS = 10_000;
+
+    /** Brings back a photo mode set aside for a recording. */
+    private final Handler mPhotoModeHandler = new Handler(Looper.getMainLooper());
 
     /** Held so invalidate() can set the toggle's state without the listener reading it as a tap. */
     private final CompoundButton.OnCheckedChangeListener mToggleListener = (button, checked) -> {
@@ -429,6 +446,8 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     public void onDestroyView() {
         // Drop the Views with the hierarchy that owned them, so anything still arriving, such as
         // the camera state broadcast, does not reach a destroyed CameraView.
+        mPhotoModeHandler.removeCallbacksAndMessages(null);
+        mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
         mCameraHolder = null;
         mPermissionPrompt = null;
         mPermissionRequest = null;
@@ -570,6 +589,30 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         }
     }
 
+    /**
+     * Brings back the photo mode a hold set aside, once the recording has ended: some cameras
+     * finish a recording a moment after it is stopped, and a photo mode is refused until then.
+     * A mode set since, or a camera that has closed, keeps what it has.
+     *
+     * @param waitedMillis how long it has waited so far
+     */
+    private void restorePhotoMode(long waitedMillis) {
+        int photoMode = mPhotoModeBeforeRecording;
+        if (photoMode == CameraView.PhotoMode.NONE || mCamera == null) {
+            return;
+        }
+        if (mCamera.isRecording() && waitedMillis < PHOTO_MODE_RESTORE_TIMEOUT_MILLIS) {
+            mPhotoModeHandler.postDelayed(
+                    () -> restorePhotoMode(waitedMillis + PHOTO_MODE_RESTORE_POLL_MILLIS),
+                    PHOTO_MODE_RESTORE_POLL_MILLIS);
+            return;
+        }
+        mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
+        if (mCamera.getPhotoMode() == CameraView.PhotoMode.NONE) {
+            mCamera.setPhotoMode(photoMode);
+        }
+    }
+
     private class OnTouchListener implements View.OnTouchListener {
         private final int TAP = 1;
         private final int HOLD = 2;
@@ -627,7 +670,18 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void onHold() {
             vibrate();
+            // A photo mode takes pictures only, so a hold sets it aside to record, as a camera
+            // app's video mode does, and brings it back once the recording has ended.
+            mPhotoModeHandler.removeCallbacksAndMessages(null);
+            int photoMode = mCamera.getPhotoMode();
+            if (photoMode != CameraView.PhotoMode.NONE) {
+                mPhotoModeBeforeRecording = photoMode;
+                mCamera.setPhotoMode(CameraView.PhotoMode.NONE);
+            }
             mCamera.startRecording();
+            if (!mCamera.isRecording()) {
+                restorePhotoMode(0);
+            }
             if (mCamera.isRecording()) {
                 boolean hasDurationLimit = mCamera.getMaxVideoDuration() > 0;
                 if (mDuration != null) {
@@ -645,6 +699,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
 
         void onRelease() {
             mCamera.stopRecording();
+            restorePhotoMode(0);
             mAnimator.cancel();
             if (mProgress != null) {
                 mProgress.setProgress(0);
