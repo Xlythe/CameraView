@@ -6,6 +6,7 @@ import android.content.res.TypedArray;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -30,9 +32,14 @@ import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import androidx.annotation.AnyThread;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.stream.AudioPlayer;
 import com.xlythe.view.camera.stream.VideoPlayer;
@@ -68,6 +75,63 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private int mVideoOrientation;
     // The last known info about the video being mirrored.
     private boolean mVideoMirrored;
+    /** Whether the video is letterboxed inside the view rather than filling it. */
+    private boolean mFitsInside;
+    /** Hears whether a file or uri is ready to play. */
+    @Nullable private PrepareListener mPrepareListener;
+    /** Shows an HDR file as HDR, on the TextureView, where the display can. */
+    private final HdrStreams mHdrStreams = new HdrStreams(this);
+    /** The current file's hold on the window's HDR colour mode, or null while it is SDR. */
+    @Nullable private HdrStreams.Hold mHdrHold;
+
+    /** Whether the file now playing was prepared, so a later error is told from failing to open. */
+    private boolean mPreparedFile;
+    /** The volume asked for with {@link #setVolume}, which unmuting goes back to. */
+    private float mVolume = 1f;
+    /** Whether M has silenced the sound. */
+    private boolean mMuted;
+    /**
+     * Holds the media keys of headsets and remotes from the first play until the view is
+     * detached, or null before then and below API 21. Typed loosely so that older releases never
+     * load a class that names the API 21 session.
+     */
+    @Nullable private Object mPlaybackSession;
+    /** Whether the view may hold the media keys at all; off for a camera's confirmation. */
+    private boolean mPlaybackSessionEnabled = true;
+    /** What the keys and the media session work. */
+    private final PlaybackKeys.Player mPlaybackKeysPlayer = new PlaybackKeys.Player() {
+        @Override
+        public boolean isPlaying() {
+            return VideoView.this.isPlaying();
+        }
+
+        @Override
+        public boolean play() {
+            return VideoView.this.play();
+        }
+
+        @Override
+        public boolean pause() {
+            return VideoView.this.pause();
+        }
+
+        @Override
+        public void seekBy(int deltaMillis) {
+            VideoView.this.seekBy(deltaMillis);
+        }
+
+        @Override
+        public void toggleMute() {
+            VideoView.this.toggleMute();
+        }
+    };
+
+    /**
+     * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
+     * it: the native status INVALID_OPERATION, which calls such as getDuration report as an error
+     * event rather than an exception.
+     */
+    private static final int INVALID_OPERATION = -38;
 
     // ---------- File ----------
 
@@ -131,6 +195,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private void init(Context context, @Nullable AttributeSet attrs) {
+        // Focusable, so that a keyboard or a remote can reach the playback keys. Not in touch
+        // mode, where it would take focus from the app's own fields.
+        setFocusable(true);
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.VideoView, 0, 0);
             if (a.hasValue(R.styleable.VideoView_filePath)) {
@@ -320,6 +387,42 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         mEventListener = listener;
     }
 
+    /** Hears whether a file or uri the view was given is ready to play, or cannot be played. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public interface PrepareListener {
+        /** The video is ready, showing its first frame. */
+        @UiThread
+        void onPrepared();
+
+        /** The video cannot be played. */
+        @UiThread
+        void onPrepareFailed();
+    }
+
+    /** Hears whether each file or uri is ready to play. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void setPrepareListener(@Nullable PrepareListener listener) {
+        mPrepareListener = listener;
+    }
+
+    /**
+     * Letterboxes the video inside the view, all of it showing, rather than filling the view and
+     * cropping what overflows, which is the default.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void setFitsInside(boolean fitsInside) {
+        mFitsInside = fitsInside;
+        if (mVideoWidth > 0 && mVideoHeight > 0) {
+            transformPreview(mVideoWidth, mVideoHeight, mVideoOrientation, mVideoMirrored);
+        }
+    }
+
+    private void notifyPrepareFailed() {
+        if (mPrepareListener != null) {
+            mPrepareListener.onPrepareFailed();
+        }
+    }
+
     protected void prepare() {
         switch (mInputType) {
             case UNKNOWN:
@@ -359,6 +462,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 }
                 if (metadata == null) {
                     setPlayingState(false);
+                    notifyPrepareFailed();
                     return;
                 }
                 startPreparing(file, uri, surfaceTexture, metadata, generation);
@@ -368,12 +472,17 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Container dimensions, already corrected for the rotation recorded in the file. */
     private static final class VideoMetadata {
+        /** The width the video shows at, upright. */
         final int width;
+        /** The height the video shows at, upright. */
         final int height;
+        /** Whether its brightness is encoded as HLG or PQ. */
+        final boolean hdr;
 
-        VideoMetadata(int width, int height) {
+        VideoMetadata(int width, int height, boolean hdr) {
             this.width = width;
             this.height = height;
+            this.hdr = hdr;
         }
     }
 
@@ -392,11 +501,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             int rotation = Build.VERSION.SDK_INT >= 17
                     ? extractAsInt(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                     : 0;
+            boolean hdr = isHdr(retriever);
             if (DEBUG) Log.d(TAG, String.format(
-                    "Video metadata: width=%d, height=%d, rotation=%d", width, height, rotation));
+                    "Video metadata: width=%d, height=%d, rotation=%d, hdr=%b",
+                    width, height, rotation, hdr));
             return rotation == 90 || rotation == 270
-                    ? new VideoMetadata(height, width)
-                    : new VideoMetadata(width, height);
+                    ? new VideoMetadata(height, width, hdr)
+                    : new VideoMetadata(width, height, hdr);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Failed to read video metadata from " + (file == null ? uri : file), e);
             return null;
@@ -409,6 +520,36 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
     }
 
+    /**
+     * Whether a video's brightness is encoded as HLG or PQ.
+     *
+     * <p>Only asked where it can change anything: before Android 14 a TextureView shows such a
+     * video tone-mapped, whatever the window.</p>
+     */
+    @WorkerThread
+    private boolean isHdr(@NonNull MediaMetadataRetriever retriever) {
+        if (Build.VERSION.SDK_INT < HdrStreams.MIN_SDK) {
+            return false;
+        }
+        return isHdrTransfer(extractAsInt(
+                retriever, MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER));
+    }
+
+    private static boolean isHdrTransfer(int transfer) {
+        return transfer == MediaFormat.COLOR_TRANSFER_ST2084
+                || transfer == MediaFormat.COLOR_TRANSFER_HLG;
+    }
+
+    /** Holds the window in HDR colour mode for an HDR file, or lets go of it for an SDR one. */
+    @UiThread
+    private void holdHdr(boolean hdr) {
+        if (!hdr) {
+            releaseHdrHold();
+        } else if (mHdrHold == null) {
+            mHdrHold = mHdrStreams.hold();
+        }
+    }
+
     /** Prepares the player on the file, or on the uri when there is no file. */
     @UiThread
     private void startPreparing(@Nullable File file, @Nullable Uri uri,
@@ -416,16 +557,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         Object source = file == null ? uri : file;
         ensureMediaPlayer();
         transformPreview(metadata.width, metadata.height);
+        holdHdr(metadata.hdr);
 
         closePreparingInputStream();
         Surface surface = new Surface(surfaceTexture);
         try {
-            try {
-                Objects.requireNonNull(mMediaPlayer).stop();
-            } catch (IllegalStateException ignored) {
-                // The newly created player has not entered the started state yet.
-            }
-            mMediaPlayer.reset();
+            // Reset stops whatever played from any state; stop would complain of a new player.
+            Objects.requireNonNull(mMediaPlayer).reset();
 
             if (file != null) {
                 // MediaPlayer reads from the descriptor until it finishes preparing, so unlike
@@ -445,22 +583,39 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             } else {
                 mMediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             }
+            mPreparedFile = false;
             mMediaPlayer.setOnPreparedListener(mediaPlayer -> {
                 mediaPlayer.setOnPreparedListener(null);
                 closePreparingInputStream();
                 if (generation != mPrepareGeneration) {
                     return;
                 }
+                mPreparedFile = true;
                 seekToFirstFrame();
                 if (mIsPlaying) {
                     playFile();
                 }
+                if (mPrepareListener != null) {
+                    mPrepareListener.onPrepared();
+                }
             });
             mMediaPlayer.setOnErrorListener((mediaPlayer, what, extra) -> {
+                if (what == INVALID_OPERATION) {
+                    // A call made in the wrong state, such as asking a player that is still
+                    // preparing for its duration, is reported here rather than thrown. It says
+                    // nothing about the file.
+                    Log.w(TAG, "The player for " + source + " was called in the wrong state");
+                    return true;
+                }
                 Log.e(TAG, "Failed to prepare video " + source
                         + " (what=" + what + ", extra=" + extra + ")");
                 closePreparingInputStream();
                 setPlayingState(false);
+                // Once prepared, only the decoder or the media server giving up fails the video:
+                // a stream that cannot seek reports an error of its own, and plays on.
+                if (!mPreparedFile || isFatal(what)) {
+                    notifyPrepareFailed();
+                }
                 return true;
             });
             mMediaPlayer.prepareAsync();
@@ -468,9 +623,18 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             Log.e(TAG, "Failed to prepare video " + source, e);
             closePreparingInputStream();
             setPlayingState(false);
+            notifyPrepareFailed();
         } finally {
             surface.release();
         }
+    }
+
+    /** Whether a player's error means it cannot play what it was given. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public static boolean isFatal(int what) {
+        return what == MediaPlayer.MEDIA_ERROR_UNKNOWN
+                || what == MediaPlayer.MEDIA_ERROR_SERVER_DIED;
     }
 
     private void closePreparingInputStream() {
@@ -552,15 +716,27 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private void releaseMediaPlayer() {
+        releaseHdrHold();
         // Invalidate any prepare still in flight, so its metadata cannot configure a player that
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
         closePreparingInputStream();
+        // Whatever plays next is prepared first.
+        mPreparedFile = false;
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
         if (mediaPlayer != null) {
             mediaPlayer.release();
+        }
+    }
+
+    /** Lets the window out of HDR colour mode, once nothing else holds it there. */
+    private void releaseHdrHold() {
+        HdrStreams.Hold hold = mHdrHold;
+        mHdrHold = null;
+        if (hold != null) {
+            hold.release();
         }
     }
 
@@ -579,6 +755,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // nobody can see. Releasing here says it directly. The file is kept, so reattaching
         // prepares again.
         setPlayingState(false);
+        if (Build.VERSION.SDK_INT >= 21 && mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).release();
+        }
+        mPlaybackSession = null;
         switch (mInputType) {
             case FILE:
                 releaseMediaPlayer();
@@ -589,6 +769,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             case UNKNOWN:
                 break;
         }
+        // The window outlives the view, and should not stay in HDR on its behalf.
+        mHdrHold = null;
+        mHdrStreams.reset();
         super.onDetachedFromWindow();
     }
 
@@ -637,6 +820,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public void seekToFirstFrame() {
         if (DEBUG) Log.d(TAG, "seekToFirstFrame()");
+        if (!mPreparedFile) {
+            // Preparing shows the first frame itself, and the player cannot seek until then.
+            return;
+        }
         ensureMediaPlayer();
 
         try {
@@ -669,6 +856,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean playFile() {
+        if (!mPreparedFile) {
+            // Started now, the player would report an error of its own ("start called in state
+            // 4" on Android 9) that fails the file. Preparing starts a file that is playing.
+            setPlayingState(true);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -713,6 +906,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     private boolean pauseFile() {
+        if (!mPreparedFile) {
+            // Nothing has started, and the player cannot pause until it is prepared.
+            setPlayingState(false);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -744,9 +942,20 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         return mIsPlaying;
     }
 
+    /**
+     * Whether the file is prepared, so its player can be asked its position and length. Asked
+     * before then, the player has no answer, and reports an error event that is ignored.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @UiThread
+    public boolean isPrepared() {
+        return mInputType == InputType.FILE && mPreparedFile;
+    }
+
     private void setPlayingState(boolean state) {
         if (mIsPlaying != state) {
             mIsPlaying = state;
+            updatePlaybackSession();
             if (mEventListener != null) {
                 if (mIsPlaying) {
                     mEventListener.onPlay();
@@ -773,10 +982,103 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         return mIsLooping;
     }
 
+    /** Whether the file is shown as HDR, with the window in HDR colour mode, for tests. */
+    @VisibleForTesting
+    boolean isShowingHdr() {
+        return mHdrHold != null && mHdrStreams.isShowing();
+    }
+
     public void setVolume(float volume) {
         ensureMediaPlayer();
         float clampedVolume = Math.max(0f, Math.min(volume, 1f));
-        Objects.requireNonNull(mMediaPlayer).setVolume(clampedVolume, clampedVolume);
+        mVolume = clampedVolume;
+        float applied = mMuted ? 0f : clampedVolume;
+        Objects.requireNonNull(mMediaPlayer).setVolume(applied, applied);
+    }
+
+    /**
+     * Answers the playback keys while the view has focus: Space or K plays and pauses, J and L
+     * skip ten seconds back and forward, the left and right arrows five, M mutes, and the media
+     * keys do what they say. A stream can only be played and paused. Headsets and remotes reach
+     * the view through a media session from its first play, focused or not.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        return PlaybackKeys.onKeyDown(keyCode, event, mPlaybackKeysPlayer)
+                || super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return PlaybackKeys.onKeyUp(keyCode) || super.onKeyUp(keyCode, event);
+    }
+
+    /** Moves the playhead of a prepared file, within the file. A stream cannot seek. */
+    private void seekBy(int deltaMillis) {
+        MediaPlayer player = mMediaPlayer;
+        if (!isPrepared() || player == null) {
+            return;
+        }
+        try {
+            int duration = player.getDuration();
+            int target = Math.max(0, player.getCurrentPosition() + deltaMillis);
+            player.seekTo(duration > 0 ? Math.min(target, duration) : target);
+        } catch (IllegalStateException e) {
+            if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /** Silences the sound, or puts back the volume it had. */
+    private void toggleMute() {
+        mMuted = !mMuted;
+        MediaPlayer player = mMediaPlayer;
+        if (player != null) {
+            float applied = mMuted ? 0f : mVolume;
+            try {
+                player.setVolume(applied, applied);
+            } catch (IllegalStateException e) {
+                if (DEBUG) e.printStackTrace();
+            }
+        }
+    }
+
+    /** Whether M has silenced the sound, for a test to read. */
+    @VisibleForTesting
+    boolean isMuted() {
+        return mMuted;
+    }
+
+    /** Tells the media session whether a file plays, making one at the first play. */
+    private void updatePlaybackSession() {
+        if (Build.VERSION.SDK_INT < 21 || mInputType != InputType.FILE
+                || !mPlaybackSessionEnabled) {
+            return;
+        }
+        if (mPlaybackSession == null) {
+            if (!mIsPlaying || !isAttachedToWindow()) {
+                return;
+            }
+            mPlaybackSession = PlaybackSession.create(getContext(), mPlaybackKeysPlayer);
+        }
+        if (mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).setPlaying(mIsPlaying);
+        }
+    }
+
+    /**
+     * Lets the view hold the media keys while it plays, or not. A camera showing a recording for
+     * confirmation is not a media player, and the headset's button is still its shutter.
+     */
+    void setPlaybackSessionEnabled(boolean enabled) {
+        mPlaybackSessionEnabled = enabled;
+    }
+
+    /** The media session holding the media keys, or null before the first play. */
+    @VisibleForTesting
+    @Nullable
+    @RequiresApi(21)
+    PlaybackSession getPlaybackSession() {
+        return (PlaybackSession) mPlaybackSession;
     }
 
     private void createTextureView() {
@@ -861,11 +1163,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // Asking for a mirrored view of a mirrored recording shows it the way round it was
         // taken, so the two cancel.
         boolean mirrored = flipped != isMirrored();
-        mTextureView.setTransform(TransformMath.asTextureTransform(
-                TransformMath.centerCrop(
-                        new RectF(0f, 0f, videoWidth, videoHeight),
-                        TransformMath.within360(cameraOrientation),
-                        mirrored, viewWidth, viewHeight),
+        RectF whole = new RectF(0f, 0f, videoWidth, videoHeight);
+        int rotation = TransformMath.within360(cameraOrientation);
+        mTextureView.setTransform(TransformMath.asTextureTransform(mFitsInside
+                ? TransformMath.centerInside(whole, rotation, mirrored, viewWidth, viewHeight)
+                : TransformMath.centerCrop(whole, rotation, mirrored, viewWidth, viewHeight),
                 videoWidth, videoHeight, viewWidth, viewHeight));
     }
 

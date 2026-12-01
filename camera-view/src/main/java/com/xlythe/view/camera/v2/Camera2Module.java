@@ -19,11 +19,15 @@ import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.params.ColorSpaceProfiles;
+import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.ImageReader;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,19 +41,25 @@ import android.util.Size;
 import android.util.SizeF;
 import android.view.Surface;
 
+import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SegmentationAnalyzer;
+import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrFrameRenderer;
+import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
@@ -80,6 +90,16 @@ import static java.lang.String.format;
 @RequiresApi(21)
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class Camera2Module extends ICameraModule {
+    /**
+     * DynamicRangeProfiles.STANDARD: an 8-bit stream, which every camera has. Named here because
+     * the class it belongs to arrived in API 33.
+     */
+    static final long STANDARD_PROFILE = 1L;
+
+    /** The level {@link #main10Level()} found, once it has looked. */
+    @Nullable
+    private static Integer sMain10Level;
+
     /** Maximum automatic reopen attempts before reporting a terminal Camera2 failure. */
     private static final int MAX_REOPEN_ATTEMPTS = 1;
 
@@ -389,13 +409,26 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void setFrameRenderer(@Nullable FrameRenderer renderer) {
         super.setFrameRenderer(renderer);
-        mHandler.post(this::applyFrameEffect);
+        runOnMainThread(this::applyFrameEffect);
     }
 
     @Override
     public void setCameraTextureProvider(@Nullable CameraTextureProvider provider) {
         super.setCameraTextureProvider(provider);
-        mHandler.post(this::applyFrameEffect);
+        runOnMainThread(this::applyFrameEffect);
+    }
+
+    /**
+     * Runs the action now on the main thread, as CameraX does, so a picture asked for on the
+     * caller's next line already finds the camera waiting for the session the change needs. From
+     * any other thread it is posted there.
+     */
+    private void runOnMainThread(@NonNull Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mHandler.post(action);
+        }
     }
 
     @MainThread
@@ -435,31 +468,42 @@ public class Camera2Module extends ICameraModule {
         FrameRenderer renderer = getDrawingRenderer();
         CameraTextureProvider provider = getDrawingTextureProvider();
         boolean wanted = renderer != null || provider != null;
-        boolean running = mEffect != null;
-        if (wanted == running) {
-            if (mEffect != null) {
-                mEffect.setFrameRenderer(renderer);
-            }
+        boolean hdrAllowed = wanted && allowsHdrEffect();
+        FrameRenderThread running = mEffect;
+        if (running != null && wanted && running.isHdrInputAllowed() == hdrAllowed) {
+            running.setFrameRenderer(renderer);
             return false;
+        }
+        if (running == null && !wanted) {
+            return false;
+        }
+        if (running != null) {
+            // Gone either way: no longer wanted, or wanted with a context of the other kind,
+            // since only the library's own renderers are drawn in the one that takes HDR.
+            mEffect = null;
+            running.stop();
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
             effect.setCameraTextureProvider(provider);
             effect.setFrameRenderer(renderer);
-            if (!effect.start()) {
+            effect.setHdrInputAllowed(hdrAllowed);
+            if (effect.start()) {
+                mEffect = effect;
+            } else {
                 // A device whose driver will not give us a context is a device the camera still
                 // has to work on, so the effect is refused and not offered again.
                 mGlUnavailable = true;
-                return false;
-            }
-            mEffect = effect;
-        } else {
-            FrameRenderThread effect = mEffect;
-            mEffect = null;
-            if (effect != null) {
-                effect.stop();
+                if (running == null) {
+                    return false;
+                }
             }
         }
+        // The still is built around whether frames are drawn: through the renderer's own input,
+        // or straight into the camera's JPEG reader. A picture asked for before the camera has
+        // configured the new session waits for it, as it does after a format change, rather than
+        // going to the outgoing session, which has the other output.
+        mAwaitingStillSession = true;
         return true;
     }
 
@@ -467,6 +511,76 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     FrameRenderThread getEffect() {
         return mEffect;
+    }
+
+    /**
+     * Whether an effect may be handed the camera's HLG stream: HDR is wanted, on Android 14 or
+     * later, for an output that is HDR, and the frames are drawn by one of the library's own
+     * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
+     * caller's, is drawn from SDR frames as it always has been.
+     */
+    private boolean allowsHdrEffect() {
+        return Build.VERSION.SDK_INT >= 34 && getDynamicRange() == CameraView.DynamicRange.HDR
+                && getDrawingRenderer() instanceof HdrFrameRenderer
+                && getDrawingTextureProvider() == null && drawsHdrOutput();
+    }
+
+    /**
+     * Whether an effect draws into an output that is HDR, which is the only reason for the camera
+     * to stream HLG into it: the preview, on Android 14 and up, where the display shows HDR and
+     * EGL makes HLG windows. Recordings and streams an effect draws are 8-bit. Without an HDR
+     * output the camera streams SDR into the effect and nothing is tone-mapped, exactly as before
+     * an effect could draw HLG, since the tone map is measured on one camera.
+     */
+    @MainThread
+    @VisibleForTesting
+    boolean drawsHdrOutput() {
+        return Build.VERSION.SDK_INT >= 34 && showsHdrPreview()
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * Whether the renderer set could show the preview in HDR, as far as can be known before its
+     * effect is made: one of the library's own, on Android 14 and up, where EGL makes HLG windows.
+     */
+    private boolean effectCouldShowHdr() {
+        return Build.VERSION.SDK_INT >= 34 && getDrawingRenderer() instanceof HdrFrameRenderer
+                && getDrawingTextureProvider() == null
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
+     * to draw it and this camera streams it, and otherwise 8-bit, as before.
+     *
+     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
+     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     */
+    @RequiresApi(33)
+    long effectInputProfile() {
+        FrameRenderThread effect = mEffect;
+        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
+                || !allowsHdrEffect()) {
+            return STANDARD_PROFILE;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return STANDARD_PROFILE;
+        }
+        DynamicRangeProfiles profiles = characteristics.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+        return profiles != null && streamsBeside(
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
+    }
+
+    /**
+     * Whether a profile whose capture request constraints are these can share a request with an
+     * 8-bit output. An empty set is no constraint at all.
+     */
+    @VisibleForTesting
+    static boolean streamsBeside(@NonNull Set<Long> constraints) {
+        return constraints.isEmpty() || constraints.contains(STANDARD_PROFILE);
     }
 
     /** Whether GL is still worth trying here, which it is until it has failed once. */
@@ -563,8 +677,9 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         try {
-            FrameStream stream = FrameStream.forLibrary(
-                    getLibraryCanvas(), new FrameStream.Params(), analyzer);
+            FrameStream stream = FrameStream.forLibrary(getLibraryCanvas(),
+                    new FrameStream.Params().setMaxSize(SegmentationAnalyzer.maxFrameSize()),
+                    analyzer);
             stream.start();
             mSegmentationStream = stream;
             mSegmentationAnalyzer = analyzer;
@@ -717,8 +832,11 @@ public class Camera2Module extends ICameraModule {
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
 
-    /** True between a picture format change and the session built for it being configured. */
-    private boolean mAwaitingFormatSession;
+    /**
+     * True between a change the still is built around - its format, or whether frames are drawn -
+     * and the session built for it being configured.
+     */
+    private boolean mAwaitingStillSession;
 
     /** A capture waiting for that session, or null. */
     @Nullable
@@ -727,6 +845,14 @@ public class Camera2Module extends ICameraModule {
     /** Fails {@link #mPendingPictureFile} if the session never configures. */
     @Nullable
     private Runnable mPendingPictureTimeout;
+
+    /** A burst waiting for that session, as a capture does, or null. */
+    @Nullable
+    private Burst mPendingBurst;
+
+    /** Ends {@link #mPendingBurst} if the session never configures. */
+    @Nullable
+    private Runnable mPendingBurstTimeout;
 
     private CameraDevice.StateCallback createStateCallback(final int generation) {
         return new CameraDevice.StateCallback() {
@@ -973,7 +1099,7 @@ public class Camera2Module extends ICameraModule {
             }
 
             // Now, with all of our surfaces, we'll ask for a new session
-            createCaptureSession(session.getSurfaces(), new CameraCaptureSession.StateCallback() {
+            createCaptureSession(session, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(@NonNull CameraCaptureSession cameraCaptureSession) {
                     if (!mIsOpen || mCameraDevice == null || mRegisteringSession != session) {
@@ -999,8 +1125,9 @@ public class Camera2Module extends ICameraModule {
                         // The session is configured and targeted, which is the first moment a
                         // capture can succeed.
                         onCameraReady();
-                        mAwaitingFormatSession = false;
+                        mAwaitingStillSession = false;
                         capturePendingPicture();
+                        startPendingBurst();
                     } catch (CameraAccessException | RuntimeException e) {
                         failSession(session, cameraCaptureSession,
                                 "Failed to start " + session.getClass().getSimpleName(), e);
@@ -1017,8 +1144,9 @@ public class Camera2Module extends ICameraModule {
                         cameraCaptureSession.close();
                         return;
                     }
-                    mAwaitingFormatSession = false;
+                    mAwaitingStillSession = false;
                     cancelPendingPicture();
+                    cancelPendingBurst();
                     failSession(session, cameraCaptureSession,
                             "Failed to configure " + session.getClass().getSimpleName(), null);
                 }
@@ -1139,8 +1267,9 @@ public class Camera2Module extends ICameraModule {
                         session.start(mCameraDevice);
                     }
                     onCameraReady();
-                    mAwaitingFormatSession = false;
+                    mAwaitingStillSession = false;
                     capturePendingPicture();
+                    startPendingBurst();
                 } catch (CameraAccessException | RuntimeException e) {
                     Log.w(TAG, "The photo mode would not start", e);
                     fallBackFrom(session);
@@ -1202,7 +1331,11 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Builds a session with less in it, for a stream session the camera would not configure.
+     * Builds a session with less in it, for a session the camera would not configure.
+     *
+     * <p>A motion photo's encoder beside the preview and the still is more than some cameras
+     * take, though the tables promise it, and pictures matter more than their clips: such a
+     * camera takes pictures without clips from then on.</p>
      *
      * <p>A still beside a stream is more than Camera2 promises below FULL hardware, so a camera
      * that refuses one gets the stream alone, which is how a stream ran before it could have a
@@ -1219,6 +1352,15 @@ public class Camera2Module extends ICameraModule {
             if (mActiveSession == session) {
                 mActiveSession = null;
             }
+            mRegisteringSession = null;
+            closeSession(session);
+            setSession(newPictureSession());
+            return true;
+        }
+        if (session instanceof PictureSession && ((PictureSession) session).hasMotionSurface()) {
+            Log.w(TAG, "The camera will not feed a motion photo beside its preview and still,"
+                    + " so pictures are taken without clips");
+            refuseMotionPhotos();
             mRegisteringSession = null;
             closeSession(session);
             setSession(newPictureSession());
@@ -1246,19 +1388,31 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Asks the device for a session, naming a colour space when one was asked for.
+     * Asks the device for a session, naming a colour space when one was asked for, and the
+     * dynamic range of any output that streams HDR.
      *
-     * <p>A colour space belongs to the session configuration, which means the newer
-     * SessionConfiguration form of createCaptureSession and API 34. The older call is kept for
-     * everything else rather than replaced: it is the path every device this library has ever run
-     * on uses, and it has nothing to gain from being rewritten for a feature that is not in
-     * play.</p>
+     * <p>Both belong to the session configuration, which means the newer SessionConfiguration
+     * form of createCaptureSession. The older call is kept for everything else rather than
+     * replaced: it is the path every device this library has ever run on uses, and it has nothing
+     * to gain from being rewritten for a feature that is not in play.</p>
+ *
+     * <p>A slow-motion recording takes a constrained high-speed session instead, which names
+     * neither, so it is always sRGB and SDR.</p>
      */
-    private void createCaptureSession(@NonNull List<Surface> surfaces,
+    private void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
         CameraDevice device = mCameraDevice;
         if (device == null) {
             throw new IllegalStateException("Camera has no device to configure");
+        }
+        List<Surface> surfaces = session.getSurfaces();
+        if (session.isHighSpeed() && Build.VERSION.SDK_INT >= 23) {
+            HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces)) {
+            createTenBitSession(device, session, surfaces, callback);
+            return;
         }
         if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
             device.createCaptureSession(surfaces, callback, mHandler);
@@ -1278,6 +1432,219 @@ public class Camera2Module extends ICameraModule {
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
         configuration.setColorSpace(named);
         device.createCaptureSession(configuration);
+    }
+
+    /** Whether any of a session's outputs streams in a 10-bit profile. */
+    private static boolean hasTenBitOutput(@NonNull Session session,
+            @NonNull List<Surface> surfaces) {
+        for (Surface surface : surfaces) {
+            if (session.getDynamicRangeProfile(surface) != STANDARD_PROFILE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Builds a session some of whose outputs stream HDR.
+     *
+     * <p>A 10-bit stream is BT.2020, so no other colour space is asked of the session: what the
+     * camera writes in HDR is HDR's own.</p>
+     */
+    @RequiresApi(33)
+    private void createTenBitSession(@NonNull CameraDevice device, @NonNull Session session,
+            @NonNull List<Surface> surfaces, @NonNull CameraCaptureSession.StateCallback callback)
+            throws CameraAccessException {
+        if (getColorSpace() != CameraView.ColorSpace.SRGB) {
+            Log.w(TAG, "An HDR stream is BT.2020, so this session leaves its colour space alone");
+        }
+        List<OutputConfiguration> outputs = new ArrayList<>(surfaces.size());
+        for (Surface surface : surfaces) {
+            OutputConfiguration output = new OutputConfiguration(surface);
+            setProfile(output, session.getDynamicRangeProfile(surface));
+            outputs.add(output);
+        }
+        device.createCaptureSession(new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback));
+    }
+
+    /**
+     * Names the profile an output streams in. The library streams in only two, so each is named
+     * as the platform's own constant.
+     */
+    @RequiresApi(33)
+    private static void setProfile(@NonNull OutputConfiguration output, long profile) {
+        output.setDynamicRangeProfile(profile == DynamicRangeProfiles.HLG10
+                ? DynamicRangeProfiles.HLG10 : DynamicRangeProfiles.STANDARD);
+    }
+
+    /**
+     * The 10-bit profile an HDR preview or recording streams in: HLG, which is what an HDR
+     * recording is written as, or {@link #STANDARD_PROFILE} for a camera that has no HLG stream.
+     */
+    @RequiresApi(33)
+    static long hdrProfile(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null) {
+            return STANDARD_PROFILE;
+        }
+        int[] capabilities =
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        boolean tenBit = false;
+        if (capabilities != null) {
+            for (int capability : capabilities) {
+                if (capability == CameraCharacteristics
+                        .REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT) {
+                    tenBit = true;
+                }
+            }
+        }
+        DynamicRangeProfiles profiles = characteristics.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+        return tenBit && profiles != null
+                && profiles.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10)
+                ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
+    }
+
+    /**
+     * The highest level an HEVC encoder here writes Main 10 at, which is what an HDR recording
+     * is encoded as, or 0 where none does.
+     */
+    static int main10Level() {
+        Integer level = sMain10Level;
+        if (level == null) {
+            level = 0;
+            try {
+                for (MediaCodecInfo info
+                        : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                    if (!info.isEncoder()) {
+                        continue;
+                    }
+                    for (String type : info.getSupportedTypes()) {
+                        if (!"video/hevc".equalsIgnoreCase(type)) {
+                            continue;
+                        }
+                        for (MediaCodecInfo.CodecProfileLevel profileLevel
+                                : info.getCapabilitiesForType(type).profileLevels) {
+                            if (profileLevel.profile
+                                    == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) {
+                                level = Math.max(level, profileLevel.level);
+                            }
+                        }
+                    }
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to list the video encoders", error);
+            }
+            sMain10Level = level;
+        }
+        return level;
+    }
+
+    /** Forgets the encoder level read before, for tests that change the encoders. */
+    @VisibleForTesting
+    static void resetMain10Level() {
+        sMain10Level = null;
+    }
+
+    @Override
+    public synchronized boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
+        if (dynamicRange != CameraView.DynamicRange.HDR) {
+            return super.isDynamicRangeSupported(dynamicRange);
+        }
+        // A recording drawn through the renderer is 8-bit by the time it reaches the encoder.
+        return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
+                && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
+                && main10Level() > 0;
+    }
+
+    @Override
+    public synchronized void setDynamicRange(CameraView.DynamicRange dynamicRange) {
+        CameraView.DynamicRange before = getDynamicRange();
+        super.setDynamicRange(dynamicRange);
+        if (getDynamicRange() != before) {
+            // Whether an effect takes HDR is decided by the context it was made with, so one
+            // that has to change is made again, which restarts the session itself.
+            FrameRenderThread effect = mEffect;
+            if (effect != null && effect.isHdrInputAllowed() != allowsHdrEffect()) {
+                runOnMainThread(this::applyFrameEffect);
+                return;
+            }
+            // The preview's dynamic range belongs to its output, which the session is built
+            // around.
+            restartActiveSession();
+        }
+    }
+
+    /** Whether an HDR recording is wanted, and this camera can make one. */
+    boolean recordsHdr() {
+        return getDynamicRange() == CameraView.DynamicRange.HDR
+                && isDynamicRangeSupported(CameraView.DynamicRange.HDR);
+    }
+
+    @Override
+    public boolean isHdrPreviewSupported() {
+        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldShowHdr())
+                && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
+                && getHdrStreams().isAvailable();
+    }
+
+    /** Whether a preview that streams HDR would be shown as HDR. */
+    @MainThread
+    boolean showsHdrPreview() {
+        return getHdrStreams().isAvailable();
+    }
+
+    /** Shows a preview that streams HDR as HDR. */
+    @MainThread
+    @NonNull
+    HdrStreams hdrStreams() {
+        return getHdrStreams();
+    }
+
+    /**
+     * Whether the camera would stream a 10-bit preview of this size beside its largest still in
+     * a format. Anything but a clear yes is a no.
+     */
+    @RequiresApi(33)
+    boolean supportsHdrPreview(@NonNull Size previewSize, int stillFormat) {
+        CameraDevice device = mCameraDevice;
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        long profile = hdrProfile(characteristics);
+        if (device == null || characteristics == null || profile == STANDARD_PROFILE) {
+            return false;
+        }
+        ImageReader probeReader = null;
+        try {
+            StreamConfigurationMap map =
+                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] stills = map == null ? null : map.getOutputSizes(stillFormat);
+            if (stills == null || stills.length == 0) {
+                return false;
+            }
+            Size still = Collections.max(Arrays.asList(stills),
+                    new SessionImpl.CameraSurface.CompareSizesByArea());
+            probeReader = ImageReader.newInstance(
+                    still.getWidth(), still.getHeight(), stillFormat, 1);
+            OutputConfiguration preview =
+                    new OutputConfiguration(previewSize, SurfaceTexture.class);
+            setProfile(preview, profile);
+            List<OutputConfiguration> outputs = Arrays.asList(
+                    preview, new OutputConfiguration(probeReader.getSurface()));
+            SessionConfiguration configuration = new SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post,
+                    new CameraCaptureSession.StateCallback() {
+                        @Override public void onConfigured(@NonNull CameraCaptureSession session) {}
+                        @Override public void onConfigureFailed(@NonNull CameraCaptureSession session) {}
+                    });
+            return device.isSessionConfigurationSupported(configuration);
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera could not confirm an HDR preview", error);
+            return false;
+        } finally {
+            if (probeReader != null) {
+                probeReader.close();
+            }
+        }
     }
 
     private void failSession(Session session, @Nullable CameraCaptureSession captureSession,
@@ -1375,8 +1742,9 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void close() {
-        mAwaitingFormatSession = false;
+        mAwaitingStillSession = false;
         cancelPendingPicture();
+        cancelPendingBurst();
         stopSegmentation();
         FrameRenderThread effect = mEffect;
         mEffect = null;
@@ -1934,9 +2302,9 @@ public class Camera2Module extends ICameraModule {
         super.setQuality(quality);
 
         // The dimensions belong to the session, so it is rebuilt with them - except while
-        // recording or streaming, which a rebuild would end. The session after it is built with
-        // the new quality.
-        if (mActiveSession != null && !isRecordingOrStreaming()) {
+        // recording, which a rebuild would end. The session after it is built with the new
+        // quality.
+        if (mActiveSession != null && !isRecordingSession()) {
             setSession(newPictureSession());
         }
     }
@@ -2033,6 +2401,31 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /**
+     * Whether the camera can hold its exposure: what the session asks of it, which is everything
+     * a camera does not publish that it cannot lock.
+     */
+    @MainThread
+    @Override
+    public boolean canLockExposure() {
+        if (mCameraDevice == null) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(getCameraCharacteristics()
+                .get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+    }
+
+    /** Rebuilds the repeating request with auto-exposure and white balance held or freed. */
+    @MainThread
+    @Override
+    public void setExposureLocked(boolean locked) {
+        boolean changed = locked != isExposureLocked();
+        super.setExposureLocked(locked);
+        if (changed && mCameraDevice != null) {
+            reissueRepeatingRequest(locked ? "the exposure lock" : "the exposure unlock");
+        }
+    }
+
     /** 0 for a camera that cannot compensate, whatever range it publishes. */
     @Override
     public int getMinExposureCompensation() {
@@ -2104,8 +2497,8 @@ public class Camera2Module extends ICameraModule {
      *
      * <p>Refused only while a camera that can steady neither is open. The mode is a session
      * parameter on many cameras, so a change rebuilds the session rather than reissuing a request,
-     * except while recording or streaming: those keep the mode they started with, and the session
-     * after them is built with the new one.</p>
+     * except while recording: a recording keeps the mode it started with, and the session after it
+     * is built with the new one.</p>
      */
     @AnyThread
     @Override
@@ -2189,30 +2582,31 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The angle of view, worked out from the sensor's size and the lens in front of it.
+     * The angle of view, worked out from the lens's calibration, or else from the sensor's size
+     * and the lens in front of it.
      *
-     * <p>The shortest focal length is the one used: a camera that publishes several is either a
-     * zoom lens, where the shortest is the widest view it can give, or a logical camera standing
-     * for several physical ones, where the shortest belongs to the widest of them. Zoom is then
-     * applied on top, since the request this session is issuing is what decides how much of that
-     * view is actually being shown.</p>
+     * <p>Zoom is applied on top, since the request this session is issuing is what decides how
+     * much of that view is actually being shown.</p>
      */
     private float fieldOfView(boolean horizontal) {
         try {
             CameraCharacteristics characteristics =
                     mCameraManager.getCameraCharacteristics(getActiveCamera());
-            SizeF sensor = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
             float[] focalLengths =
                     characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-            if (sensor == null || focalLengths == null || focalLengths.length == 0) {
-                return 0f;
-            }
             // The first focal length, not the shortest: a zoom ratio of one means the lens the
             // camera uses by default, and that is the one this array leads with. On a logical
             // camera the shortest belongs to the ultra-wide, which the ratio reaches by going
             // below one - so taking it here and then applying the ratio would count it twice.
-            float full = TransformMath.fieldOfViewDegrees(
-                    horizontal ? sensor.getWidth() : sensor.getHeight(), focalLengths[0]);
+            float focalLength = focalLengths == null || focalLengths.length == 0
+                    ? 0f : focalLengths[0];
+            float full = TransformMath.fieldOfViewDegrees(horizontal,
+                    Build.VERSION.SDK_INT >= 23 ? characteristics.get(
+                            CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) : null,
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                    focalLength);
             // The ratio means the same thing whether the camera zooms by ratio or by crop, so the
             // one every request carries is the one the picture was taken at.
             return TransformMath.zoomedFieldOfViewDegrees(full, mZoomRatio);
@@ -2295,16 +2689,10 @@ public class Camera2Module extends ICameraModule {
             // would silently produce sRGB anyway.
             return false;
         }
-        ColorSpace.Named named = namedColorSpace(colorSpace);
-        if (named == null) {
-            return false;
-        }
         try {
-            ColorSpaceProfiles profiles =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera())
-                            .get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES);
-            return profiles != null
-                    && profiles.getSupportedColorSpaces(ImageFormat.JPEG).contains(named);
+            return listsColorSpace(mCameraManager.getCameraCharacteristics(getActiveCamera())
+                            .get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                    colorSpace, ImageFormat.JPEG);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its colour space profiles", error);
             return false;
@@ -2323,15 +2711,33 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * Whether a camera's colour space profiles list a colour space for an image format.
+     *
+     * <p>Public for the CameraX backend, which reads the same profiles through the camera
+     * underneath it, so that both backends agree on what a camera can record.</p>
+     *
+     * @param profiles the camera's REQUEST_AVAILABLE_COLOR_SPACE_PROFILES, or null for a camera
+     *     that reports none
+     */
+    @RequiresApi(34)
+    public static boolean listsColorSpace(@Nullable ColorSpaceProfiles profiles,
+            @NonNull CameraView.ColorSpace colorSpace, int format) {
+        ColorSpace.Named named = namedColorSpace(colorSpace);
+        return named != null && profiles != null
+                && profiles.getSupportedColorSpaces(format).contains(named);
+    }
+
+    /**
      * The platform's name for a colour space, or null for one it does not have.
      *
      * <p>Only callable once the platform is known to be new enough: the return type itself only
      * exists from API 26, so a caller that has not checked risks failing to load rather than
-     * getting a null.</p>
+     * getting a null. Public for the CameraX backend, which names the same colour space to its
+     * session.</p>
      */
     @RequiresApi(34)
     @Nullable
-    private static ColorSpace.Named namedColorSpace(CameraView.ColorSpace colorSpace) {
+    public static ColorSpace.Named namedColorSpace(CameraView.ColorSpace colorSpace) {
         switch (colorSpace) {
             case DISPLAY_P3:
                 return ColorSpace.Named.DISPLAY_P3;
@@ -2375,7 +2781,7 @@ public class Camera2Module extends ICameraModule {
         if (getPictureFormat() != before) {
             // The format belongs to the still's reader, which the session is built around. Until
             // the camera configures the new session, a capture in this format has nowhere to go.
-            mAwaitingFormatSession = true;
+            mAwaitingStillSession = true;
             restartActiveSession();
         }
     }
@@ -2433,7 +2839,7 @@ public class Camera2Module extends ICameraModule {
         mPendingPictureTimeout = () -> {
             mPendingPictureTimeout = null;
             if (mPendingPictureFile != null) {
-                Log.w(TAG, "The session for this picture format never configured");
+                Log.w(TAG, "The session this picture waits for never configured");
                 mPendingPictureFile = null;
                 onImageFailed();
             }
@@ -2468,6 +2874,56 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * Holds a burst until the session being built for the format is configured, as
+     * {@link #awaitSessionThenCapture} holds a picture. The timeout ends it for a session that
+     * never configures.
+     */
+    private void awaitSessionThenBurst(@NonNull Burst burst) {
+        mPendingBurst = burst;
+        mPendingBurstTimeout = () -> {
+            mPendingBurstTimeout = null;
+            Burst pending = mPendingBurst;
+            if (pending != null) {
+                Log.w(TAG, "The session this picture waits for never configured");
+                mPendingBurst = null;
+                pending.end();
+            }
+        };
+        mHandler.postDelayed(mPendingBurstTimeout, PENDING_PICTURE_TIMEOUT_MILLIS);
+    }
+
+    /** Starts the burst that was waiting for this session, if there was one. */
+    private void startPendingBurst() {
+        Burst burst = mPendingBurst;
+        if (burst == null) {
+            return;
+        }
+        mPendingBurst = null;
+        if (mPendingBurstTimeout != null) {
+            mHandler.removeCallbacks(mPendingBurstTimeout);
+            mPendingBurstTimeout = null;
+        }
+        // Stopped while it waited, and already reported as having taken nothing.
+        if (burst.isEnded()) {
+            return;
+        }
+        startBurst(burst);
+    }
+
+    /** Ends a waiting burst, which then finishes with nothing taken. */
+    private void cancelPendingBurst() {
+        if (mPendingBurstTimeout != null) {
+            mHandler.removeCallbacks(mPendingBurstTimeout);
+            mPendingBurstTimeout = null;
+        }
+        Burst burst = mPendingBurst;
+        if (burst != null) {
+            mPendingBurst = null;
+            burst.end();
+        }
+    }
+
+    /**
      * Whether a camera writes JPEG_R, in the colour space asked for. The gain map is composed by
      * the camera, so one that does not list the format cannot produce it.
      */
@@ -2484,25 +2940,24 @@ public class Camera2Module extends ICameraModule {
         if (colorSpace == CameraView.ColorSpace.SRGB) {
             return true;
         }
-        ColorSpace.Named named = namedColorSpace(colorSpace);
-        ColorSpaceProfiles profiles =
-                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES);
-        return named != null && profiles != null
-                && profiles.getSupportedColorSpaces(ImageFormat.JPEG_R).contains(named);
+        return listsColorSpace(
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                colorSpace, ImageFormat.JPEG_R);
     }
 
     /**
      * Rebuilds the session, for a setting the session itself carries, unless
-     * {@link #isRecordingOrStreaming}.
+     * {@link #isRecordingSession}.
      */
     private void restartActiveSession() {
         mHandler.post(() -> {
             if (mCameraDevice == null || mActiveSession == null || mIsPaused
-                    || isRecordingOrStreaming()) {
-                // No session is coming, or none until the recording or stream ends, so a capture
-                // waiting for one goes to the session there is.
-                mAwaitingFormatSession = false;
+                    || isRecordingSession()) {
+                // No session is coming, or none until the recording ends, so a capture waiting for
+                // one goes to the session there is.
+                mAwaitingStillSession = false;
                 capturePendingPicture();
+                startPendingBurst();
                 return;
             }
             setSession(newPictureSession());
@@ -2510,17 +2965,112 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Whether a recording or a stream owns the session, or is about to.
+     * Whether a recording owns the session, or is about to.
      *
-     * <p>Neither can be rebuilt without ending it, so a setting the session carries waits for the
-     * session built after it. That is the library's rule: a recording is never cut short by a
-     * settings change.</p>
+     * <p>It cannot be rebuilt without ending the recording, so a setting the session carries waits
+     * for the session built after it. That is the library's rule: a recording is never cut short
+     * by a settings change. A stream is rebuilt like any other session, as CameraX rebinds one:
+     * the session after asks the stream for its surface again, at whatever size it now needs.</p>
      */
-    private boolean isRecordingOrStreaming() {
+    private boolean isRecordingSession() {
         return mIsRecording
-                || mActiveSession instanceof VideoSession || mActiveSession instanceof StreamSession
-                || mRegisteringSession instanceof VideoSession
-                || mRegisteringSession instanceof StreamSession;
+                || mActiveSession instanceof VideoSession
+                || mRegisteringSession instanceof VideoSession;
+    }
+
+    /**
+     * The cameras that turned down a session feeding a motion photo's encoder, by id, so that
+     * they are not asked again while this module lives.
+     */
+    private final Set<String> mMotionPhotoRefusals = new HashSet<>();
+
+    /** Remembers that the active camera will not feed a motion photo. */
+    private void refuseMotionPhotos() {
+        try {
+            mMotionPhotoRefusals.add(getActiveCamera());
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
+        }
+    }
+
+    /**
+     * Whether this camera can take motion photos.
+     *
+     * <p>From LIMITED hardware upwards a camera promises a preview, an encoder and a still at once,
+     * which is the combination a motion photo needs; LEGACY hardware promises nothing of the sort.
+     * A front camera's clip is mirrored through GL, so it also needs GL to run here.</p>
+     */
+    @Override
+    public boolean isMotionPhotoSupported() {
+        if (!MotionPhotoRecorder.isSupported()) {
+            return false;
+        }
+        if (isUsingFrontFacingCamera() && !isGlAvailable()) {
+            return false;
+        }
+        try {
+            String cameraId = getActiveCamera();
+            if (mMotionPhotoRefusals.contains(cameraId)) {
+                return false;
+            }
+            Integer level = mCameraManager.getCameraCharacteristics(cameraId)
+                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            return level != null
+                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
+            return false;
+        }
+    }
+
+    @Override
+    protected void onMotionPhotoChanged() {
+        restartActiveSession();
+    }
+
+    /** The encoder for the session being built to feed, or null for none. */
+    @MainThread
+    @Nullable
+    MotionPhotoRecorder motionPhotoRecorder() {
+        return getMotionPhotoRecorder();
+    }
+
+    /**
+     * The largest still a session feeding a motion photo's encoder may ask for, or null for any.
+     *
+     * <p>FULL hardware promises a preview, a second preview-sized output and a still at the
+     * sensor's maximum together. LIMITED hardware promises the still only at the recording size,
+     * so there it is capped to the largest a recording could be.</p>
+     */
+    @Nullable
+    Size motionPhotoPictureCap() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        Integer level = characteristics == null
+                ? null : characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        if (level == null || level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+                || level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3) {
+            return null;
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] recording = map == null ? null : map.getOutputSizes(MediaRecorder.class);
+        return largestOf(recording);
+    }
+
+    /** The largest of a list of sizes by area, or null for none. */
+    @VisibleForTesting
+    @Nullable
+    static Size largestOf(@Nullable Size[] sizes) {
+        Size largest = null;
+        if (sizes != null) {
+            for (Size size : sizes) {
+                if (largest == null || (long) size.getWidth() * size.getHeight()
+                        > (long) largest.getWidth() * largest.getHeight()) {
+                    largest = size;
+                }
+            }
+        }
+        return largest;
     }
 
     /**
@@ -2534,7 +3084,68 @@ public class Camera2Module extends ICameraModule {
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
-        return isRecordingSnapshotSupported();
+        // A slow-motion session has room for the preview and the recorder and nothing else.
+        return getSlowMotionFrameRate() == 0 && isRecordingSnapshotSupported();
+    }
+
+    /**
+     * The frame rates the active camera publishes for constrained high-speed recording.
+     *
+     * <p>None from a front camera. A high-speed session carries the preview and the recorder and
+     * nothing between them, so a front recording could not be mirrored like its preview; and
+     * CameraX, which takes no mirror mode in such a session, could not either.</p>
+     */
+    @NonNull
+    @Override
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        return map == null ? Collections.emptyList()
+                : SlowMotion.frameRates(Arrays.asList(map.getHighSpeedVideoFpsRanges()));
+    }
+
+    /**
+     * The active camera's stream configurations, if it records slow motion here; null otherwise.
+     *
+     * <p>The capability is checked as well as the configurations, because it is the capability
+     * that promises the session. The session itself arrived in API 23.</p>
+     */
+    @Nullable
+    private StreamConfigurationMap highSpeedConfigurations() {
+        if (Build.VERSION.SDK_INT < 23 || isUsingFrontFacingCamera()) {
+            return null;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null || !contains(
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) {
+            return null;
+        }
+        return characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    }
+
+    /**
+     * The size and frame rate range a slow-motion recording at this rate is made with, or null
+     * where the active camera does not record at it.
+     */
+    @Nullable
+    private VideoSession.HighSpeed highSpeedFor(int frameRate) {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        if (map == null) {
+            return null;
+        }
+        try {
+            Range<Integer> range = SlowMotion.rangeFor(
+                    Arrays.asList(map.getHighSpeedVideoFpsRanges()), frameRate);
+            if (range == null) {
+                return null;
+            }
+            Size size = SlowMotion.sizeFor(
+                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), getQuality());
+            return size == null ? null : new VideoSession.HighSpeed(size, range);
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);
+            return null;
+        }
     }
 
     boolean isRecordingSnapshotSupported() {
@@ -2734,11 +3345,11 @@ public class Camera2Module extends ICameraModule {
         if (file == null) {
             throw new IllegalArgumentException("Picture destination cannot be null");
         }
-        // A format change rebuilds the session, and the camera configures the new one on its own
-        // schedule, so a caller who sets a format and takes a picture on the next line arrives
-        // before the session that can honour it exists. It waits rather than failing for a reason
-        // the caller cannot see.
-        if (mAwaitingFormatSession) {
+        // A format change rebuilds the session, as a renderer coming or going does, and the camera
+        // configures the new one on its own schedule, so a caller who sets a format and takes a
+        // picture on the next line arrives before the session that can honour it exists. It waits
+        // rather than failing for a reason the caller cannot see.
+        if (mAwaitingStillSession) {
             awaitSessionThenCapture(file);
             return;
         }
@@ -2758,6 +3369,34 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    @Override
+    protected void startBurst(@NonNull Burst burst) {
+        // A burst waits for the session a new format needs, as takePicture does.
+        if (mAwaitingStillSession && mPendingBurst == null && mPendingPictureFile == null) {
+            awaitSessionThenBurst(burst);
+            return;
+        }
+        if (mCaptureSession == null || mActiveSession == null || mCameraDevice == null
+                || mIsPaused || mIsRecording || !(mActiveSession instanceof PictureSession)
+                || mPendingBurst != null || mPendingPictureFile != null) {
+            Log.w(TAG, "Cannot take a burst before Camera2 preview is ready");
+            burst.end();
+            return;
+        }
+        ((PictureSession) mActiveSession).startBurst(burst, mCameraDevice, mCaptureSession);
+    }
+
+    /** What the camera says it can write at the still's size, one picture after another. */
+    @Override
+    protected float getReportedBurstRate() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (!(mActiveSession instanceof PictureSession) || characteristics == null) {
+            return 0f;
+        }
+        return ((PictureSession) mActiveSession).getReportedBurstRate(
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP));
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     @Override
     public void startRecording(File file) {
@@ -2773,8 +3412,25 @@ public class Camera2Module extends ICameraModule {
             return;
         }
 
+        VideoSession.HighSpeed highSpeed = null;
+        int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0) {
+            // Refused rather than recorded at the normal rate, which would be a file that plays
+            // at a speed nobody asked for. A renderer would have to draw every frame at the
+            // camera's full rate into a session that has room for nothing but the preview and the
+            // recorder, so frames being drawn refuse it too.
+            boolean drawing = getEffect() != null;
+            highSpeed = drawing ? null : highSpeedFor(slowMotionFrameRate);
+            if (highSpeed == null) {
+                Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
+                        + " frames a second" + (drawing ? " while frames are drawn" : ""));
+                onVideoFailed();
+                return;
+            }
+        }
+
         mIsRecording = true;
-        setSession(new VideoSession(this, file));
+        setSession(new VideoSession(this, file, highSpeed));
     }
 
     @Override
@@ -3098,7 +3754,21 @@ public class Camera2Module extends ICameraModule {
      * A session has multiple surfaces for the camera to draw to.
      */
     interface Session {
+        /**
+         * Whether this session is a constrained high-speed one, which is a kind of session
+         * rather than a setting on one, so it is asked before the session is made.
+         */
+        default boolean isHighSpeed() {
+            return false;
+        }
+
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
+
+        /** The dynamic range profile an output streams in. */
+        default long getDynamicRangeProfile(@NonNull Surface surface) {
+            return STANDARD_PROFILE;
+        }
+
         void onLayoutChanged() throws CameraAccessException;
         @NonNull List<Surface> getSurfaces();
         void setMeteringRectangle(@Nullable MeteringRectangle meteringRectangle);

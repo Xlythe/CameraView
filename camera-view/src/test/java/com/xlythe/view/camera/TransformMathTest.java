@@ -8,6 +8,7 @@ import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Size;
+import android.util.SizeF;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -46,6 +47,38 @@ public class TransformMathTest {
         assertTrue("a longer lens must see less",
                 TransformMath.fieldOfViewDegrees(5.76f, 6f)
                         < TransformMath.fieldOfViewDegrees(5.76f, 4.3f));
+    }
+
+    /**
+     * A camera2 camera's angle of view is its active array's: by the lens's own calibration where
+     * it publishes one, or else by the active array's share of the physical sensor.
+     */
+    @Test
+    public void aCameraAngleOfViewComesFromItsCalibrationOrItsActiveArray() {
+        Rect active = new Rect(0, 0, 4000, 3000);
+        Size pixels = new Size(4032, 3024);
+        SizeF sensor = new SizeF(5.76f, 4.32f);
+        float[] intrinsics = {3200f, 3200f, 2000f, 1500f, 0f};
+        assertEquals("2*atan(2000/3200)", 64.01f,
+                TransformMath.fieldOfViewDegrees(true, intrinsics, active, pixels, sensor, 4.3f),
+                0.05f);
+        assertEquals("2*atan(1500/3200)", 50.22f,
+                TransformMath.fieldOfViewDegrees(false, intrinsics, active, pixels, sensor, 4.3f),
+                0.05f);
+        // Without one, the 4000 of the 4032 pixels across the 5.76mm sensor that frames show.
+        assertEquals("2*atan(5.714/8.6)", 67.20f,
+                TransformMath.fieldOfViewDegrees(true, null, active, pixels, sensor, 4.3f),
+                0.05f);
+        // A calibration left at zero, or one no lens could have, is not believed.
+        assertEquals(67.20f, TransformMath.fieldOfViewDegrees(true,
+                new float[] {0f, 0f, 0f, 0f, 0f}, active, pixels, sensor, 4.3f), 0.05f);
+        assertEquals(67.20f, TransformMath.fieldOfViewDegrees(true,
+                new float[] {10f, 10f, 0f, 0f, 0f}, active, pixels, sensor, 4.3f), 0.05f);
+        // The whole sensor when the arrays are not known; nothing when the sensor is not either.
+        assertEquals("2*atan(5.76/8.6)", 67.63f,
+                TransformMath.fieldOfViewDegrees(true, null, null, null, sensor, 4.3f), 0.05f);
+        assertEquals(0f, TransformMath.fieldOfViewDegrees(true, null, active, pixels, null, 4.3f),
+                0f);
     }
 
     /** A camera that will not say how big its sensor is gets no answer invented for it. */
@@ -154,6 +187,34 @@ public class TransformMathTest {
         assertPointMapsTo(transform, 1600f, 800f, 600f, 400f);
         // And the center of the frame is still the center of the view.
         assertPointMapsTo(transform, 800f, 400f, 200f, 200f);
+    }
+
+    /** Fitting inside the view letterboxes the frame instead, and keeps its center centered. */
+    @Test
+    public void fittingInsideLetterboxesRatherThanCrops() {
+        Matrix transform = TransformMath.centerInside(
+                new RectF(0f, 0f, 1600f, 800f), 0, false, 400, 400);
+
+        float[] values = new float[9];
+        transform.getValues(values);
+        assertEquals(values[Matrix.MSCALE_X], values[Matrix.MSCALE_Y], TOLERANCE);
+
+        // Scaled to fit a 400x400 view, the frame is 400 by 200, with 100 bare above and below.
+        assertPointMapsTo(transform, 0f, 0f, 0f, 100f);
+        assertPointMapsTo(transform, 1600f, 800f, 400f, 300f);
+        assertPointMapsTo(transform, 800f, 400f, 200f, 200f);
+    }
+
+    /** A quarter turn is fitted by the turned frame's shape. */
+    @Test
+    public void fittingInsideAppliesTheRotationFirst() {
+        Matrix transform = TransformMath.centerInside(
+                new RectF(0f, 0f, 640f, 480f), 90, false, 960, 640);
+
+        // Upright, the frame is 480 by 640, so it fills the height and leaves 240 at each side.
+        assertPointMapsTo(transform, 0f, 480f, 240f, 0f);
+        assertPointMapsTo(transform, 640f, 0f, 720f, 640f);
+        assertTrue(TransformMath.centerInside(new RectF(), 0, false, 10, 10).isIdentity());
     }
 
     @Test

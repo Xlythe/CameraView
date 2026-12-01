@@ -46,6 +46,10 @@ public class ShadowRecordingGles20 {
     /** Whether a shader compiles, so a test can stand in for a driver that refuses one. */
     private static boolean sShadersCompile = true;
 
+    /** What {@code glGetString(GL_EXTENSIONS)} says, so a test can stand in for a GPU's. */
+    @Nullable
+    private static String sExtensions;
+
     /** What a framebuffer reports, so a test can stand in for one that cannot draw offscreen. */
     private static int sFramebufferStatus = GLES20.GL_FRAMEBUFFER_COMPLETE;
 
@@ -209,6 +213,7 @@ public class ShadowRecordingGles20 {
         synchronized (sLock) {
             sLastName = 0;
             sShadersCompile = true;
+            sExtensions = null;
             sFramebufferStatus = GLES20.GL_FRAMEBUFFER_COMPLETE;
             sLocations.clear();
             sLocationNames.clear();
@@ -224,6 +229,20 @@ public class ShadowRecordingGles20 {
             sTexture2dBound = 0;
             sExternalTextureBound = 0;
             sViewport = new int[] {0, 0, 0, 0};
+        }
+    }
+
+    /** Sets what {@code glGetString(GL_EXTENSIONS)} says. */
+    public static void setExtensions(@Nullable String extensions) {
+        synchronized (sLock) {
+            sExtensions = extensions;
+        }
+    }
+
+    @Implementation
+    protected static String glGetString(int name) {
+        synchronized (sLock) {
+            return name == GLES20.GL_EXTENSIONS ? sExtensions : null;
         }
     }
 
@@ -338,6 +357,17 @@ public class ShadowRecordingGles20 {
     @Implementation
     protected static void glUniform4fv(int location, int count, float[] v, int offset) {
         recordUniform(location, v, offset, 4);
+    }
+
+    @Implementation
+    protected static void glUniformMatrix3fv(int location, int count, boolean transpose,
+            float[] value, int offset) {
+        recordUniform(location, value, offset, 9);
+    }
+
+    @Implementation
+    protected static void glUniform3fv(int location, int count, float[] v, int offset) {
+        recordUniform(location, v, offset, 3);
     }
 
     @Implementation

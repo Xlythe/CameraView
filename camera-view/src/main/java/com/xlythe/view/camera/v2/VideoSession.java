@@ -12,12 +12,16 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.location.Location;
 import android.media.CamcorderProfile;
+import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.util.Log;
+import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
 
@@ -54,10 +58,53 @@ class VideoSession extends PictureSession {
     /** Whether this session carries a still output alongside the recording. */
     private final boolean mSnapshotSupported;
 
+    /** What a slow-motion recording is made at, or null for an ordinary recording. */
+    @Nullable
+    private final HighSpeed mHighSpeed;
+
     VideoSession(Camera2Module camera2Module, File file) {
+        this(camera2Module, file, null);
+    }
+
+    /** @param highSpeed what to record slow motion at, or null to record normally */
+    VideoSession(Camera2Module camera2Module, File file, @Nullable HighSpeed highSpeed) {
         super(camera2Module);
-        mVideoSurface = new VideoSurface(camera2Module, file, getPreviewSurface());
-        mSnapshotSupported = camera2Module.isRecordingSnapshotSupported();
+        mHighSpeed = highSpeed;
+        mVideoSurface = new VideoSurface(camera2Module, file, getPreviewSurface(), highSpeed);
+        mSnapshotSupported = highSpeed == null && camera2Module.isRecordingSnapshotSupported();
+        if (highSpeed != null) {
+            // A high-speed session takes its surfaces only at the size published for it, the
+            // preview's included.
+            requirePreviewSize(highSpeed.mSize);
+        }
+    }
+
+    /**
+     * The size and frame rate range a slow-motion recording is made at, both as the camera
+     * published them: a constrained high-speed session refuses any other.
+     */
+    static final class HighSpeed {
+        /** The size of the preview and the recording alike. */
+        @NonNull
+        final Size mSize;
+        /** The range the camera is asked to hold, ending at the frame rate recorded at. */
+        @NonNull
+        final Range<Integer> mFrameRateRange;
+
+        HighSpeed(@NonNull Size size, @NonNull Range<Integer> frameRateRange) {
+            mSize = size;
+            mFrameRateRange = frameRateRange;
+        }
+
+        /** How many frames a second the camera takes. */
+        int getFrameRate() {
+            return mFrameRateRange.getUpper();
+        }
+    }
+
+    @Override
+    public boolean isHighSpeed() {
+        return mHighSpeed != null;
     }
 
     /**
@@ -67,7 +114,7 @@ class VideoSession extends PictureSession {
      * upwards - it is the combination every camera app's video-snapshot button uses - but only
      * with the still no larger than the recording, which is what {@link #maxPictureSize} says.
      * A LEGACY camera has no such guarantee, so it records without one rather than risking a
-     * session it cannot configure.</p>
+     * session it cannot configure. A slow-motion session takes no still at all.</p>
      */
     @Override
     protected boolean hasStillCapture() {
@@ -87,6 +134,32 @@ class VideoSession extends PictureSession {
         return false;
     }
 
+    // A constrained high-speed session names no dynamic range, so slow motion records and frames
+    // SDR whatever the module asks for.
+    @Override
+    protected boolean recordsHdr() {
+        return mHighSpeed == null && getModule().recordsHdr();
+    }
+
+    @Override
+    protected boolean framesHdr() {
+        return mHighSpeed == null && super.framesHdr();
+    }
+
+    @Override
+    public long getDynamicRangeProfile(@NonNull Surface surface) {
+        if (mVideoSurface.mIsInitialized && mVideoSurface.mHdr
+                && surface == mVideoSurface.getSurface()) {
+            return getPreviewSurfaceProfile();
+        }
+        return super.getDynamicRangeProfile(surface);
+    }
+
+    /** The profile the preview streams in, which an HDR recording shares. */
+    private long getPreviewSurfaceProfile() {
+        return super.getDynamicRangeProfile(getPreviewSurface().getSurface());
+    }
+
     @Override
     protected boolean allowsRaw() {
         return false;
@@ -94,6 +167,11 @@ class VideoSession extends PictureSession {
 
     @Override
     protected boolean allowsMaximumResolution() {
+        return false;
+    }
+
+    @Override
+    protected boolean allowsMotionPhoto() {
         return false;
     }
 
@@ -111,10 +189,14 @@ class VideoSession extends PictureSession {
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
+        if (mHighSpeed != null) {
+            return createHighSpeedRequest(device, mHighSpeed);
+        }
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -130,6 +212,38 @@ class VideoSession extends PictureSession {
         return builder.build();
     }
 
+    /**
+     * A slow-motion request: the frame rate range that runs the camera fast, and of the rest only
+     * what a high-speed request takes - exposure, metering and zoom. The camera sets every other
+     * control itself in this mode.
+     */
+    private CaptureRequest createHighSpeedRequest(@NonNull CameraDevice device,
+            @NonNull HighSpeed highSpeed) throws CameraAccessException {
+        CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
+        applyExposureCompensation(builder);
+        applyExposureLock(builder);
+        if (mMeteringRectangle != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
+        }
+        applyZoom(builder);
+        builder.addTarget(getPreviewSurface().getSurface());
+        builder.addTarget(mVideoSurface.getSurface());
+        return builder.build();
+    }
+
+    /** Starts the repeating request, as a burst the camera builds for a high-speed session. */
+    private void setRepeating(@NonNull CameraCaptureSession session,
+            @NonNull CaptureRequest request,
+            @Nullable CameraCaptureSession.CaptureCallback callback) throws CameraAccessException {
+        if (mHighSpeed != null && Build.VERSION.SDK_INT >= 23) {
+            HighSpeedCapture.setRepeatingBurst(session, request, callback, getHandler());
+            return;
+        }
+        session.setRepeatingRequest(request, callback, getHandler());
+    }
+
     @Override
     boolean feedsAnEncoder() {
         return true;
@@ -143,7 +257,7 @@ class VideoSession extends PictureSession {
         }
 
         mVideoSurface.mAwaitingRecording = true;
-        session.setRepeatingRequest(createCaptureRequest(device), new CameraCaptureSession.CaptureCallback() {
+        setRepeating(session, createCaptureRequest(device), new CameraCaptureSession.CaptureCallback() {
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
                 if (mVideoSurface.mAwaitingRecording) {
@@ -156,7 +270,7 @@ class VideoSession extends PictureSession {
                     faces.onCaptureCompleted(session, request, result);
                 }
             }
-        }, getHandler());
+        });
     }
 
     @Override
@@ -171,7 +285,7 @@ class VideoSession extends PictureSession {
             return;
         }
 
-        session.setRepeatingRequest(createCaptureRequest(device), repeatingCallback(), getHandler());
+        setRepeating(session, createCaptureRequest(device), repeatingCallback());
     }
 
     /** A pre-flash would light the recording, so a snapshot is taken as the moment stands. */
@@ -307,6 +421,14 @@ class VideoSession extends PictureSession {
     @MainThread
     private void attachRecorderToRenderer() {
         Camera2Module module = getModule();
+        if (mHighSpeed != null) {
+            // The camera writes a slow-motion recording itself: the session has room for nothing
+            // between them, and the module refuses one from a front camera or while frames are
+            // drawn.
+            mPath = RecordingPath.CAMERA;
+            module.setRecordingMirrored(false);
+            return;
+        }
         boolean frontFacing = module.isUsingFrontFacingCamera();
         FrameRenderThread effect = module.getEffect();
         mPath = recordingPath(effect != null, frontFacing, module.isGlAvailable());
@@ -506,6 +628,14 @@ class VideoSession extends PictureSession {
         private boolean mIsRecordingVideo;
         private boolean mIsInitialized;
         private boolean mAwaitingRecording;
+        /** Whether the recording is HDR: HLG, encoded as HEVC Main 10. */
+        private boolean mHdr;
+        /**
+         * The recorder's input, kept once asked for. The recorder hands out a new Surface object
+         * each time, and the session tells its outputs apart by the object it was given.
+         */
+        @Nullable
+        private Surface mRecorderSurface;
 
         /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
@@ -519,29 +649,47 @@ class VideoSession extends PictureSession {
         private final File mFile;
         private final CameraSurface mPreviewSurface;
 
-        VideoSurface(Camera2Module cameraView, @NonNull File file, CameraSurface previewSurface) {
+        /** What a slow-motion recording is made at, or null for an ordinary recording. */
+        @Nullable
+        private final HighSpeed mHighSpeed;
+
+        VideoSurface(Camera2Module cameraView, @NonNull File file, CameraSurface previewSurface,
+                @Nullable HighSpeed highSpeed) {
             super(cameraView);
             mFile = file;
             mPreviewSurface = previewSurface;
+            mHighSpeed = highSpeed;
         }
 
         @Override
         void initialize(StreamConfigurationMap map) {
             if (DEBUG) Log.d(TAG, "Initializing VideoSession");
-            super.initialize(chooseSize(getSizes(map), mPreviewSurface.mSize));
+            super.initialize(mHighSpeed != null ? mHighSpeed.mSize
+                    : chooseSize(getSizes(map), mPreviewSurface.mSize));
 
             try {
+                mRecorderSurface = null;
                 mMediaRecorder = new MediaRecorder();
-                // CAMCORDER rather than MIC: on a phone with several microphones it selects the
-                // one facing the same way as the camera, and it applies the camcorder tuning
-                // instead of the voice-call tuning. The voice tuning is automatic gain control and
-                // noise suppression built for speech, which audibly pumps on music and on room
-                // ambience - exactly the material a camera records.
-                mMediaRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+                if (mHighSpeed == null) {
+                    // CAMCORDER rather than MIC: on a phone with several microphones it selects
+                    // the one facing the same way as the camera, and it applies the camcorder
+                    // tuning instead of the voice-call tuning. The voice tuning is automatic gain
+                    // control and noise suppression built for speech, which audibly pumps on
+                    // music and on room ambience - exactly the material a camera records.
+                    mMediaRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+                }
                 mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 int intCameraId = getIntCameraId();
                 CamcorderProfile profile = chooseProfile(intCameraId, getQuality());
-                mMediaRecorder.setProfile(profile);
+                // A constrained high-speed session names no dynamic range, so slow motion is SDR.
+                mHdr = mHighSpeed == null && mCameraView.recordsHdr();
+                if (mHighSpeed != null) {
+                    setUpSlowMotion(profile, mHighSpeed);
+                } else if (mHdr) {
+                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level());
+                } else {
+                    mMediaRecorder.setProfile(profile);
+                }
                 mMediaRecorder.setOutputFile(mFile.getAbsolutePath());
                 mMediaRecorder.setMaxDuration((int) mCameraView.getMaxVideoDuration());
                 mMediaRecorder.setMaxFileSize(mCameraView.getMaxVideoSize());
@@ -567,7 +715,7 @@ class VideoSession extends PictureSession {
                         getWidth(), getHeight()));
                 // setProfile set the audio rate from the profile too, and it falls short in the
                 // same way.
-                int audioBitRate = audioBitRateFor(
+                int audioBitRate = mHighSpeed != null ? 0 : audioBitRateFor(
                         profile, highestProfile(intCameraId), getWidth(), getHeight());
                 if (audioBitRate > 0) {
                     mMediaRecorder.setAudioEncodingBitRate(audioBitRate);
@@ -587,9 +735,53 @@ class VideoSession extends PictureSession {
             }
         }
 
+        /**
+         * Sets the recorder up for slow motion from a profile's container and codec, in place of
+         * {@link MediaRecorder#setProfile}, which would set up audio too.
+         *
+         * <p>The camera fills the surface at the capture rate and the file plays at the playback
+         * rate, so a player shows the frames further apart than they were taken. MediaRecorder
+         * records video alone in this mode, so there is no audio source to set either. The file
+         * plays at the rate an ordinary one does, so it gets an ordinary file's bit rate, set by
+         * the caller for its size.</p>
+         */
+        private void setUpSlowMotion(@NonNull CamcorderProfile profile,
+                @NonNull HighSpeed highSpeed) {
+            mMediaRecorder.setOutputFormat(profile.fileFormat);
+            mMediaRecorder.setVideoEncoder(profile.videoCodec);
+            mMediaRecorder.setVideoFrameRate(SlowMotion.PLAYBACK_FRAME_RATE);
+            mMediaRecorder.setCaptureRate(highSpeed.getFrameRate());
+        }
+
+        /**
+         * Sets up a recorder the way {@link MediaRecorder#setProfile} would, except that the
+         * video is HEVC Main 10. The camera's 10-bit HLG frames then reach the file as HLG; a
+         * profile's own encoder is 8-bit, and setProfile allows no other encoder after it.
+         */
+        @VisibleForTesting
+        static void setHdrProfile(@NonNull MediaRecorder recorder,
+                @NonNull CamcorderProfile profile, int level) {
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setVideoFrameRate(profile.videoFrameRate);
+            recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            recorder.setVideoEncodingBitRate(profile.videoBitRate);
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
+            if (Build.VERSION.SDK_INT >= 26) {
+                recorder.setVideoEncodingProfileLevel(
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, level);
+            }
+            recorder.setAudioEncodingBitRate(profile.audioBitRate);
+            recorder.setAudioChannels(profile.audioChannels);
+            recorder.setAudioSamplingRate(profile.audioSampleRate);
+            recorder.setAudioEncoder(profile.audioCodec);
+        }
+
         @Override
         Surface getSurface() {
-            return mMediaRecorder.getSurface();
+            if (mRecorderSurface == null) {
+                mRecorderSurface = mMediaRecorder.getSurface();
+            }
+            return mRecorderSurface;
         }
 
         boolean isRecording() {
@@ -662,6 +854,7 @@ class VideoSession extends PictureSession {
 
         @Override
         void close() {
+            mRecorderSurface = null;
             if (mMediaRecorder != null) {
                 mMediaRecorder.release();
                 mMediaRecorder = null;

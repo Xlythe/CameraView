@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.os.Handler;
 import android.graphics.Rect;
+import android.util.Size;
 
 import com.xlythe.view.camera.CameraView;
 
@@ -21,6 +22,7 @@ import org.mockito.Mockito;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -93,6 +95,32 @@ public class Camera2ModuleTest {
     @Test
     public void testLensFacing() {
         assertFalse(module.hasFrontFacingCamera());
+    }
+
+    /** Asked for a lens the device lacks, Camera2 keeps the one it has and reports it. */
+    @Test
+    public void aMissingFrontLensLeavesTheBackOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.LENS_FACING_BACK, 90);
+        Camera2Module backOnly = new Camera2Module(new CameraView(context));
+
+        backOnly.setLensFacing(CameraView.LensFacing.FRONT);
+
+        assertEquals(FakeCamera2.BACK_ID, backOnly.getActiveCamera());
+        assertFalse(backOnly.isUsingFrontFacingCamera());
+    }
+
+    /** And with only a front lens, that is the one it opens, whatever was asked for. */
+    @Test
+    public void aMissingBackLensOpensTheFrontOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.FRONT_ID,
+                CameraCharacteristics.LENS_FACING_FRONT, 270);
+        Camera2Module frontOnly = new Camera2Module(new CameraView(context));
+
+        frontOnly.setLensFacing(CameraView.LensFacing.BACK);
+
+        assertEquals(FakeCamera2.FRONT_ID, frontOnly.getActiveCamera());
+        assertTrue(frontOnly.isUsingFrontFacingCamera());
     }
 
     @Test
@@ -206,5 +234,14 @@ public class Camera2ModuleTest {
     public void restoreIgnoresMissingModuleState() {
         module.onRestoreInstanceState(null);
         module.close();
+    }
+
+    /** The still cap on LIMITED hardware is the largest a recording could be. */
+    @Test
+    public void largestOfIsByArea() {
+        assertEquals(new Size(3840, 2160), Camera2Module.largestOf(new Size[] {
+                new Size(1920, 1080), new Size(3840, 2160), new Size(3000, 2000)}));
+        assertNull(Camera2Module.largestOf(new Size[0]));
+        assertNull(Camera2Module.largestOf(null));
     }
 }

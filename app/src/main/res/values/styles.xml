@@ -10,6 +10,24 @@
         <item name="textAppearanceBody2">@style/TextAppearance.App.Body2</item>
     </style>
 
+    <!-- One of the viewer's choices along its bottom bar. -->
+    <style name="ViewerChoice">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:buttonTint">#FFFFFF</item>
+        <item name="android:textColor">#FFFFFF</item>
+    </style>
+
+    <!-- One of the editor's tool buttons. -->
+    <style name="EditorTool">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="tint">?attr/colorControlNormal</item>
+    </style>
+
     <style name="TextAppearance.App.Headline6" parent="TextAppearance.MaterialComponents.Subtitle1">
         <item name="android:textColor">#FFFFFF</item>
     </style>

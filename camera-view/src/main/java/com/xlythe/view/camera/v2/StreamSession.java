@@ -13,10 +13,12 @@ import android.util.Size;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import com.xlythe.view.camera.stream.VideoRecorder;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -54,6 +56,12 @@ class StreamSession extends PictureSession {
         return mStreamSurface.mSurfaceProvider;
     }
 
+    /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
+    @Override
+    protected boolean framesHdr() {
+        return false;
+    }
+
     @Override
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map) {
         mStreamSurface.initialize(map);
@@ -79,6 +87,18 @@ class StreamSession extends PictureSession {
         return false;
     }
 
+    /** The stream's encoder holds the slot a motion photo's would take. */
+    @Override
+    protected boolean allowsMotionPhoto() {
+        return false;
+    }
+
+    /** The camera writes the stream straight into its 8-bit encoder, so it streams SDR. */
+    @Override
+    protected boolean allowsHlgIntoEffect() {
+        return false;
+    }
+
     /**
      * A still is taken as the moment stands, as a recording's snapshot is: the stream's
      * repeating request runs without the flash strategy a pre-flash would be metered against.
@@ -93,6 +113,7 @@ class StreamSession extends PictureSession {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -160,7 +181,12 @@ class StreamSession extends PictureSession {
             Size[] supported = map.getOutputSizes(MediaCodec.class);
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
-                super.initialize(Collections.max(candidates, new CompareSizesByArea()));
+                // The preview's shape where the camera offers it, as CameraX picks: a camera crops
+                // each stream to its own shape, so a frame of another shape shows another view.
+                List<Size> previewShaped = sameShape(candidates, mPreviewSurface.mSize);
+                super.initialize(Collections.max(
+                        previewShaped.isEmpty() ? candidates : previewShaped,
+                        new CompareSizesByArea()));
                 return;
             }
 
@@ -174,6 +200,23 @@ class StreamSession extends PictureSession {
             }
             Log.w(TAG, "Camera reports no MediaCodec sizes, falling back to the preview");
             super.initialize(mPreviewSurface.mSize);
+        }
+
+        /** The sizes the shape of the given one, to within a percent, or none if it is null. */
+        @NonNull
+        private static List<Size> sameShape(@NonNull List<Size> sizes, @Nullable Size shape) {
+            List<Size> same = new ArrayList<>();
+            if (shape == null) {
+                return same;
+            }
+            for (Size size : sizes) {
+                long across = (long) size.getWidth() * shape.getHeight();
+                long down = (long) shape.getWidth() * size.getHeight();
+                if (Math.abs(across - down) * 100 <= down) {
+                    same.add(size);
+                }
+            }
+            return same;
         }
 
         @Override

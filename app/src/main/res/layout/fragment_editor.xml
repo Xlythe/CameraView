@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?android:attr/colorBackground"
+    android:orientation="vertical"
+    tools:context=".EditorFragment">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- The picture, with the drawing and stickers over it, in the picture's own pixels. -->
+        <FrameLayout
+            android:id="@+id/editor_canvas"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <ImageView
+                android:id="@+id/editor_picture"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/editor_picture"
+                android:scaleType="fitCenter" />
+
+            <com.xlythe.view.camera.edit.DrawingView
+                android:id="@+id/editor_drawing"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.xlythe.view.camera.edit.OverlayView
+                android:id="@+id/editor_overlays"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- Shown while a sticker is chosen; dragging it here removes it. -->
+            <ImageView
+                android:id="@+id/editor_delete_zone"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="16dp"
+                android:background="@drawable/editor_delete_zone"
+                android:contentDescription="@string/editor_delete_zone"
+                android:padding="16dp"
+                android:src="@drawable/ic_delete"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- Crops, turns and squares up the picture, drawing and stickers together. -->
+        <com.xlythe.view.camera.edit.CropView
+            android:id="@+id/editor_crop"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <ProgressBar
+            android:id="@+id/editor_progress"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center" />
+    </FrameLayout>
+
+    <!-- The chosen tool's controls. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="72dp">
+
+        <LinearLayout
+            android:id="@+id/editor_crop_tools"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/editor_rotate"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_rotate"
+                android:src="@drawable/ic_rotate_right" />
+
+            <ImageButton
+                android:id="@+id/editor_flip"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_flip"
+                android:src="@drawable/ic_flip" />
+
+            <ImageButton
+                android:id="@+id/editor_aspect"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_aspect"
+                android:src="@drawable/ic_aspect_ratio" />
+
+            <ImageButton
+                android:id="@+id/editor_document"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_document"
+                android:src="@drawable/ic_document_scanner" />
+
+            <ImageButton
+                android:id="@+id/editor_perspective"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_perspective"
+                android:src="@drawable/ic_perspective" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/editor_straighten"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:contentDescription="@string/editor_straighten"
+                android:stepSize="0.5"
+                android:value="0"
+                android:valueFrom="-45"
+                android:valueTo="45" />
+        </LinearLayout>
+
+        <com.xlythe.view.camera.edit.FilterStripView
+            android:id="@+id/editor_filters"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+
+        <com.xlythe.view.camera.edit.BrushPanelView
+            android:id="@+id/editor_brushes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/editor_sticker_tools"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/editor_sticker_heart"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_sticker_heart"
+                android:scaleType="fitCenter" />
+
+            <ImageButton
+                android:id="@+id/editor_sticker_star"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_sticker_star"
+                android:scaleType="fitCenter" />
+
+            <ImageButton
+                android:id="@+id/editor_text"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_text"
+                android:src="@drawable/ic_text_fields" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <com.google.android.material.tabs.TabLayout
+        android:id="@+id/editor_tools"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:tabGravity="fill"
+        app:tabMode="fixed" />
+</LinearLayout>

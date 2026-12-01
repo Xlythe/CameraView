@@ -2,14 +2,18 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
 import android.media.MediaMetadataRetriever;
 import android.view.TextureView;
+import android.view.ViewGroup;
 
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 
@@ -17,6 +21,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
@@ -29,6 +34,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * VideoView, given something to play.
@@ -37,12 +44,9 @@ import java.io.InputStream;
  * view waited for a surface forever, so the preparing, the playing and the teardown - most of the
  * class - could not run at all.</p>
  *
- * <p>What is not covered here is a file that gets as far as a prepared decoder. The view opens one
- * through a FileDescriptor and reads its dimensions with MediaMetadataRetriever first, and
- * Robolectric's shadows for those need the container registered against the very descriptor the
- * view happens to open; until that is arranged the player is handed a source it knows nothing
- * about. The streaming path, the state the view keeps around it, and the teardown are all
- * reachable without it.</p>
+ * <p>Only the tests that prepare a file put the view in a window: its TextureView reports a
+ * surface only once attached, and nothing is prepared without one. The rest check what the view
+ * does with a file it has not prepared.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, shadows = {ShadowAvailableTextureView.class})
@@ -53,6 +57,10 @@ public class VideoViewLifecycleTest {
     /** What Robolectric's MediaPlayer reports about anything it is given. */
     private static final ShadowMediaPlayer.MediaInfo MEDIA_INFO =
             new ShadowMediaPlayer.MediaInfo(5_000 /* duration */, 0 /* preparation delay */);
+
+    /** What it reports about a file it takes a second to prepare. */
+    private static final ShadowMediaPlayer.MediaInfo SLOW_MEDIA_INFO =
+            new ShadowMediaPlayer.MediaInfo(5_000 /* duration */, 1_000 /* preparation delay */);
 
     private Context context;
     private VideoView videoView;
@@ -182,6 +190,68 @@ public class VideoViewLifecycleTest {
         assertEquals(before, transformOfTheTextureView());
     }
 
+    /**
+     * Gives the view a file that takes a second to prepare, on a player that answers a call made
+     * in the wrong state as the platform does, with an error, and counts the files that fail.
+     */
+    private AtomicInteger givenASlowFileThatReportsFailures() {
+        ShadowMediaPlayer.setMediaInfoProvider(dataSource -> SLOW_MEDIA_INFO);
+        ShadowMediaPlayer.setCreateListener((player, shadow) -> {
+            shadow.doSetDataSource(DataSource.toDataSource(VIDEO));
+            shadow.setInvalidStateBehavior(ShadowMediaPlayer.InvalidStateBehavior.EMULATE);
+        });
+        AtomicInteger failures = new AtomicInteger();
+        videoView.setPrepareListener(new VideoView.PrepareListener() {
+            @Override public void onPrepared() {}
+
+            @Override public void onPrepareFailed() {
+                failures.incrementAndGet();
+            }
+        });
+        attachToAWindow();
+        givenAVideoToShow();
+        awaitThePlayer(ShadowMediaPlayer.State.PREPARING);
+        return failures;
+    }
+
+    /** The state Robolectric's player is in. */
+    private ShadowMediaPlayer.State stateOfThePlayer() {
+        android.media.MediaPlayer player = videoView.getMediaPlayer();
+        assertNotNull("the view never made a player", player);
+        return org.robolectric.Shadows.shadowOf(player).getState();
+    }
+
+    /** Puts the view in a window, which is when its TextureView reports a surface. */
+    private void attachToAWindow() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        activity.setContentView(videoView, new ViewGroup.LayoutParams(640, 480));
+        videoView.layout(0, 0, 640, 480);
+        idle();
+    }
+
+    /** Idles the main looper until the view's player is in one of the given states. */
+    private void awaitThePlayer(ShadowMediaPlayer.State... states) {
+        java.util.List<ShadowMediaPlayer.State> wanted = java.util.Arrays.asList(states);
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (true) {
+            idle();
+            android.media.MediaPlayer player = videoView.getMediaPlayer();
+            if (player != null
+                    && wanted.contains(org.robolectric.Shadows.shadowOf(player).getState())) {
+                return;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("the player never reached " + wanted + ": "
+                        + (player == null ? "none" : stateOfThePlayer()));
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
     /** Gives the view something to show, which is what makes it build a TextureView. */
     private void givenAVideoToShow() {
         videoView.setFile(file);
@@ -210,6 +280,79 @@ public class VideoViewLifecycleTest {
 
         assertTrue(videoView.pause());
         assertFalse(videoView.isPlaying());
+    }
+
+    /**
+     * Played while it is still being prepared, a file starts once it is prepared. A player
+     * started before then reports an error of its own, "start called in state 4", which was taken
+     * for the file failing: on Android 9 a video put back on screen and played at once never
+     * played again.
+     */
+    @Test
+    public void playedWhilePreparingAFileStartsOncePrepared() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+        assertEquals(ShadowMediaPlayer.State.PREPARING, stateOfThePlayer());
+
+        assertTrue(videoView.play());
+        idle();
+        assertEquals(0, failures.get());
+        assertTrue("playing is what was asked for", videoView.isPlaying());
+        assertFalse(videoView.isPrepared());
+        assertEquals("the player starts once prepared", ShadowMediaPlayer.State.PREPARING,
+                stateOfThePlayer());
+
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+
+        assertEquals(0, failures.get());
+        assertTrue(videoView.isPrepared());
+        assertTrue(videoView.isPlaying());
+        assertEquals(ShadowMediaPlayer.State.STARTED, stateOfThePlayer());
+    }
+
+    /** Paused before it was prepared, a file that was asked to play does not start. */
+    @Test
+    public void pausedWhilePreparingAFileDoesNotStart() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+
+        assertTrue(videoView.play());
+        assertTrue(videoView.pause());
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+
+        assertEquals(0, failures.get());
+        assertFalse(videoView.isPlaying());
+        assertNotEquals(ShadowMediaPlayer.State.STARTED, stateOfThePlayer());
+    }
+
+    /** Asked to show its first frame while preparing, it waits: preparing shows that itself. */
+    @Test
+    public void seekingWhilePreparingIsLeftToThePreparing() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+
+        videoView.seekToFirstFrame();
+        idle();
+        assertEquals(0, failures.get());
+        assertEquals(ShadowMediaPlayer.State.PREPARING, stateOfThePlayer());
+
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+        assertEquals(0, failures.get());
+        assertFalse(videoView.isPlaying());
+    }
+
+    /** A play asked for before the view went away is not carried to the player made after it. */
+    @Test
+    public void aPlayAskedForBeforeDetachingIsForgotten() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+        assertTrue(videoView.play());
+
+        videoView.onDetachedFromWindow();
+        // Back on screen, the view prepares the file again on the surface it is given.
+        videoView.onSurfaceTextureAvailable(new SurfaceTexture(0), 640, 480);
+        awaitThePlayer(ShadowMediaPlayer.State.PREPARING);
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+
+        assertEquals(0, failures.get());
+        assertFalse(videoView.isPlaying());
+        assertNotEquals(ShadowMediaPlayer.State.STARTED, stateOfThePlayer());
     }
 
     /** Completion is reported, which is how a caller loops or moves on. */

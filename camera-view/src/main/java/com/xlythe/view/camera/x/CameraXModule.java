@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -21,6 +22,7 @@ import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
 import android.os.AsyncTask;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,7 +30,6 @@ import android.util.Log;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
-import android.util.SizeF;
 import android.view.Surface;
 import android.view.View;
 
@@ -37,15 +38,19 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraControl;
+import androidx.camera.camera2.interop.Camera2CameraControl;
 import androidx.camera.camera2.interop.Camera2CameraInfo;
 import androidx.camera.camera2.interop.Camera2Interop;
+import androidx.camera.camera2.interop.CaptureRequestOptions;
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
+import androidx.camera.camera2.interop.SessionConfigCamera2Configurator;
 import androidx.camera.core.CameraEffect;
 import androidx.camera.core.CameraInfo;
 import androidx.camera.core.ExperimentalZeroShutterLag;
@@ -102,12 +107,16 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
 import com.xlythe.view.camera.Barcode;
+import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -115,11 +124,15 @@ import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.v2.Camera2Module;
+import com.xlythe.view.camera.stream.MotionPhotoRecorder;
+import com.xlythe.view.camera.stream.RenderedMotionInput;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -135,11 +148,20 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
 
+import kotlin.Unit;
+
 /** A CameraView backend implemented with CameraX. */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Maximum time CameraX may take to report a still-image terminal callback. */
     private static final long IMAGE_CAPTURE_TIMEOUT_MILLIS = 15_000;
+    /**
+     * How many burst pictures are handed to CameraX at once. It takes them one after another, and
+     * with a few queued the next is always waiting when one is captured, while it is still saved.
+     * A drawn burst asks for one at a time, since each drawing is a full-size bitmap until it is
+     * written.
+     */
+    static final int BURST_PICTURES_IN_FLIGHT = 3;
     /**
      * How many RAW frames, and how many results, may wait to be paired. Captures are taken one at
      * a time here, so the second slot only covers one left behind by a capture CameraX abandoned.
@@ -208,8 +230,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private final Set<VideoRecorder.SurfaceProvider> mSurfaceProviders = new LinkedHashSet<>();
     /** Custom Preview use cases in the currently bound atomic use-case group. */
     private final Map<VideoRecorder.SurfaceProvider, Preview> mBoundStreamPreviews = new LinkedHashMap<>();
+    /** The custom stream surfaces CameraX still holds, so a detach can wait for their release. */
+    private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
+    /**
+     * The SessionConfig the bound use cases went in through, or null when they were bound as a
+     * list. CameraX lets use cases go only the way they were bound: unbinding them one by one
+     * from a SessionConfig does nothing, and the next bind is refused.
+     */
+    @Nullable private SessionConfig mBoundSessionConfig;
     /** Plain Activity containing CameraView when it does not expose a LifecycleOwner. */
     @Nullable private Activity mHostActivity;
     /** Last started/stopped state reported by the plain Activity host. */
@@ -250,8 +280,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mVideoStarted;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
+    /**
+     * How the recording under way is made in slow motion, or null for an ordinary one. Set as a
+     * slow-motion recording starts, and bound as a session of its own; see
+     * {@link #bindSlowMotion}.
+     */
+    @Nullable private CameraXSlowMotion.Choice mSlowMotion;
+
+    /**
+     * What the back camera records slow motion at, asked of CameraX once and kept, since the
+     * answer belongs to the lens and asking builds a session per quality. Null until asked.
+     */
+    @Nullable private Map<Quality, Set<Range<Integer>>> mSlowMotionRanges;
+
     /** The GL effect every frame passes through, while a caller has asked for one. */
     @Nullable private FrameEffect mFrameEffect;
+    /**
+     * The lenses, front or back, that would not bind a motion photo's preview beside the others,
+     * so they are not asked again while this module lives.
+     */
+    private final Set<Boolean> mMotionPhotoRefusals = new HashSet<>();
 
     /**
      * Set once GL has failed here, after which this backend reports no effects and stops trying.
@@ -369,6 +417,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private long mRecordedVideoDurationMillis;
     /** Pending image destination while a terminal callback is outstanding. */
     @Nullable private File mPendingImageFile;
+    /** The burst being taken, or null. Rebinding waits for it, as it does for a picture. */
+    @Nullable private Burst mBurst;
     /** Pending maximum-duration stop task for the active recording. */
     @Nullable private Runnable mDurationStopTask;
     /** Pending still-image timeout task. */
@@ -411,6 +461,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private float mSnapshotExposureStep;
     /** Snapshot of low-light boost availability guarded by mSnapshotLock. */
     private boolean mSnapshotLowLightBoostSupported;
+    /** Snapshot of whether the bound camera writes Display P3 pictures guarded by mSnapshotLock. */
+    private boolean mSnapshotDisplayP3Supported;
     /**
      * Snapshot of the photo modes the active lens runs through the phone maker's processing,
      * guarded by mSnapshotLock.
@@ -471,6 +523,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int maxExposure = 0;
         float exposureStep = 0f;
         boolean lowLightBoostSupported = false;
+        boolean displayP3Supported = false;
         if (cameraInfo != null) {
             // Each of these asks the camera a separate question, and a camera that cannot answer
             // one throws rather than declining: Recorder.getVideoCapabilities, for instance,
@@ -510,6 +563,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             lowLightBoostSupported = query(cameraInfo, "low-light boost",
                     CameraInfo::isLowLightBoostSupported, false);
+            displayP3Supported = query(cameraInfo, "colour spaces", info -> listsColorSpace(
+                    info, CameraView.ColorSpace.DISPLAY_P3, ImageFormat.JPEG), false);
         }
         synchronized (mSnapshotLock) {
             mSnapshotFrontFacing = mFrontFacing;
@@ -529,6 +584,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotMaxExposure = maxExposure;
             mSnapshotExposureStep = exposureStep;
             mSnapshotLowLightBoostSupported = lowLightBoostSupported;
+            mSnapshotDisplayP3Supported = displayP3Supported;
             mSnapshotPhotoModes = Collections.unmodifiableSet(photoModes);
         }
     }
@@ -702,6 +758,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mPendingFrontFacing = null;
         mGeneration++;
         failPendingImage("Camera closed before image capture completed");
+        if (mBurst != null) mBurst.end();
         cancelRecordingTimeouts();
         cancelDurationStop();
         publishSnapshot();
@@ -718,6 +775,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void onProviderReady() {
         try {
             mCameraProvider = mCameraProviderFuture.get();
+            fallBackToALensThereIs(mCameraProvider);
             initializeExtensions();
             publishSnapshot();
             getContext().sendBroadcast(new Intent(CameraView.ACTION_CAMERA_STATE_CHANGED)
@@ -864,6 +922,39 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Log.w(TAG, "Unable to validate requested camera", error);
         }
         return false;
+    }
+
+    /**
+     * Turns to the other lens when the one asked for is missing and the other is there, as Camera2
+     * and the old camera API open the only camera there is. A lens asked for before CameraX could
+     * list its cameras was taken on trust, so this is checked once it can, and again at each bind.
+     */
+    @MainThread
+    private void fallBackToALensThereIs(@NonNull ProcessCameraProvider provider) {
+        boolean opens;
+        try {
+            opens = lensToOpen(mFrontFacing,
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_FRONT)),
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_BACK)));
+        } catch (CameraInfoUnavailableException | RuntimeException error) {
+            Log.w(TAG, "Unable to list the cameras", error);
+            return;
+        }
+        if (opens == mFrontFacing) return;
+        Log.w(TAG, "No camera found for lens facing " + (mFrontFacing ? "FRONT" : "BACK"));
+        mFrontFacing = opens;
+        publishSnapshot();
+    }
+
+    /**
+     * Whether to open the front lens: the one asked for where the device has it, otherwise the
+     * other where it has that. With neither, the request stands, and the bind reports the failure.
+     */
+    @VisibleForTesting
+    static boolean lensToOpen(boolean frontAsked, boolean hasFront, boolean hasBack) {
+        if (frontAsked ? hasFront : hasBack) return frontAsked;
+        if (frontAsked ? hasBack : hasFront) return !frontAsked;
+        return frontAsked;
     }
 
     private void applyPendingLensFacing() {
@@ -1048,7 +1139,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void setFlash(CameraView.Flash flash) {
         super.setFlash(flash);
-        runOnMainThread(() -> { if (mImageCapture != null) mImageCapture.setFlashMode(getFlashMode()); });
+        // A burst keeps the flash off, and puts this mode back once it finishes.
+        runOnMainThread(() -> {
+            if (mImageCapture != null && mBurst == null) mImageCapture.setFlashMode(getFlashMode());
+        });
     }
 
     @Override public void setDynamicRange(CameraView.DynamicRange dynamicRange) {
@@ -1071,6 +1165,83 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }
+    }
+
+    /**
+     * Whether the bound camera writes pictures in a colour space, which is what the camera2
+     * backend asks of its camera: the colour space listed for JPEG, from API 34, when a session
+     * can first be told about one.
+     */
+    @AnyThread
+    @Override public boolean isColorSpaceSupported(CameraView.ColorSpace colorSpace) {
+        if (colorSpace == CameraView.ColorSpace.SRGB) return true;
+        if (colorSpace != CameraView.ColorSpace.DISPLAY_P3 || Build.VERSION.SDK_INT < 34) {
+            return false;
+        }
+        synchronized (mSnapshotLock) {
+            return mSnapshotDisplayP3Supported;
+        }
+    }
+
+    @Override public void setColorSpace(CameraView.ColorSpace colorSpace) {
+        CameraView.ColorSpace before = getColorSpace();
+        super.setColorSpace(colorSpace);
+        if (getColorSpace() != before) {
+            // The colour space belongs to the session, so it takes hold on the next bind.
+            rebindConfiguration();
+        }
+    }
+
+    /**
+     * Whether a camera's colour space profiles list a colour space for an image format, read as
+     * the camera2 backend reads them.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static boolean listsColorSpace(@NonNull CameraInfo cameraInfo,
+            @NonNull CameraView.ColorSpace colorSpace, int format) {
+        if (Build.VERSION.SDK_INT < 34) return false;
+        try {
+            return Camera2Module.listsColorSpace(
+                    Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                            CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
+                    colorSpace, format);
+        } catch (RuntimeException | LinkageError error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its colour space profiles", error);
+            return false;
+        }
+    }
+
+    /**
+     * The colour space to name to the camera's session, or null to leave the session as it is,
+     * which is sRGB.
+     *
+     * <p>A camera that does not list the colour space for JPEG is not asked for it: a lens switch
+     * can land on one, and its session stays sRGB while the request stands for the next camera
+     * that can. A 10-bit stream is BT.2020, so a session with one leaves its colour space alone,
+     * as the camera2 backend's does, and so does a vendor extension's.</p>
+     *
+     * @param tenBit whether any output will stream in a 10-bit range
+     */
+    @MainThread
+    @Nullable private CameraView.ColorSpace sessionColorSpace(@NonNull CameraInfo cameraInfo,
+            boolean tenBit) {
+        CameraView.ColorSpace colorSpace = getColorSpace();
+        if (colorSpace == CameraView.ColorSpace.SRGB) return null;
+        if (!listsColorSpace(cameraInfo, colorSpace, ImageFormat.JPEG)) {
+            Log.w(TAG, "This camera cannot record in " + colorSpace + ", so its session is sRGB");
+            return null;
+        }
+        if (tenBit) {
+            Log.w(TAG, "An HDR stream is BT.2020, so this session leaves its colour space alone");
+            return null;
+        }
+        if (mBindsOwnPhotoMode) {
+            // The camera's own photo mode builds its own session, which says nothing of colour
+            // spaces.
+            Log.w(TAG, "A photo mode's session leaves its colour space alone");
+            return null;
+        }
+        return colorSpace;
     }
 
     /** The photo modes a phone maker's processing can run, in the order they are asked about. */
@@ -1210,6 +1381,70 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.w(TAG, "Exposure request interrupted", error);
             }
         }, mMainExecutor);
+    }
+
+    @MainThread
+    @Override public void setExposureLocked(boolean locked) {
+        super.setExposureLocked(locked);
+        applyExposureLockOnMainThread();
+    }
+
+    /**
+     * Holds or frees auto-exposure and auto white balance on the bound camera. CameraX has no
+     * lock of its own, so it goes through Camera2 interop as request options, which CameraX adds
+     * to every repeating request; a rebind applies it again.
+     */
+    @MainThread
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyExposureLockOnMainThread() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return;
+        }
+        boolean locked = isExposureLocked();
+        CaptureRequestOptions options = new CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked)
+                .build();
+        try {
+            ListenableFuture<Void> result = Camera2CameraControl.from(camera.getCameraControl())
+                    .addCaptureRequestOptions(options);
+            result.addListener(() -> {
+                try {
+                    result.get();
+                    Log.i(TAG, locked ? "The camera holds its exposure and white balance"
+                            : "The camera's exposure and white balance run again");
+                } catch (CancellationException | ExecutionException error) {
+                    // A rebind cancels it, and applies it again once bound.
+                    if (DEBUG) Log.d(TAG, "Exposure lock not applied", error);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                }
+            }, mMainExecutor);
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, "This camera cannot hold its exposure", error);
+        }
+    }
+
+    /** Whether the bound camera can hold its exposure, as its camera2 characteristics say. */
+    @MainThread
+    @Override
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public boolean canLockExposure() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            Log.w(TAG, "Could not tell whether the camera can hold its exposure", error);
+            return false;
+        }
     }
 
     @Override public int getMinExposureCompensation() {
@@ -1480,7 +1715,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     private void takePictureOnMainThread(@NonNull File file) {
         ImageCapture imageCapture = mImageCapture;
-        if (!acceptsPicture(mOpenRequested, imageCapture != null, mPendingImageFile != null,
+        if (!acceptsPicture(mOpenRequested, imageCapture != null, isCapturing(),
                 isRecording(), mSnapshotWhileRecording)) {
             Log.w(TAG, "Cannot take a picture in the current CameraX state: " + mState);
             onImageFailed();
@@ -1507,14 +1742,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             takeDrawnPicture(imageCapture, effect, file, operationId);
             return;
         }
-        ImageCapture.Metadata metadata = new ImageCapture.Metadata();
         Location location = getLocation();
-        metadata.setLocation(location);
         ExifCaptureParameters exifParameters = exifCaptureParameters();
-        metadata.setReversedHorizontal(mFrontFacing);
-        ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(file)
-                .setMetadata(metadata).build();
-        imageCapture.takePicture(options, mMainExecutor, new ImageCapture.OnImageSavedCallback() {
+        imageCapture.takePicture(outputOptions(file, location), mMainExecutor,
+                new ImageCapture.OnImageSavedCallback() {
             @Override public void onCaptureStarted() {
                 onShutter();
             }
@@ -1529,6 +1760,142 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 onImageFailed();
             }
         });
+    }
+
+    /**
+     * Where a picture is written, tagged with where it was taken and flipped as the preview is.
+     * Shared by a single picture and every picture of a burst, so the two are written alike.
+     */
+    @NonNull private ImageCapture.OutputFileOptions outputOptions(
+            @NonNull File file, @Nullable Location location) {
+        ImageCapture.Metadata metadata = new ImageCapture.Metadata();
+        metadata.setLocation(location);
+        metadata.setReversedHorizontal(mFrontFacing);
+        return new ImageCapture.OutputFileOptions.Builder(file).setMetadata(metadata).build();
+    }
+
+    /** Whether a picture or a burst is in flight, which a rebind would abort. */
+    private boolean isCapturing() {
+        return mPendingImageFile != null || mBurst != null;
+    }
+
+    @Override protected void startBurst(@NonNull Burst burst) {
+        runOnMainThread(() -> startBurstOnMainThread(burst));
+    }
+
+    /**
+     * Hands CameraX a few pictures at a time, and another as each is saved. Its own queue takes
+     * them back to back, each written and tagged as a single picture is. While frames are drawn,
+     * each picture is drawn and written as a single one is before the next is asked for. The
+     * flash is off for the burst, and comes back once the last is saved.
+     */
+    private void startBurstOnMainThread(@NonNull Burst burst) {
+        ImageCapture imageCapture = mImageCapture;
+        if (!mOpenRequested || mPaused || imageCapture == null || isRecording() || isCapturing()) {
+            Log.w(TAG, "Cannot take a burst in the current CameraX state: " + mState);
+            burst.end();
+            return;
+        }
+        mBurst = burst;
+        imageCapture.setFlashMode(ImageCapture.FLASH_MODE_OFF);
+        burst.whenFinished(() -> {
+            if (mBurst != burst) return;
+            mBurst = null;
+            imageCapture.setFlashMode(getFlashMode());
+            // Posted, because the burst finishes from inside a CameraX callback.
+            mMainHandler.post(this::rebindForSettledSize);
+        });
+        int inFlight = mFrameEffect == null ? BURST_PICTURES_IN_FLIGHT : 1;
+        for (int i = 0; i < inFlight; i++) {
+            requestBurstPicture(burst, imageCapture);
+        }
+    }
+
+    /**
+     * Asks for the burst's next picture, unless it has all it is going to take. Its Exif is
+     * finished on the burst's own thread, so the pictures reach the app in the order taken.
+     */
+    private void requestBurstPicture(@NonNull Burst burst, @NonNull ImageCapture imageCapture) {
+        File file = burst.nextFile();
+        if (file == null) return;
+        ExifCaptureParameters exifParameters =
+                exifCaptureParameters().setFlash(CameraView.Flash.OFF, hasFlash());
+        FrameEffect effect = mFrameEffect;
+        if (effect != null) {
+            requestDrawnBurstPicture(burst, imageCapture, effect, file, exifParameters);
+            return;
+        }
+        Location location = getLocation();
+        imageCapture.takePicture(outputOptions(file, location), mMainExecutor,
+                new ImageCapture.OnImageSavedCallback() {
+            @Override public void onCaptureStarted() {
+                onBurstShutter();
+            }
+            @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults results) {
+                requestBurstPicture(burst, imageCapture);
+                finishExif(file, location, exifParameters, burst.getExecutor(),
+                        () -> burst.onPictureTaken(file));
+            }
+            @Override public void onError(@NonNull ImageCaptureException error) {
+                Log.w(TAG, "Burst capture failed", error);
+                burst.onPictureFailed(file);
+            }
+        });
+    }
+
+    /**
+     * Asks for a burst picture drawn as {@link #takeDrawnPicture} draws a single one, and for the
+     * next once it is written. Waiting for the write rather than the capture keeps one full-size
+     * drawing in memory, not a queue of them, and the pictures in order.
+     */
+    @MainThread
+    private void requestDrawnBurstPicture(@NonNull Burst burst,
+            @NonNull ImageCapture imageCapture, @NonNull FrameEffect effect, @NonNull File file,
+            @NonNull ExifCaptureParameters exifParameters) {
+        boolean mirrored = mFrontFacing;
+        int quality = getPictureQuality();
+        imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
+            @Override public void onCaptureStarted() {
+                onBurstShutter();
+            }
+
+            @Override public void onCaptureSuccess(@NonNull ImageProxy image) {
+                DrawnStill still;
+                try {
+                    still = new DrawnStill(getContext(), image, mirrored, effect, file, quality,
+                            exifParameters, getLocation(),
+                            written -> mMainHandler.post(() -> onDrawnBurstPictureWritten(
+                                    burst, file, written,
+                                    () -> requestBurstPicture(burst, imageCapture))));
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    Log.e(TAG, "Failed to copy the burst picture to draw", error);
+                    burst.onPictureFailed(file);
+                    return;
+                }
+                burst.getExecutor().execute(still);
+            }
+
+            @Override public void onError(@NonNull ImageCaptureException error) {
+                Log.w(TAG, "Burst capture failed", error);
+                burst.onPictureFailed(file);
+            }
+        });
+    }
+
+    /**
+     * Reports a drawn burst picture, and asks for the next only once it is on disk. A picture that
+     * could not be drawn or written ends the burst, as a failed capture does.
+     */
+    @MainThread
+    @VisibleForTesting
+    static void onDrawnBurstPictureWritten(@NonNull Burst burst, @NonNull File file,
+            boolean written, @NonNull Runnable requestNext) {
+        if (!written) {
+            burst.onPictureFailed(file);
+            return;
+        }
+        burst.onPictureTaken(file);
+        requestNext.run();
     }
 
     /**
@@ -1805,7 +2172,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private void finishExif(@NonNull File file, @Nullable Location location,
             @NonNull ExifCaptureParameters exifParameters, @NonNull Runnable then) {
-        AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+        finishExif(file, location, exifParameters, AsyncTask.THREAD_POOL_EXECUTOR, then);
+    }
+
+    /** {@link #finishExif}, writing on {@code executor}. */
+    private void finishExif(@NonNull File file, @Nullable Location location,
+            @NonNull ExifCaptureParameters exifParameters, @NonNull Executor executor,
+            @NonNull Runnable then) {
+        executor.execute(() -> {
             writeExif(getContext(), file, location, exifParameters);
             mMainHandler.post(then);
         });
@@ -1917,25 +2291,54 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             onVideoFailed();
             return;
         }
-        long operationId = ++mVideoOperationId;
-        mRecordedVideoDurationMillis = 0;
-        Recorder recorder = new Recorder.Builder().setQualitySelector(createQualitySelector()).build();
-        CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
-        VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
-                .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                .setTargetRotation(getTargetRotation());
-        if (cameraInfo != null) {
-            videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
-            if (isStabilizationEnabled()
-                    && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
-                videoBuilder.setVideoStabilizationEnabled(true);
+        CameraXSlowMotion.Choice slowMotion = null;
+        int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0) {
+            // Refused rather than recorded at the normal rate, as on Camera2. A slow-motion
+            // session carries no effect, so frames being drawn refuse it too.
+            boolean drawing = getFrameRenderer() != null || getCameraTextureProvider() != null;
+            slowMotion = drawing ? null : slowMotionFor(slowMotionFrameRate);
+            if (slowMotion == null) {
+                Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
+                        + " frames a second" + (drawing ? " while frames are drawn" : ""));
+                onVideoFailed();
+                return;
             }
         }
-        mVideoCapture = videoBuilder.build();
+        long operationId = ++mVideoOperationId;
+        mRecordedVideoDurationMillis = 0;
+        CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
+        Recorder recorder;
+        if (slowMotion != null) {
+            // Bare but for its rotation: the session refuses a recording that names a mirror mode
+            // or a frame rate of its own, and has no room for stabilization or HDR.
+            recorder = new Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(slowMotion.mQuality)).build();
+            mVideoCapture = new VideoCapture.Builder<>(recorder)
+                    .setTargetRotation(getTargetRotation()).build();
+            mSlowMotion = slowMotion;
+        } else {
+            recorder = new Recorder.Builder()
+                    .setQualitySelector(createQualitySelector()).build();
+            VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
+                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                    .setTargetRotation(getTargetRotation());
+            if (cameraInfo != null) {
+                videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
+                if (isStabilizationEnabled()
+                        && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
+                    videoBuilder.setVideoStabilizationEnabled(true);
+                }
+            }
+            mVideoCapture = videoBuilder.build();
+        }
         if (!reconcileUseCases(false)) {
             mVideoCapture = null;
+            mSlowMotion = null;
             reconcileUseCases(false);
-            Log.w(TAG, "CameraX could not bind Preview and VideoCapture together");
+            Log.w(TAG, slowMotion != null
+                    ? "CameraX could not bind a slow-motion session"
+                    : "CameraX could not bind Preview and VideoCapture together");
             onVideoFailed();
             return;
         }
@@ -1947,7 +2350,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 output.setLocation(where);
             }
             PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
-            if (PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled();
+            // A slow-motion recording has no sound, since sound slowed that far is noise.
+            if (slowMotion == null && PermissionChecker.hasPermissions(
+                    getContext(), Manifest.permission.RECORD_AUDIO)) {
+                pending = pending.withAudioEnabled();
+            }
             mVideoFile = file;
             mVideoStarted = false;
             mState = State.RECORDING;
@@ -1958,6 +2365,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to start CameraX recording", error);
             mVideoCapture = null;
+            mSlowMotion = null;
             mVideoFile = null;
             mVideoRecording = null;
             cancelRecordingTimeouts();
@@ -2010,6 +2418,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoOperationId++;
         mVideoRecording = null;
         mVideoCapture = null;
+        mSlowMotion = null;
         mVideoFile = null;
         applyPendingLensFacing();
         if (mCriticalCameraFailure) {
@@ -2063,6 +2472,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoOperationId++;
             mVideoRecording = null;
             mVideoCapture = null;
+            mSlowMotion = null;
             mVideoFile = null;
             cancelRecordingTimeouts();
             applyPendingLensFacing();
@@ -2105,6 +2515,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoOperationId++;
             mVideoRecording = null;
             mVideoCapture = null;
+            mSlowMotion = null;
             mVideoFile = null;
             cancelDurationStop();
             cancelRecordingTimeouts();
@@ -2250,6 +2661,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return false;
         }
         if (mVideoRecording != null) return true;
+        fallBackToALensThereIs(provider);
         long generation = ++mGeneration;
         mState = State.BINDING;
         CameraSelector selector = getCameraSelector();
@@ -2258,16 +2670,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
             mSensorOrientation = cameraInfo.getSensorRotationDegrees();
-            Preview displayPreview = createDisplayPreview(generation, cameraInfo);
-            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews = createStreamPreviews(generation);
+            CameraXSlowMotion.Choice slowMotion = mSlowMotion;
+            VideoCapture<Recorder> videoCapture = mVideoCapture;
+            if (slowMotion != null && videoCapture != null && Build.VERSION.SDK_INT >= 23) {
+                return bindSlowMotion(provider, selector, cameraInfo, generation, videoCapture,
+                        slowMotion);
+            }
+            DynamicRange hdrPreviewRange = hdrPreviewRange(cameraInfo);
+            Preview displayPreview =
+                    createDisplayPreview(generation, cameraInfo, true, hdrPreviewRange);
+            Map<VideoRecorder.SurfaceProvider, Preview> streamPreviews =
+                    createStreamPreviews(generation, hdrPreviewRange != null);
             // Before the still, which is built as a JPEG whenever frames are drawn.
             boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
             // A still output is wanted alongside a recording, not instead of it: that is the
             // combination a camera app's video-snapshot button uses. Analysis is bound beside the
             // still, which every camera can hold with a preview, and gives way to a recording.
             boolean analyzing = mVideoCapture == null && mFrameAnalyzer != null;
-            ImageCapture imageCapture =
-                    createImageCapture(cameraInfo, drawing, analyzing, throughPhotoMode);
+            ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing,
+                    mVideoCapture != null, throughPhotoMode);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
             List<UseCase> requested = new ArrayList<>();
             requested.add(displayPreview);
@@ -2275,6 +2696,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             requested.add(imageCapture);
             if (imageAnalysis != null) requested.add(imageAnalysis);
             requested.addAll(streamPreviews.values());
+            // A third stream only beside a still and nothing else: a custom stream already holds
+            // the slot, and a drawn frame or a recording has its own pipeline.
+            Preview motionPreview = imageCapture != null && mVideoCapture == null && !drawing
+                    && streamPreviews.isEmpty() ? createMotionPreview(generation) : null;
+            if (motionPreview != null) requested.add(motionPreview);
+
+            // An HDR viewfinder is worth less than any of the outputs, so where the camera cannot
+            // stream one beside them it is the part that gives way: the preview is left
+            // unspecified, which matches whatever the outputs settle on.
+            if (hdrPreviewRange != null
+                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+                Log.d(TAG, "This camera cannot stream an HDR preview beside its other outputs");
+                hdrPreviewRange = null;
+                requested.removeAll(streamPreviews.values());
+                displayPreview = createDisplayPreview(generation, cameraInfo, true, null);
+                requested.set(0, displayPreview);
+                streamPreviews = createStreamPreviews(generation, false);
+                requested.addAll(streamPreviews.values());
+            }
 
             // A preview, a still and analysis are guaranteed together, but not beside a stream
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
@@ -2295,11 +2735,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 requested.remove(imageCapture);
                 imageCapture = null;
             }
-            mSnapshotWhileRecording = mVideoCapture != null && imageCapture != null;
+            mSnapshotWhileRecording = mVideoCapture != null
+                    ? imageCapture != null
+                    : imageCapture != null && canSnapshotWhileRecording(cameraInfo,
+                            displayPreview, drawing, streamPreviews.values());
             if (!streamPreviews.isEmpty()
                     && !provider.getCameraInfo(selector).isSessionConfigSupported(createSessionConfig(requested))) {
                 if (isStabilizationEnabled()) {
-                    displayPreview = createDisplayPreview(generation, cameraInfo, false);
+                    displayPreview =
+                            createDisplayPreview(generation, cameraInfo, false, hdrPreviewRange);
                     requested.set(0, displayPreview);
                     Log.w(TAG, "Preview stabilization is unavailable while a custom stream is attached");
                 }
@@ -2310,6 +2754,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Log.w(TAG, "CameraX could not preflight the requested streaming combination");
                 }
             }
+            boolean tenBit = hdrPreviewRange != null || (mVideoCapture != null
+                    && selectedDynamicRange(cameraInfo).getEncoding() != DynamicRange.ENCODING_SDR);
+            CameraView.ColorSpace colorSpace = sessionColorSpace(cameraInfo, tenBit);
             unbindCurrentUseCases();
             CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
             if (imageAnalysis != null && analyzer != null) {
@@ -2319,9 +2766,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
             // still drawing into, and before binding, because the group carries the effect.
             CameraEffect effect = reconcileFrameEffect(drawing);
-            Camera camera = bindAtomically(selector, requested, effect);
+            Camera camera;
+            try {
+                camera = bindAtomically(selector, requested, effect, colorSpace);
+            } catch (IllegalArgumentException | IllegalStateException refused) {
+                if (motionPreview == null) throw refused;
+                // Nothing promises a third stream beside a still, and pictures matter more than
+                // their clips.
+                Log.w(TAG, "The camera will not feed a motion photo beside its preview and still,"
+                        + " so pictures are taken without clips", refused);
+                mMotionPhotoRefusals.add(mFrontFacing);
+                requested.remove(motionPreview);
+                camera = bindAtomically(selector, requested, effect, colorSpace);
+            }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
-                provider.unbind(requested.toArray(new UseCase[0]));
+                if (mBoundSessionConfig != null) {
+                    provider.unbind(mBoundSessionConfig);
+                    mBoundSessionConfig = null;
+                } else {
+                    provider.unbind(requested.toArray(new UseCase[0]));
+                }
                 return false;
             }
             mPreview = displayPreview;
@@ -2344,6 +2808,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mRequestedExposureCompensation != 0) {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
+            if (isExposureLocked()) applyExposureLockOnMainThread();
             if (isTorchEnabled() && !isPhotoModeOn()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled() && !isPhotoModeOn()) {
                 setLowLightBoostEnabledOnMainThread(true);
@@ -2358,8 +2823,121 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /**
+     * Binds a slow-motion recording: the preview and the recording alone, as a session of their
+     * own, because the frame rate and the slowdown belong to the session rather than to either
+     * use case.
+     *
+     * <p>Asked of the camera before anything is unbound, so that a refusal leaves the camera as it
+     * was. No effect, view port or still: the session takes none of them.</p>
+     *
+     * @return whether the session is bound
+     */
+    @RequiresApi(23)
+    private boolean bindSlowMotion(@NonNull ProcessCameraProvider provider,
+            @NonNull CameraSelector selector, @NonNull CameraInfo cameraInfo, long generation,
+            @NonNull VideoCapture<Recorder> videoCapture,
+            @NonNull CameraXSlowMotion.Choice slowMotion) {
+        // Bare but for its rotation: the session refuses a preview with a resolution, an aspect
+        // ratio or a frame rate of its own.
+        Preview preview = new Preview.Builder().setTargetRotation(getTargetRotation()).build();
+        preview.setSurfaceProvider(mMainExecutor,
+                request -> provideDisplaySurface(generation, request));
+        SessionConfig session = CameraXSlowMotion.sessionConfig(
+                videoCapture, preview, slowMotion.mFrameRateRange);
+        if (!cameraInfo.isSessionConfigSupported(session)) {
+            Log.w(TAG, "CameraX will not record slow motion at " + slowMotion.mFrameRateRange
+                    + " at " + slowMotion.mQuality);
+            return false;
+        }
+        unbindCurrentUseCases();
+        reconcileFrameEffect(false);
+        Camera camera = provider.bindToLifecycle(this, selector, session);
+        mBoundSessionConfig = session;
+        if (generation != mGeneration || !mOpenRequested || mPaused) {
+            unbindCurrentUseCases();
+            return false;
+        }
+        mPreview = preview;
+        mImageCapture = null;
+        mImageAnalysis = null;
+        mSnapshotWhileRecording = false;
+        mBoundUseCases.add(preview);
+        mBoundUseCases.add(videoCapture);
+        mActiveCamera = camera;
+        observeCameraState(camera);
+        mState = State.BINDING;
+        publishSnapshot();
+        onCameraReady();
+        mConfirmedZoomRatio = 1f;
+        applyZoomOnMainThread();
+        if (mRequestedExposureCompensation != 0) {
+            setExposureCompensationOnMainThread(mRequestedExposureCompensation);
+        }
+        if (isExposureLocked()) applyExposureLockOnMainThread();
+        return true;
+    }
+
+    /**
+     * How to record slow motion at a frame rate on the active lens, or null where it cannot be.
+     */
+    @Nullable private CameraXSlowMotion.Choice slowMotionFor(int frameRate) {
+        ProcessCameraProvider provider = mCameraProvider;
+        Map<Quality, Set<Range<Integer>>> ranges = slowMotionRanges();
+        if (ranges.isEmpty() || provider == null || Build.VERSION.SDK_INT < 23) {
+            return null;
+        }
+        try {
+            return CameraXSlowMotion.choose(ranges, frameRate, getQuality());
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w(TAG, "CameraX could not choose how to record slow motion", error);
+            return null;
+        }
+    }
+
+    /**
+     * What the active lens records slow motion at; empty where it cannot.
+     *
+     * <p>Nothing from a front camera: see {@link Camera2Module#getSupportedSlowMotionFrameRates}.
+     * </p>
+     */
+    @NonNull private Map<Quality, Set<Range<Integer>>> slowMotionRanges() {
+        ProcessCameraProvider provider = mCameraProvider;
+        if (Build.VERSION.SDK_INT < 23 || mFrontFacing || provider == null) {
+            return Collections.emptyMap();
+        }
+        Map<Quality, Set<Range<Integer>>> ranges = mSlowMotionRanges;
+        if (ranges != null) {
+            return ranges;
+        }
+        try {
+            ranges = CameraXSlowMotion.rangesByQuality(
+                    provider.getCameraInfo(selectorFor(CameraSelector.LENS_FACING_BACK)));
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w(TAG, "CameraX has no back camera to ask about slow motion", error);
+            return Collections.emptyMap();
+        }
+        mSlowMotionRanges = ranges;
+        return ranges;
+    }
+
+    @NonNull @Override public List<Integer> getSupportedSlowMotionFrameRates() {
+        Map<Quality, Set<Range<Integer>>> ranges = slowMotionRanges();
+        return ranges.isEmpty() || Build.VERSION.SDK_INT < 23
+                ? Collections.emptyList() : CameraXSlowMotion.frameRates(ranges);
+    }
+
+    /**
+     * @param colorSpace the colour space to name to the session, or null to leave it as it is
+     */
+    @MainThread
     @NonNull private Camera bindAtomically(@NonNull CameraSelector selector,
-            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect) {
+            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @Nullable CameraView.ColorSpace colorSpace) {
+        mBoundSessionConfig = null;
+        if (colorSpace != null && Build.VERSION.SDK_INT >= 34) {
+            return bindWithColorSpace(selector, useCases, effect, colorSpace);
+        }
         int width = getWidth();
         int height = getHeight();
         boolean hasViewPort = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0;
@@ -2373,6 +2951,32 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         for (UseCase useCase : useCases) group.addUseCase(useCase);
         if (effect != null) group.addEffect(effect);
         return mCameraProvider.bindToLifecycle(this, selector, group.build());
+    }
+
+    /**
+     * Binds through a SessionConfig, which is the one way to name a colour space to CameraX's
+     * session. Every other bind stays on the use case list it has always used.
+     */
+    @RequiresApi(34)
+    @MainThread
+    @NonNull private Camera bindWithColorSpace(@NonNull CameraSelector selector,
+            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @NonNull CameraView.ColorSpace colorSpace) {
+        SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
+        int width = getWidth();
+        int height = getHeight();
+        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+            builder.setViewPort(createViewPort(width, height));
+        }
+        if (effect != null) builder.addEffect(effect);
+        builder.setInterop(new SessionConfigCamera2Configurator(interop -> {
+            interop.setColorSpace(Camera2Module.namedColorSpace(colorSpace));
+            return Unit.INSTANCE;
+        }));
+        SessionConfig sessionConfig = builder.build();
+        Camera camera = mCameraProvider.bindToLifecycle(this, selector, sessionConfig);
+        mBoundSessionConfig = sessionConfig;
+        return camera;
     }
 
     @Override public boolean isFrameEffectSupported() {
@@ -2452,17 +3056,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * The format the still use case is built for: the one asked for, or JPEG while frames are
-     * drawn.
+     * drawn or analysed, or a recording is bound beside it.
      *
      * <p>A drawn still is the JPEG the renderer's drawing is encoded as, and a raw or Ultra HDR
      * still cannot be drawn. So the effect wins, as it does on Camera2: the still is a drawn JPEG,
      * Ultra HDR falls back to it, and a capture asked for as RAW is refused rather than quietly
-     * written as something else.</p>
+     * written as something else. A recording wins the same way, since a camera promises a RAW or
+     * Ultra HDR still beside a preview alone and Camera2 takes neither while recording.</p>
+     *
+     * @param plain whether frames are drawn, or analysed beside the still
+     * @param besideRecording whether a recording is bound beside the still
      */
     @NonNull
     static CameraView.PictureFormat boundPictureFormat(
-            @NonNull CameraView.PictureFormat requested, boolean drawing) {
-        return drawing ? CameraView.PictureFormat.JPEG : requested;
+            @NonNull CameraView.PictureFormat requested, boolean plain,
+            boolean besideRecording) {
+        return plain || besideRecording ? CameraView.PictureFormat.JPEG : requested;
     }
 
     /**
@@ -2542,6 +3151,30 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    /**
+     * Whether this camera could take a picture during a recording, asked before one starts: a
+     * caller decides whether to offer the button then, and Camera2 answers as soon as the camera
+     * opens. Asked of CameraX with the use cases a recording would bind, since that is how the
+     * bind for one decides whether the still gives way.
+     */
+    private boolean canSnapshotWhileRecording(@NonNull CameraInfo cameraInfo,
+            @NonNull Preview preview, boolean drawing,
+            @NonNull Collection<Preview> streamPreviews) {
+        List<UseCase> recording = new ArrayList<>();
+        recording.add(preview);
+        recording.add(VideoCapture.withOutput(
+                new Recorder.Builder().setQualitySelector(createQualitySelector()).build()));
+        recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
+                true /* beside a recording */));
+        recording.addAll(streamPreviews);
+        try {
+            return cameraInfo.isSessionConfigSupported(createSessionConfig(recording));
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            if (DEBUG) Log.d(TAG, "CameraX could not say whether it records with a still", error);
+            return false;
+        }
+    }
+
     @NonNull private SessionConfig createSessionConfig(@NonNull List<UseCase> useCases) {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
@@ -2557,15 +3190,59 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setScaleType(ViewPort.FILL_CENTER).build();
     }
 
-    @NonNull private Preview createDisplayPreview(long generation, @NonNull CameraInfo cameraInfo) {
-        return createDisplayPreview(generation, cameraInfo, true);
+    /**
+     * The range to stream the display preview in when HDR video is wanted, or null to leave it
+     * unspecified, which matches whatever else is bound.
+     *
+     * <p>Only where it will be shown as HDR. Asking for a 10-bit preview limits what else the
+     * camera can stream beside it, and on a display that cannot show HDR it buys nothing.</p>
+     */
+    @MainThread
+    @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
+        // Frames drawn through GL are 8-bit by the time they reach the view.
+        if (!getHdrStreams().isAvailable()
+                || getFrameRenderer() != null || getCameraTextureProvider() != null) {
+            return null;
+        }
+        if (getDynamicRange() == CameraView.DynamicRange.HDR) {
+            DynamicRange range = selectedDynamicRange(cameraInfo);
+            if (range.getEncoding() != DynamicRange.ENCODING_SDR) return range;
+        }
+        // An Ultra HDR picture is HDR too, so it is framed in HDR where the camera can.
+        if (getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                && writesUltraHdr(cameraInfo) && cameraInfo.querySupportedDynamicRanges(
+                        Collections.singleton(DynamicRange.HLG_10_BIT))
+                        .contains(DynamicRange.HLG_10_BIT)) {
+            return DynamicRange.HLG_10_BIT;
+        }
+        return null;
     }
 
-    @NonNull private Preview createDisplayPreview(
-            long generation, @NonNull CameraInfo cameraInfo, boolean allowStabilization) {
+    @Override public boolean isHdrPreviewSupported() {
+        Camera camera = mActiveCamera;
+        if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
+                || !getHdrStreams().isAvailable()) {
+            return false;
+        }
+        for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(
+                Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT))) {
+            if (range.getEncoding() != DynamicRange.ENCODING_SDR) return true;
+        }
+        return false;
+    }
+
+    /**
+     * @param hdrRange the range to stream in, the same one a recording would use, or null to
+     *     leave it unspecified
+     */
+    @NonNull private Preview createDisplayPreview(long generation, @NonNull CameraInfo cameraInfo,
+            boolean allowStabilization, @Nullable DynamicRange hdrRange) {
         Preview.Builder builder = new Preview.Builder()
                 .setResolutionSelector(createResolutionSelector())
                 .setTargetRotation(getTargetRotation());
+        if (hdrRange != null) {
+            builder.setDynamicRange(hdrRange);
+        }
         if (allowStabilization && isStabilizationEnabled() && !isPhotoModeOn()
                 && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
@@ -2581,7 +3258,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public boolean isSnapshotWhileRecordingSupported() {
-        return mSnapshotWhileRecording;
+        // A slow-motion session has room for the preview and the recording and nothing else.
+        return mSnapshotWhileRecording && getSlowMotionFrameRate() == 0;
     }
 
     @Override
@@ -2598,8 +3276,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * The angle of view, read from the camera2 characteristics underneath CameraX.
      *
      * <p>CameraX does not publish the optics itself, so this goes through Camera2CameraInfo to
-     * the same two values the camera2 backend reads. The zoom comes from CameraX's own zoom
-     * state rather than from a request, since CameraX owns the requests here.</p>
+     * the same values the camera2 backend reads. The zoom comes from CameraX's own zoom state
+     * rather than from a request, since CameraX owns the requests here.</p>
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private float fieldOfView(boolean horizontal) {
@@ -2609,18 +3287,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         try {
             Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
-            SizeF sensor = info.getCameraCharacteristic(
-                    CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
             float[] focalLengths = info.getCameraCharacteristic(
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-            if (sensor == null || focalLengths == null || focalLengths.length == 0) {
-                return 0f;
-            }
             // The first focal length, for the reason the camera2 backend records: a zoom ratio
             // of one is the lens the camera uses by default, which is the one this array leads
             // with, and the shortest is the ultra-wide the ratio reaches by going below one.
-            float full = TransformMath.fieldOfViewDegrees(
-                    horizontal ? sensor.getWidth() : sensor.getHeight(), focalLengths[0]);
+            float focalLength = focalLengths == null || focalLengths.length == 0
+                    ? 0f : focalLengths[0];
+            float full = TransformMath.fieldOfViewDegrees(horizontal,
+                    Build.VERSION.SDK_INT >= 23 ? info.getCameraCharacteristic(
+                            CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) : null,
+                    info.getCameraCharacteristic(
+                            CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                    info.getCameraCharacteristic(
+                            CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                    info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                    focalLength);
+            if (full <= 0f) {
+                return 0f;
+            }
 
             ZoomState zoom = camera.getCameraInfo().getZoomState().getValue();
             if (zoom == null) {
@@ -2783,12 +3468,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /** Whether a stream carries 10-bit HLG or PQ, which shows as HDR where the display can. */
+    private static boolean isTenBitHdr(@NonNull DynamicRange range) {
+        int encoding = range.getEncoding();
+        return range.getBitDepth() == DynamicRange.BIT_DEPTH_10_BIT
+                && encoding != DynamicRange.ENCODING_SDR
+                && encoding != DynamicRange.ENCODING_UNSPECIFIED
+                && encoding != DynamicRange.ENCODING_HDR_UNSPECIFIED;
+    }
+
     private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request) {
         SurfaceTexture texture = getSurfaceTexture();
         if (texture == null || generation != mGeneration || !mOpenRequested) {
             request.willNotProvideSurface();
             return;
         }
+        // An HDR stream holds the window in HDR colour mode until the camera is done with it.
+        HdrStreams.Hold hdrHold = isTenBitHdr(request.getDynamicRange())
+                ? getHdrStreams().hold() : null;
         Size resolution = request.getResolution();
         texture.setDefaultBufferSize(resolution.getWidth(), resolution.getHeight());
         request.setTransformationInfoListener(mMainExecutor, information -> {
@@ -2801,6 +3498,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
+            if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
     }
@@ -2808,21 +3506,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * @param drawing whether the bind puts frames through GL, which makes every still a JPEG
      * @param analyzing whether analysis is bound beside the still. A camera promises a RAW or
-     *     Ultra HDR still, and the frames zero shutter lag keeps, beside a preview alone, so the
-     *     still is then a JPEG taken as it is asked for, as it is beside a Camera2 stream.
+     *     Ultra HDR still beside a preview alone, so the still is then a JPEG taken as it is asked
+     *     for, as it is beside a Camera2 stream, at the size it would be apart from the analysis.
+     * @param besideRecording whether the still is bound beside a recording, which makes it a JPEG
+     *     too: Camera2 takes neither a RAW nor an Ultra HDR still while recording
      * @param throughPhotoMode whether the bind runs the camera's own photo mode, whose session
      *     keeps no frames and writes a JPEG
      */
+    @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private ImageCapture createImageCapture(@NonNull CameraInfo cameraInfo,
-            boolean drawing, boolean analyzing, boolean throughPhotoMode) {
-        boolean plain = drawing || analyzing;
-        CameraView.PictureFormat format =
-                boundPictureFormat(getPictureFormat(), plain || isPhotoModeOn());
+            boolean drawing, boolean analyzing, boolean besideRecording,
+            boolean throughPhotoMode) {
+        CameraView.PictureFormat format = boundPictureFormat(getPictureFormat(),
+                drawing || analyzing || isPhotoModeOn(), besideRecording);
+        int captureMode = getCaptureMode(cameraInfo, format, analyzing, throughPhotoMode);
+        boolean keepsFrames = captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG;
         ImageCapture.Builder builder = new ImageCapture.Builder()
-                .setResolutionSelector(createImageResolutionSelector())
+                .setResolutionSelector(createImageResolutionSelector(analyzing && !keepsFrames
+                        ? sizesBesideAnalysis(cameraInfo, format) : Collections.emptyList()))
                 .setTargetRotation(getTargetRotation())
                 .setFlashMode(getFlashMode())
-                .setCaptureMode(getCaptureMode(cameraInfo, format, analyzing || throughPhotoMode))
+                .setCaptureMode(captureMode)
                 .setJpegQuality(getPictureQuality());
         // Checked against this camera as well as on request, since the lens may have changed.
         if (format == CameraView.PictureFormat.ULTRA_HDR && writesUltraHdr(cameraInfo)) {
@@ -2939,7 +3643,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
             return super.isPictureFormatSupported(format);
         }
-        return camera != null && !isDrawingFrames() && writesUltraHdr(camera.getCameraInfo());
+        // In the colour space asked for, as on the camera2 backend: the gain map is the camera's
+        // own, so one that lists no Display P3 for JPEG_R cannot write a wide-gamut Ultra HDR.
+        return camera != null && !isDrawingFrames() && writesUltraHdr(camera.getCameraInfo())
+                && (getColorSpace() == CameraView.ColorSpace.SRGB || listsColorSpace(
+                        camera.getCameraInfo(), getColorSpace(), ImageFormat.JPEG_R));
     }
 
     @Override protected boolean isDrawingFrames() {
@@ -2961,8 +3669,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (executor == null || analyzer == null) {
             throw new IllegalStateException("Barcode analysis requested without an analyzer executor");
         }
+        Size maxSize = analyzer.getMaxSize();
         ImageAnalysis analysis = new ImageAnalysis.Builder()
-                .setResolutionSelector(createResolutionSelector())
+                .setResolutionSelector(maxSize == null
+                        ? createResolutionSelector()
+                        : createStreamResolutionSelector(maxSize))
                 .setTargetRotation(getTargetRotation())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
@@ -2971,16 +3682,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return analysis;
     }
 
-    @NonNull private Map<VideoRecorder.SurfaceProvider, Preview> createStreamPreviews(long generation) {
+    /**
+     * @param sdr whether to ask for SDR outright. Left unspecified, a stream matches the 10-bit
+     *     range of an HDR display preview, and the encoder behind a stream is 8-bit.
+     */
+    @NonNull private Map<VideoRecorder.SurfaceProvider, Preview> createStreamPreviews(
+            long generation, boolean sdr) {
         Map<VideoRecorder.SurfaceProvider, Preview> previews = new LinkedHashMap<>();
         for (VideoRecorder.SurfaceProvider surfaceProvider : mSurfaceProviders) {
+            if (!shouldBindStream(surfaceProvider, mVideoCapture != null)) {
+                continue;
+            }
             Size maxSize = surfaceProvider.getMaxSize();
-            Preview preview = new Preview.Builder()
+            Preview.Builder builder = new Preview.Builder()
                     .setResolutionSelector(maxSize == null
                             ? createResolutionSelector()
                             : createStreamResolutionSelector(maxSize))
-                    .setTargetRotation(getTargetRotation())
-                    .build();
+                    .setTargetRotation(getTargetRotation());
+            if (sdr) {
+                builder.setDynamicRange(DynamicRange.SDR);
+            }
+            Preview preview = builder.build();
             preview.setSurfaceProvider(mMainExecutor, request -> {
                 if (generation != mGeneration || !mOpenRequested) {
                     request.willNotProvideSurface();
@@ -2990,8 +3712,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Size resolution = request.getResolution();
                     Surface surface = surfaceProvider.getSurface(
                             resolution.getWidth(), resolution.getHeight(), getSensorOrientation(), mFrontFacing);
+                    mStreamSurfaceReleases.provided(surfaceProvider);
                     request.provideSurface(surface, mMainExecutor, result -> {
                         if (DEBUG) Log.d(TAG, "Stream surface released with result " + result.getResultCode());
+                        mStreamSurfaceReleases.released(surfaceProvider);
                     });
                 } catch (RuntimeException error) {
                     Log.e(TAG, "Unable to provide CameraX stream surface", error);
@@ -3003,14 +3727,105 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return previews;
     }
 
+    /**
+     * Whether a stream is bound now: frame analysis gives way to a recording, as the module's own
+     * analysis does, and joins the bind made once it ends.
+     *
+     * <p>A recording beside a stream is more outputs than most cameras hold, and CameraX then
+     * shares one stream among them, copying it to each with OpenGL. That suits an encoder's
+     * surface, but not a reader of YUV planes, which is handed buffers it cannot lock.</p>
+     */
+    @VisibleForTesting
+    static boolean shouldBindStream(
+            @NonNull VideoRecorder.SurfaceProvider surfaceProvider, boolean recording) {
+        return !recording || !(surfaceProvider instanceof FrameStream.FrameSurfaceProvider);
+    }
+
+    /**
+     * A preview that feeds the motion photo encoder through a renderer of its own, or null when
+     * pictures carry no clip now.
+     *
+     * <p>The renderer draws the part of each frame the still shows, which a view port crops to
+     * the view's shape, and mirrors a front camera's frames as its still is mirrored. The frames
+     * are otherwise drawn as the camera wrote them and the clip tagged with how to turn them, as
+     * the still is.</p>
+     */
+    @MainThread
+    @Nullable private Preview createMotionPreview(long generation) {
+        MotionPhotoRecorder recorder = getMotionPhotoRecorder();
+        if (recorder == null) return null;
+        Preview preview = new Preview.Builder()
+                .setResolutionSelector(createStreamResolutionSelector(recorder.getMaxSize()))
+                .setTargetRotation(getTargetRotation())
+                .build();
+        preview.setSurfaceProvider(mMainExecutor, request -> {
+            if (generation != mGeneration || !mOpenRequested) {
+                request.willNotProvideSurface();
+                return;
+            }
+            RenderedMotionInput input;
+            try {
+                // The view port's crop comes with the transformation info, straight after.
+                input = RenderedMotionInput.start(recorder, request.getResolution(),
+                        GlMath.quarterTurn(getRelativeCameraOrientation()), mFrontFacing,
+                        true /* cropToFollow */);
+            } catch (IllegalStateException error) {
+                Log.w(TAG, "Unable to start the motion photo encoder", error);
+                input = null;
+            }
+            if (input == null) {
+                request.willNotProvideSurface();
+                return;
+            }
+            RenderedMotionInput started = input;
+            request.setTransformationInfoListener(mMainExecutor, info -> {
+                try {
+                    started.setCrop(info.getCropRect());
+                } catch (IllegalStateException error) {
+                    Log.w(TAG, "Unable to crop the motion photo clip", error);
+                }
+            });
+            request.provideSurface(started.getSurface(), mMainExecutor,
+                    result -> started.release());
+        });
+        return preview;
+    }
+
+    /**
+     * Whether this camera can take motion photos: an encoder to feed, GL to draw the clip with, and
+     * a lens that has not turned down the extra stream.
+     */
+    @Override public boolean isMotionPhotoSupported() {
+        return !mGlUnavailable && !mMotionPhotoRefusals.contains(mFrontFacing)
+                && MotionPhotoRecorder.isSupported();
+    }
+
+    @Override protected void onMotionPhotoChanged() {
+        runOnMainThread(() -> {
+            if (mOpenRequested && mVideoRecording == null && !mPaused && isHostActive()) {
+                reconcileUseCases(false);
+            }
+        });
+    }
+
     private void unbindCurrentUseCases() {
-        if (mCameraProvider != null && !mBoundUseCases.isEmpty()) {
+        SessionConfig session = mBoundSessionConfig;
+        mBoundSessionConfig = null;
+        if (mCameraProvider != null && session != null) {
+            // A session is unbound as a whole: its use cases cannot be unbound one by one.
+            try {
+                mCameraProvider.unbind(session);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to unbind the CameraX session", error);
+            }
+        } else if (mCameraProvider != null && !mBoundUseCases.isEmpty()) {
             try {
                 mCameraProvider.unbind(mBoundUseCases.toArray(new UseCase[0]));
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to unbind CameraX use cases", error);
             }
         }
+        mBoundSessionConfig = null;
         mBoundUseCases.clear();
         mBoundStreamPreviews.clear();
         mRawPairer.clear();
@@ -3031,6 +3846,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void releaseAllUseCases() {
         unbindCurrentUseCases();
         mVideoCapture = null;
+        mSlowMotion = null;
         mVideoRecording = null;
         mVideoFile = null;
         releaseBarcodeAnalysisResources();
@@ -3065,8 +3881,145 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .build();
     }
 
-    @NonNull private ResolutionSelector createImageResolutionSelector() {
-        return imageResolutionSelector(getQuality(), getAspectRatioStrategy());
+    /** @param heldTo the only sizes the still may take, or none to leave it to its quality */
+    @NonNull private ResolutionSelector createImageResolutionSelector(@NonNull List<Size> heldTo) {
+        return imageResolutionSelector(getQuality(), getAspectRatioStrategy(), heldTo);
+    }
+
+    /**
+     * The sizes a still beside analysis that keeps no frames is held to: those CameraX holds a
+     * still to when it takes it from kept frames, where that is how it would be taken apart from
+     * the analysis.
+     *
+     * <p>CameraX holds a zero-shutter-lag still to the sizes the camera reprocesses a kept frame
+     * at, whatever its selector prefers. On the API 37 emulator that is 1856x1392 alone, where
+     * HIGH's bound picks 1280x720. Held to the same sizes, a still that keeps no frames beside
+     * analysis (see {@link #getCaptureMode}) comes out the size it would have been without the
+     * analysis. A JPEG up to the camera's largest is guaranteed beside a preview and analysis.</p>
+     *
+     * @return empty where it is held to none
+     */
+    @MainThread
+    @OptIn(markerClass = ExperimentalZeroShutterLag.class)
+    @NonNull private List<Size> sizesBesideAnalysis(
+            @NonNull CameraInfo cameraInfo, @NonNull CameraView.PictureFormat format) {
+        if (getCaptureMode(cameraInfo, format, false)
+                != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+            return Collections.emptyList();
+        }
+        return keptFrameSizes(cameraInfo);
+    }
+
+    /**
+     * The sizes CameraX takes a still from kept frames at: see {@link #reprocessedSizes}.
+     *
+     * @return empty where they cannot be told
+     */
+    @MainThread
+    @NonNull private List<Size> keptFrameSizes(@NonNull CameraInfo cameraInfo) {
+        // Frames are reprocessed from API 23, which is where CameraX starts keeping them.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return Collections.emptyList();
+        }
+        CameraCharacteristics camera = cameraCharacteristics(cameraInfo);
+        if (camera == null) {
+            return Collections.emptyList();
+        }
+        List<CameraCharacteristics> physicalCameras = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            CameraManager manager =
+                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            for (String id : camera.getPhysicalCameraIds()) {
+                try {
+                    physicalCameras.add(manager.getCameraCharacteristics(id));
+                } catch (CameraAccessException | RuntimeException error) {
+                    Log.w(TAG, "Camera " + id + " cannot report its characteristics", error);
+                    physicalCameras.add(null);
+                }
+            }
+        }
+        return reprocessedSizes(camera, physicalCameras);
+    }
+
+    /**
+     * The sizes a camera reprocesses a kept frame at, worked out as CameraX works them out for
+     * zero shutter lag: the camera's own PRIVATE input sizes or, behind a logical camera, the
+     * ones every physical camera takes as PRIVATE input and reprocesses to a JPEG.
+     *
+     * @param physicalCameras the cameras behind a logical one, null where one cannot be read
+     * @return empty where there are none, which leaves a still to its selector
+     */
+    @AnyThread
+    @RequiresApi(Build.VERSION_CODES.M)
+    @NonNull static List<Size> reprocessedSizes(@NonNull CameraCharacteristics camera,
+            @NonNull List<CameraCharacteristics> physicalCameras) {
+        if (physicalCameras.isEmpty()) {
+            return privateInputSizes(
+                    camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP));
+        }
+        Set<Size> shared = null;
+        for (CameraCharacteristics physical : physicalCameras) {
+            List<Size> sizes = physical != null && reprocessesToJpeg(physical)
+                    ? privateInputSizes(physical.get(
+                            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP))
+                    : Collections.emptyList();
+            if (shared == null) {
+                shared = new LinkedHashSet<>(sizes);
+            } else {
+                shared.retainAll(sizes);
+            }
+            if (shared.isEmpty()) {
+                return Collections.emptyList();
+            }
+        }
+        return new ArrayList<>(shared);
+    }
+
+    /** Whether a camera reprocesses a PRIVATE frame, and can write the result as a JPEG. */
+    @RequiresApi(Build.VERSION_CODES.M)
+    private static boolean reprocessesToJpeg(@NonNull CameraCharacteristics camera) {
+        int[] capabilities = camera.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        StreamConfigurationMap map =
+                camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null || !contains(capabilities,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING)) {
+            return false;
+        }
+        try {
+            return contains(map.getValidOutputFormatsForInput(ImageFormat.PRIVATE),
+                    ImageFormat.JPEG);
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+    }
+
+    /** The PRIVATE input sizes a map lists, or none. */
+    @RequiresApi(Build.VERSION_CODES.M)
+    @NonNull private static List<Size> privateInputSizes(@Nullable StreamConfigurationMap map) {
+        Size[] sizes = map == null ? null : map.getInputSizes(ImageFormat.PRIVATE);
+        return sizes == null ? Collections.emptyList() : Arrays.asList(sizes);
+    }
+
+    private static boolean contains(@Nullable int[] values, int value) {
+        if (values == null) return false;
+        for (int candidate : values) {
+            if (candidate == value) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The candidates a still held to some sizes may take, in the order its selector put them. All
+     * of them where it may take none of them, which is what CameraX does: it then takes the still
+     * without kept frames, at whatever size the selector prefers.
+     */
+    @AnyThread
+    @NonNull static List<Size> heldTo(@NonNull List<Size> candidates, @NonNull List<Size> sizes) {
+        List<Size> held = new ArrayList<>();
+        for (Size candidate : candidates) {
+            if (sizes.contains(candidate)) held.add(candidate);
+        }
+        return held.isEmpty() ? candidates : held;
     }
 
     /**
@@ -3079,20 +4032,63 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @NonNull static ResolutionSelector imageResolutionSelector(
             @NonNull CameraView.Quality quality, @NonNull AspectRatioStrategy aspectRatioStrategy) {
+        return imageResolutionSelector(quality, aspectRatioStrategy, Collections.emptyList());
+    }
+
+    /**
+     * How a still is sized for a quality, held to some sizes where it is: see
+     * {@link #sizesBesideAnalysis}.
+     *
+     * @param heldTo the only sizes the still may take, or none to leave it to its quality
+     */
+    @NonNull static ResolutionSelector imageResolutionSelector(@NonNull CameraView.Quality quality,
+            @NonNull AspectRatioStrategy aspectRatioStrategy, @NonNull List<Size> heldTo) {
         ResolutionSelector.Builder builder =
                 new ResolutionSelector.Builder().setAspectRatioStrategy(aspectRatioStrategy);
         if (quality == CameraView.Quality.MAX) {
             return builder
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                    .setResolutionFilter((sizes, rotationDegrees) -> largestFirst(sizes))
+                    .setResolutionFilter((sizes, rotationDegrees) ->
+                            heldTo(largestFirst(sizes), heldTo))
                     .setAllowedResolutionMode(
                             ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
                     .build();
         }
+        Size bound = imageBound(quality);
         return builder
                 .setResolutionStrategy(new ResolutionStrategy(imageTargetSize(quality),
                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                .setResolutionFilter((sizes, rotationDegrees) ->
+                        heldTo(withinBoundFirst(sizes, bound), heldTo))
                 .build();
+    }
+
+    /**
+     * The sizes no larger than a bound either way, in the order CameraX gave them, then the rest.
+     *
+     * <p>CameraX prefers the shape the aspect ratio strategy asks for over the bound, so a LOW
+     * picture on a camera with no small size of that shape came out at the next size of it up -
+     * 1280x720 where 640x480 is listed. Camera2 holds every quality to its bound first, and so
+     * does this; the rest stay as a fallback for a camera with nothing that small.</p>
+     */
+    @NonNull static List<Size> withinBoundFirst(@NonNull List<Size> sizes, @NonNull Size bound) {
+        List<Size> within = new ArrayList<>();
+        List<Size> beyond = new ArrayList<>();
+        for (Size size : sizes) {
+            (fits(size, bound) ? within : beyond).add(size);
+        }
+        within.addAll(beyond);
+        return within;
+    }
+
+    /** The largest a still may be at a quality below MAX, the bound Camera2 holds it to. */
+    @NonNull static Size imageBound(@NonNull CameraView.Quality quality) {
+        switch (quality) {
+            case HIGH: return new Size(1920, 1080);
+            case MEDIUM: return new Size(1280, 720);
+            case LOW:
+            default: return new Size(640, 480);
+        }
     }
 
     /** The sizes by area, largest first, which is the order CameraX then tries them in. */
@@ -3178,20 +4174,131 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * <p>A drawn still is taken like any other. The still is not one of the effect's outputs, so
      * the frames kept for it are the still's own, and the picture is drawn after it is taken.
      * Taken otherwise, it would not be the picture the camera takes undrawn: on the API 37
-     * emulator CameraX keeps frames at 1856x1392 and takes a picture without them at 1280x720.
-     * </p>
+     * emulator CameraX keeps frames at 1856x1392 and takes a picture without them at 1280x720.</p>
      *
-     * <p>Not so a still beside analysis, which a camera promises with a preview, not with the
-     * surfaces frames are kept and reprocessed through as well; nor one through the camera's own
-     * photo mode, whose session CameraX refuses to build with them.</p>
+     * <p>A still beside analysis is taken that way too where the camera promises the surfaces
+     * frames are kept and reprocessed through beside a preview and analysis, which is FULL and
+     * above. Below that it keeps no frames, and is held to the sizes kept frames would hold it to
+     * instead (see {@link #sizesBesideAnalysis}), so it is no smaller for it.</p>
      *
-     * @param withoutKeptFrames whether the still is bound beside analysis or through the
-     *     camera's own photo mode
+     * <p>A still through the camera's own photo mode keeps no frames either, since CameraX
+     * refuses to build that session with them.</p>
+     *
+     * @param analyzing whether analysis is bound beside the still
+     * @param throughPhotoMode whether the bind runs the camera's own photo mode
      */
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     private int getCaptureMode(@NonNull CameraInfo cameraInfo,
-            @NonNull CameraView.PictureFormat format, boolean withoutKeptFrames) {
-        return captureMode(getQuality(), cameraInfo.isZslSupported(), format, withoutKeptFrames);
+            @NonNull CameraView.PictureFormat format, boolean analyzing,
+            boolean throughPhotoMode) {
+        boolean keepsFrames = !throughPhotoMode && cameraInfo.isZslSupported()
+                && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
+                && keptFramesFit(getQuality(), keptFrameSizes(cameraInfo))
+                && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)
+                        || reprocessesIntoUltraHdr(cameraInfo));
+        return captureMode(getQuality(), keepsFrames, format);
+    }
+
+    /**
+     * Whether a still at a quality may be taken from kept frames. CameraX takes it at a size the
+     * frames are reprocessed at, whatever its selector asks for, so below MAX only where one of
+     * those is within the quality's bound: on the API 37 emulator they are 1856x1392 alone, and a
+     * LOW picture taken from them came out at that size, where Camera2 holds LOW to 640x480.
+     * Taken without them, the still keeps its bound as on Camera2.
+     *
+     * @param keptSizes the sizes frames are reprocessed at, or none where that cannot be told
+     */
+    @AnyThread
+    static boolean keptFramesFit(@NonNull CameraView.Quality quality,
+            @NonNull List<Size> keptSizes) {
+        if (quality == CameraView.Quality.MAX || keptSizes.isEmpty()) {
+            return true;
+        }
+        Size bound = imageBound(quality);
+        for (Size size : keptSizes) {
+            if (fits(size, bound)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the camera turns a kept frame into an Ultra HDR picture, which is how zero shutter
+     * lag would take one. A camera can keep frames and write Ultra HDR, yet not reprocess the one
+     * into the other: the API 37 emulator fails the camera when asked ("Reprocess request with
+     * input format: 0x22 to output format: 0x36 not supported").
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static boolean reprocessesIntoUltraHdr(@NonNull CameraInfo cameraInfo) {
+        if (Build.VERSION.SDK_INT < 34) {
+            return false;
+        }
+        int[] outputs;
+        try {
+            StreamConfigurationMap map = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            outputs = map == null ? null : map.getValidOutputFormatsForInput(ImageFormat.PRIVATE);
+        } catch (RuntimeException | LinkageError error) {
+            // A camera that takes no PRIVATE input says so by throwing.
+            if (DEBUG) Log.d(TAG, "Camera cannot say what it reprocesses kept frames into", error);
+            outputs = null;
+        }
+        return reprocessesInto(outputs, ImageFormat.JPEG_R);
+    }
+
+    /**
+     * Whether a camera's outputs for a kept frame include a format.
+     *
+     * @param outputs what the camera reprocesses a PRIVATE frame into, or null if it cannot say
+     */
+    @AnyThread
+    static boolean reprocessesInto(@Nullable int[] outputs, int format) {
+        if (outputs == null) {
+            return false;
+        }
+        for (int output : outputs) {
+            if (output == format) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a size is no larger than a bound either way, turned to match it. */
+    @AnyThread
+    static boolean fits(@NonNull Size size, @NonNull Size bound) {
+        return Math.max(size.getWidth(), size.getHeight())
+                        <= Math.max(bound.getWidth(), bound.getHeight())
+                && Math.min(size.getWidth(), size.getHeight())
+                        <= Math.min(bound.getWidth(), bound.getHeight());
+    }
+
+    /**
+     * Whether a camera at a hardware level promises a reprocessable session that holds a
+     * preview, analysis and a JPEG: the frames zero shutter lag keeps in, and the PRIVATE preview,
+     * YUV analysis and JPEG out. CameraDevice lists that combination for FULL and above only.
+     *
+     * @param hardwareLevel the camera's INFO_SUPPORTED_HARDWARE_LEVEL, or null if unknown
+     */
+    @AnyThread
+    static boolean keepsFramesBesideAnalysis(@Nullable Integer hardwareLevel) {
+        return hardwareLevel != null
+                && (hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+                        || hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3);
+    }
+
+    /** The camera's hardware level, or null if it cannot say. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    private static Integer hardwareLevel(@NonNull CameraInfo cameraInfo) {
+        try {
+            return Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        } catch (RuntimeException | LinkageError error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
+            return null;
+        }
     }
 
     /**
@@ -3201,11 +4308,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     static int captureMode(@NonNull CameraView.Quality quality, boolean zslSupported,
-            @NonNull CameraView.PictureFormat format, boolean withoutKeptFrames) {
+            @NonNull CameraView.PictureFormat format) {
         if (quality == CameraView.Quality.MAX) {
             return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY;
         }
-        return zslSupported && !writesRaw(format) && !withoutKeptFrames
+        return zslSupported && !writesRaw(format)
                 ? ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
                 : ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY;
     }
@@ -3242,11 +4349,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    /**
+     * Detaches the surface, then waits for CameraX to release it: CameraX lets go of a surface
+     * after its use case is unbound, on its own schedule, and the stream closes it once told.
+     */
+    @Override protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        detachSurface(surfaceProvider);
+        mStreamSurfaceReleases.whenReleased(surfaceProvider, released);
+    }
+
     @Override protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
         if (surfaceProvider == null) return;
         runOnMainThread(() -> {
             if (!mSurfaceProviders.remove(surfaceProvider)) return;
             Preview streamPreview = mBoundStreamPreviews.remove(surfaceProvider);
+            if (streamPreview != null && mBoundSessionConfig != null) {
+                // A session bound as a whole lets go of none of its use cases on its own, so it
+                // is bound again without the stream.
+                reconcileUseCases(false);
+                return;
+            }
             if (streamPreview != null && mCameraProvider != null) {
                 try {
                     mCameraProvider.unbind(streamPreview);
@@ -3302,7 +4425,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mLastHeight = height;
             if (!mOpenRequested || mPaused || mVideoRecording != null) return;
             // Unbinding an ImageCapture aborts the capture in flight, so the rebind waits for it.
-            if (mPendingImageFile != null) {
+            if (isCapturing()) {
                 mSizeRebindPending = true;
                 return;
             }
@@ -3314,7 +4437,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void rebindForSettledSize() {
         if (!mSizeRebindPending) return;
         mSizeRebindPending = false;
-        if (mOpenRequested && !mPaused && mVideoRecording == null && mPendingImageFile == null) {
+        if (mOpenRequested && !mPaused && mVideoRecording == null && !isCapturing()) {
             reconcileUseCases(true);
         }
     }
@@ -3332,6 +4455,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Returns whether an atomic CameraX bind is active; used only by device validation. */
     boolean isCameraBoundForTesting() {
         return mActiveCamera != null && !mBoundUseCases.isEmpty();
+    }
+
+    /** The flash mode the bound still capture would use, or -1 for none; used only by tests. */
+    int imageCaptureFlashModeForTesting() {
+        return mImageCapture == null ? -1 : mImageCapture.getFlashMode();
     }
 
     private void runOnMainThread(@NonNull Runnable action) {

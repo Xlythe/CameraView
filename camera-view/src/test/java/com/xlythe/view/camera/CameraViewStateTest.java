@@ -71,6 +71,8 @@ public class CameraViewStateTest {
         cameraView.setMatchPreviewAspectRatio(false);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
+        cameraView.setMotionPhotoEnabled(true);
+        cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
@@ -88,6 +90,8 @@ public class CameraViewStateTest {
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
+        assertTrue(restored.isMotionPhotoEnabled());
+        assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
@@ -245,7 +249,8 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        assertEquals(4, cameraView.getChildCount());
+        // The preview, the two confirmation views, the sweep guide and the focus reticle.
+        assertEquals(5, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

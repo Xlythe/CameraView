@@ -4,8 +4,10 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Size;
+import android.util.SizeF;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 
@@ -155,6 +157,54 @@ public final class TransformMath {
     }
 
     /**
+     * The angle of view of a camera2 camera's frames, from what it publishes.
+     *
+     * <p>A frame is the largest rectangle of its shape that fits the active array, so the angle is
+     * the active array's. The lens's own calibration says it best, as a focal length in the
+     * array's pixels, and is used where the camera publishes one. Otherwise the focal length in
+     * millimetres is taken over the active array's share of the physical sensor: the physical
+     * size covers every pixel, including the margin round the active array that frames never
+     * show.</p>
+     *
+     * @param horizontal across the sensor's width, or else down its height
+     * @param intrinsics {@code LENS_INTRINSIC_CALIBRATION}: the focal lengths across and down in
+     *     pixels, then the principal point and skew; or null
+     * @param activeArray {@code SENSOR_INFO_ACTIVE_ARRAY_SIZE}, or null
+     * @param pixelArray {@code SENSOR_INFO_PIXEL_ARRAY_SIZE}, or null
+     * @param physicalSize {@code SENSOR_INFO_PHYSICAL_SIZE}, in millimetres, or null
+     * @param focalLengthMm the focal length the camera uses at a zoom ratio of one
+     * @return the angle in degrees, or 0 when the camera does not publish enough
+     */
+    @RequiresApi(21)
+    public static float fieldOfViewDegrees(boolean horizontal, @Nullable float[] intrinsics,
+            @Nullable Rect activeArray, @Nullable Size pixelArray, @Nullable SizeF physicalSize,
+            float focalLengthMm) {
+        int activePixels = activeArray == null ? 0
+                : horizontal ? activeArray.width() : activeArray.height();
+        if (intrinsics != null && intrinsics.length >= 2 && activePixels > 0) {
+            float focalPixels = horizontal ? intrinsics[0] : intrinsics[1];
+            if (focalPixels > 0f) {
+                float degrees = (float) Math.toDegrees(
+                        2 * Math.atan(activePixels / (2.0 * focalPixels)));
+                // A calibration that puts the angle somewhere no lens is was never filled in.
+                if (degrees >= 5f && degrees <= 170f) {
+                    return degrees;
+                }
+            }
+        }
+        if (physicalSize == null) {
+            return 0f;
+        }
+        float sensorMm = horizontal ? physicalSize.getWidth() : physicalSize.getHeight();
+        int allPixels = pixelArray == null ? 0
+                : horizontal ? pixelArray.getWidth() : pixelArray.getHeight();
+        if (activePixels > 0 && allPixels >= activePixels) {
+            sensorMm *= (float) activePixels / allPixels;
+        }
+        return fieldOfViewDegrees(sensorMm, focalLengthMm);
+    }
+
+    /**
      * The angle of view that is left after zooming in.
      *
      * <p>Zoom is a crop, so it narrows what the camera sees. It does not narrow it in proportion
@@ -204,6 +254,26 @@ public final class TransformMath {
     public static Matrix centerCrop(
             @NonNull RectF crop, int rotationDegrees, boolean mirrored,
             int viewWidth, int viewHeight) {
+        return center(crop, rotationDegrees, mirrored, viewWidth, viewHeight, true);
+    }
+
+    /**
+     * Maps a region of a buffer into a view the way {@link #centerCrop} does, except that it is
+     * scaled by the smaller of the two axis ratios, so all of it shows and the view is
+     * letterboxed instead.
+     *
+     * @return the mapping, or an identity matrix when the crop or the view is empty
+     */
+    @NonNull
+    public static Matrix centerInside(
+            @NonNull RectF crop, int rotationDegrees, boolean mirrored,
+            int viewWidth, int viewHeight) {
+        return center(crop, rotationDegrees, mirrored, viewWidth, viewHeight, false);
+    }
+
+    @NonNull
+    private static Matrix center(@NonNull RectF crop, int rotationDegrees, boolean mirrored,
+            int viewWidth, int viewHeight, boolean cover) {
         Matrix bufferToView = new Matrix();
         if (crop.isEmpty() || viewWidth <= 0 || viewHeight <= 0) {
             return bufferToView;
@@ -221,7 +291,9 @@ public final class TransformMath {
         bufferToView.mapRect(oriented);
         bufferToView.postTranslate(-oriented.left, -oriented.top);
 
-        float scale = Math.max(viewWidth / oriented.width(), viewHeight / oriented.height());
+        float scaleX = viewWidth / oriented.width();
+        float scaleY = viewHeight / oriented.height();
+        float scale = cover ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
         bufferToView.postScale(scale, scale);
         bufferToView.postTranslate(
                 (viewWidth - oriented.width() * scale) / 2f,

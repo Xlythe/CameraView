@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.v2;
 
+import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -7,6 +8,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.os.Build;
 import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
@@ -16,11 +18,15 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import static com.xlythe.view.camera.ICameraModule.DEBUG;
@@ -44,15 +50,55 @@ class PreviewSession extends SessionImpl {
         return mPreviewSurface;
     }
 
+    /**
+     * Holds the preview to one size instead of choosing one for the view, for a constrained
+     * high-speed session, which takes every surface at the size published for it.
+     */
+    void requirePreviewSize(@NonNull Size size) {
+        mPreviewSurface.mRequiredSize = size;
+    }
+
     @Override
     public void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException {
-        mPreviewSurface.initialize(map);
+        mPreviewSurface.initialize(map, recordsHdr(), framesHdr(), allowsHlgIntoEffect());
         transformPreview(mPreviewSurface.getWidth(), mPreviewSurface.getHeight());
     }
 
     @Override
     public void onLayoutChanged() throws CameraAccessException {
         transformPreview(mPreviewSurface.getWidth(), mPreviewSurface.getHeight());
+    }
+
+    @Override
+    public long getDynamicRangeProfile(@NonNull Surface surface) {
+        return surface == mPreviewSurface.getSurface()
+                ? mPreviewSurface.getDynamicRangeProfile() : super.getDynamicRangeProfile(surface);
+    }
+
+    /**
+     * Whether the session records in HDR, which the preview then streams in too, shown as HDR
+     * where the display can and tone-mapped where it cannot.
+     */
+    protected boolean recordsHdr() {
+        return false;
+    }
+
+    /**
+     * Whether what this session captures is HDR, so that the preview is worth showing in HDR on a
+     * display that can: an HDR recording is being framed, or an Ultra HDR picture.
+     */
+    protected boolean framesHdr() {
+        return getModule().recordsHdr();
+    }
+
+    /**
+     * Whether the camera may stream HLG into an effect in this session. Not where the session
+     * has an output of its own that the camera writes to directly and that has to stay SDR: a
+     * camera may write HLG into every output in a session with an HLG stream whose format it
+     * chooses, as the Galaxy S25 Ultra does, and nothing draws those back to SDR.
+     */
+    protected boolean allowsHlgIntoEffect() {
+        return true;
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
@@ -67,6 +113,7 @@ class PreviewSession extends SessionImpl {
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyAeMode(builder, true /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -75,8 +122,15 @@ class PreviewSession extends SessionImpl {
         applyStabilization(builder);
         applyFaceDetection(builder);
         builder.addTarget(mPreviewSurface.getSurface());
+        addRepeatingTargets(builder);
         return builder;
     }
+
+    /**
+     * Lets a subclass send the preview's frames to its own outputs as well, for an output that
+     * wants every frame the preview gets rather than one capture at a time.
+     */
+    protected void addRepeatingTargets(@NonNull CaptureRequest.Builder builder) {}
 
     @Override
     public void onAvailable(@NonNull CameraDevice device, @NonNull CameraCaptureSession session) throws CameraAccessException {
@@ -142,14 +196,41 @@ class PreviewSession extends SessionImpl {
         /** Whether the camera is writing into the renderer rather than into the view. */
         private boolean mThroughGl;
 
+        /** The one size this preview may be, or null to choose one for the view. */
+        @Nullable
+        private Size mRequiredSize;
+
+        /** The dynamic range profile the camera streams the preview in. */
+        private long mProfile = Camera2Module.STANDARD_PROFILE;
+
+        /**
+         * The preview's hold on the window's HDR colour mode while it streams HDR, or null while
+         * it streams SDR.
+         */
+        @Nullable
+        private HdrStreams.Hold mHold;
+
         PreviewSurface(Camera2Module cameraView) {
             super(cameraView);
         }
 
         @Override
         void initialize(StreamConfigurationMap map) {
+            initialize(map, false, false, false);
+        }
+
+        /**
+         * @param recordsHdr whether the session records in HDR, which the preview then streams in
+         * @param framesHdr whether the session captures HDR, which makes the preview worth showing
+         *     in HDR where the display can
+         * @param hlgIntoEffect whether the camera may stream HLG into an effect, which it then does
+         *     where the effect and the camera can
+         */
+        void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr,
+                boolean hlgIntoEffect) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
-            super.initialize(chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
+            super.initialize(mRequiredSize != null ? mRequiredSize
+                    : chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
 
             SurfaceTexture texture = mCameraView.getSurfaceTexture();
             if (texture == null) {
@@ -162,8 +243,18 @@ class PreviewSession extends SessionImpl {
 
             FrameRenderThread effect = mCameraView.getEffect();
             if (effect != null) {
-                mThroughGl = initializeThroughGl(effect, texture);
+                // HLG into the effect where it can draw it and show it on the view, which is
+                // then an HLG window, held in HDR like the camera's own HDR preview. Every other
+                // output is tone-mapped by the effect.
+                long profile = Build.VERSION.SDK_INT >= 33 && hlgIntoEffect
+                        ? mCameraView.effectInputProfile() : Camera2Module.STANDARD_PROFILE;
+                boolean hlgWindow = profile != Camera2Module.STANDARD_PROFILE;
+                mThroughGl = initializeThroughGl(effect, texture, hlgWindow);
                 if (mThroughGl) {
+                    mProfile = profile;
+                    if (hlgWindow) {
+                        mHold = mCameraView.hdrStreams().hold();
+                    }
                     return;
                 }
                 // The renderer came up and then would not give us a texture, which leaves the
@@ -171,8 +262,46 @@ class PreviewSession extends SessionImpl {
                 Log.w(TAG, "The renderer has no input, so this preview goes round it");
             }
 
+            if (Build.VERSION.SDK_INT >= 33) {
+                mProfile = chooseProfile(recordsHdr, framesHdr);
+                if (mProfile != Camera2Module.STANDARD_PROFILE) {
+                    // Shown as HDR where the display can, and tone-mapped where it cannot.
+                    mHold = mCameraView.hdrStreams().hold();
+                }
+            }
+
             // This is the output Surface we need to start the preview.
             mSurface = new Surface(texture);
+        }
+
+        /**
+         * The profile to stream the preview in: the recording's while the session records HDR,
+         * HDR where HDR is captured and the display shows it, and otherwise 8-bit.
+         */
+        @RequiresApi(33)
+        private long chooseProfile(boolean recordsHdr, boolean framesHdr) {
+            long hdr = Camera2Module.hdrProfile(mCameraView.getCameraCharacteristics());
+            if (hdr == Camera2Module.STANDARD_PROFILE) {
+                return hdr;
+            }
+            if (recordsHdr) {
+                return hdr;
+            }
+            if (!framesHdr || !mCameraView.showsHdrPreview()) {
+                return Camera2Module.STANDARD_PROFILE;
+            }
+            int stillFormat = mCameraView.getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                    ? ImageFormat.JPEG_R : ImageFormat.JPEG;
+            if (!mCameraView.supportsHdrPreview(new Size(getWidth(), getHeight()), stillFormat)) {
+                Log.d(TAG, "This camera cannot stream an HDR preview beside its still");
+                return Camera2Module.STANDARD_PROFILE;
+            }
+            return hdr;
+        }
+
+        /** The profile the preview streams in. */
+        long getDynamicRangeProfile() {
+            return mProfile;
         }
 
         /**
@@ -186,7 +315,7 @@ class PreviewSession extends SessionImpl {
          * @return whether the camera has somewhere to write
          */
         private boolean initializeThroughGl(@NonNull FrameRenderThread effect,
-                @NonNull SurfaceTexture preview) {
+                @NonNull SurfaceTexture preview, boolean hlgWindow) {
             SurfaceTexture input = effect.getInputSurfaceTexture();
             if (input == null) {
                 return false;
@@ -197,7 +326,8 @@ class PreviewSession extends SessionImpl {
             effect.addOutput(this, new Surface(preview), size, size,
                     GlMath.ScaleType.FILL_CENTER,
                     (surfaceTextureMatrix, into) ->
-                            System.arraycopy(surfaceTextureMatrix, 0, into, 0, into.length));
+                            System.arraycopy(surfaceTextureMatrix, 0, into, 0, into.length),
+                    hlgWindow ? HdrEglSurface.HLG : HdrEglSurface.NONE);
             return true;
         }
 
@@ -221,6 +351,11 @@ class PreviewSession extends SessionImpl {
                 mSurface.release();
                 mSurface = null;
             }
+            if (mHold != null) {
+                mHold.release();
+                mHold = null;
+            }
+            mProfile = Camera2Module.STANDARD_PROFILE;
         }
     }
 }

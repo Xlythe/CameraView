@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -157,6 +158,56 @@ public class ColorFilterTest {
 
         assertTrue(ShadowRecordingGles20.isProgramDeleted(program));
         assertFalse("there is no program left to draw with", filter.onDrawFrame(frame));
+    }
+
+    /**
+     * An HLG frame, which the library hands only to its own renderers, is filtered from its 2D
+     * texture by a program of its own, with the same matrix.
+     */
+    @Test
+    public void anHlgFrameIsFilteredFromItsTextureWithTheSameMatrix() {
+        ColorFilter filter = new ColorFilter(ColorMatrix.sepia());
+        filter.onRendererStarted();
+        filter.onDrawFrame(frame);
+        GlFrame hlg = new GlFrame(new OesTextureProgram());
+        hlg.setHlg(77, quarterTurn, 640, 480, 1_000L, new int[] {0, 0, 640, 480});
+
+        assertTrue(filter.onDrawFrame(hlg));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        assertEquals(2, draws.size());
+        assertNotEquals("its own program", draws.get(0).program, draws.get(1).program);
+        assertEquals("reading the 2D texture", 77, draws.get(1).texture2d);
+        assertArrayEquals(ColorMatrix.sepia(), ShadowRecordingGles20.uniform("uColorMatrix"),
+                TOLERANCE);
+        assertTrue("a library renderer", filter instanceof HdrFrameRenderer);
+    }
+
+    /** A filter that is only ever handed SDR builds only the program it always has. */
+    @Test
+    public void aFilterNeverHandedHlgBuildsNoHlgProgram() {
+        ColorFilter filter = new ColorFilter(ColorMatrix.sepia());
+        filter.onRendererStarted();
+        filter.onDrawFrame(frame);
+
+        filter.onRendererStopped();
+
+        assertEquals(1, ShadowRecordingGles20.deletedProgramCount());
+    }
+
+    /** Stopping gives the HLG program back too. */
+    @Test
+    public void stoppingGivesTheHlgProgramBack() {
+        ColorFilter filter = new ColorFilter(ColorMatrix.sepia());
+        filter.onRendererStarted();
+        GlFrame hlg = new GlFrame(new OesTextureProgram());
+        hlg.setHlg(77, quarterTurn, 640, 480, 1_000L, new int[] {0, 0, 640, 480});
+        filter.onDrawFrame(hlg);
+        int program = ShadowRecordingGles20.draws().get(0).program;
+
+        filter.onRendererStopped();
+
+        assertTrue(ShadowRecordingGles20.isProgramDeleted(program));
     }
 
     /** The program behind each draw so far, in order. */

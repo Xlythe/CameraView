@@ -124,6 +124,8 @@ public class Exif {
 
     /** Thousandths, which is finer than any GPS reports and well inside a rational's range. */
     private static final long RATIONAL_SCALE = 1000;
+    /** The largest numerator an unsigned Exif rational holds. */
+    private static final long MAX_RATIONAL_NUMERATOR = 0xFFFFFFFFL;
 
     /** Exif 2.32, the version whose tags this class writes. */
     private static final String EXIF_VERSION_2_32 = "0232";
@@ -140,8 +142,13 @@ public class Exif {
     /** Y, Cb, Cr and nothing in the fourth slot: bytes 1, 2, 3, 0. */
     private static final String COMPONENTS_Y_CB_CR = "\u0001\u0002\u0003\u0000";
 
-    /** The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0. */
-    private static final String GPS_VERSION_2_3 = "2/1,3/1,0/1,0/1";
+    /**
+     * The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0.
+     *
+     * <p>Written as characters with those values because ExifInterface stores the characters
+     * of a BYTE tag's value as its bytes. Written as text, the tag would hold the text.</p>
+     */
+    private static final String GPS_VERSION_2_3 = "\u0002\u0003\u0000\u0000";
     /** The datum Android's fixes are expressed in, named because a coordinate needs one. */
     private static final String WGS_84 = "WGS-84";
     private static final String ALTITUDE_ABOVE_SEA_LEVEL = "0";
@@ -331,7 +338,11 @@ public class Exif {
             attachLastModifiedTimestamp();
         }
         attachMandatoryTags();
-        mExifInterface.saveAttributes();
+        // ExifInterface copies the file into java.io.tmpdir first, which old releases leave
+        // where an app may not write.
+        File folder = mFilePath == null ? null
+                : new File(mFilePath).getAbsoluteFile().getParentFile();
+        TempFiles.run(folder, mExifInterface::saveAttributes);
         restoreUndefinedTypes();
         finishBlock();
     }
@@ -544,7 +555,12 @@ public class Exif {
         return value == null || value.trim().isEmpty();
     }
 
-    /** Copies another picture's metadata onto this one, to be written by {@link #save()}. */
+    /**
+     * Copies another picture's metadata onto this one, to be written by {@link #save()}.
+     *
+     * @deprecated Use {@link MediaTags#copyTo}, which also copies between formats.
+     */
+    @Deprecated
     public void copyFrom(Exif exif) {
         for (Map.Entry<Integer, ExifTags.Value> tag : exif.mTags.entrySet()) {
             putTag(tag.getKey(), tag.getValue());
@@ -1077,9 +1093,14 @@ public class Exif {
         putTag(tag, Double.isNaN(reading) ? null : ExifTags.rational(reading, signed));
     }
 
-    /** Returns the image's title, or null. */
+    /**
+     * Returns the image's title, or null.
+     *
+     * @deprecated Use {@link MediaTags#getTitle}.
+     */
     @AnyThread
     @Nullable
+    @Deprecated
     public String getTitle() {
         return getTag(ExifTags.TAG_IMAGE_TITLE);
     }
@@ -1087,45 +1108,73 @@ public class Exif {
     /**
      * Sets the image's title, or removes it when null. Only a JPEG read from a file takes a
      * title; anywhere else nothing changes.
+     * @deprecated Use {@link MediaTags#setTitle}, which works on every format and says
+     *     whether the title was kept.
      */
     @AnyThread
+    @Deprecated
     public void setTitle(@Nullable String title) {
         putText(ExifTags.TAG_IMAGE_TITLE, title);
     }
 
-    /** Returns who took the picture, or null. */
+    /**
+     * Returns who took the picture, or null.
+     *
+     * @deprecated Use {@link MediaTags#getAuthor}.
+     */
     @AnyThread
     @Nullable
+    @Deprecated
     public String getPhotographer() {
         String photographer = getTag(ExifTags.TAG_PHOTOGRAPHER);
         return !isBlank(photographer)
                 ? photographer : mExifInterface.getAttribute(ExifInterface.TAG_ARTIST);
     }
 
-    /** Sets who took the picture, or removes it when null. */
+    /**
+     * Sets who took the picture, or removes it when null.
+     *
+     * @deprecated Use {@link MediaTags#setAuthor}.
+     */
     @AnyThread
+    @Deprecated
     public void setPhotographer(@Nullable String photographer) {
         // Artist too, the older tag, which every reader knows.
         putText(ExifTags.TAG_PHOTOGRAPHER, photographer);
         putAttribute(ExifInterface.TAG_ARTIST, photographer);
     }
 
-    /** Returns the image's copyright notice, or null. */
+    /**
+     * Returns the image's copyright notice, or null.
+     *
+     * @deprecated Use {@link MediaTags#getCopyright}.
+     */
     @AnyThread
     @Nullable
+    @Deprecated
     public String getCopyright() {
         return mExifInterface.getAttribute(ExifInterface.TAG_COPYRIGHT);
     }
 
-    /** Sets the image's copyright notice, or removes it when null. */
+    /**
+     * Sets the image's copyright notice, or removes it when null.
+     *
+     * @deprecated Use {@link MediaTags#setCopyright}.
+     */
     @AnyThread
+    @Deprecated
     public void setCopyright(@Nullable String copyright) {
         putAttribute(ExifInterface.TAG_COPYRIGHT, copyright);
     }
 
-    /** Returns the conditions the picture was taken in, or null if none were recorded. */
+    /**
+     * Returns the conditions the picture was taken in, or null if none were recorded.
+     *
+     * @deprecated Use {@link MediaTags#getAmbientConditions}.
+     */
     @AnyThread
     @Nullable
+    @Deprecated
     public AmbientConditions getAmbientConditions() {
         AmbientConditions conditions = new AmbientConditions.Builder()
                 .setTemperature(reading(ExifTags.TAG_TEMPERATURE))
@@ -1143,20 +1192,55 @@ public class Exif {
      * reading the conditions leave out is removed, as is one outside what the file can hold,
      * such as a negative humidity. Only a JPEG read from a file takes conditions; anywhere else
      * nothing changes.
+     * @deprecated Use {@link MediaTags#setAmbientConditions}.
      */
     @AnyThread
+    @Deprecated
     public void attachAmbientConditions(@NonNull AmbientConditions conditions) {
-        putReading(ExifTags.TAG_TEMPERATURE, conditions.getTemperature(), true);
-        putReading(ExifTags.TAG_HUMIDITY, conditions.getHumidity(), false);
-        putReading(ExifTags.TAG_PRESSURE, conditions.getPressure(), false);
-        putReading(ExifTags.TAG_WATER_DEPTH, conditions.getWaterDepth(), true);
-        putReading(ExifTags.TAG_ACCELERATION, conditions.getAcceleration(), false);
-        putReading(ExifTags.TAG_CAMERA_ELEVATION_ANGLE, conditions.getCameraElevationAngle(),
-                true);
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            putReading(AMBIENT_TAGS[i], readings[i], AMBIENT_SIGNED[i]);
+        }
     }
 
-    /** Removes the conditions the picture was taken in, from a JPEG read from a file. */
+    /** The tags Exif records the conditions in, in the order of {@link #ambientReadings}. */
+    private static final int[] AMBIENT_TAGS = {ExifTags.TAG_TEMPERATURE, ExifTags.TAG_HUMIDITY,
+            ExifTags.TAG_PRESSURE, ExifTags.TAG_WATER_DEPTH, ExifTags.TAG_ACCELERATION,
+            ExifTags.TAG_CAMERA_ELEVATION_ANGLE};
+
+    /** Whether each of those tags is a signed rational, which can hold a reading below 0. */
+    private static final boolean[] AMBIENT_SIGNED = {true, false, false, true, false, true};
+
+    @NonNull
+    private static double[] ambientReadings(@NonNull AmbientConditions conditions) {
+        return new double[] {conditions.getTemperature(), conditions.getHumidity(),
+                conditions.getPressure(), conditions.getWaterDepth(),
+                conditions.getAcceleration(), conditions.getCameraElevationAngle()};
+    }
+
+    /**
+     * Whether Exif can hold every reading it records of the conditions, rather than dropping
+     * one, such as a negative humidity or a temperature too far from 0 for a rational.
+     */
     @AnyThread
+    static boolean canHold(@NonNull AmbientConditions conditions) {
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            if (!Double.isNaN(readings[i])
+                    && ExifTags.rational(readings[i], AMBIENT_SIGNED[i]) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Removes the conditions the picture was taken in, from a JPEG read from a file.
+     *
+     * @deprecated Use {@link MediaTags#setAmbientConditions} with null.
+     */
+    @AnyThread
+    @Deprecated
     public void removeAmbientConditions() {
         putTag(ExifTags.TAG_TEMPERATURE, null);
         putTag(ExifTags.TAG_HUMIDITY, null);
@@ -1252,20 +1336,32 @@ public class Exif {
         return mExifInterface.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0);
     }
 
-    /** Returns the image's description, or null. */
+    /**
+     * Returns the image's description, or null.
+     *
+     * @deprecated Use {@link MediaTags#getDescription}.
+     */
     @Nullable
+    @Deprecated
     public String getDescription() {
         return mExifInterface.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION);
     }
 
-    /** Sets the image's description, or removes it when null. */
+    /**
+     * Sets the image's description, or removes it when null.
+     *
+     * @deprecated Use {@link MediaTags#setDescription}.
+     */
+    @Deprecated
     public void setDescription(@Nullable String description) {
         mExifInterface.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description);
     }
 
     /**
      * @return The degree of rotation (eg. 0, 90, 180, 270).
+     * @deprecated Use {@link MediaTags#getRotation} and {@link MediaTags#isMirrored}.
      */
+    @Deprecated
     public int getRotation() {
         switch (getOrientation()) {
             case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
@@ -1293,7 +1389,9 @@ public class Exif {
 
     /**
      * @return True if the image is flipped vertically after rotation.
+     * @deprecated Use {@link MediaTags#getRotation} and {@link MediaTags#isMirrored}.
      */
+    @Deprecated
     public boolean isFlippedVertically() {
         switch (getOrientation()) {
             case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
@@ -1321,7 +1419,9 @@ public class Exif {
 
     /**
      * @return True if the image is flipped horizontally after rotation.
+     * @deprecated Use {@link MediaTags#getRotation} and {@link MediaTags#isMirrored}.
      */
+    @Deprecated
     public boolean isFlippedHorizontally() {
         switch (getOrientation()) {
             case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
@@ -1418,7 +1518,9 @@ public class Exif {
 
     /**
      * @return The timestamp (in millis) that this picture was taken, or -1 if no time is available.
+     * @deprecated Use {@link MediaTags#getCaptureTime}, which also honours the time zone the picture records.
      */
+    @Deprecated
     public long getTimestamp() {
         long timestamp = parseTimestamp(mExifInterface.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
         if (timestamp == -1) {
@@ -1431,8 +1533,10 @@ public class Exif {
 
     /**
      * @return The location this picture was taken, or null if no location is available.
+     * @deprecated Use {@link MediaTags#getLocation}.
      */
     @Nullable
+    @Deprecated
     public Location getLocation() {
         String provider = mExifInterface.getAttribute(ExifInterface.TAG_GPS_PROCESSING_METHOD);
         double[] latlng = mExifInterface.getLatLong();
@@ -1481,7 +1585,9 @@ public class Exif {
     /**
      * Rotates the image by the given degrees. Can only rotate by right angles (eg. 90, 180, -90).
      * Other increments will set the orientation to undefined.
+     * @deprecated Use {@link MediaTags#setOrientation}.
      */
+    @Deprecated
     public void rotate(int degrees) {
         if (degrees % 90 != 0) {
             Log.w(TAG, String.format("Can only rotate in right angles (eg. 0, 90, 180, 270). %d is unsupported.", degrees));
@@ -1565,7 +1671,9 @@ public class Exif {
 
     /**
      * Flips the image over the horizon so that the top and bottom are reversed.
+     * @deprecated Use {@link MediaTags#setOrientation}.
      */
+    @Deprecated
     public void flipVertically() {
         int orientation;
         switch (getOrientation()) {
@@ -1603,7 +1711,9 @@ public class Exif {
 
     /**
      * Flips the image over the vertical so that the left and right are reversed.
+     * @deprecated Use {@link MediaTags#setOrientation}.
      */
+    @Deprecated
     public void flipHorizontally() {
         int orientation;
         switch (getOrientation()) {
@@ -1641,7 +1751,9 @@ public class Exif {
 
     /**
      * Attaches the current timestamp to the file.
+     * @deprecated Use {@link MediaTags#setCaptureTime}.
      */
+    @Deprecated
     public void attachTimestamp() {
         long now = System.currentTimeMillis();
         String datetime = convertToExifDateTime(now);
@@ -1670,7 +1782,9 @@ public class Exif {
 
     /**
      * Removes the timestamp from the file.
+     * @deprecated Use {@link MediaTags#setCaptureTime} with -1.
      */
+    @Deprecated
     public void removeTimestamp() {
         putAttribute(ExifInterface.TAG_DATETIME, null);
         putAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, null);
@@ -1685,9 +1799,17 @@ public class Exif {
     }
 
     /**
-     * Attaches the given location to the file.
+     * Attaches the given location to the file, unless part of it cannot be written: a latitude
+     * or longitude off the globe, or an altitude, speed, bearing or accuracy that is not finite or
+     * is too large for Exif. Then the file keeps the location it had.
+     * @deprecated Use {@link MediaTags#setLocation}.
      */
+    @Deprecated
     public void attachLocation(Location location) {
+        if (!canHold(location)) {
+            Log.w(TAG, "Keeping the location: Exif cannot hold " + location);
+            return;
+        }
         mExifInterface.setAttribute(ExifInterface.TAG_GPS_PROCESSING_METHOD, location.getProvider());
         mExifInterface.setLatLong(location.getLatitude(), location.getLongitude());
         // 2.3.0.0, the version every GPS IFD written this century declares. A reader that finds
@@ -1759,7 +1881,9 @@ public class Exif {
     /**
      * Removes the location from the file, with everything else recorded about the fix, such as
      * its heading, accuracy and time.
+     * @deprecated Use {@link MediaTags#setLocation} with null.
      */
+    @Deprecated
     public void removeLocation() {
         for (String tag : GPS_TAGS) {
             mExifInterface.setAttribute(tag, null);
@@ -1816,6 +1940,38 @@ public class Exif {
         } catch (ParseException e) {
             return -1;
         }
+    }
+
+    /**
+     * Whether {@link #attachLocation} can write every part of the location: a latitude and a
+     * longitude on the globe, and an altitude, speed, bearing and accuracy that are finite and
+     * small enough for the unsigned rationals Exif keeps them in. Rounding one that is not would
+     * write the largest long, or a wrapped number, rather than the reading.
+     */
+    @AnyThread
+    static boolean canHold(@NonNull Location location) {
+        // Written so that NaN fails each comparison.
+        if (!(Math.abs(location.getLatitude()) <= 90)
+                || !(Math.abs(location.getLongitude()) <= 180)) {
+            return false;
+        }
+        if (location.hasAltitude() && (!canHoldUnsigned(Math.abs(location.getAltitude()))
+                || !canHoldUnsigned(Math.abs(altitudeAboveSeaLevel(location))))) {
+            return false;
+        }
+        if (location.hasSpeed() && !canHoldUnsigned(
+                Speed.fromMetersPerSecond(location.getSpeed()).toKilometersPerHour())) {
+            return false;
+        }
+        if (location.hasBearing() && !canHoldUnsigned(location.getBearing())) {
+            return false;
+        }
+        return !location.hasAccuracy() || canHoldUnsigned(location.getAccuracy());
+    }
+
+    /** Whether {@link #rational} writes the value into an unsigned rational unchanged. */
+    private static boolean canHoldUnsigned(double value) {
+        return value >= 0 && value * RATIONAL_SCALE <= MAX_RATIONAL_NUMERATOR;
     }
 
     /**
