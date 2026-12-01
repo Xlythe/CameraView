@@ -1,7 +1,9 @@
 package com.xlythe.view.camera.caption;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.net.Uri;
 import android.os.Build;
@@ -21,9 +23,11 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.core.content.ContextCompat;
 
 import java.io.Closeable;
 import java.io.File;
@@ -64,9 +68,12 @@ import java.util.concurrent.Executors;
  * <p>Needs Android 13, where the recognizer first takes audio from a file, and a recognizer on
  * the device: {@link #isSupported} says whether both are there. From Android 14 each caption
  * starts with the word it begins with; before that, captions are placed within the few seconds
- * of the recording each was heard in. Recognition runs on the device where the device can,
- * which an app that must never send audio elsewhere checks first with
- * {@link SpeechRecognizer#isOnDeviceRecognitionAvailable}.</p>
+ * of the recording each was heard in.</p>
+ *
+ * <p>The on-device recognizer is used where there is one. A device can have it without the
+ * language, while its default recognizer has it, so then the default recognizer is used. Both
+ * are asked to stay offline, but the default one may use the network for a language it hasn't
+ * downloaded.</p>
  */
 public final class SpeechTranscriber {
     /** Tag for logging. */
@@ -74,7 +81,7 @@ public final class SpeechTranscriber {
 
     /** Why a transcription produced no captions. */
     @IntDef({ERROR_UNSUPPORTED, ERROR_NO_AUDIO, ERROR_NO_SPEECH, ERROR_LANGUAGE_UNAVAILABLE,
-            ERROR_RECOGNIZER})
+            ERROR_RECOGNIZER, ERROR_PERMISSION})
     @Retention(RetentionPolicy.SOURCE)
     public @interface Error {}
 
@@ -88,6 +95,8 @@ public final class SpeechTranscriber {
     public static final int ERROR_LANGUAGE_UNAVAILABLE = 4;
     /** The recognizer failed, or refused, for another reason. */
     public static final int ERROR_RECOGNIZER = 5;
+    /** The app doesn't hold RECORD_AUDIO, which the recognizers check even for a file. */
+    public static final int ERROR_PERMISSION = 6;
 
     /** How long one window may take to recognize before it is given up on. */
     @VisibleForTesting static final long WINDOW_TIMEOUT_MS = 30_000L;
@@ -155,11 +164,15 @@ public final class SpeechTranscriber {
     @Nullable private SpeechRecognizer mRecognizer;
     /** Gives up on the current window. Main thread. */
     @Nullable private Runnable mTimeout;
-    /**
-     * The read end of the current window's pipe. Closed when the window ends, since the worker
-     * writing into it blocks until every read end is closed. Main thread.
-     */
+    /** The current window's audio, open for the recognizer. Closed when the window ends. */
     @Nullable private ParcelFileDescriptor mWindowAudio;
+    /** The file the current window's audio is in, deleted when the window ends. */
+    @Nullable private File mWindowFile;
+    /**
+     * Whether to use the on-device recognizer where there is one. Cleared when it lacks the
+     * language, for the default recognizer. Main thread.
+     */
+    private boolean mOnDevice = true;
     /** Where the last window handed to the recognizer ends. Main thread. */
     private long mHeardUntilMs;
 
@@ -228,12 +241,15 @@ public final class SpeechTranscriber {
     }
 
     /**
-     * Starts transcribing. The listener hears how it went. On a device that can't transcribe,
+     * Starts transcribing. The listener hears how it went. The recognizers check for the
+     * microphone permission even when they read a file, so without it the listener hears
+     * {@link #ERROR_PERMISSION}. On a device that can't transcribe,
      * it hears {@link #ERROR_UNSUPPORTED}.
      *
      * @throws IllegalStateException if this transcriber has already been started
      */
     @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void start() {
         if (mStarted) {
             throw new IllegalStateException("A SpeechTranscriber can only be started once");
@@ -243,6 +259,12 @@ public final class SpeechTranscriber {
         if (!isSupported(mContext)) {
             Log.w(TAG, "This device can't transcribe a recording");
             mMainHandler.post(() -> fail(ERROR_UNSUPPORTED));
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(mContext, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "The recognizers need the microphone permission, even for a file");
+            mMainHandler.post(() -> fail(ERROR_PERMISSION));
             return;
         }
         mWorker = Executors.newSingleThreadExecutor(
@@ -298,65 +320,73 @@ public final class SpeechTranscriber {
             mMainHandler.post(this::finish);
             return;
         }
+        send(window);
+    }
 
-        ParcelFileDescriptor[] pipe;
+    /**
+     * Writes a window to a file of its own and hands it to the recognizer.
+     *
+     * <p>A file rather than a pipe, because a recognizer that refuses a window can keep its end
+     * of a pipe open without reading, and the write into it then never returns: on the API 37
+     * emulator that held this thread, and every window after, for good. A file is read at the
+     * recognizer's pace, and ends where it ends.</p>
+     */
+    @WorkerThread
+    private void send(@NonNull SpeechWindows.Window window) {
+        if (mCancelled) {
+            return;
+        }
+        File file = null;
+        ParcelFileDescriptor audio;
         try {
-            pipe = ParcelFileDescriptor.createPipe();
+            file = File.createTempFile("transcribe", ".pcm", mContext.getCacheDir());
+            ByteBuffer bytes = ByteBuffer.allocate(window.mSamples.length * 2)
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            bytes.asShortBuffer().put(window.mSamples);
+            try (OutputStream out = new FileOutputStream(file)) {
+                out.write(bytes.array());
+            }
+            audio = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         } catch (IOException e) {
-            Log.w(TAG, "Unable to open a pipe to the recognizer", e);
+            Log.w(TAG, "Unable to write a window of audio for the recognizer", e);
+            if (file != null && !file.delete()) {
+                file.deleteOnExit();
+            }
             closeAudio();
             mMainHandler.post(() -> fail(ERROR_RECOGNIZER));
             return;
         }
-        SpeechWindows.Window heard = window;
-        mMainHandler.post(() -> recognize(heard, pipe[0]));
-        // Written here, after the hand-off, since a pipe holds less than a window and blocks
-        // until the recognizer reads. This thread has nothing else to do until the window ends.
-        writeAndClose(pipe[1], heard.mSamples);
-    }
-
-    /** Writes samples into a pipe as little-endian 16-bit PCM, then closes it. */
-    @WorkerThread
-    private static void writeAndClose(@NonNull ParcelFileDescriptor pipe,
-            @NonNull short[] samples) {
-        ByteBuffer bytes = ByteBuffer.allocate(samples.length * 2).order(ByteOrder.LITTLE_ENDIAN);
-        bytes.asShortBuffer().put(samples);
-        try (OutputStream out = new FileOutputStream(pipe.getFileDescriptor())) {
-            out.write(bytes.array());
-        } catch (IOException e) {
-            // The recognizer stopped reading early, which it may do once it has decided.
-            Log.d(TAG, "The recognizer stopped reading part way through a window");
-        } finally {
-            closeQuietly(pipe);
-        }
+        File written = file;
+        mMainHandler.post(() -> recognize(window, audio, written));
     }
 
     /** Starts the recognizer on one window. */
     @MainThread
     private void recognize(@NonNull SpeechWindows.Window window,
-            @NonNull ParcelFileDescriptor audio) {
+            @NonNull ParcelFileDescriptor audio, @NonNull File file) {
+        mWindowAudio = audio;
+        mWindowFile = file;
         if (Build.VERSION.SDK_INT < 33) {
-            closeQuietly(audio);
+            endWindow();
             return;
         }
         if (!mRunning) {
-            closeQuietly(audio);
+            endWindow();
             return;
         }
         SpeechRecognizer recognizer;
+        boolean onDevice = mOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(mContext);
         try {
-            recognizer = SpeechRecognizer.isOnDeviceRecognitionAvailable(mContext)
+            recognizer = onDevice
                     ? SpeechRecognizer.createOnDeviceSpeechRecognizer(mContext)
                     : SpeechRecognizer.createSpeechRecognizer(mContext);
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to create a speech recognizer", e);
-            closeQuietly(audio);
             fail(ERROR_RECOGNIZER);
             return;
         }
-        WindowListener listener = new WindowListener(recognizer, window);
+        WindowListener listener = new WindowListener(recognizer, window, onDevice);
         mRecognizer = recognizer;
-        mWindowAudio = audio;
         mHeardUntilMs = window.getEndMs();
         mTimeout = () -> listener.end(SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
         recognizer.setRecognitionListener(listener);
@@ -403,15 +433,18 @@ public final class SpeechTranscriber {
         @NonNull private final SpeechRecognizer mWindowRecognizer;
         /** The window being heard. */
         @NonNull private final SpeechWindows.Window mWindow;
+        /** Whether the recognizer is the on-device one, which may lack a language. */
+        private final boolean mOnDeviceRecognizer;
         /** The text of each segment heard so far. */
         @NonNull private final StringBuilder mText = new StringBuilder();
         /** The words of each segment heard so far, or null once a segment came without them. */
         @Nullable private List<Transcript.Word> mWords = new ArrayList<>();
 
         WindowListener(@NonNull SpeechRecognizer recognizer,
-                @NonNull SpeechWindows.Window window) {
+                @NonNull SpeechWindows.Window window, boolean onDevice) {
             mWindowRecognizer = recognizer;
             mWindow = window;
+            mOnDeviceRecognizer = onDevice;
         }
 
         @Override
@@ -476,6 +509,20 @@ public final class SpeechTranscriber {
                 mTranscript.add(mWindow.mStartMs, mWindow.getEndMs(), mText.toString(), mWords);
             } else if (error != 0) {
                 int fatal = fatalError(error);
+                if (fatal == ERROR_LANGUAGE_UNAVAILABLE && mOnDeviceRecognizer
+                        && SpeechRecognizer.isRecognitionAvailable(mContext)) {
+                    // The on-device recognizer and the default one keep their own languages, and
+                    // a device can have one without the other. The window is heard again, by the
+                    // default recognizer, which is asked to stay offline.
+                    Log.i(TAG, "The on-device recognizer lacks " + mLanguage
+                            + "; trying the default recognizer");
+                    mOnDevice = false;
+                    ExecutorService worker = mWorker;
+                    if (worker != null) {
+                        worker.execute(() -> send(mWindow));
+                    }
+                    return;
+                }
                 if (fatal != 0) {
                     Log.w(TAG, "The recognizer refused: error " + error);
                     fail(fatal);
@@ -525,6 +572,7 @@ public final class SpeechTranscriber {
             case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
                 return ERROR_LANGUAGE_UNAVAILABLE;
             case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return ERROR_PERMISSION;
             case SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT:
                 return ERROR_RECOGNIZER;
             default:
@@ -552,6 +600,11 @@ public final class SpeechTranscriber {
         mWindowAudio = null;
         if (audio != null) {
             closeQuietly(audio);
+        }
+        File file = mWindowFile;
+        mWindowFile = null;
+        if (file != null && !file.delete()) {
+            file.deleteOnExit();
         }
     }
 
@@ -613,7 +666,7 @@ public final class SpeechTranscriber {
         try {
             descriptor.close();
         } catch (IOException e) {
-            Log.d(TAG, "A pipe to the recognizer was already closed");
+            Log.d(TAG, "A window's audio was already closed");
         }
     }
 }

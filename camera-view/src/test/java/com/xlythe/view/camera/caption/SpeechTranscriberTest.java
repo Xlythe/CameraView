@@ -8,14 +8,19 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.Manifest;
+import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioFormat;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.speech.RecognitionPart;
+import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
@@ -28,6 +33,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.shadows.ShadowSpeechRecognizer;
 
 import java.time.Duration;
@@ -117,6 +123,7 @@ public class SpeechTranscriberTest {
         ShadowSpeechRecognizer.reset();
         ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true);
         context = RuntimeEnvironment.getApplication();
+        shadowOf((Application) context).grantPermissions(Manifest.permission.RECORD_AUDIO);
     }
 
     @After
@@ -270,6 +277,71 @@ public class SpeechTranscriberTest {
         waitFor("a failure", listener::reported);
 
         assertEquals(Integer.valueOf(SpeechTranscriber.ERROR_RECOGNIZER), listener.error);
+    }
+
+    /**
+     * The on-device recognizer can lack a language the default recognizer has, as the API 37
+     * emulator's does, so the window is heard again by the default one, and so is the rest.
+     */
+    @Test
+    public void aLanguageTheOnDeviceRecognizerLacksIsHeardByTheDefaultOne() throws Exception {
+        installDefaultRecognizer();
+        transcriber(new FakeAudio(12_000)).start();
+
+        SpeechRecognizer onDevice = nextRecognizer(null);
+        shadowOf(onDevice).triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE);
+        SpeechRecognizer first = nextRecognizer(onDevice);
+        assertTrue(shadowOf(onDevice).isDestroyed());
+        shadowOf(first).triggerOnResults(results("heard again"));
+        SpeechRecognizer second = nextRecognizer(first);
+        shadowOf(second).triggerOnResults(results("and the rest"));
+        waitFor("the captions", listener::reported);
+
+        assertNull(listener.error);
+        List<Captions.Cue> cues = listener.captions.getCues();
+        assertEquals(2, cues.size());
+        assertEquals("heard again", cues.get(0).getText());
+        assertEquals("the first window is heard again from its start", 0,
+                cues.get(0).getStartMs());
+        assertEquals("and the rest", cues.get(1).getText());
+        // The fallback is no failure, so it reports no progress until the window is heard.
+        assertEquals(2, listener.progress.size());
+    }
+
+    /** A recognition service the package manager lists, so isRecognitionAvailable is true. */
+    private void installDefaultRecognizer() throws Exception {
+        ComponentName service = new ComponentName(
+                "com.example.speech", "com.example.speech.RecognitionService");
+        ShadowPackageManager packageManager =
+                shadowOf(context.getPackageManager());
+        packageManager.addServiceIfNotPresent(service);
+        packageManager.addIntentFilterForService(service,
+                new IntentFilter(RecognitionService.SERVICE_INTERFACE));
+        assertTrue(SpeechRecognizer.isRecognitionAvailable(context));
+    }
+
+    /** The recognizers check for the microphone even for a file, as the emulator's do. */
+    @Test
+    public void withoutTheMicrophonePermissionItSaysSoBeforeAsking() {
+        shadowOf((Application) context).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        SpeechTranscriber transcriber = transcriber(new FakeAudio(2_000));
+
+        transcriber.start();
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals(Integer.valueOf(SpeechTranscriber.ERROR_PERMISSION), listener.error);
+        assertNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer());
+    }
+
+    @Test
+    public void aRecognizerThatRefusesThePermissionStops() {
+        transcriber(new FakeAudio(20_000)).start();
+
+        shadowOf(nextRecognizer(null))
+                .triggerOnError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS);
+        waitFor("a failure", listener::reported);
+
+        assertEquals(Integer.valueOf(SpeechTranscriber.ERROR_PERMISSION), listener.error);
     }
 
     @Test
