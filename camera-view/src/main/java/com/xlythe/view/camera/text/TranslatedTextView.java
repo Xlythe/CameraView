@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Build;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -142,10 +143,19 @@ public class TranslatedTextView extends View {
             text.draw(canvas);
             return;
         }
-        int saved = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(),
-                Math.round(255 * opacity));
+        int saved = saveLayerAlpha(canvas, getWidth(), getHeight(), Math.round(255 * opacity));
         text.draw(canvas);
         canvas.restoreToCount(saved);
+    }
+
+    /** A layer the size of the view at an opacity, through whichever call this release has. */
+    @SuppressWarnings("deprecation")
+    private static int saveLayerAlpha(@NonNull Canvas canvas, float width, float height,
+            int alpha) {
+        if (Build.VERSION.SDK_INT >= 21) {
+            return canvas.saveLayerAlpha(0, 0, width, height, alpha);
+        }
+        return canvas.saveLayerAlpha(0, 0, width, height, alpha, Canvas.ALL_SAVE_FLAG);
     }
 
     @Override
