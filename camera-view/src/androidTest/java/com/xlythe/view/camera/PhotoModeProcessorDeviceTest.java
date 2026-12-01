@@ -196,8 +196,8 @@ public class PhotoModeProcessorDeviceTest {
         int[] after = decode(picture);
 
         // In the stored picture that face is at (0.375, 0.667) of the way across and down, and
-        // its centre a little below the eyes, which upright is towards the stored left.
-        int faceX = Math.round(0.375f * storedWidth) - 20;
+        // its centre a little below the eyes, which upright is towards the stored right.
+        int faceX = Math.round(0.375f * storedWidth) + 20;
         int faceY = Math.round(0.667f * storedHeight);
         double faceBefore = spread(before, storedWidth, faceX - 15, faceY - 15, 30);
         double faceAfter = spread(after, storedWidth, faceX - 15, faceY - 15, 30);
