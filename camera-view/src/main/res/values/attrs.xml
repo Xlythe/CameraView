@@ -50,6 +50,7 @@
         <attr name="focusReticleEnabled" format="boolean" />
         <attr name="focusReticleColor" format="color" />
         <attr name="focusReticleLockedColor" format="color" />
+        <attr name="barcodeHighlightEnabled" format="boolean" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />

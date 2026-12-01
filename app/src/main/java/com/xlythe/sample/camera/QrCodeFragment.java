@@ -21,6 +21,8 @@ import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraView;
 
+import java.util.List;
+
 /**
  * QrCodeFragment demonstrates integrated barcode and QR code scanning using CameraView.
  * The library abstracts ML Kit barcode scanning directly into the camera lifecycle.
@@ -36,76 +38,94 @@ public class QrCodeFragment extends CameraFragment {
         mCameraView = view.findViewById(R.id.camera);
         mSuggestionCard = view.findViewById(R.id.suggestion_card);
         mSuggestionText = view.findViewById(R.id.suggestion_text);
+        view.findViewById(R.id.suggestion_close).setOnClickListener(v -> closeSuggestion());
         return view;
     }
 
     /**
      * Triggered when the camera successfully opens.
-     * We activate the barcode scanner and pass a callback listener that receives detected Barcode lists.
+     * We start the barcode scanner. The highlight follows every code it finds, and chooses one
+     * once it holds still or is tapped; that's when the suggestion card shows. The card goes
+     * when the code is put back.
      */
     @SuppressLint("MissingPermission")
     @Override
     public void onCameraOpened() {
         if (Build.VERSION.SDK_INT >= 19) {
-            mCameraView.enterBarcodeScanner(barcodes -> {
-                if (getActivity() != null) {
-                    getActivity().runOnUiThread(() -> {
-                        if (barcodes != null && !barcodes.isEmpty()) {
-                            Barcode barcode = barcodes.get(0);
-                            Barcode.UrlBookmark url = barcode.getUrl();
-                            Barcode.WiFi wifi = barcode.getWifi();
-                            Barcode.Phone phone = barcode.getPhone();
-                            Barcode.Email email = barcode.getEmail();
-                            Barcode.Sms sms = barcode.getSms();
-                            Barcode.GeoPoint geo = barcode.getGeoPoint();
-                            String text = barcode.getDisplayValue() != null ? barcode.getDisplayValue() : barcode.getRawValue();
+            mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
+                @Override
+                public void onBarcodeFound(List<Barcode> barcodes) {
+                    // The highlight draws what's found; the card waits for a code to be chosen.
+                }
 
-                            mSuggestionCard.setVisibility(View.VISIBLE);
-                            if (url != null && url.getUrl() != null) {
-                                mSuggestionText.setText("Open URL: " + url.getUrl());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url.getUrl()))); } catch (Exception ignored) {}
-                                });
-                            } else if (wifi != null && wifi.getSsid() != null) {
-                                mSuggestionText.setText("Connect Wi-Fi: " + wifi.getSsid());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    if (getContext() != null) Toast.makeText(getContext(), "Connecting to Wi-Fi: " + wifi.getSsid(), Toast.LENGTH_SHORT).show();
-                                });
-                            } else if (phone != null && phone.getNumber() != null) {
-                                mSuggestionText.setText("Call: " + phone.getNumber());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.getNumber()))); } catch (Exception ignored) {}
-                                });
-                            } else if (email != null && email.getAddress() != null) {
-                                mSuggestionText.setText("Email: " + email.getAddress());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + email.getAddress()))); } catch (Exception ignored) {}
-                                });
-                            } else if (sms != null && sms.getPhoneNumber() != null) {
-                                mSuggestionText.setText("SMS: " + sms.getPhoneNumber());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + sms.getPhoneNumber()))); } catch (Exception ignored) {}
-                                });
-                            } else if (geo != null) {
-                                mSuggestionText.setText("Location: " + geo.getLat() + ", " + geo.getLng());
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + geo.getLat() + "," + geo.getLng()))); } catch (Exception ignored) {}
-                                });
-                            } else if (text != null) {
-                                mSuggestionText.setText("Search: " + text);
-                                mSuggestionCard.setOnClickListener(v -> {
-                                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(text)))); } catch (Exception ignored) {}
-                                });
-                            } else {
-                                mSuggestionText.setText("Barcode detected");
-                                mSuggestionCard.setOnClickListener(null);
-                            }
-                        } else {
-                            mSuggestionCard.setVisibility(View.GONE);
-                        }
-                    });
+                @Override
+                public void onBarcodeChosen(@NonNull Barcode barcode) {
+                    showSuggestion(barcode);
+                }
+
+                @Override
+                public void onBarcodeDismissed(@NonNull Barcode barcode) {
+                    // Put back by a tap beside it, or by the card closing.
+                    mSuggestionCard.setVisibility(View.GONE);
                 }
             }, Barcode.Format.ALL_FORMATS);
+        }
+    }
+
+    /** Offers what can be done with the chosen code. */
+    private void showSuggestion(@NonNull Barcode barcode) {
+        Barcode.UrlBookmark url = barcode.getUrl();
+        Barcode.WiFi wifi = barcode.getWifi();
+        Barcode.Phone phone = barcode.getPhone();
+        Barcode.Email email = barcode.getEmail();
+        Barcode.Sms sms = barcode.getSms();
+        Barcode.GeoPoint geo = barcode.getGeoPoint();
+        String text = barcode.getDisplayValue() != null ? barcode.getDisplayValue() : barcode.getRawValue();
+
+        Runnable action = null;
+        if (url != null && url.getUrl() != null) {
+            mSuggestionText.setText("Open URL: " + url.getUrl());
+            action = () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse(url.getUrl())));
+        } else if (wifi != null && wifi.getSsid() != null) {
+            mSuggestionText.setText("Connect Wi-Fi: " + wifi.getSsid());
+            action = () -> Toast.makeText(requireContext(), "Connecting to Wi-Fi: " + wifi.getSsid(), Toast.LENGTH_SHORT).show();
+        } else if (phone != null && phone.getNumber() != null) {
+            mSuggestionText.setText("Call: " + phone.getNumber());
+            action = () -> open(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.getNumber())));
+        } else if (email != null && email.getAddress() != null) {
+            mSuggestionText.setText("Email: " + email.getAddress());
+            action = () -> open(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + email.getAddress())));
+        } else if (sms != null && sms.getPhoneNumber() != null) {
+            mSuggestionText.setText("SMS: " + sms.getPhoneNumber());
+            action = () -> open(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + sms.getPhoneNumber())));
+        } else if (geo != null) {
+            mSuggestionText.setText("Location: " + geo.getLat() + ", " + geo.getLng());
+            action = () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + geo.getLat() + "," + geo.getLng())));
+        } else if (text != null) {
+            mSuggestionText.setText("Search: " + text);
+            action = () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(text))));
+        } else {
+            mSuggestionText.setText("Barcode detected");
+        }
+
+        Runnable chosen = action;
+        mSuggestionCard.setOnClickListener(chosen == null ? null : v -> {
+            chosen.run();
+            closeSuggestion();
+        });
+        mSuggestionCard.setVisibility(View.VISIBLE);
+    }
+
+    /** Puts the lifted code back into the viewfinder, which closes the card. */
+    private void closeSuggestion() {
+        mCameraView.dismissBarcode();
+    }
+
+    private void open(@NonNull Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "Nothing can open " + intent, e);
         }
     }
 
@@ -116,6 +136,7 @@ public class QrCodeFragment extends CameraFragment {
     @Override
     public void onCameraClosed() {
         super.onCameraClosed();
+        mSuggestionCard.setVisibility(View.GONE);
 
         if (Build.VERSION.SDK_INT >= 19) {
             mCameraView.exitBarcodeScanner();
