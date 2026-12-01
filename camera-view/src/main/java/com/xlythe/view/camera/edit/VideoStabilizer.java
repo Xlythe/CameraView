@@ -151,7 +151,6 @@ final class VideoStabilizer {
      * says how far the stored picture is turned from it and whether it is mirrored, and media3
      * turns it again on its way in.
      */
-    @VisibleForTesting
     @NonNull
     static float[] readoutAxis(int pictureTurn, boolean mirrored, int arrivalTurn) {
         // Down the sensor's picture, in pixels with y down, turned with the picture.
