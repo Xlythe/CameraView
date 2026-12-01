@@ -20,7 +20,6 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaPlayer;
 
 import java.io.File;
@@ -50,20 +49,20 @@ public class FrontVideoConfirmationTest {
         cameraView.layout(0, 0, 1080, 1920);
         cameraView.setVideoConfirmationEnabled(true);
         cameraView.open();
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
     }
 
     @After
     public void tearDown() {
         cameraView.close();
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
     }
 
     /** A front file that was not written mirrored, as none has been here, is flipped to show. */
     @Test
     public void aFrontRecordingIsShownMirrored() throws IOException {
         cameraView.toggleCamera();
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
         assertTrue(cameraView.isUsingFrontFacingCamera());
 
         cameraView.showVideoConfirmation(recording("front.mp4"));
@@ -80,14 +79,14 @@ public class FrontVideoConfirmationTest {
     @Config(shadows = {ShadowCallbackCameraCaptureSession.class})
     public void aFrontRecordingWrittenMirroredIsShownAsItIs() {
         cameraView.toggleCamera();
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
         assertTrue(cameraView.isUsingFrontFacingCamera());
 
         cameraView.startRecording(new File(context.getCacheDir(), "drawn.mp4"));
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
         assertTrue("the recording never started", cameraView.isRecording());
         cameraView.stopRecording();
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
 
         assertTrue("the confirmation never opened", videoPreview().getVisibility() == View.VISIBLE);
         assertFalse(videoPreview().isMirrored());
