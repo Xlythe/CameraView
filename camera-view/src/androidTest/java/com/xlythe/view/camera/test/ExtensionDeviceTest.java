@@ -240,6 +240,12 @@ public final class ExtensionDeviceTest {
                     assertEquals("one shutter, however many frames", 1, shutters.get());
                     ExifInterface exif = new ExifInterface(lastPicture.getAbsolutePath());
                     String scene = exif.getAttribute(ExifInterface.TAG_SCENE_CAPTURE_TYPE);
+                    if (own == photoMode) {
+                        // The phone maker's processing writes its own tags, which are kept.
+                        Log.i(TAG, backend + " " + lens + " " + name(photoMode)
+                                + " through the camera tags its scene " + scene);
+                        continue;
+                    }
                     if (photoMode == CameraView.PhotoMode.NIGHT) {
                         assertEquals("a night scene", "3", scene);
                     } else if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR) {
