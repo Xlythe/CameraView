@@ -27,6 +27,7 @@ import android.widget.Toast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.core.os.BundleCompat;
@@ -67,6 +68,8 @@ public class VideoEditorFragment extends Fragment {
     private static final String ARG_URI = "uri";
     /** Where the playhead was, kept across a configuration change, in milliseconds. */
     private static final String STATE_TIME = "time";
+    /** The saved state's key for whether the video is to be steadied. */
+    private static final String STATE_STABILIZED = "stabilized";
 
     /** How opaque an app bar icon is while there is nothing for it to do. */
     private static final int DISABLED_ICON_ALPHA = 97;
@@ -104,6 +107,8 @@ public class VideoEditorFragment extends Fragment {
     @Nullable private Slider mPlayhead;
     /** Spins while the video loads or saves. */
     @Nullable private View mProgress;
+    /** Steadies the video when saved, while activated. */
+    @Nullable private View mStabilize;
 
     /** Follows the player while it plays, once a frame. */
     private final Runnable mFollowPlayer = new Runnable() {
@@ -139,7 +144,10 @@ public class VideoEditorFragment extends Fragment {
         mPlay = view.findViewById(R.id.video_editor_play);
         mPlayhead = view.findViewById(R.id.video_editor_playhead);
         mProgress = view.findViewById(R.id.video_editor_progress);
+        mStabilize = view.findViewById(R.id.video_editor_stabilize);
         mTimeMs = savedInstanceState == null ? 0 : savedInstanceState.getLong(STATE_TIME);
+        mStabilize.setActivated(savedInstanceState != null
+                && savedInstanceState.getBoolean(STATE_STABILIZED));
 
         setUpTimeline();
         setUpTools(view);
@@ -165,6 +173,7 @@ public class VideoEditorFragment extends Fragment {
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putLong(STATE_TIME, mTimeMs);
+        outState.putBoolean(STATE_STABILIZED, mStabilize != null && mStabilize.isActivated());
     }
 
     @Override
@@ -383,6 +392,9 @@ public class VideoEditorFragment extends Fragment {
                 R.raw.sticker_star, "image/gif", mOverlays);
         root.findViewById(R.id.video_editor_text).setOnClickListener(
                 v -> StickerTools.editText(requireContext(), mOverlays));
+        // Steadying from the camera's motion applies when the video is saved.
+        root.findViewById(R.id.video_editor_stabilize).setOnClickListener(
+                v -> v.setActivated(!v.isActivated()));
         View deleteZone = root.findViewById(R.id.video_editor_delete_zone);
         mOverlays.setDropTargetEnabled(true);
         mOverlays.setDeleteZone(deleteZone);
@@ -402,8 +414,21 @@ public class VideoEditorFragment extends Fragment {
     /** The edits as the screen stands: every tool adds its own. */
     @NonNull
     private VideoEdits edits() {
+        return edits(mOverlays.getOverlays(), mVideoWidth, mVideoHeight,
+                mStabilize != null && mStabilize.isActivated());
+    }
+
+    /**
+     * The edits for the items over the video, on a canvas of the video's size, steadied or
+     * not.
+     */
+    @VisibleForTesting
+    @NonNull
+    static VideoEdits edits(@NonNull List<Overlay> overlays, float width, float height,
+            boolean stabilized) {
         return new VideoEdits.Builder()
-                .setOverlays(mOverlays.getOverlays(), mVideoWidth, mVideoHeight)
+                .setOverlays(overlays, width, height)
+                .setStabilized(stabilized)
                 .build();
     }
 

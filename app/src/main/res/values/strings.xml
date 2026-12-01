@@ -126,6 +126,7 @@
     <string name="video_editor_playhead">Playhead</string>
     <!-- When a video could not be opened or saved -->
     <string name="video_editor_failed">This video could not be edited</string>
+    <string name="video_editor_stabilize">Stabilize</string>
     <!-- A zoom preset button, such as 0.6x or 2x -->
     <string name="zoom_preset">%1$sx</string>
     <!-- How far exposure compensation shifts the exposure, in stops, such as +0.7 EV -->
