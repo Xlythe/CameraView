@@ -1405,6 +1405,19 @@ public class Camera2Module extends ICameraModule {
         return getHdrStreams();
     }
 
+    /** Sizes the preview's buffers for a stream, through resizes; see setPreviewBufferSize. */
+    @MainThread
+    void sizePreviewBuffer(@NonNull Object owner, @NonNull SurfaceTexture texture, int width,
+            int height) {
+        setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at a stream's size, once it no longer streams. */
+    @MainThread
+    void forgetPreviewBufferSize(@NonNull Object owner) {
+        clearPreviewBufferSize(owner);
+    }
+
     /**
      * Whether the camera would stream a 10-bit preview of this size beside its largest still in
      * a format. Anything but a clear yes is a no.
