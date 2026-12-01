@@ -72,6 +72,18 @@ public class KeyframeTrack extends View {
         invalidate();
     }
 
+    /**
+     * Takes no height of its own, so it is as tall as the slider it lies over: a frame that
+     * wraps them both is sized by the slider, then gives this the same height.
+     */
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int height = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
+                ? MeasureSpec.getSize(heightMeasureSpec) : 0;
+        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),
+                height);
+    }
+
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
