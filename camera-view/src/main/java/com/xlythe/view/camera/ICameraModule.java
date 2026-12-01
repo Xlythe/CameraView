@@ -980,13 +980,8 @@ public abstract class ICameraModule {
         if (lens == null) {
             return 0;
         }
-        try {
-            int[] size = MediaTags.open(file).getVideoSize();
-            return size == null ? 0 : lens.focalLength35mm(size[0], size[1]);
-        } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "Unable to read the frame size of " + file, e);
-            return 0;
-        }
+        int[] size = VideoMetadata.videoSize(file);
+        return size == null ? 0 : lens.focalLength35mm(size[0], size[1]);
     }
 
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
