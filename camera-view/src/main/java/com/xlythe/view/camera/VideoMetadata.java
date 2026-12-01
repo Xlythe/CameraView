@@ -356,6 +356,40 @@ public final class VideoMetadata {
     }
 
     /**
+     * The width and height a recording's video track says it shows, or null when the file has
+     * no video track or is not an MP4. Read as the other fields are, on the thread the recording
+     * is handed over on.
+     */
+    @Nullable
+    static int[] videoSize(@NonNull File file) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long[] moovBox = findMoov(raf);
+            if (moovBox == null) {
+                return null;
+            }
+            byte[] moov = readBox(raf, moovBox[0], moovBox[1]);
+            for (IsoBoxes.Box trak : IsoBoxes.children(moov, HEADER, moov.length)) {
+                IsoBoxes.Box hdlr = "trak".equals(trak.type)
+                        ? IsoBoxes.path(moov, trak, "mdia", "hdlr") : null;
+                IsoBoxes.Box tkhd = hdlr == null ? null : IsoBoxes.path(moov, trak, "tkhd");
+                if (tkhd == null || hdlr.dataSize() < 12 || !"vide".equals(
+                        Bytes.fourCc(moov, (int) hdlr.data() + 8))) {
+                    continue;
+                }
+                // The width and height end the track header, as 16.16 fixed point.
+                int end = (int) tkhd.end();
+                int width = (int) (Bytes.u32(moov, end - 8) >> 16);
+                int height = (int) (Bytes.u32(moov, end - 4) >> 16);
+                return width > 0 && height > 0 ? new int[] {width, height} : null;
+            }
+            return null;
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Unable to read the video size of " + file, error);
+            return null;
+        }
+    }
+
+    /**
      * Reads the image that stands for the movie, as it was encoded.
      *
      * @return the JPEG, PNG or BMP, or null when the file has none or is not an MP4

@@ -734,6 +734,8 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
         double[] radiansPerSecond = sample.getValues();   // around the camera's x, y and z
     }
 }
+String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
+String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
 ```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
@@ -985,6 +987,11 @@ new VideoEdits.Builder()
     .setBackgroundMusic(music, 0.3f)
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
+```
+A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
+is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+```java
+new VideoEdits.Builder().setStabilized(true).build();
 ```
 A still from a video is the frame on screen at a moment, at full resolution, with the video's
 metadata, edited as a picture.
