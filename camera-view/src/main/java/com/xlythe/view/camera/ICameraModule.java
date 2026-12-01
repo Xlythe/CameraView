@@ -623,7 +623,7 @@ public abstract class ICameraModule {
             onImageFailed();
             return;
         }
-        File directory = new File(TempFiles.directory(getContext().getCacheDir()),
+        File directory = new File(getContext().getCacheDir(),
                 "photo-mode-" + SystemClock.elapsedRealtime() + "-"
                         + MERGE_FOLDERS.incrementAndGet());
         if (!directory.isDirectory() && !directory.mkdirs()) {
