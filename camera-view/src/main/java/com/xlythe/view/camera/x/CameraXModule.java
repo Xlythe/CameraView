@@ -3165,7 +3165,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         recording.add(VideoCapture.withOutput(
                 new Recorder.Builder().setQualitySelector(createQualitySelector()).build()));
         recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
-                true /* beside a recording */));
+                true /* beside a recording */, false /* throughPhotoMode */));
         recording.addAll(streamPreviews);
         try {
             return cameraInfo.isSessionConfigSupported(createSessionConfig(recording));
@@ -3903,8 +3903,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private List<Size> sizesBesideAnalysis(
             @NonNull CameraInfo cameraInfo, @NonNull CameraView.PictureFormat format) {
-        if (getCaptureMode(cameraInfo, format, false)
-                != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+        if (getCaptureMode(cameraInfo, format, false /* analyzing */,
+                false /* throughPhotoMode */) != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
             return Collections.emptyList();
         }
         return keptFrameSizes(cameraInfo);
