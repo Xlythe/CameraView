@@ -5,17 +5,21 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioFormat;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
@@ -29,6 +33,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.shadows.ShadowSpeechRecognizer;
 
 import java.io.IOException;
@@ -239,6 +244,49 @@ public class LiveCaptionsTest {
         assertTrue(shadowOf(recognizer).isDestroyed());
     }
 
+    /**
+     * The on-device recognizer can lack a language the default recognizer has, as the API 37
+     * emulator's does, so the default one carries on, from the same audio.
+     */
+    @Test
+    public void aLanguageTheOnDeviceRecognizerLacksIsHeardByTheDefaultOne() throws Exception {
+        ComponentName service = new ComponentName(
+                "com.example.speech", "com.example.speech.RecognitionService");
+        ShadowPackageManager packageManager = shadowOf(context.getPackageManager());
+        packageManager.addServiceIfNotPresent(service);
+        packageManager.addIntentFilterForService(service,
+                new IntentFilter(RecognitionService.SERVICE_INTERFACE));
+        LiveCaptions captions = captions();
+        captions.setTranslationLanguage(Locale.FRENCH);
+        OutputStream audio = captions.start(16_000, 1);
+        idle();
+        SpeechRecognizer onDevice = recognizer();
+        Intent request = shadowOf(onDevice).getLastRecognizerIntent();
+        translations.ready();
+
+        shadowOf(onDevice).triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE);
+        idle();
+        SpeechRecognizer fallback = recognizer();
+        shadowOf(fallback).triggerOnResults(results("bonjour"));
+        translations.next.answer(0, "hello");
+
+        assertTrue(shadowOf(onDevice).isDestroyed());
+        assertTrue("the default recognizer replaces it", fallback != onDevice);
+        assertTrue(captions.isRunning());
+        assertTrue("no failure is reported", listener.errors.isEmpty());
+        assertSame("the same audio goes to the default recognizer",
+                request.getParcelableExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE,
+                        ParcelFileDescriptor.class),
+                shadowOf(fallback).getLastRecognizerIntent().getParcelableExtra(
+                        RecognizerIntent.EXTRA_AUDIO_SOURCE, ParcelFileDescriptor.class));
+        assertEquals("bonjour", listener.captions.get(0).getText());
+        assertEquals("the translator made before the switch is kept", "hello",
+                listener.last().getTranslation());
+        assertFalse(translations.next.closed);
+        audio.close();
+        captions.stop();
+    }
+
     @Test
     public void aRefusedMicrophoneOrMissingLanguageStopsCaptioning() {
         LiveCaptions captions = captions();
@@ -367,6 +415,64 @@ public class LiveCaptionsTest {
         assertEquals("uno", listener.last().getText());
     }
 
+    /**
+     * A recognizer reading the app's audio doesn't end a phrase on a pause, as the API 37
+     * emulator's doesn't, so each phrase settles as a segment of one long session.
+     */
+    @Test
+    public void theAppsAudioSettlesAPhraseAtATimeAsSegments() throws IOException {
+        LiveCaptions captions = captions();
+        OutputStream audio = captions.start(16_000, 1);
+        idle();
+        SpeechRecognizer recognizer = recognizer();
+
+        shadowOf(recognizer).triggerOnPartialResults(results("Good"));
+        shadowOf(recognizer).triggerOnSegmentResults(results("Good morning."));
+        // A late partial of the phrase just settled, as the emulator's recognizer sends.
+        shadowOf(recognizer).triggerOnPartialResults(results("good morning."));
+        shadowOf(recognizer).triggerOnPartialResults(results("How are"));
+        shadowOf(recognizer).triggerOnSegmentResults(results("  "));
+        shadowOf(recognizer).triggerOnPartialResults(results("Fine"));
+        audio.close();
+        shadowOf(recognizer).triggerOnEndOfSegmentedSession();
+
+        assertEquals(6, listener.captions.size());
+        assertEquals("Good morning.", listener.captions.get(1).getText());
+        assertTrue(listener.captions.get(1).isFinal());
+        assertEquals(0, listener.captions.get(1).getIndex());
+        // A segment with no words settles on the words it showed.
+        assertEquals("How are", listener.captions.get(3).getText());
+        assertTrue(listener.captions.get(3).isFinal());
+        assertEquals(1, listener.captions.get(3).getIndex());
+        // The end of the session settles the last words, and closed audio ends captioning.
+        assertEquals("Fine", listener.last().getText());
+        assertTrue(listener.last().isFinal());
+        assertEquals(2, listener.last().getIndex());
+        assertFalse(captions.isRunning());
+        assertTrue(listener.errors.isEmpty());
+    }
+
+
+    /**
+     * A write after captioning stops fails at once, rather than waiting on a pipe that a stopped
+     * recognizer may hold open without reading, as the API 37 emulator's did.
+     */
+    @Test
+    public void writingAfterCaptioningStopsFailsRatherThanHangs() throws IOException {
+        LiveCaptions captions = captions();
+        OutputStream audio = captions.start(16_000, 1);
+        idle();
+        audio.write(new byte[640]);
+
+        captions.stop();
+
+        long started = System.nanoTime();
+        assertThrows(IOException.class, () -> audio.write(new byte[640]));
+        assertTrue("the write waited", System.nanoTime() - started < 1_000_000_000L);
+        audio.close();
+        assertThrows(IOException.class, () -> audio.write(1));
+    }
+
     @Test
     public void audioTheAppWritesInIsCaptionedUntilItIsClosed() throws IOException {
         LiveCaptions captions = captions();
@@ -382,6 +488,8 @@ public class LiveCaptionsTest {
         assertEquals(48_000,
                 request.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 0));
         assertEquals(2, request.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 0));
+        assertEquals(RecognizerIntent.EXTRA_AUDIO_SOURCE,
+                request.getStringExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION));
         audio.write(new byte[] {1, 0, 2, 0});
         audio.write(3);
 
