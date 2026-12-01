@@ -38,6 +38,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
+import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ApplicationProvider;
 
 import com.xlythe.view.camera.ImageViewPlacement;
@@ -301,6 +302,32 @@ public class MediaViewTest {
         assertTrue(mRecorder.failed);
         assertEquals(-1, mRecorder.loaded);
         assertEquals(MediaView.UNKNOWN, mView.getMediaType());
+        assertNull(mView.getContentView());
+        assertTrue(mView.hasFailed());
+    }
+
+    /**
+     * A DNG whose raw image and previews are JPEG XL, as ProRAW and Expert RAW write them, shows
+     * its preview with the add-on.
+     */
+    @Test
+    public void aJpegXlDngShowsItsPreviewWithTheAddOn() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        show(file(JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_ROTATE_90), ".dng"));
+        assertFalse(mRecorder.failed);
+        assertFalse(mView.hasFailed());
+        assertEquals(MediaView.PICTURE, mView.getMediaType());
+        assertTrue(mView.getContentView() instanceof LargeImageView);
+    }
+
+    /**
+     * Without the add-on, the same DNG fails and shows the error placeholder, even where the
+     * platform's decoders here would make something of its bytes.
+     */
+    @Test
+    public void aJpegXlDngFailsWithoutTheAddOn() throws IOException {
+        show(file(JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_ROTATE_90), ".dng"));
+        assertTrue(mRecorder.failed);
         assertNull(mView.getContentView());
         assertTrue(mView.hasFailed());
     }

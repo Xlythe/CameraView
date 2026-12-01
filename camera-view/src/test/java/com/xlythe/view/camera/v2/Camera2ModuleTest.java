@@ -82,7 +82,8 @@ public class Camera2ModuleTest {
 
         switchingModule.toggleCamera();
 
-        Mockito.verify(backDevice).close();
+        // Closed on a thread of its own, which a device that blocks cannot hold the caller on.
+        Mockito.verify(backDevice, Mockito.timeout(5_000)).close();
         Mockito.verify(cameraManager, Mockito.never()).openCamera(eq("front"),
                 any(CameraDevice.StateCallback.class), any(Handler.class));
         callback.getValue().onClosed(backDevice);
