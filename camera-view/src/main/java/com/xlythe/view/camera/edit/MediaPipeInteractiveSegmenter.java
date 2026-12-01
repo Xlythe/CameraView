@@ -66,18 +66,33 @@ final class MediaPipeInteractiveSegmenter implements ObjectSelector.PointSource 
     }
 
     /**
-     * Builds the segmenter from a model.
+     * Builds the segmenter from a model file, which MediaPipe maps through its descriptor. Its
+     * native side reads a model handed over in memory as missing, so a file goes this way.
      *
-     * @param model the {@code .task} bundle, in a direct buffer as MediaPipe requires
      * @throws RuntimeException if MediaPipe refuses the model
      */
     @NonNull
-    static MediaPipeInteractiveSegmenter create(@NonNull Context context,
-            @NonNull ByteBuffer model) {
+    static MediaPipeInteractiveSegmenter create(@NonNull Context context, int descriptor) {
+        return create(context, BaseOptions.builder().setModelAssetFileDescriptor(descriptor)
+                .build());
+    }
+
+    /**
+     * Builds the segmenter from a model in the app's assets, which MediaPipe reads itself.
+     *
+     * @throws RuntimeException if MediaPipe refuses the model or there is none
+     */
+    @NonNull
+    static MediaPipeInteractiveSegmenter createFromAsset(@NonNull Context context,
+            @NonNull String asset) {
+        return create(context, BaseOptions.builder().setModelAssetPath(asset).build());
+    }
+
+    @NonNull
+    private static MediaPipeInteractiveSegmenter create(@NonNull Context context,
+            @NonNull BaseOptions options) {
         InteractiveSegmenter segmenter = InteractiveSegmenter.createFromOptions(context,
-                InteractiveSegmenterOptions.builder()
-                        .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(model).build())
-                        .build());
+                InteractiveSegmenterOptions.builder().setBaseOptions(options).build());
         return new MediaPipeInteractiveSegmenter(new Call() {
             @Override
             public void setImage(@NonNull MPImage image) {

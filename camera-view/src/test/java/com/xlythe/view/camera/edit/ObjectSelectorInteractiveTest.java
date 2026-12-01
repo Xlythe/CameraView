@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 
@@ -20,10 +21,13 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -176,6 +180,34 @@ public class ObjectSelectorInteractiveTest {
                     new File(context.getCacheDir(), "missing.tflite"));
             assertNull(ReflectionHelpers.getField(fromFile, "mPointSource"));
             fromFile.close();
+        } finally {
+            MlKitForTests.takeDown();
+        }
+    }
+
+    @Test
+    public void aModelMediaPipeWillNotBuildIsReportedAsAnError() throws IOException {
+        MlKitForTests.bringUp();
+        try {
+            Context context = RuntimeEnvironment.getApplication();
+            File model = new File(context.getCacheDir(), "interactive_segmentation.task");
+            try (FileOutputStream out = new FileOutputStream(model)) {
+                out.write("not a model".getBytes(StandardCharsets.UTF_8));
+            }
+            ShadowLog.clear();
+
+            ObjectSelector selector = new ObjectSelector(context, picture(WIDTH, HEIGHT), model);
+
+            assertFalse("people are selected instead", selector.isInteractive());
+            ShadowLog.LogItem reported = null;
+            for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
+                if (item.type == Log.ERROR && item.msg.contains("would not build")) {
+                    reported = item;
+                }
+            }
+            assertNotNull("reported as an error, not swallowed", reported);
+            assertNotNull("with its cause", reported.throwable);
+            selector.close();
         } finally {
             MlKitForTests.takeDown();
         }

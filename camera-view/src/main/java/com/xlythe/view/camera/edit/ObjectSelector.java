@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -429,6 +430,12 @@ public final class ObjectSelector implements Closeable {
         return new Selection(alpha, width, height, bounds, mask, cutout, found);
     }
 
+    /** Whether MediaPipe's interactive segmenter picks the objects, rather than ML Kit's. */
+    @VisibleForTesting
+    boolean isInteractive() {
+        return mPointSource != null;
+    }
+
     /** The picture in a form its pixels can be read from: a hardware bitmap is copied. */
     @NonNull
     private Bitmap readablePicture() {
@@ -448,18 +455,28 @@ public final class ObjectSelector implements Closeable {
             Log.i(TAG, "MediaPipe's interactive segmenter is not in this app; selecting people");
             return null;
         }
-        byte[] bytes;
-        try {
-            bytes = MediaPipeModels.read(context, model, DEFAULT_MODEL_ASSET);
+        // MediaPipe reads the model itself, from the file or the assets: one handed over in
+        // memory reaches its native side empty.
+        try (ParcelFileDescriptor descriptor = model == null ? null
+                : ParcelFileDescriptor.open(model, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            PointSource source;
+            if (descriptor != null) {
+                source = MediaPipeInteractiveSegmenter.create(context, descriptor.getFd());
+            } else {
+                context.getAssets().open(DEFAULT_MODEL_ASSET).close();
+                source = MediaPipeInteractiveSegmenter.createFromAsset(context,
+                        DEFAULT_MODEL_ASSET);
+            }
+            Log.i(TAG, "Selecting any object with MediaPipe's interactive segmenter");
+            return source;
         } catch (IOException error) {
             Log.w(TAG, "No interactive segmenter model; selecting people", error);
             return null;
-        }
-        try {
-            return MediaPipeInteractiveSegmenter.create(context, MediaPipeModels.direct(bytes));
         } catch (RuntimeException | LinkageError error) {
-            Log.w(TAG, "MediaPipe would not build the interactive segmenter; selecting people",
-                    error);
+            // MediaPipe and a model are both there, so this is a fault for the app to see, not
+            // a quiet downgrade to people.
+            Log.e(TAG, "MediaPipe would not build the interactive segmenter; selecting people"
+                    + " instead", error);
             return null;
         }
     }
