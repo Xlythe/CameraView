@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -387,19 +388,21 @@ public final class BackgroundReplacementDeviceTest {
         assertTrue(file.delete() || !file.exists());
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
-        camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-            @Override public void onImageConfirmation() {}
+        onMain(() -> {
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onImageConfirmation() {}
 
-            @Override public void onImageCaptured(File saved) {
-                captured.set(saved);
-                finished.countDown();
-            }
+                @Override public void onImageCaptured(File saved) {
+                    captured.set(saved);
+                    finished.countDown();
+                }
 
-            @Override public void onFailure() {
-                finished.countDown();
-            }
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.takePicture(file);
         });
-        camera.takePicture(file);
         assertTrue("the capture never reported", finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         return captured.get();
     }

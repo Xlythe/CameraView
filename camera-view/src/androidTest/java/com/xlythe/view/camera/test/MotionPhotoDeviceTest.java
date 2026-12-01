@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -223,7 +224,7 @@ public final class MotionPhotoDeviceTest {
         try (Session session = open()) {
             session.setMotionPhotoEnabled(true);
             Assume.assumeTrue("this camera takes no pictures while recording",
-                    session.camera.isSnapshotWhileRecordingSupported());
+                    onMain(session.camera::isSnapshotWhileRecordingSupported));
             File video = session.startRecording();
             SystemClock.sleep(1_500);
             File picture = session.takePicture(true);
