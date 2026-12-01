@@ -28,7 +28,6 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -180,6 +179,7 @@ public class BackgroundReplacementLifecycleTest {
     }
 
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        // After the Camera2 backend's closing thread, whose onClosed a lens switch waits for.
+        FakeCamera2.idleMainLooper();
     }
 }
