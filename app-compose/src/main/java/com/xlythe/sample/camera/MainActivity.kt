@@ -19,6 +19,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -82,6 +83,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -344,11 +348,21 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
         }
 
         if (hasRequiredPermissions) {
+            // The volume keys take pictures here, as in a phone's camera app, and held they
+            // record. Keys reach whatever holds the focus, so the camera takes it.
+            val cameraFocus = remember { FocusRequester() }
+            LaunchedEffect(cameraController.value) {
+                cameraController.value?.setVolumeKeysEnabled(true)
+                cameraFocus.requestFocus()
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
+                    .focusRequester(cameraFocus)
+                    .onKeyEvent { cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true }
+                    .focusable()
             ) {
                 Camera(
                     modifier = Modifier.fillMaxSize(),

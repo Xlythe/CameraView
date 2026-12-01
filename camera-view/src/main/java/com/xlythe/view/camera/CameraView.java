@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -24,6 +25,7 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Size;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
@@ -48,6 +50,7 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -512,6 +515,21 @@ public class CameraView extends FrameLayout {
     @ColorInt
     private int mFocusReticleLockedColor = FocusReticle.DEFAULT_LOCKED_COLOR;
 
+    // For hardware and keyboard keys
+    /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
+    private boolean mVolumeKeysEnabled;
+    /** What holding a shutter key or the stylus button does. */
+    @NonNull
+    private KeyHoldAction mKeyHoldAction = KeyHoldAction.RECORD;
+    /** What the hold now under way started, so letting go ends that, or null for none. */
+    @Nullable
+    private KeyHoldAction mKeyHoldInProgress;
+    /** Turns shutter key and stylus button presses into pictures and holds. */
+    private final ShutterKeys mShutterKeys = new ShutterKeys(
+            mHandler, ViewConfiguration.getLongPressTimeout(), new ShutterKeyActions());
+    /** Whether the stylus's primary button was down at the last pointer event. */
+    private boolean mStylusButtonDown;
+
     // For pinch-to-zoom
     private PinchToZoomGestureDetector mScaleDetector;
     private boolean mIsPinchToZoomEnabled = true;
@@ -750,6 +768,9 @@ public class CameraView extends FrameLayout {
 
         mScaleDetector = new PinchToZoomGestureDetector(context);
         ensurePreviewViews();
+        // Focusable, so that a keyboard, a remote or a D-pad can reach the shutter keys. Not in
+        // touch mode, where it would take focus from the app's own fields.
+        setFocusable(true);
     }
 
     @Override
@@ -774,6 +795,9 @@ public class CameraView extends FrameLayout {
         mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
         mImagePreview.setVisibility(View.GONE);
         mVideoPreview.setVisibility(View.GONE);
+        // The confirmation's playback is the view's to run, so its keys stay with the shutter.
+        mVideoPreview.setFocusable(false);
+        mVideoPreview.setPlaybackSessionEnabled(false);
         mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
     }
 
@@ -1429,10 +1453,14 @@ public class CameraView extends FrameLayout {
         super.onWindowFocusChanged(hasWindowFocus);
         if (hasWindowFocus) {
             mLocationTracker.refresh();
+        } else {
+            // The release of a key held now goes to whatever took the focus.
+            mShutterKeys.cancel();
         }
     }
 
     protected void onClose() {
+        mShutterKeys.cancel();
         // A camera being closed is no reason to lose the half of a room already swept.
         stopPanorama();
         stopBurst();
@@ -1733,6 +1761,15 @@ public class CameraView extends FrameLayout {
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
+        recordTo(file);
+    }
+
+    /**
+     * Records a video into the file. The microphone is the caller's to check: the public methods
+     * require it of their callers, and a held key checks it itself, since nothing above a key
+     * press can be asked to hold it.
+     */
+    private void recordTo(File file) {
         Log.v(TAG, "Recording a video");
         if (mBurst != null) {
             Log.w(TAG, "Cannot record while a burst is running");
@@ -3076,12 +3113,264 @@ public class CameraView extends FrameLayout {
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
+        mShutterKeys.cancel();
         // The window outlives the view, and should not stay in HDR on its behalf.
         mHdrStreams.reset();
     }
 
     @Override
+    protected void onFocusChanged(boolean gainFocus, int direction,
+            @Nullable Rect previouslyFocusedRect) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+        if (!gainFocus) {
+            mShutterKeys.cancel();
+        }
+    }
+
+    /**
+     * Turns hardware and keyboard keys into the shutter, as a phone's own camera app does:
+     *
+     * <ul>
+     *   <li>The camera key ({@link KeyEvent#KEYCODE_CAMERA}), Space and Enter, and a headset's
+     *   button ({@link KeyEvent#KEYCODE_HEADSETHOOK}, {@link KeyEvent#KEYCODE_MEDIA_PLAY_PAUSE}),
+     *   which is what a Bluetooth selfie remote sends besides volume up.</li>
+     *   <li>The volume keys, once {@link #setVolumeKeysEnabled} turns them on.</li>
+     *   <li>A camera's half-pressed shutter ({@link KeyEvent#KEYCODE_FOCUS}) focuses on the
+     *   middle of the preview.</li>
+     * </ul>
+     *
+     * <p>A key pressed and let go takes a picture, as {@link #takePicture()} does. Held, it does
+     * what {@link #setKeyHoldAction} says until it is let go. Keys reach the view while it has
+     * focus; an activity that wants them everywhere passes them on from its own
+     * {@code onKeyDown} and {@code onKeyUp}.</p>
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_FOCUS) {
+            if (event.getRepeatCount() == 0) {
+                focusOnCenter();
+            }
+            return true;
+        }
+        if (!isShutterKey(keyCode)) {
+            return super.onKeyDown(keyCode, event);
+        }
+        // A key held repeats its down; only the first counts.
+        if (event.getRepeatCount() == 0) {
+            mShutterKeys.press(keyCode);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_FOCUS) {
+            return true;
+        }
+        if (!isShutterKey(keyCode)) {
+            return super.onKeyUp(keyCode, event);
+        }
+        if (event.isCanceled()) {
+            mShutterKeys.cancel();
+        } else {
+            mShutterKeys.release(keyCode);
+        }
+        return true;
+    }
+
+    /**
+     * Whether a key works the shutter now. None does while a capture waits for confirmation, so
+     * the app can give the keys to its own confirm and reject.
+     */
+    private boolean isShutterKey(int keyCode) {
+        if (isImageConfirmationPending() || isVideoConfirmationPending()) {
+            return false;
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_CAMERA:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                return true;
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                return mVolumeKeysEnabled;
+            default:
+                return false;
+        }
+    }
+
+    /** Focuses and meters on the middle of the preview, as a half-pressed shutter does. */
+    private void focusOnCenter() {
+        float x = getWidth() / 2f;
+        float y = getHeight() / 2f;
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (area(focusArea) != 0 && area(meteringArea) != 0) {
+            focus(focusArea, meteringArea);
+        }
+    }
+
+    /**
+     * Lets the volume keys work the shutter, as they do in Pixel and Samsung cameras and for a
+     * Bluetooth selfie remote, which sends volume up. Off by default, because it takes the keys
+     * from the system's volume control while the view has them.
+     */
+    public void setVolumeKeysEnabled(boolean enabled) {
+        mVolumeKeysEnabled = enabled;
+    }
+
+    /** Whether the volume keys work the shutter. See {@link #setVolumeKeysEnabled}. */
+    public boolean isVolumeKeysEnabled() {
+        return mVolumeKeysEnabled;
+    }
+
+    /**
+     * Chooses what holding a shutter key, or the stylus's button, does: {@link KeyHoldAction#RECORD}
+     * by default, as on Pixel cameras, or {@link KeyHoldAction#BURST}, as on Samsung's.
+     */
+    public void setKeyHoldAction(@NonNull KeyHoldAction action) {
+        mKeyHoldAction = action;
+    }
+
+    /** What holding a shutter key does. See {@link #setKeyHoldAction}. */
+    @NonNull
+    public KeyHoldAction getKeyHoldAction() {
+        return mKeyHoldAction;
+    }
+
+    /** What a shutter key does once it has been held past the long-press timeout. */
+    public enum KeyHoldAction {
+        /** Nothing more: the picture is taken when the key is let go, however long it was held. */
+        NONE,
+        /**
+         * Records, as {@link #startRecording()} does, until the key is let go. Without
+         * {@link Manifest.permission#RECORD_AUDIO} the hold takes a picture instead.
+         */
+        RECORD,
+        /**
+         * Takes a burst, filed in the gallery as {@link #startBurst(int, OnBurstListener)} files
+         * one, until the key is let go. Each picture reaches
+         * {@link OnImageCapturedListener#onImageSaved(Uri)}.
+         */
+        BURST
+    }
+
+    /** The most pictures a burst held on a key takes, as many as Samsung's camera app allows. */
+    @VisibleForTesting
+    static final int MAX_KEY_BURST = 100;
+
+    /** What shutter key presses come to. */
+    private final class ShutterKeyActions implements ShutterKeys.Actions {
+        @Override
+        public void onShutter() {
+            takePicture();
+        }
+
+        @Override
+        public boolean onHoldStarted() {
+            if (!isOpen() || isRecording() || mBurst != null) {
+                return false;
+            }
+            switch (mKeyHoldAction) {
+                case RECORD:
+                    if (ContextCompat.checkSelfPermission(getContext(),
+                            Manifest.permission.RECORD_AUDIO)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        return false;
+                    }
+                    mKeyHoldInProgress = KeyHoldAction.RECORD;
+                    recordTo(newCaptureFile(getContext(), ".mp4"));
+                    return true;
+                case BURST:
+                    mKeyHoldInProgress = KeyHoldAction.BURST;
+                    startBurst(MAX_KEY_BURST, new OnBurstListener() {
+                        @Override
+                        public void onBurstImageSaved(@NonNull Uri uri) {
+                            OnImageCapturedListener listener = getOnImageCapturedListener();
+                            if (listener != null) {
+                                listener.onImageSaved(uri);
+                            }
+                        }
+
+                        @Override
+                        public void onBurstFinished(int count) {}
+                    });
+                    return true;
+                case NONE:
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public void onHoldEnded() {
+            KeyHoldAction held = mKeyHoldInProgress;
+            mKeyHoldInProgress = null;
+            if (held == KeyHoldAction.RECORD && isRecording()) {
+                stopRecording();
+            } else if (held == KeyHoldAction.BURST) {
+                stopBurst();
+            }
+        }
+    }
+
+    /**
+     * Hears the stylus's primary button pressed while the pen hovers, which arrives as a hover
+     * rather than at {@link #onTouchEvent}, and passes it to the shutter.
+     */
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
+        return super.onHoverEvent(event);
+    }
+
+    /** As {@link #onHoverEvent}, for the button actions a pen sends while it hovers. */
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    /**
+     * Presses or lets go of the shutter as the stylus's primary button goes down or up, whether
+     * the pen hovers or touches. Read from the button state rather than the button actions, which
+     * some pens skip while touching.
+     *
+     * @return whether the event was the button's
+     */
+    private boolean onStylusButton(MotionEvent event) {
+        if (Build.VERSION.SDK_INT < 23) {
+            return false;
+        }
+        boolean down = (event.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0;
+        if (down == mStylusButtonDown) {
+            return false;
+        }
+        mStylusButtonDown = down;
+        if (down) {
+            mShutterKeys.press(STYLUS_BUTTON);
+        } else {
+            mShutterKeys.release(STYLUS_BUTTON);
+        }
+        return true;
+    }
+
+    /** Names the stylus's button to {@link #mShutterKeys}, apart from every key code. */
+    private static final Object STYLUS_BUTTON = new Object();
+
+    @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (onStylusButton(event)) {
+            return true;
+        }
         // Disable pinch-to-zoom while a preview is visible.
         if (mImagePendingConfirmation != null
                 || mVideoPendingConfirmation != null
