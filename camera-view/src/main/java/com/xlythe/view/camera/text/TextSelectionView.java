@@ -279,6 +279,14 @@ public class TextSelectionView extends View {
             moved.select(old.getStart(), old.getEnd());
         }
         mSelection = moved;
+        // The highlight moves with the picture at once, rather than easing after it; one
+        // letting go is left to finish where it was.
+        if (mClearAt < 0) {
+            syncRuns();
+            for (Run run : mRuns) {
+                System.arraycopy(run.target, 0, run.shown, 0, 8);
+            }
+        }
         mAccessibility.invalidateRoot();
         if (mActionMode != null && Build.VERSION.SDK_INT >= 23) {
             mActionMode.invalidateContentRect();
