@@ -1790,6 +1790,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void releaseBarcodeAnalysisResources() {
+        // Analysis stays bound through a recording, which cannot be rebound until it ends, so
+        // its frames stop here rather than reaching an executor that is shut down.
+        ImageAnalysis analysis = mImageAnalysis;
+        if (analysis != null) analysis.clearAnalyzer();
         CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
         mFrameAnalyzer = null;
         if (analyzer != null) analyzer.close();
@@ -2815,8 +2819,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             boolean drawing = prepareFrameEffect(!streamPreviews.isEmpty());
             // A still output is wanted alongside a recording, not instead of it: that is the
             // combination a camera app's video-snapshot button uses. Analysis is bound beside the
-            // still, which every camera can hold with a preview, and gives way to a recording.
-            boolean analyzing = mVideoCapture == null && mFrameAnalyzer != null;
+            // still, which every camera can hold with a preview, and beside a recording too, since
+            // a replaced background is drawn into the recording from the masks it makes.
+            boolean analyzing = mFrameAnalyzer != null;
             ImageCapture imageCapture = createImageCapture(cameraInfo, drawing, analyzing,
                     mVideoCapture != null);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
@@ -2880,6 +2885,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 requested.remove(imageCapture);
                 imageCapture = null;
             }
+            // Without the still, a camera that still cannot hold a recording beside the analysis
+            // records without it, as recordings did before the analysis could stay.
+            if (mVideoCapture != null && imageAnalysis != null
+                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+                Log.d(TAG, "This camera cannot analyze frames while recording");
+                requested.remove(imageAnalysis);
+                imageAnalysis = null;
+            }
             mSnapshotWhileRecording = mVideoCapture != null
                     ? imageCapture != null
                     : imageCapture != null && canSnapshotWhileRecording(cameraInfo,
@@ -2915,13 +2928,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             try {
                 camera = bindAtomically(selector, requested, effect, colorSpace);
             } catch (IllegalArgumentException | IllegalStateException refused) {
-                if (motionPreview == null) throw refused;
-                // Nothing promises a third stream beside a still, and pictures matter more than
-                // their clips.
-                Log.w(TAG, "The camera will not feed a motion photo beside its preview and still,"
-                        + " so pictures are taken without clips", refused);
-                mMotionPhotoRefusals.add(mFrontFacing);
-                requested.remove(motionPreview);
+                if (mVideoCapture != null && imageAnalysis != null) {
+                    // The preflight can pass a set the bind then refuses, and a refused bind loses
+                    // the recording, which matters more than the analysis beside it.
+                    Log.w(TAG, "The camera will not analyze frames beside a recording", refused);
+                    requested.remove(imageAnalysis);
+                    imageAnalysis = null;
+                } else if (motionPreview != null) {
+                    // Nothing promises a third stream beside a still, and pictures matter more
+                    // than their clips.
+                    Log.w(TAG, "The camera will not feed a motion photo beside its preview and"
+                            + " still, so pictures are taken without clips", refused);
+                    mMotionPhotoRefusals.add(mFrontFacing);
+                    requested.remove(motionPreview);
+                } else {
+                    throw refused;
+                }
                 camera = bindAtomically(selector, requested, effect, colorSpace);
             }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
