@@ -141,6 +141,18 @@ final class MediaDetector {
             return new Detection(pictureType(tags.getPanorama(), info, 0),
                     JxlPictures.isHdr(info[2]), null, null, new float[] {0, 0, 1, 1}, null);
         }
+        if (tags != null && tags.getFormat() == MediaTags.FORMAT_DNG
+                && ImageSources.isJpegXlRaw(context, location)) {
+            // Nor does any release decode a DNG's JPEG XL raw image, as ProRAW and Expert RAW
+            // write, so its preview shows it: a JPEG XL one through the add-on. Said here too, for
+            // the same test environments.
+            int[] preview = ImageSources.previewSize(context, location);
+            if (preview == null) {
+                throw new IOException(location + " has no preview this device can decode");
+            }
+            return new Detection(pictureType(tags.getPanorama(), preview, tags.getRotation()),
+                    false, null, null, new float[] {0, 0, 1, 1}, null);
+        }
         int kind = tags == null ? MediaTags.KIND_UNKNOWN : tags.getKind();
         int[] bounds = kind == MediaTags.KIND_IMAGE || kind == MediaTags.KIND_UNKNOWN
                 ? bounds(context, location) : null;
