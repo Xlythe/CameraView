@@ -733,7 +733,7 @@ public abstract class ICameraModule {
     }
 
     /** Writes in the ambient conditions and a motion photo's clip, and shows the picture. */
-    @AnyThread
+    @MainThread
     private void deliverPicture(@NonNull File file, @NonNull List<File> files) {
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
         attachAmbientConditions(files, () -> {
@@ -1208,10 +1208,11 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Keeps the mode, and reconfigures the camera for it on the main thread, from any thread.
+     *
      * @param ownOnly whether the mode runs only through the camera's own processing, as one
      *     asked for through the deprecated extension calls does
      */
-    @AnyThread
     private void setPhotoMode(@CameraView.PhotoMode int photoMode, boolean ownOnly) {
         CameraView.checkPhotoMode(photoMode);
         synchronized (this) {
@@ -1443,12 +1444,15 @@ public abstract class ICameraModule {
             // Below it there is no segmenter to blur with, and no blur running to stop.
             return;
         }
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            stopBlurFallback();
+            return;
+        }
         boolean wanted = isPhotoModeOn()
                 && getPhotoMode() == CameraView.PhotoMode.BACKGROUND_BLUR
                 && !usesOwnPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR)
-                && canBlurBackground() && getView().isCameraActive()
-                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
-                        == PackageManager.PERMISSION_GRANTED;
+                && canBlurBackground() && getView().isCameraActive();
         if (wanted == (mBlurFallback != null)) {
             return;
         }

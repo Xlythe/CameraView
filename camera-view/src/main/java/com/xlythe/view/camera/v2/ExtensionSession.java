@@ -71,8 +71,10 @@ class ExtensionSession extends SessionImpl {
     @CameraView.PhotoMode
     private final int mPhotoMode;
 
-    /** The platform's number for {@link #mPhotoMode}. */
-    @ExtensionSupport.PlatformExtension
+    /**
+     * The platform's number for {@link #mPhotoMode}, one of CameraExtensionCharacteristics'
+     * EXTENSION_ constants, which the platform's calls take as their own.
+     */
     private final int mExtension;
 
     /** What the camera says about the mode: its sizes, its zoom and the keys it reads. */

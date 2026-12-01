@@ -103,7 +103,8 @@ final class ExtensionSupport {
     private boolean askWhetherHdrWritesUltraHdr(@NonNull String cameraId) {
         try {
             return !mCameraManager.getCameraExtensionCharacteristics(cameraId)
-                    .getExtensionSupportedSizes(EXTENSION_HDR, ImageFormat.JPEG_R).isEmpty();
+                    .getExtensionSupportedSizes(CameraExtensionCharacteristics.EXTENSION_HDR,
+                            ImageFormat.JPEG_R).isEmpty();
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera " + cameraId + " cannot list its HDR's formats", error);
             return false;
@@ -163,10 +164,13 @@ final class ExtensionSupport {
         return Collections.unmodifiableSet(offered);
     }
 
+    /**
+     * @param extension one of the numbers the camera listed, which the platform's calls take as
+     *     their own
+     */
     @RequiresApi(31)
     private static boolean canCarryPreviewAndStill(
-            @NonNull CameraExtensionCharacteristics characteristics,
-            @PlatformExtension int extension) {
+            @NonNull CameraExtensionCharacteristics characteristics, int extension) {
         return !characteristics.getExtensionSupportedSizes(
                         extension, SurfaceTexture.class).isEmpty()
                 && (!characteristics.getExtensionSupportedSizes(
