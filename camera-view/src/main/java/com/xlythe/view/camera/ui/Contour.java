@@ -1,6 +1,7 @@
-package com.xlythe.view.camera.edit;
+package com.xlythe.view.camera.ui;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
 import java.util.ArrayList;
@@ -9,24 +10,27 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Traces the outlines of the objects in a selection's mask, for {@link SelectionView} to draw a
- * glow around and to pull a loop onto.
+ * Traces the outlines of the objects in a mask, for an overlay to draw a line of light round and to
+ * pull a loop or ring onto, and lines them up point for point.
  *
  * <p>The mask is averaged down to a grid of at most {@link #MAX_GRID} cells a side, so a 12 MP
  * mask costs about as much as a small one, and marching squares find where it crosses half
  * opacity, read between the grid's nodes so the outline is smooth rather than stepped. Only the
  * outside of each object is kept; a hole, such as the gap in a cup's handle, is left to the mask.
  * Each outline is then spaced evenly and lightly smoothed.</p>
+ *
+ * @hide
  */
-final class SelectionContour {
+@RestrictTo(RestrictTo.Scope.LIBRARY)
+public final class Contour {
     /** The most cells the grid has along either side. */
-    static final int MAX_GRID = 256;
+    public static final int MAX_GRID = 256;
     /** Where an outline is drawn: half opacity, out of 255 summed over a cell. */
     private static final float ISO = 127.5f;
     /** How many times the outline is smoothed with a 1-2-1 filter after it is spaced evenly. */
     private static final int SMOOTHING_PASSES = 2;
 
-    private SelectionContour() {}
+    private Contour() {}
 
     /**
      * The outlines of the objects in a mask, biggest first.
@@ -40,7 +44,7 @@ final class SelectionContour {
      */
     @WorkerThread
     @NonNull
-    static List<float[]> trace(@NonNull byte[] alpha, int width, int height, int points,
+    public static List<float[]> trace(@NonNull byte[] alpha, int width, int height, int points,
             float minAreaFraction, int maxOutlines) {
         List<float[]> outlines = new ArrayList<>();
         if (width <= 0 || height <= 0 || points < 3) {
@@ -98,7 +102,7 @@ final class SelectionContour {
     }
 
     /** How many pixels of the mask each cell of the grid covers, across and down. */
-    static int block(int width, int height) {
+    public static int block(int width, int height) {
         return Math.max(1, (int) Math.ceil(Math.max(width, height) / (double) MAX_GRID));
     }
 
@@ -107,7 +111,7 @@ final class SelectionContour {
      * since there the object carries on out of the picture rather than ending, and all elsewhere.
      */
     @NonNull
-    static float[] visibility(@NonNull float[] outline, int width, int height) {
+    public static float[] visibility(@NonNull float[] outline, int width, int height) {
         float margin = block(width, height) * 0.75f + 1f;
         float[] visible = new float[outline.length / 2];
         for (int i = 0; i < visible.length; i++) {
@@ -146,7 +150,7 @@ final class SelectionContour {
      * clockwise on screen and a hole's runs the other way.
      */
     @NonNull
-    static List<float[]> march(@NonNull float[] values, int nodesX, int nodesY) {
+    public static List<float[]> march(@NonNull float[] values, int nodesX, int nodesY) {
         // Edge ids: horizontal edges, from node (x, y) to (x + 1, y), come first; then vertical
         // edges, from (x, y) to (x, y + 1).
         int horizontal = nodesX * nodesY;
@@ -255,7 +259,7 @@ final class SelectionContour {
      * Twice the area a closed line encloses, positive when it runs clockwise on screen, where y
      * grows downwards.
      */
-    static float signedArea(@NonNull float[] points, int count) {
+    public static float signedArea(@NonNull float[] points, int count) {
         double sum = 0;
         for (int i = 0; i < count; i++) {
             int j = (i + 1) % count;
@@ -271,7 +275,7 @@ final class SelectionContour {
      * @param closed whether the line runs from its last point back to its first
      */
     @NonNull
-    static float[] resample(@NonNull float[] points, int count, boolean closed, int out) {
+    public static float[] resample(@NonNull float[] points, int count, boolean closed, int out) {
         float[] result = new float[out * 2];
         if (count == 0) {
             return result;
@@ -311,7 +315,7 @@ final class SelectionContour {
     }
 
     /** Smooths a closed line in place with a 1-2-1 filter, {@code passes} times. */
-    static void smooth(@NonNull float[] points, int count, int passes) {
+    public static void smooth(@NonNull float[] points, int count, int passes) {
         float[] copy = new float[count * 2];
         for (int pass = 0; pass < passes; pass++) {
             System.arraycopy(points, 0, copy, 0, count * 2);
@@ -335,7 +339,7 @@ final class SelectionContour {
      *     loop's way round
      */
     @NonNull
-    static float[] alignTo(@NonNull float[] loop, @NonNull float[] outline) {
+    public static float[] alignTo(@NonNull float[] loop, @NonNull float[] outline) {
         int count = outline.length / 2;
         float[] turned = new float[outline.length];
         boolean reverse = (signedArea(loop, loop.length / 2) > 0)
