@@ -279,8 +279,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      *
      * <p>A uri can also be a feed over the network, as far as the platform's player goes: an
      * {@code http} or {@code https} file or HLS playlist, or an {@code rtsp} camera. That needs
-     * the {@code INTERNET} permission. A live feed has no first frame to show before it plays, so
-     * it shows nothing until {@link #play()}, and then plays from now.</p>
+     * the {@code INTERNET} permission, and plain {@code http} needs cleartext traffic allowed
+     * too. A live feed has no first frame to show before it plays, so it shows nothing until
+     * {@link #play()}, and then plays from now.</p>
      */
     public void setUri(@Nullable Uri uri) {
         if (Objects.equals(uri, mUri) && mFile == null && mInputType == InputType.FILE) {

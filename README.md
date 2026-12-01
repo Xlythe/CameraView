@@ -751,8 +751,10 @@ mVideoView.play();
 mVideoView.pause();
 ```
 A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
-rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission. A
-live feed shows nothing until it plays, and then plays from now.
+rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
+Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
+security config, as it does for anything else an app fetches. A live feed shows nothing until it
+plays, and then plays from now.
 ```java
 mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
 mVideoView.play();
