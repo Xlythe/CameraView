@@ -4,8 +4,10 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Size;
+import android.util.SizeF;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 
@@ -152,6 +154,54 @@ public final class TransformMath {
             return 0f;
         }
         return (float) Math.toDegrees(2 * Math.atan(sensorSizeMm / (2 * focalLengthMm)));
+    }
+
+    /**
+     * The angle of view of a camera2 camera's frames, from what it publishes.
+     *
+     * <p>A frame is the largest rectangle of its shape that fits the active array, so the angle is
+     * the active array's. The lens's own calibration says it best, as a focal length in the
+     * array's pixels, and is used where the camera publishes one. Otherwise the focal length in
+     * millimetres is taken over the active array's share of the physical sensor: the physical
+     * size covers every pixel, including the margin round the active array that frames never
+     * show.</p>
+     *
+     * @param horizontal across the sensor's width, or else down its height
+     * @param intrinsics {@code LENS_INTRINSIC_CALIBRATION}: the focal lengths across and down in
+     *     pixels, then the principal point and skew; or null
+     * @param activeArray {@code SENSOR_INFO_ACTIVE_ARRAY_SIZE}, or null
+     * @param pixelArray {@code SENSOR_INFO_PIXEL_ARRAY_SIZE}, or null
+     * @param physicalSize {@code SENSOR_INFO_PHYSICAL_SIZE}, in millimetres, or null
+     * @param focalLengthMm the focal length the camera uses at a zoom ratio of one
+     * @return the angle in degrees, or 0 when the camera does not publish enough
+     */
+    @RequiresApi(21)
+    public static float fieldOfViewDegrees(boolean horizontal, @Nullable float[] intrinsics,
+            @Nullable Rect activeArray, @Nullable Size pixelArray, @Nullable SizeF physicalSize,
+            float focalLengthMm) {
+        int activePixels = activeArray == null ? 0
+                : horizontal ? activeArray.width() : activeArray.height();
+        if (intrinsics != null && intrinsics.length >= 2 && activePixels > 0) {
+            float focalPixels = horizontal ? intrinsics[0] : intrinsics[1];
+            if (focalPixels > 0f) {
+                float degrees = (float) Math.toDegrees(
+                        2 * Math.atan(activePixels / (2.0 * focalPixels)));
+                // A calibration that puts the angle somewhere no lens is was never filled in.
+                if (degrees >= 5f && degrees <= 170f) {
+                    return degrees;
+                }
+            }
+        }
+        if (physicalSize == null) {
+            return 0f;
+        }
+        float sensorMm = horizontal ? physicalSize.getWidth() : physicalSize.getHeight();
+        int allPixels = pixelArray == null ? 0
+                : horizontal ? pixelArray.getWidth() : pixelArray.getHeight();
+        if (activePixels > 0 && allPixels >= activePixels) {
+            sensorMm *= (float) activePixels / allPixels;
+        }
+        return fieldOfViewDegrees(sensorMm, focalLengthMm);
     }
 
     /**
