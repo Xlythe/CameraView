@@ -133,6 +133,14 @@ final class MediaDetector {
         } catch (IOException e) {
             Log.w(TAG, "Unable to read the metadata of " + location, e);
         }
+        if (tags != null && tags.getFormat() == MediaTags.FORMAT_JXL) {
+            // No release of Android decodes JPEG XL, so the add-on does, or nothing does. Said
+            // here rather than left to the platform's decoders, which some test environments let
+            // decode anything. The add-on decodes it upright, so its shape is its upright shape.
+            int[] info = JxlPictures.info(context, location);
+            return new Detection(pictureType(tags.getPanorama(), info, 0),
+                    JxlPictures.isHdr(info[2]), null, null, new float[] {0, 0, 1, 1}, null);
+        }
         int kind = tags == null ? MediaTags.KIND_UNKNOWN : tags.getKind();
         int[] bounds = kind == MediaTags.KIND_IMAGE || kind == MediaTags.KIND_UNKNOWN
                 ? bounds(context, location) : null;

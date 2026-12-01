@@ -472,9 +472,13 @@ class PictureSession extends PreviewSession {
         if (raw) {
             files.add(dng);
         }
+        Shutter shutter = new Shutter();
         PendingPicture picture = new PendingPicture(file, files, new PendingPicture.Callback() {
             @Override
             public void onSaved(@NonNull File saved) {
+                // A shutter the camera has yet to report is reported now, so that the listener
+                // never hears of a picture before the moment it was taken.
+                shutter.report();
                 showImageConfirmation(saved, files);
                 getHandler().post(PictureSession.this::onPictureReported);
             }
@@ -492,7 +496,7 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            targets = new Targets(drawn, picture);
+            targets = new Targets(drawn, picture, shutter);
         } else {
             if (jpeg) {
                 mPictureSurface.initializePicture(file, exifCaptureParameters(), picture);
@@ -500,7 +504,7 @@ class PictureSession extends PreviewSession {
             if (raw) {
                 mRawSurface.initializePicture(dng, picture);
             }
-            targets = new Targets(jpeg, raw, picture);
+            targets = new Targets(jpeg, raw, picture, shutter);
         }
         // The torch takes the flash strategy's place on every request, so nothing fires to meter
         // for.
@@ -533,18 +537,45 @@ class PictureSession extends PreviewSession {
         @Nullable
         final PendingPicture mPicture;
 
-        Targets(boolean jpeg, boolean raw, @Nullable PendingPicture picture) {
+        /** The press's shutter, or null for a picture of a burst, which reports its own. */
+        @Nullable
+        final Shutter mShutter;
+
+        Targets(boolean jpeg, boolean raw, @Nullable PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = jpeg;
             mRaw = raw;
             mDrawn = null;
             mPicture = picture;
+            mShutter = shutter;
         }
 
-        Targets(@NonNull DrawnPicture drawn, @NonNull PendingPicture picture) {
+        Targets(@NonNull DrawnPicture drawn, @NonNull PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = false;
             mRaw = false;
             mDrawn = drawn;
             mPicture = picture;
+            mShutter = shutter;
+        }
+    }
+
+    /**
+     * One picture's shutter, reported once: when the camera starts exposing the picture, or when
+     * the picture is saved if that comes first. The camera's word and the saved file reach the
+     * main thread by separate queues, so either can arrive first.
+     */
+    private final class Shutter {
+        /** Whether the listener has heard this picture's shutter. */
+        private boolean mReported;
+
+        @MainThread
+        void report() {
+            if (mReported) {
+                return;
+            }
+            mReported = true;
+            onShutter();
         }
     }
 
@@ -581,6 +612,7 @@ class PictureSession extends PreviewSession {
             // capture hands the result on.
             CameraCaptureSession.CaptureCallback rawCallback =
                     targets.mRaw ? mRawSurface.captureCallback() : null;
+            Shutter shutter = targets.mShutter;
             session.capture(builder.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureStarted(@NonNull CameraCaptureSession session,
@@ -588,10 +620,13 @@ class PictureSession extends PreviewSession {
                     if (burst) {
                         onBurstShutter();
                     } else {
-                        // Before onShutter, because an app may close the camera from inside it,
-                        // and the close has to see the picture it is to wait for.
+                        // Before the shutter is reported, because an app may close the camera
+                        // from inside onShutter, and the close has to see the picture it is to
+                        // wait for.
                         mExposedPicture = targets.mPicture;
-                        onShutter();
+                        if (shutter != null) {
+                            shutter.report();
+                        }
                     }
                 }
 
@@ -885,8 +920,8 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            captureStill(mDevice, mSession, new Targets(drawn, picture), false /* fromBuffer */,
-                    false /* metered */, true /* burst */);
+            captureStill(mDevice, mSession, new Targets(drawn, picture, null /* shutter */),
+                    false /* fromBuffer */, false /* metered */, true /* burst */);
         }
 
         /** A picture of the camera's own frames that the camera dropped. */

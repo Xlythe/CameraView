@@ -15,6 +15,11 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!--
+      For the stream tests that run one end on each of two devices, joined by a socket the host
+      forwards between them.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application>
         <activity

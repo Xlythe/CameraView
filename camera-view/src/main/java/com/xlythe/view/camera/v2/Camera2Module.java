@@ -50,11 +50,14 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SegmentationAnalyzer;
+import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
@@ -442,17 +445,26 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         boolean wanted = getFrameRenderer() != null || getCameraTextureProvider() != null;
-        boolean running = mEffect != null;
-        if (wanted == running) {
-            if (mEffect != null) {
-                mEffect.setFrameRenderer(getFrameRenderer());
-            }
+        boolean hdrAllowed = wanted && allowsHdrEffect();
+        FrameRenderThread running = mEffect;
+        if (running != null && wanted && running.isHdrInputAllowed() == hdrAllowed) {
+            running.setFrameRenderer(getFrameRenderer());
             return;
+        }
+        if (running == null && !wanted) {
+            return;
+        }
+        if (running != null) {
+            // Gone either way: no longer wanted, or wanted with a context of the other kind,
+            // since only the library's own renderers are drawn in the one that takes HDR.
+            mEffect = null;
+            running.stop();
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
             effect.setCameraTextureProvider(getCameraTextureProvider());
             effect.setFrameRenderer(getFrameRenderer());
+            effect.setHdrInputAllowed(hdrAllowed);
             if (!effect.start()) {
                 // A device whose driver will not give us a context is a device the camera still
                 // has to work on, so the effect is refused and not offered again.
@@ -460,12 +472,6 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
             mEffect = effect;
-        } else {
-            FrameRenderThread effect = mEffect;
-            mEffect = null;
-            if (effect != null) {
-                effect.stop();
-            }
         }
         // The still is built around whether frames are drawn: through the renderer's own input,
         // or straight into the camera's JPEG reader. A picture asked for before the camera has
@@ -479,6 +485,76 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     FrameRenderThread getEffect() {
         return mEffect;
+    }
+
+    /**
+     * Whether an effect may be handed the camera's HLG stream: HDR is wanted, on Android 14 or
+     * later, for an output that is HDR, and the frames are drawn by one of the library's own
+     * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
+     * caller's, is drawn from SDR frames as it always has been.
+     */
+    private boolean allowsHdrEffect() {
+        return Build.VERSION.SDK_INT >= 34 && getDynamicRange() == CameraView.DynamicRange.HDR
+                && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null && drawsHdrOutput();
+    }
+
+    /**
+     * Whether an effect draws into an output that is HDR, which is the only reason for the camera
+     * to stream HLG into it: the preview, on Android 14 and up, where the display shows HDR and
+     * EGL makes HLG windows. Recordings and streams an effect draws are 8-bit. Without an HDR
+     * output the camera streams SDR into the effect and nothing is tone-mapped, exactly as before
+     * an effect could draw HLG, since the tone map is measured on one camera.
+     */
+    @MainThread
+    @VisibleForTesting
+    boolean drawsHdrOutput() {
+        return Build.VERSION.SDK_INT >= 34 && showsHdrPreview()
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * Whether the renderer set could show the preview in HDR, as far as can be known before its
+     * effect is made: one of the library's own, on Android 14 and up, where EGL makes HLG windows.
+     */
+    private boolean effectCouldShowHdr() {
+        return Build.VERSION.SDK_INT >= 34 && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
+     * to draw it and this camera streams it, and otherwise 8-bit, as before.
+     *
+     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
+     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     */
+    @RequiresApi(33)
+    long effectInputProfile() {
+        FrameRenderThread effect = mEffect;
+        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
+                || !allowsHdrEffect()) {
+            return STANDARD_PROFILE;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return STANDARD_PROFILE;
+        }
+        DynamicRangeProfiles profiles = characteristics.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+        return profiles != null && streamsBeside(
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
+    }
+
+    /**
+     * Whether a profile whose capture request constraints are these can share a request with an
+     * 8-bit output. An empty set is no constraint at all.
+     */
+    @VisibleForTesting
+    static boolean streamsBeside(@NonNull Set<Long> constraints) {
+        return constraints.isEmpty() || constraints.contains(STANDARD_PROFILE);
     }
 
     /** Whether GL is still worth trying here, which it is until it has failed once. */
@@ -1131,6 +1207,9 @@ public class Camera2Module extends ICameraModule {
      * form of createCaptureSession. The older call is kept for everything else rather than
      * replaced: it is the path every device this library has ever run on uses, and it has nothing
      * to gain from being rewritten for a feature that is not in play.</p>
+ *
+     * <p>A slow-motion recording takes a constrained high-speed session instead, which names
+     * neither, so it is always sRGB and SDR.</p>
      */
     private void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
@@ -1139,6 +1218,10 @@ public class Camera2Module extends ICameraModule {
             throw new IllegalStateException("Camera has no device to configure");
         }
         List<Surface> surfaces = session.getSurfaces();
+        if (session.isHighSpeed() && Build.VERSION.SDK_INT >= 23) {
+            HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces)) {
             createTenBitSession(device, session, surfaces, callback);
             return;
@@ -1291,6 +1374,13 @@ public class Camera2Module extends ICameraModule {
         CameraView.DynamicRange before = getDynamicRange();
         super.setDynamicRange(dynamicRange);
         if (getDynamicRange() != before) {
+            // Whether an effect takes HDR is decided by the context it was made with, so one
+            // that has to change is made again, which restarts the session itself.
+            FrameRenderThread effect = mEffect;
+            if (effect != null && effect.isHdrInputAllowed() != allowsHdrEffect()) {
+                runOnMainThread(this::applyFrameEffect);
+                return;
+            }
             // The preview's dynamic range belongs to its output, which the session is built
             // around.
             restartActiveSession();
@@ -1305,7 +1395,7 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public boolean isHdrPreviewSupported() {
-        return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
+        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldShowHdr())
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && getHdrStreams().isAvailable();
     }
@@ -2356,30 +2446,31 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The angle of view, worked out from the sensor's size and the lens in front of it.
+     * The angle of view, worked out from the lens's calibration, or else from the sensor's size
+     * and the lens in front of it.
      *
-     * <p>The shortest focal length is the one used: a camera that publishes several is either a
-     * zoom lens, where the shortest is the widest view it can give, or a logical camera standing
-     * for several physical ones, where the shortest belongs to the widest of them. Zoom is then
-     * applied on top, since the request this session is issuing is what decides how much of that
-     * view is actually being shown.</p>
+     * <p>Zoom is applied on top, since the request this session is issuing is what decides how
+     * much of that view is actually being shown.</p>
      */
     private float fieldOfView(boolean horizontal) {
         try {
             CameraCharacteristics characteristics =
                     mCameraManager.getCameraCharacteristics(getActiveCamera());
-            SizeF sensor = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
             float[] focalLengths =
                     characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-            if (sensor == null || focalLengths == null || focalLengths.length == 0) {
-                return 0f;
-            }
             // The first focal length, not the shortest: a zoom ratio of one means the lens the
             // camera uses by default, and that is the one this array leads with. On a logical
             // camera the shortest belongs to the ultra-wide, which the ratio reaches by going
             // below one - so taking it here and then applying the ratio would count it twice.
-            float full = TransformMath.fieldOfViewDegrees(
-                    horizontal ? sensor.getWidth() : sensor.getHeight(), focalLengths[0]);
+            float focalLength = focalLengths == null || focalLengths.length == 0
+                    ? 0f : focalLengths[0];
+            float full = TransformMath.fieldOfViewDegrees(horizontal,
+                    Build.VERSION.SDK_INT >= 23 ? characteristics.get(
+                            CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) : null,
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                    characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                    focalLength);
             // The ratio means the same thing whether the camera zooms by ratio or by crop, so the
             // one every request carries is the one the picture was taken at.
             return TransformMath.zoomedFieldOfViewDegrees(full, mZoomRatio);
@@ -2830,7 +2921,68 @@ public class Camera2Module extends ICameraModule {
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
-        return isRecordingSnapshotSupported();
+        // A slow-motion session has room for the preview and the recorder and nothing else.
+        return getSlowMotionFrameRate() == 0 && isRecordingSnapshotSupported();
+    }
+
+    /**
+     * The frame rates the active camera publishes for constrained high-speed recording.
+     *
+     * <p>None from a front camera. A high-speed session carries the preview and the recorder and
+     * nothing between them, so a front recording could not be mirrored like its preview; and
+     * CameraX, which takes no mirror mode in such a session, could not either.</p>
+     */
+    @NonNull
+    @Override
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        return map == null ? Collections.emptyList()
+                : SlowMotion.frameRates(Arrays.asList(map.getHighSpeedVideoFpsRanges()));
+    }
+
+    /**
+     * The active camera's stream configurations, if it records slow motion here; null otherwise.
+     *
+     * <p>The capability is checked as well as the configurations, because it is the capability
+     * that promises the session. The session itself arrived in API 23.</p>
+     */
+    @Nullable
+    private StreamConfigurationMap highSpeedConfigurations() {
+        if (Build.VERSION.SDK_INT < 23 || isUsingFrontFacingCamera()) {
+            return null;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null || !contains(
+                characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) {
+            return null;
+        }
+        return characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    }
+
+    /**
+     * The size and frame rate range a slow-motion recording at this rate is made with, or null
+     * where the active camera does not record at it.
+     */
+    @Nullable
+    private VideoSession.HighSpeed highSpeedFor(int frameRate) {
+        StreamConfigurationMap map = highSpeedConfigurations();
+        if (map == null) {
+            return null;
+        }
+        try {
+            Range<Integer> range = SlowMotion.rangeFor(
+                    Arrays.asList(map.getHighSpeedVideoFpsRanges()), frameRate);
+            if (range == null) {
+                return null;
+            }
+            Size size = SlowMotion.sizeFor(
+                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), getQuality());
+            return size == null ? null : new VideoSession.HighSpeed(size, range);
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);
+            return null;
+        }
     }
 
     boolean isRecordingSnapshotSupported() {
@@ -3095,8 +3247,25 @@ public class Camera2Module extends ICameraModule {
             return;
         }
 
+        VideoSession.HighSpeed highSpeed = null;
+        int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0) {
+            // Refused rather than recorded at the normal rate, which would be a file that plays
+            // at a speed nobody asked for. A renderer would have to draw every frame at the
+            // camera's full rate into a session that has room for nothing but the preview and the
+            // recorder, so frames being drawn refuse it too.
+            boolean drawing = getEffect() != null;
+            highSpeed = drawing ? null : highSpeedFor(slowMotionFrameRate);
+            if (highSpeed == null) {
+                Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
+                        + " frames a second" + (drawing ? " while frames are drawn" : ""));
+                onVideoFailed();
+                return;
+            }
+        }
+
         mIsRecording = true;
-        setSession(new VideoSession(this, file));
+        setSession(new VideoSession(this, file, highSpeed));
     }
 
     @Override
@@ -3496,6 +3665,14 @@ public class Camera2Module extends ICameraModule {
      * A session has multiple surfaces for the camera to draw to.
      */
     interface Session {
+        /**
+         * Whether this session is a constrained high-speed one, which is a kind of session
+         * rather than a setting on one, so it is asked before the session is made.
+         */
+        default boolean isHighSpeed() {
+            return false;
+        }
+
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
 
         /** The dynamic range profile an output streams in. */

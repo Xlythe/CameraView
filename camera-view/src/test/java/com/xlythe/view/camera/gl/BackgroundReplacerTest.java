@@ -506,7 +506,46 @@ public class BackgroundReplacerTest {
         };
     }
 
-    /** A mask of these confidences, row major, in the native-order floats a model hands over. */
+    /**
+     * An HLG frame, which the library hands only to its own renderers, is replaced from its 2D
+     * texture by a program of its own, with the same mask and the same background colour, which
+     * the program moves into HLG itself.
+     */
+    @Test
+    public void anHlgFrameIsReplacedFromItsTextureWithTheSameMaskAndColour() {
+        replacer.setBackgroundColor(0xFF00FF00);
+        replacer.onRendererStarted();
+        replacer.setMask(mask(1, 1, 0f));
+        replacer.onDrawFrame(frame);
+        GlFrame hlg = new GlFrame(new OesTextureProgram());
+        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+
+        assertTrue(replacer.onDrawFrame(hlg));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        ShadowRecordingGles20.Draw sdr = draws.get(0);
+        ShadowRecordingGles20.Draw drawn = draws.get(1);
+        assertNotEquals("its own program", sdr.program, drawn.program);
+        assertEquals("no external texture", 0, drawn.externalTexture);
+        assertArrayEquals(new float[] {0f, 1f, 0f, 1f},
+                ShadowRecordingGles20.uniform("uBackgroundColor"), TOLERANCE);
+        assertArrayEquals(new float[] {1f}, ShadowRecordingGles20.uniform("uHasMask"), TOLERANCE);
+        assertTrue("a library renderer", replacer instanceof HdrFrameRenderer);
+    }
+
+    /** A replacer that is only ever handed SDR builds only the programs it always has. */
+    @Test
+    public void aReplacerNeverHandedHlgBuildsNoHlgProgram() {
+        replacer.onRendererStarted();
+        replacer.setMask(mask(1, 1, 0f));
+        replacer.onDrawFrame(frame);
+
+        replacer.onRendererStopped();
+
+        assertEquals("the replacing and look programs, and no HLG one", 2,
+                ShadowRecordingGles20.deletedProgramCount());
+    }
+
     /**
      * A background look draws the camera's own background through it, mixed with the subject by
      * the same mask, from a program of its own, so the replacing one is untouched.
@@ -577,6 +616,7 @@ public class BackgroundReplacerTest {
         assertTrue(ShadowRecordingGles20.isTextureDeleted(table));
     }
 
+    /** A mask of these confidences, row major, in the native-order floats a model hands over. */
     private static SegmentationMask mask(int width, int height, float... confidences) {
         return new SegmentationMask(floats(confidences), width, height, false);
     }
