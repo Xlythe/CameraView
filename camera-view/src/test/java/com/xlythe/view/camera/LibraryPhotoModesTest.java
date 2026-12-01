@@ -221,6 +221,8 @@ public class LibraryPhotoModesTest {
         assertEquals(PhotoModeProcessor.NIGHT_FRAMES, processor.merges.get(0).size());
         assertEquals(Collections.singletonList(CameraView.PhotoMode.NIGHT), processor.mergeModes);
         assertTrue("the frames were there to merge", processor.framesExisted.get(0));
+        assertEquals("in a folder of the app's cache", context.getCacheDir().getAbsoluteFile(),
+                processor.merges.get(0).get(0).getAbsoluteFile().getParentFile().getParentFile());
         for (File frame : processor.merges.get(0)) {
             assertFalse("and are gone after", frame.exists());
         }
