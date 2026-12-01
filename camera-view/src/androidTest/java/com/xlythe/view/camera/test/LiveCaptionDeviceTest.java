@@ -7,12 +7,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
-import android.content.Intent;
 import android.os.Bundle;
-import android.speech.RecognitionSupport;
-import android.speech.RecognitionSupportCallback;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
@@ -31,6 +26,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -60,8 +56,6 @@ public class LiveCaptionDeviceTest {
     public void wordsArriveWhileTheyAreSpokenAndSettle() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         assumeTrue("this device has no recognizer", LiveCaptions.isSupported(context));
-        assumeTrue("the recognizer doesn't have US English, and this test downloads nothing",
-                recognizerHasUsEnglish(context));
         File wav = new File(context.getCacheDir(), "live-speech.wav");
         synthesize(context, SPEECH, wav);
         byte[] bytes = Files.readAllBytes(wav.toPath());
@@ -143,9 +137,15 @@ public class LiveCaptionDeviceTest {
                 Thread.sleep(100);
             }
             assertTrue("the last words never settled", settled.await(60, TimeUnit.SECONDS));
+        } catch (IOException e) {
+            // Captioning that stopped closed its end of the pipe; why is asserted below.
+            assertFalse("the audio could not be written: " + e, errors.isEmpty());
         }
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> captions.get().stop());
 
+        // A recognizer that lacks the language says so at once; asking downloads nothing.
+        assumeTrue("no recognizer here has US English",
+                !errors.contains(LiveCaptions.ERROR_LANGUAGE_UNAVAILABLE));
         assertTrue("captioning failed: " + errors, errors.isEmpty());
         boolean partialFirst = false;
         StringBuilder finals = new StringBuilder();
@@ -176,50 +176,6 @@ public class LiveCaptionDeviceTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
                 assertFalse(captions.get().isRunning()));
         assertEquals(0, errors.size());
-    }
-
-    private static boolean recognizerHasUsEnglish(Context context) throws InterruptedException {
-        CountDownLatch answered = new CountDownLatch(1);
-        AtomicReference<RecognitionSupport> support = new AtomicReference<>();
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            SpeechRecognizer recognizer = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    : SpeechRecognizer.createSpeechRecognizer(context);
-            recognizer.checkRecognitionSupport(
-                    new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US"),
-                    context.getMainExecutor(), new RecognitionSupportCallback() {
-                        @Override
-                        public void onSupportResult(@NonNull RecognitionSupport result) {
-                            support.set(result);
-                            recognizer.destroy();
-                            answered.countDown();
-                        }
-
-                        @Override
-                        public void onError(int error) {
-                            Log.i(TAG, "checkRecognitionSupport failed: " + error);
-                            recognizer.destroy();
-                            answered.countDown();
-                        }
-                    });
-        });
-        assertTrue(answered.await(30, TimeUnit.SECONDS));
-        RecognitionSupport result = support.get();
-        if (result == null) {
-            return false;
-        }
-        Log.i(TAG, "recognizer languages: installed " + result.getInstalledOnDeviceLanguages()
-                + ", online " + result.getOnlineLanguages());
-        for (List<String> languages : java.util.Arrays.asList(
-                result.getInstalledOnDeviceLanguages(), result.getOnlineLanguages())) {
-            for (String language : languages) {
-                if (language.equalsIgnoreCase("en-US") || language.equalsIgnoreCase("en")) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static void synthesize(Context context, String text, File wav) throws Exception {

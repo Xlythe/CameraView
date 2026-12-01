@@ -28,14 +28,19 @@ import androidx.annotation.WorkerThread;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Captions a conversation as it happens, and translates it, for two people who don't share a
@@ -60,7 +65,9 @@ import java.util.concurrent.Executor;
  * <p>{@link #start()} listens to the microphone: the near side of a call. {@link #start(int,
  * int)} listens to audio the app writes in, such as the far side of a call, and needs Android
  * 13. Nothing here needs a camera, so each side of a call gets its own LiveCaptions.
- * Recognition runs on the device where the device can.</p>
+ * The on-device recognizer is used where there is one, and the default recognizer when the
+ * on-device one lacks the language. Both are asked to stay offline, but the default one may use
+ * the network for a language it hasn't downloaded.</p>
  *
  * <p>Translation uses the on-device translator Android 12 added, so it needs no library. The
  * device's translation service holds the languages; {@link #isTranslationSupported} says whether
@@ -190,12 +197,16 @@ public final class LiveCaptions {
     private boolean mLineReported;
     /** The words last reported for the line being heard, so a repeat isn't reported again. */
     @Nullable private String mLastText;
+    /** The words of the line settled last, so a late partial of them isn't a new line. */
+    @Nullable private String mLastSettled;
     /** How many times in a row the recognizer has failed without hearing anything. */
     private int mConsecutiveFailures;
     /** Lines whose translation of their final text is still to come. */
     @NonNull private final Set<Integer> mAwaitingFinalTranslation = new HashSet<>();
     /** Counts reports of the line being heard, so an old translation of it can be dropped. */
     private int mLineVersion;
+    /** Counts starts, so a translator made for an earlier one is let go. */
+    private int mSession;
 
     public LiveCaptions(@NonNull Context context) {
         this(context, (ctx, from, to, executor, callback) -> {
@@ -277,13 +288,18 @@ public final class LiveCaptions {
      * Starts captioning audio the app writes in, such as the far side of a call, stopping any
      * captioning already running. Write signed 16-bit little-endian PCM to the stream this
      * returns, as it arrives, and close it when the audio ends; captioning stops once the last
-     * of it has been heard.
+     * of it has been heard. A write after captioning stops fails rather than waits.
+     *
+     * <p>Needs RECORD_AUDIO even though nothing is recorded: the recognizers check it for audio
+     * from an app as they do for the microphone, and report {@link #ERROR_PERMISSION}
+     * without it.</p>
      *
      * @return where to write the audio, or null if the device can't caption it, in which case
      *     the listener hears {@link #ERROR_UNSUPPORTED}
      */
     @MainThread
     @Nullable
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public OutputStream start(int sampleRate, int channelCount) {
         stop();
         if (Build.VERSION.SDK_INT < 33) {
@@ -324,20 +340,7 @@ public final class LiveCaptions {
         mRunning = false;
         mRequest = null;
         mMainHandler.removeCallbacks(mListen);
-        SpeechRecognizer recognizer = mRecognizer;
-        mRecognizer = null;
-        if (recognizer != null) {
-            try {
-                recognizer.cancel();
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Unable to cancel the recognizer", e);
-            }
-            try {
-                recognizer.destroy();
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Unable to release the recognizer", e);
-            }
-        }
+        releaseRecognizer();
         Translation translation = mTranslation;
         mTranslation = null;
         if (translation != null) {
@@ -345,6 +348,26 @@ public final class LiveCaptions {
         }
         mAwaitingFinalTranslation.clear();
         closeAudio();
+    }
+
+    /** Cancels and releases the recognizer, if there is one. */
+    @MainThread
+    private void releaseRecognizer() {
+        SpeechRecognizer recognizer = mRecognizer;
+        mRecognizer = null;
+        if (recognizer == null) {
+            return;
+        }
+        try {
+            recognizer.cancel();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to cancel the recognizer", e);
+        }
+        try {
+            recognizer.destroy();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to release the recognizer", e);
+        }
     }
 
     /** The request for one phrase, from the microphone or from a pipe. */
@@ -359,6 +382,11 @@ public final class LiveCaptions {
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         if (audio != null && Build.VERSION.SDK_INT >= 33) {
             request.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio);
+            // A recognizer reading audio from an app doesn't end a phrase on a pause, as it does
+            // on the microphone, so without segments a line would grow until the audio ends. A
+            // segmented session settles each phrase as a segment, and runs until the audio does.
+            request.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+                    RecognizerIntent.EXTRA_AUDIO_SOURCE);
         }
         return request;
     }
@@ -375,22 +403,17 @@ public final class LiveCaptions {
             report(ERROR_UNSUPPORTED);
             return false;
         }
-        SpeechRecognizer recognizer;
-        try {
-            recognizer = Build.VERSION.SDK_INT >= 31
-                    && SpeechRecognizer.isOnDeviceRecognitionAvailable(mContext)
-                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(mContext)
-                    : SpeechRecognizer.createSpeechRecognizer(mContext);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Unable to create a speech recognizer", e);
+        boolean onDevice = Build.VERSION.SDK_INT >= 31
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(mContext);
+        if (!createRecognizer(onDevice)) {
             closeAudio();
             report(ERROR_RECOGNIZER);
             return false;
         }
-        recognizer.setRecognitionListener(new Listener(recognizer));
-        mRecognizer = recognizer;
         mRequest = request;
         mRunning = true;
+        int session = ++mSession;
+        mLastSettled = null;
         mStartedAt = SystemClock.elapsedRealtime();
         mLineIndex = 0;
         mLineReported = false;
@@ -399,17 +422,36 @@ public final class LiveCaptions {
         Locale translateTo = mTranslationLanguage;
         if (translateTo != null) {
             mTranslations.create(mContext, mLanguage, translateTo, mMainHandler::post,
-                    translation -> onTranslationReady(recognizer, translation));
+                    translation -> onTranslationReady(session, translation));
         }
         listen();
         return true;
     }
 
+    /**
+     * Creates a recognizer, on-device or the device's default, and listens to it. Returns false
+     * if the device wouldn't create one.
+     */
+    @MainThread
+    private boolean createRecognizer(boolean onDevice) {
+        SpeechRecognizer recognizer;
+        try {
+            recognizer = onDevice && Build.VERSION.SDK_INT >= 31
+                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(mContext)
+                    : SpeechRecognizer.createSpeechRecognizer(mContext);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to create a speech recognizer", e);
+            return false;
+        }
+        recognizer.setRecognitionListener(new Listener(recognizer, onDevice));
+        mRecognizer = recognizer;
+        return true;
+    }
+
     /** Keeps the translator if captioning is still running, and says whether there is one. */
     @MainThread
-    private void onTranslationReady(@NonNull SpeechRecognizer recognizer,
-            @Nullable Translation translation) {
-        if (mRecognizer != recognizer) {
+    private void onTranslationReady(int session, @Nullable Translation translation) {
+        if (!mRunning || mSession != session) {
             // Stopped, or started again, while the translator was being made.
             if (translation != null) {
                 translation.close();
@@ -445,8 +487,12 @@ public final class LiveCaptions {
         /** The recognizer this listens to, so one already let go is ignored. */
         @NonNull private final SpeechRecognizer mListenerRecognizer;
 
-        Listener(@NonNull SpeechRecognizer recognizer) {
+        /** Whether it is the on-device recognizer, which may lack a language the default has. */
+        private final boolean mListenerOnDevice;
+
+        Listener(@NonNull SpeechRecognizer recognizer, boolean onDevice) {
             mListenerRecognizer = recognizer;
+            mListenerOnDevice = onDevice;
         }
 
         @Override
@@ -461,12 +507,44 @@ public final class LiveCaptions {
         @Override
         public void onPartialResults(Bundle partialResults) {
             String text = firstResult(partialResults);
-            if (!current() || text == null || text.equals(mLastText)) {
+            if (!current() || text == null || text.equals(mLastText)
+                    || (!mLineReported && text.equalsIgnoreCase(mLastSettled))) {
+                // The same words again, or a late partial of the phrase just settled, which the
+                // API 37 emulator's recognizer sends after the segment that settles it.
                 return;
             }
             mLastText = text;
             mConsecutiveFailures = 0;
             emit(text, false);
+        }
+
+        @Override
+        public void onSegmentResults(@NonNull Bundle segmentResults) {
+            if (!current()) {
+                return;
+            }
+            // A segment is a settled phrase; the session carries on with the next.
+            String text = firstResult(segmentResults);
+            if (text == null && mLastText != null) {
+                text = mLastText;
+            }
+            if (text != null) {
+                mConsecutiveFailures = 0;
+                emit(text, true);
+            }
+            nextLine();
+        }
+
+        @Override
+        public void onEndOfSegmentedSession() {
+            if (!current()) {
+                return;
+            }
+            if (mLastText != null) {
+                emit(mLastText, true);
+                nextLine();
+            }
+            listenAgain();
         }
 
         @Override
@@ -498,6 +576,21 @@ public final class LiveCaptions {
                 nextLine();
             }
             int fatal = fatalError(error);
+            if (fatal == ERROR_LANGUAGE_UNAVAILABLE && mListenerOnDevice
+                    && SpeechRecognizer.isRecognitionAvailable(mContext)) {
+                // The on-device recognizer and the default one keep their own languages, and a
+                // device can have one without the other. The default one carries on, asked to
+                // stay offline; audio from the app is still in the pipe for it.
+                Log.i(TAG, "The on-device recognizer lacks " + mLanguage
+                        + "; trying the default recognizer");
+                releaseRecognizer();
+                if (!createRecognizer(false)) {
+                    fail(ERROR_RECOGNIZER);
+                    return;
+                }
+                listen();
+                return;
+            }
             if (fatal != 0) {
                 Log.w(TAG, "The recognizer stopped: error " + error);
                 fail(fatal);
@@ -557,6 +650,9 @@ public final class LiveCaptions {
         int index = mLineIndex;
         int version = ++mLineVersion;
         mLineReported = true;
+        if (settled) {
+            mLastSettled = text;
+        }
         LiveCaption caption = new LiveCaption(index, text, null, settled, mLineStartMs, now());
         OnLiveCaptionListener listener = mListener;
         if (listener != null) {
@@ -644,11 +740,15 @@ public final class LiveCaptions {
         }
     }
 
-    /** Closes the read end of the app's audio, which ends any write the app has blocked. */
+    /** Stops taking the app's audio, and closes the read end of its pipe. */
     private void closeAudio() {
         ParcelFileDescriptor audio = mAudio;
+        CaptionAudio stream = mAudioStream;
         mAudio = null;
         mAudioStream = null;
+        if (stream != null) {
+            stream.stop();
+        }
         if (audio != null) {
             try {
                 audio.close();
@@ -658,41 +758,111 @@ public final class LiveCaptions {
         }
     }
 
-    /** The stream the app writes its audio into, which knows when the app has closed it. */
+    /**
+     * The stream the app writes its audio into, which knows when the app has closed it.
+     *
+     * <p>Writes go to a queue that a thread of its own drains into the pipe, rather than into the
+     * pipe directly. A recognizer that stops can keep its end of the pipe open without reading,
+     * as the API 37 emulator's do, and a write into a full pipe then never returns; this way the
+     * app's thread is never the one left waiting, and a write after captioning stops fails at
+     * once.</p>
+     */
     private static final class CaptionAudio extends OutputStream {
+        /** How long a write waits for room in the queue before checking for a stop. */
+        private static final long OFFER_MS = 100;
+        /** How many writes can wait for the recognizer to read. */
+        private static final int CAPACITY = 256;
+        /** Marks the end of the audio in the queue. */
+        private static final byte[] END = new byte[0];
+
         /** The write end of the pipe to the recognizer. */
         @NonNull private final ParcelFileDescriptor mPipe;
-        /** Writes into it. */
-        @NonNull private final FileOutputStream mOut;
+        /** Writes waiting to go into the pipe. */
+        @NonNull private final BlockingQueue<byte[]> mQueue = new ArrayBlockingQueue<>(CAPACITY);
         /** Whether the app has closed the stream. */
         private volatile boolean mClosed;
+        /** Whether captioning has stopped, after which nothing more is written. */
+        private volatile boolean mStopped;
 
         CaptionAudio(@NonNull ParcelFileDescriptor pipe) {
             mPipe = pipe;
-            mOut = new FileOutputStream(pipe.getFileDescriptor());
+            Thread pump = new Thread(this::pump, "CameraView-CaptionAudio");
+            pump.setDaemon(true);
+            pump.start();
         }
 
         boolean isClosed() {
             return mClosed;
         }
 
+        /** Stops accepting audio, and lets the pump end once it can. */
+        void stop() {
+            mStopped = true;
+            mQueue.clear();
+            mQueue.offer(END);
+        }
+
         @Override
         public void write(int b) throws IOException {
-            mOut.write(b);
+            write(new byte[] {(byte) b}, 0, 1);
         }
 
         @Override
         public void write(@NonNull byte[] b, int off, int len) throws IOException {
-            mOut.write(b, off, len);
+            if (mClosed) {
+                throw new IOException("The audio stream is closed");
+            }
+            if (len > 0) {
+                enqueue(Arrays.copyOfRange(b, off, off + len));
+            }
         }
 
         @Override
         public void close() throws IOException {
+            if (mClosed) {
+                return;
+            }
             mClosed = true;
+            if (!mStopped) {
+                enqueue(END);
+            }
+        }
+
+        private void enqueue(@NonNull byte[] chunk) throws IOException {
             try {
-                mOut.close();
+                while (!mQueue.offer(chunk, OFFER_MS, TimeUnit.MILLISECONDS)) {
+                    if (mStopped) {
+                        break;
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Interrupted while writing audio");
+            }
+            if (mStopped && chunk != END) {
+                throw new IOException("Captioning has stopped");
+            }
+        }
+
+        /** Drains the queue into the pipe, then closes it, which the recognizer reads as the end. */
+        private void pump() {
+            // Not closed itself: the pipe owns the descriptor, and closing both would close it
+            // twice.
+            FileOutputStream out = new FileOutputStream(mPipe.getFileDescriptor());
+            try {
+                for (byte[] chunk = mQueue.take(); chunk != END; chunk = mQueue.take()) {
+                    out.write(chunk);
+                }
+            } catch (IOException e) {
+                Log.d(TAG, "The recognizer stopped reading the app's audio");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } finally {
-                mPipe.close();
+                try {
+                    mPipe.close();
+                } catch (IOException e) {
+                    Log.d(TAG, "The audio pipe was already closed");
+                }
             }
         }
     }
