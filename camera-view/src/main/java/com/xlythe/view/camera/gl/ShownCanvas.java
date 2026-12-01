@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.gl;
 
 import android.opengl.GLES20;
+import android.opengl.GLES30;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
@@ -17,6 +18,12 @@ import androidx.annotation.RequiresApi;
  */
 @RequiresApi(21)
 final class ShownCanvas {
+    /**
+     * Whether the texture is RGB10_A2, for a picture drawn in HLG, rather than RGBA8888. Ten bits
+     * needs an OpenGL ES 3.0 context.
+     */
+    private final boolean mTenBit;
+
     /** The framebuffer drawn into, or 0 before the first {@link #bind}. */
     private int mFramebuffer;
 
@@ -26,6 +33,21 @@ final class ShownCanvas {
     /** The size the texture was allocated at, so a picture of the same size reuses it. */
     @NonNull
     private Size mSize = new Size(0, 0);
+
+    /** An 8-bit canvas. */
+    ShownCanvas() {
+        this(false);
+    }
+
+    /** @param tenBit whether to draw in 10 bits a channel, which an HLG picture needs */
+    ShownCanvas(boolean tenBit) {
+        mTenBit = tenBit;
+    }
+
+    /** Whether the canvas holds 10 bits a channel. */
+    boolean isTenBit() {
+        return mTenBit;
+    }
 
     /**
      * Makes this the target of drawing, at the given size, allocating or resizing as needed.
@@ -55,8 +77,14 @@ final class ShownCanvas {
         GLES20.glGenTextures(1, names, 0);
         mTexture = names[0];
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mTexture);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, size.getWidth(),
-                size.getHeight(), 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        if (mTenBit) {
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGB10_A2, size.getWidth(),
+                    size.getHeight(), 0, GLES20.GL_RGBA, GLES30.GL_UNSIGNED_INT_2_10_10_10_REV,
+                    null);
+        } else {
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, size.getWidth(),
+                    size.getHeight(), 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        }
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
                 GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
