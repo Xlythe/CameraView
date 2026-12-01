@@ -11,6 +11,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Path;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.os.Looper;
@@ -578,22 +579,65 @@ public class GridAndLevelTest {
         assertGreen(bitmap.getPixel(208, 250));
     }
 
-    /** A light line gets a dark halo and a dark line a light one, so either reads on any scene. */
+    /**
+     * Unless the layout says, it is white until level, then the theme's colorControlActivated
+     * made opaque: a translucent accent would turn muddy over a scene.
+     */
+    @Test
+    public void itIsWhiteUntilLevelThenTheOpaqueAccent() {
+        LevelIndicator level = new LevelIndicator(context);
+        assertEquals(Color.WHITE, level.getColor());
+        int accent = PreviewGrid.themeColor(context, android.R.attr.colorControlActivated,
+                PreviewGrid.themeColor(context, android.R.attr.colorAccent,
+                        LevelIndicator.FALLBACK_LEVEL_COLOR));
+        assertEquals(0xFF000000 | accent, level.getLevelColor());
+    }
+
+    /** Under the line is a soft dark shadow, fading pixel by pixel rather than in a step. */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void theHaloStandsTheLineOut() {
-        for (int[] colors : new int[][] {{Color.WHITE, Color.YELLOW, 0}, {0x8A000000,
-                Color.BLUE, 255}}) {
-            LevelIndicator level = new LevelIndicator(context);
-            level.setColors(colors[0], colors[1]);
-            level.layout(0, 0, 400, 400);
-            level.update(0, 1, 0, 0);
-            // Just beyond the line, which is 2.25 px wide along the middle row at mdpi.
-            int halo = drawn(level).getPixel(200, 202);
-            assertTrue(Integer.toHexString(halo), Color.alpha(halo) > 20
-                    && Math.abs(Color.red(halo) - colors[2]) < 40
-                    && Math.abs(Color.blue(halo) - colors[2]) < 40);
+    public void theShadowIsSoftAndDark() {
+        LevelIndicator level = new LevelIndicator(context);
+        level.layout(0, 0, 400, 400);
+        level.update(0, 1, 0, 0);
+        Bitmap bitmap = drawn(level);
+        // The lit line is 2.5 px wide along the middle row at mdpi; below it, the shadow.
+        int last = 256;
+        for (int y = 202; y <= 205; y++) {
+            int shadow = bitmap.getPixel(200, y);
+            assertTrue("dark at " + y + ": " + Integer.toHexString(shadow),
+                    Color.red(shadow) < 30 && Color.green(shadow) < 30 && Color.blue(shadow) < 30);
+            assertTrue("fading at " + y + ": " + Color.alpha(shadow) + " after " + last,
+                    Color.alpha(shadow) < last && Color.alpha(shadow) > 0);
+            last = Color.alpha(shadow);
         }
+        assertTrue("dark enough to read: " + Color.alpha(bitmap.getPixel(200, 202)),
+                Color.alpha(bitmap.getPixel(200, 202)) > 60);
+    }
+
+    /**
+     * Where the canvas can't blur, the rings stack into an even fade: darkest at the line,
+     * thinning out with no jump between neighbouring pixels.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void theShadowsRingsFadeEvenly() {
+        StrokeShadow shadow = new StrokeShadow(10, 14, 0.75f);
+        Path path = new Path();
+        path.moveTo(20, 50);
+        path.lineTo(180, 50);
+        Bitmap bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        shadow.drawRings(new Canvas(bitmap), path, 4, 1);
+        int last = Color.alpha(bitmap.getPixel(100, 50));
+        assertTrue("about 3/4 dark at the line: " + last, last > 170 && last < 210);
+        // The rings reach 2 + 10 + 14 px from the middle.
+        for (int y = 53; y <= 76; y++) {
+            int alpha = Color.alpha(bitmap.getPixel(100, y));
+            assertTrue("fading at " + y + ": " + alpha + " after " + last, alpha <= last);
+            assertTrue("a step at " + y + ": " + alpha + " after " + last, last - alpha < 32);
+            last = alpha;
+        }
+        assertEquals("gone beyond its reach", 0, Color.alpha(bitmap.getPixel(100, 80)));
     }
 
     /** Lets the springs settle and draws the level into a new bitmap. */

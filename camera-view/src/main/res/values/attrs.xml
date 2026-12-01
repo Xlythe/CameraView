@@ -58,9 +58,10 @@
         <!-- Shows a level while the phone is held nearly upright, or points at the floor or the
              ceiling. -->
         <attr name="levelEnabled" format="boolean" />
-        <!-- The level's colour; the theme's colorControlNormal when unset. -->
+        <!-- The level's colour; white when unset. -->
         <attr name="levelColor" format="color" />
-        <!-- The level's colour once level; the theme's colorControlActivated when unset. -->
+        <!-- The level's colour once level; the theme's colorControlActivated, made opaque, when
+             unset. -->
         <attr name="levelActivatedColor" format="color" />
     </declare-styleable>
     <declare-styleable name="VideoView">

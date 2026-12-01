@@ -2693,9 +2693,9 @@ public class CameraView extends FrameLayout {
      * the user has touch feedback on. Pointed at the floor or the ceiling, a small crosshair
      * marks straight down (or up) beside a fixed one; within a degree of flat the two join into
      * one and light up, with the same tick. At other angles it fades away. It reads the phone's
-     * motion sensors only while it can be seen. The lines are the theme's
-     * {@code colorControlNormal}, and {@code colorControlActivated} once level; the
-     * {@code levelColor} and {@code levelActivatedColor} attributes change them.</p>
+     * motion sensors only while it can be seen. The lines are white, and the theme's
+     * {@code colorControlActivated}, made opaque, once level; the {@code levelColor} and
+     * {@code levelActivatedColor} attributes change them.</p>
      */
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;

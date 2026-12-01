@@ -39,8 +39,8 @@ import java.lang.annotation.RetentionPolicy;
  * <p><b>Upright,</b> in portrait or landscape: a line along the real horizon, which turns as the
  * phone rolls, between two fixed marks along the screen's own horizontal. Within a degree of
  * level the line straightens and grows to meet the marks, so the three join into one line; it
- * eases into the theme's {@code colorControlActivated} and the phone ticks once. Leaving level
- * undoes it all.</p>
+ * eases from white into the theme's {@code colorControlActivated}, a little bolder, and the phone
+ * ticks once. Leaving level undoes it all.</p>
  *
  * <p><b>Top-down,</b> pointing at the floor or the ceiling: a fixed crosshair with an open centre
  * and a small moving one, which marks where straight down (or up) is. Within a degree of flat the
@@ -116,6 +116,9 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** How wide the lines are, in dp. */
     static final float LINE_DP = 2.25f;
 
+    /** How wide the lines grow once level, in dp, so the lit line is the bolder. */
+    static final float LIT_LINE_DP = 2.5f;
+
     /** Where the fixed crosshair's arms start, from its centre, in dp: the hole left open. */
     static final float CROSS_HOLE_DP = 18f;
 
@@ -131,15 +134,21 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** The farthest the moving crosshair goes, as a fraction of the preview's shorter side. */
     private static final float MAX_OFFSET_FRACTION = 0.4f;
 
-    /**
-     * How far each ring of the halo spreads beyond a line, each side, in dp, outermost first. The
-     * rings stack into a soft shadow that reads over a bright sky, without the blur that hardware
-     * drawing only does from API 28.
-     */
-    private static final float[] HALO_SPREAD_DP = {3f, 1.75f, 0.75f};
+    /** How far the shadow under the lines reaches beyond each side before it blurs, in dp. */
+    private static final float SHADOW_SPREAD_DP = 1.75f;
 
-    /** How strong each ring of the halo is, out of 255, outermost first. */
-    private static final int[] HALO_ALPHA = {0x1F, 0x33, 0x4D};
+    /** How far the shadow's blur softens it, in dp. */
+    private static final float SHADOW_RADIUS_DP = 2.25f;
+
+    /** How dark the shadow is where it is darkest, from 0 to 1. */
+    private static final float SHADOW_STRENGTH = 0.75f;
+
+    /**
+     * The lines' colour while not level, unless the layout says: white, not the theme's
+     * colorControlNormal, which is grey or half-white in many themes and muddy over a scene.
+     */
+    @ColorInt
+    static final int DEFAULT_COLOR = Color.WHITE;
 
     /** The level's colour while level when the theme has no colorControlActivated. */
     @ColorInt
@@ -162,11 +171,11 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** Draws the lines. */
     private final Paint mLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    /** Draws the halo under the lines, one ring at a time. */
-    private final Paint mHaloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Draws the soft shadow under the lines. */
+    private final StrokeShadow mShadow;
 
     /**
-     * Every line of one mode, rebuilt each frame. One path, so where lines meet their halos are
+     * Every line of one mode, rebuilt each frame. One path, so where lines meet their shadows are
      * drawn once rather than darkening the join.
      */
     private final Path mPath = new Path();
@@ -223,8 +232,11 @@ final class LevelIndicator extends View implements SensorEventListener {
     private final Runnable mFallbackFrame =
             () -> onFrame(SystemClock.uptimeMillis() * 1_000_000L);
 
-    /** How wide each ring of the halo is, in pixels, outermost first. */
-    private final float[] mHaloWidths = new float[HALO_SPREAD_DP.length];
+    /** {@link #LINE_DP} in pixels. */
+    private final float mLineWidth;
+
+    /** {@link #LIT_LINE_DP} in pixels. */
+    private final float mLitLineWidth;
 
     /** {@link #GAP_DP} in pixels. */
     private final float mGap;
@@ -255,14 +267,6 @@ final class LevelIndicator extends View implements SensorEventListener {
     /** The colour of the lines while level. */
     @ColorInt
     private int mLevelColor;
-
-    /** The halo under the lines while not level: dark under light lines, light under dark. */
-    @ColorInt
-    private int mHaloColor;
-
-    /** The halo under the lines while level, likewise. */
-    @ColorInt
-    private int mLevelHaloColor;
 
     /** Whether the sensor is being read. */
     private boolean mListening;
@@ -297,27 +301,22 @@ final class LevelIndicator extends View implements SensorEventListener {
 
     LevelIndicator(@NonNull Context context) {
         super(context);
-        float lineWidth = dp(LINE_DP);
-        for (int i = 0; i < HALO_SPREAD_DP.length; i++) {
-            mHaloWidths[i] = lineWidth + 2 * dp(HALO_SPREAD_DP[i]);
-        }
+        mLineWidth = dp(LINE_DP);
+        mLitLineWidth = dp(LIT_LINE_DP);
+        mShadow = new StrokeShadow(dp(SHADOW_SPREAD_DP), dp(SHADOW_RADIUS_DP), SHADOW_STRENGTH);
         mGap = dp(GAP_DP);
         mMark = dp(MARK_DP);
         mCrossHole = dp(CROSS_HOLE_DP);
         mCross = dp(CROSS_DP);
         mMovingArm = dp(MOVING_ARM_DP);
         mOffsetPerDegree = dp(OFFSET_DP_PER_DEGREE);
-        for (Paint paint : new Paint[] {mLinePaint, mHaloPaint}) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-        }
-        mLinePaint.setStrokeWidth(lineWidth);
-        setColors(PreviewGrid.themeColor(context, android.R.attr.colorControlNormal,
-                PreviewGrid.FALLBACK_COLOR),
-                PreviewGrid.themeColor(context, android.R.attr.colorControlActivated,
-                        PreviewGrid.themeColor(context, android.R.attr.colorAccent,
-                                FALLBACK_LEVEL_COLOR)));
+        mLinePaint.setStyle(Paint.Style.STROKE);
+        mLinePaint.setStrokeCap(Paint.Cap.ROUND);
+        mLinePaint.setStrokeJoin(Paint.Join.ROUND);
+        // A theme's accent may be translucent; over a scene the lit line should be solid.
+        setColors(DEFAULT_COLOR, 0xFF000000 | PreviewGrid.themeColor(context,
+                android.R.attr.colorControlActivated, PreviewGrid.themeColor(context,
+                        android.R.attr.colorAccent, FALLBACK_LEVEL_COLOR)));
         mSensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         mSensor = chooseSensor(mSensorManager);
         mSmoothed = mSensor != null && mSensor.getType() != Sensor.TYPE_ROTATION_VECTOR;
@@ -345,20 +344,7 @@ final class LevelIndicator extends View implements SensorEventListener {
     void setColors(@ColorInt int color, @ColorInt int levelColor) {
         mColor = color;
         mLevelColor = levelColor;
-        mHaloColor = haloFor(color);
-        mLevelHaloColor = haloFor(levelColor);
         invalidate();
-    }
-
-    /**
-     * A halo that stands a line out from any scene: black under a light line, white under a dark
-     * one, as a light theme's colorControlNormal is.
-     */
-    @ColorInt
-    private static int haloFor(@ColorInt int line) {
-        float luminance = (0.2126f * Color.red(line) + 0.7152f * Color.green(line)
-                + 0.0722f * Color.blue(line)) / 255f;
-        return luminance > 0.5f ? Color.BLACK : Color.WHITE;
     }
 
     @ColorInt
@@ -970,14 +956,14 @@ final class LevelIndicator extends View implements SensorEventListener {
         mPath.lineTo(x + to * cos, y + to * sin);
     }
 
-    /** Draws the path over its halo, faded by alpha, and lit as far as it has joined. */
+    /**
+     * Draws the path over its shadow, faded by alpha, and lit - coloured and widened - as far as
+     * it has joined.
+     */
     private void drawPath(@NonNull Canvas canvas, float alpha, float lit) {
-        mHaloPaint.setColor(blend(mHaloColor, mLevelHaloColor, lit));
-        for (int i = 0; i < mHaloWidths.length; i++) {
-            mHaloPaint.setStrokeWidth(mHaloWidths[i]);
-            mHaloPaint.setAlpha(Math.round(HALO_ALPHA[i] * alpha));
-            canvas.drawPath(mPath, mHaloPaint);
-        }
+        float width = mLineWidth + (mLitLineWidth - mLineWidth) * lit;
+        mShadow.draw(canvas, mPath, width, alpha);
+        mLinePaint.setStrokeWidth(width);
         int color = blend(mColor, mLevelColor, lit);
         mLinePaint.setColor((color & 0x00FFFFFF)
                 | (Math.round(Color.alpha(color) * alpha) << 24));
