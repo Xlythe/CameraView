@@ -23,6 +23,7 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -74,8 +75,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private int mVideoOrientation;
     // The last known info about the video being mirrored.
     private boolean mVideoMirrored;
-    /** Whether the video is letterboxed inside the view rather than filling it. */
-    private boolean mFitsInside;
+    /**
+     * Where the upright video is placed: where ImageView places a picture of its size for the
+     * same scale type. It fills the view, cropped evenly, until told otherwise.
+     */
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.CENTER_CROP;
     /** Hears whether a file or uri is ready to play. */
     @Nullable private PrepareListener mPrepareListener;
     /** Shows an HDR file as HDR, on the TextureView, where the display can. */
@@ -365,13 +370,32 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /**
      * Letterboxes the video inside the view, all of it showing, rather than filling the view and
      * cropping what overflows, which is the default.
+     *
+     * @deprecated Use {@link #setScaleType}: FIT_CENTER letterboxes and CENTER_CROP fills.
      */
+    @Deprecated
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void setFitsInside(boolean fitsInside) {
-        mFitsInside = fitsInside;
+        setScaleType(fitsInside ? ImageView.ScaleType.FIT_CENTER
+                : ImageView.ScaleType.CENTER_CROP);
+    }
+
+    /**
+     * Places the upright video where {@link ImageView} places a picture of its size for a scale
+     * type, mirrored as asked. CENTER_CROP, filling the view, until told otherwise.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        mScaleType = scaleType;
         if (mVideoWidth > 0 && mVideoHeight > 0) {
             transformPreview(mVideoWidth, mVideoHeight, mVideoOrientation, mVideoMirrored);
         }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public ImageView.ScaleType getScaleType() {
+        return mScaleType;
     }
 
     private void notifyPrepareFailed() {
@@ -1001,12 +1025,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /**
-     * Fits the video to the view, upright and filling it.
+     * Places the video in the view upright, by the scale type.
      *
-     * <p>The same centre-crop every camera preview in this library goes through, rather than a
-     * second copy of the arithmetic: this method used to hand-roll the scale, the translation and
-     * the rotation, down to a one-pixel correction for the difference between 90 and 270 degrees,
-     * and it got a different answer from the previews it sat next to.</p>
+     * <p>It is turned upright by the same arithmetic every camera preview in this library goes
+     * through, rather than a second copy of it: this method used to hand-roll the scale, the
+     * translation and the rotation, down to a one-pixel correction for the difference between 90
+     * and 270 degrees, and it got a different answer from the previews it sat next to.</p>
      *
      * @param cameraOrientation how far the video has to be rotated to be upright
      * @param flipped whether the video was recorded mirrored, as a front camera records it
@@ -1030,9 +1054,8 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         boolean mirrored = flipped != isMirrored();
         RectF whole = new RectF(0f, 0f, videoWidth, videoHeight);
         int rotation = TransformMath.within360(cameraOrientation);
-        mTextureView.setTransform(TransformMath.asTextureTransform(mFitsInside
-                ? TransformMath.centerInside(whole, rotation, mirrored, viewWidth, viewHeight)
-                : TransformMath.centerCrop(whole, rotation, mirrored, viewWidth, viewHeight),
+        mTextureView.setTransform(TransformMath.asTextureTransform(
+                TransformMath.place(whole, rotation, mirrored, viewWidth, viewHeight, mScaleType),
                 videoWidth, videoHeight, viewWidth, viewHeight));
     }
 

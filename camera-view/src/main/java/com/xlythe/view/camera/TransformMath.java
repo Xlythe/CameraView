@@ -4,6 +4,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Size;
+import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -22,6 +23,9 @@ import androidx.annotation.RestrictTo;
  * <p>Keeping that in one place matters because the mapping is easy to get subtly wrong and hard to
  * notice: a preview that is rotated twice, or stretched by the difference between two aspect
  * ratios, still looks like a camera.</p>
+ *
+ * <p>Media played back rather than previewed is placed by {@link ImageView}'s scale types
+ * instead, through {@link #place} and {@link #scaleType}.</p>
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public final class TransformMath {
@@ -228,18 +232,7 @@ public final class TransformMath {
         if (crop.isEmpty() || viewWidth <= 0 || viewHeight <= 0) {
             return bufferToView;
         }
-
-        bufferToView.postTranslate(-crop.centerX(), -crop.centerY());
-        bufferToView.postRotate(rotationDegrees);
-        if (mirrored) {
-            bufferToView.postScale(-1f, 1f);
-        }
-
-        // The crop is now centered on the origin, so this rectangle is the crop's size after
-        // rotation: the shape that has to be made to cover the view.
-        RectF oriented = new RectF(crop);
-        bufferToView.mapRect(oriented);
-        bufferToView.postTranslate(-oriented.left, -oriented.top);
+        RectF oriented = orient(bufferToView, crop, rotationDegrees, mirrored);
 
         float scaleX = viewWidth / oriented.width();
         float scaleY = viewHeight / oriented.height();
@@ -249,6 +242,131 @@ public final class TransformMath {
                 (viewWidth - oriented.width() * scale) / 2f,
                 (viewHeight - oriented.height() * scale) / 2f);
         return bufferToView;
+    }
+
+    /**
+     * Maps a region of a buffer into a view upright, then places it as {@link ImageView} places a
+     * drawable of the upright region's size for a scale type. See {@link #scaleType}.
+     *
+     * @param crop the region of the buffer to show, in buffer pixels
+     * @return the mapping, or an identity matrix when the crop or the view is empty
+     */
+    @NonNull
+    public static Matrix place(@NonNull RectF crop, int rotationDegrees, boolean mirrored,
+            int viewWidth, int viewHeight, @NonNull ImageView.ScaleType scaleType) {
+        Matrix bufferToView = new Matrix();
+        if (crop.isEmpty() || viewWidth <= 0 || viewHeight <= 0) {
+            return bufferToView;
+        }
+        RectF oriented = orient(bufferToView, crop, rotationDegrees, mirrored);
+        bufferToView.postConcat(scaleType(scaleType, oriented.width(), oriented.height(),
+                viewWidth, viewHeight));
+        return bufferToView;
+    }
+
+    /**
+     * Turns a buffer's region upright, its top left corner at the origin.
+     *
+     * @param bufferToView takes the rotation, the mirroring and the move to the origin
+     * @return the upright region's bounds before the move, whose size is the upright size
+     */
+    @NonNull
+    private static RectF orient(@NonNull Matrix bufferToView, @NonNull RectF crop,
+            int rotationDegrees, boolean mirrored) {
+        bufferToView.postTranslate(-crop.centerX(), -crop.centerY());
+        bufferToView.postRotate(rotationDegrees);
+        if (mirrored) {
+            bufferToView.postScale(-1f, 1f);
+        }
+
+        // The crop is now centered on the origin, so this rectangle is the crop's size after
+        // rotation: the shape that has to be placed in the view.
+        RectF oriented = new RectF(crop);
+        bufferToView.mapRect(oriented);
+        bufferToView.postTranslate(-oriented.left, -oriented.top);
+        return oriented;
+    }
+
+    /**
+     * Places content of a size in a view as {@link ImageView} places a drawable of that size,
+     * with no padding and no image matrix of its own:
+     *
+     * <ul>
+     *   <li>{@link ImageView.ScaleType#MATRIX} leaves it unscaled in the top left corner;</li>
+     *   <li>{@link ImageView.ScaleType#FIT_XY}, {@link ImageView.ScaleType#FIT_START},
+     *       {@link ImageView.ScaleType#FIT_CENTER} and {@link ImageView.ScaleType#FIT_END} are
+     *       {@link Matrix.ScaleToFit}'s FILL, START, CENTER and END;</li>
+     *   <li>{@link ImageView.ScaleType#CENTER} centres it unscaled,
+     *       {@link ImageView.ScaleType#CENTER_CROP} scales it to cover the view and
+     *       {@link ImageView.ScaleType#CENTER_INSIDE} scales it down, never up, to fit inside;
+     *       these three round the offset to whole pixels, as ImageView does.</li>
+     * </ul>
+     *
+     * <p>ImageView stretches FIT_XY through the drawable's bounds rather than its matrix; here
+     * the stretch is in the matrix, which lands the content in the same place.</p>
+     *
+     * @return the mapping from content pixels to view pixels, or an identity matrix when the
+     *     content or the view is empty
+     */
+    @NonNull
+    public static Matrix scaleType(@NonNull ImageView.ScaleType scaleType, float contentWidth,
+            float contentHeight, int viewWidth, int viewHeight) {
+        Matrix matrix = new Matrix();
+        if (contentWidth <= 0 || contentHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+            return matrix;
+        }
+        switch (scaleType) {
+            case MATRIX:
+                break;
+            case CENTER:
+                matrix.setTranslate(Math.round((viewWidth - contentWidth) * 0.5f),
+                        Math.round((viewHeight - contentHeight) * 0.5f));
+                break;
+            case CENTER_CROP: {
+                float scale;
+                float dx = 0;
+                float dy = 0;
+                if (contentWidth * viewHeight > viewWidth * contentHeight) {
+                    scale = viewHeight / contentHeight;
+                    dx = (viewWidth - contentWidth * scale) * 0.5f;
+                } else {
+                    scale = viewWidth / contentWidth;
+                    dy = (viewHeight - contentHeight * scale) * 0.5f;
+                }
+                matrix.setScale(scale, scale);
+                matrix.postTranslate(Math.round(dx), Math.round(dy));
+                break;
+            }
+            case CENTER_INSIDE: {
+                float scale = contentWidth <= viewWidth && contentHeight <= viewHeight
+                        ? 1f
+                        : Math.min(viewWidth / contentWidth, viewHeight / contentHeight);
+                matrix.setScale(scale, scale);
+                matrix.postTranslate(Math.round((viewWidth - contentWidth * scale) * 0.5f),
+                        Math.round((viewHeight - contentHeight * scale) * 0.5f));
+                break;
+            }
+            default:
+                matrix.setRectToRect(new RectF(0, 0, contentWidth, contentHeight),
+                        new RectF(0, 0, viewWidth, viewHeight), scaleToFit(scaleType));
+                break;
+        }
+        return matrix;
+    }
+
+    /** The {@link Matrix.ScaleToFit} a FIT_ scale type is. */
+    @NonNull
+    private static Matrix.ScaleToFit scaleToFit(@NonNull ImageView.ScaleType scaleType) {
+        switch (scaleType) {
+            case FIT_XY:
+                return Matrix.ScaleToFit.FILL;
+            case FIT_START:
+                return Matrix.ScaleToFit.START;
+            case FIT_END:
+                return Matrix.ScaleToFit.END;
+            default:
+                return Matrix.ScaleToFit.CENTER;
+        }
     }
 
     /**

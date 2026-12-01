@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewParent;
+import android.widget.ImageView;
 import android.widget.OverScroller;
 
 import androidx.annotation.AnyThread;
@@ -31,6 +32,8 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.view.ViewCompat;
+
+import com.xlythe.view.camera.TransformMath;
 
 import java.io.File;
 import java.io.IOException;
@@ -214,11 +217,9 @@ public class LargeImageView extends View {
     @Nullable
     private ValueAnimator mZoomAnimator;
 
-    /**
-     * Whether the picture opens fitted inside the view, all of it showing, rather than filling
-     * the view with its overflow cropped evenly.
-     */
-    private boolean mFitsInside = true;
+    /** Where the picture opens: where ImageView places a picture for the same scale type. */
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.FIT_CENTER;
 
     public LargeImageView(@NonNull Context context) {
         this(context, null);
@@ -269,23 +270,49 @@ public class LargeImageView extends View {
     }
 
     /**
-     * Opens each picture filling the view, its overflow cropped evenly as a camera preview
-     * crops, rather than fitted inside it. Either way it can be zoomed out until all of it shows.
-     * A picture already showing is placed again.
+     * Opens each picture where {@link ImageView} places one for a scale type, FIT_CENTER until
+     * told otherwise. A picture already showing is placed again. See {@link #place}.
      */
     @MainThread
-    void setFitsInside(boolean fitsInside) {
-        if (mFitsInside == fitsInside) {
+    void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        if (mScaleType == scaleType) {
             return;
         }
-        mFitsInside = fitsInside;
+        mScaleType = scaleType;
         place();
     }
 
-    /** Whether pictures open fitted inside the view rather than filling it, for tests. */
-    @VisibleForTesting
-    boolean isFitsInside() {
-        return mFitsInside;
+    @MainThread
+    @NonNull
+    ImageView.ScaleType getScaleType() {
+        return mScaleType;
+    }
+
+    /** The upright picture's width and height, or null before it opens. */
+    @MainThread
+    @Nullable
+    int[] getUprightSize() {
+        Orientation orientation = mOrientation;
+        if (mOpened == null || orientation == null) {
+            return null;
+        }
+        return new int[] {orientation.getWidth(), orientation.getHeight()};
+    }
+
+    /**
+     * Where the upright picture is in the view, as placed and zoomed, or null before it opens or
+     * the view has a size.
+     */
+    @MainThread
+    @Nullable
+    RectF getShownBounds() {
+        Orientation orientation = mOrientation;
+        if (mOpened == null || orientation == null || !mViewport.isReady()) {
+            return null;
+        }
+        return new RectF(mViewport.getX(), mViewport.getY(),
+                mViewport.getX() + mViewport.scaledWidth(),
+                mViewport.getY() + mViewport.scaledHeight());
     }
 
     @VisibleForTesting
@@ -471,32 +498,53 @@ public class LargeImageView extends View {
         return false;
     }
 
-    /** The smallest scale the picture may be shown at: here, the whole of it in the view. */
-    @MainThread
-    float minimumScale(@NonNull Viewport viewport) {
-        return viewport.fitScale();
-    }
-
-    /** Which pixel of the upright picture to show in the middle at first, across. */
-    @MainThread
-    float initialCenterX(int imageWidth) {
-        return imageWidth / 2f;
-    }
-
-    /**
-     * Opens the picture at its starting scale, once both the view and the picture have a size:
-     * all the way out, or filling the view.
-     */
+    /** Opens the picture where it starts, once both the view and the picture have a size. */
     @MainThread
     private void place() {
         if (mOpened == null || !mViewport.isReady()) {
             return;
         }
         Orientation orientation = mOrientation;
-        float minimum = minimumScale(mViewport);
-        mViewport.reset(minimum, mFitsInside ? minimum : mViewport.fillScale(),
-                initialCenterX(orientation.getWidth()), orientation.getHeight() / 2f);
+        place(mViewport, orientation.getWidth(), orientation.getHeight());
         invalidate();
+    }
+
+    /**
+     * Opens the upright picture exactly where {@link ImageView} places a picture of its size for
+     * the scale type. It zooms out from there until all of it shows, or not at all if it opened
+     * smaller than that, as CENTER_INSIDE opens a small picture; and in as far as
+     * {@link Viewport} allows. Zoomed out smaller than the view, it rests where the scale type
+     * aligns it: in the top left corner for MATRIX and FIT_START, the bottom right for FIT_END,
+     * and the middle for the rest.
+     */
+    @MainThread
+    void place(@NonNull Viewport viewport, int imageWidth, int imageHeight) {
+        float[] values = new float[9];
+        TransformMath.scaleType(mScaleType, imageWidth, imageHeight, getWidth(), getHeight())
+                .getValues(values);
+        float scaleX = values[Matrix.MSCALE_X];
+        float scaleY = values[Matrix.MSCALE_Y];
+        float scale = Math.max(scaleX, scaleY);
+        float align;
+        switch (mScaleType) {
+            case MATRIX:
+            case FIT_START:
+                align = 0f;
+                break;
+            case FIT_END:
+                align = 1f;
+                break;
+            default:
+                align = 0.5f;
+                break;
+        }
+        boolean wholePixels = mScaleType == ImageView.ScaleType.CENTER
+                || mScaleType == ImageView.ScaleType.CENTER_CROP
+                || mScaleType == ImageView.ScaleType.CENTER_INSIDE;
+        // Only FIT_XY scales the axes apart, and then the picture fits the view exactly.
+        viewport.setPlacement(scaleX / scale, scaleY / scale, align, align, wholePixels);
+        viewport.place(Math.min(viewport.fitScale(), scale), scale, values[Matrix.MTRANS_X],
+                values[Matrix.MTRANS_Y]);
     }
 
     /** Decodes the low-resolution copy, once the view's size says how small it can be. */
@@ -614,7 +662,7 @@ public class LargeImageView extends View {
         Collections.sort(mDrawOrder, COARSEST_FIRST);
         for (int copy = 0; copy <= mViewport.lastCopy(); copy++) {
             mDrawMatrix.set(mOrientationMatrix);
-            mDrawMatrix.postScale(mViewport.getScale(), mViewport.getScale());
+            mDrawMatrix.postScale(mViewport.getScaleX(), mViewport.getScaleY());
             mDrawMatrix.postTranslate(mViewport.getX() + copy * mViewport.scaledWidth(),
                     mViewport.getY());
             int saved = canvas.save();

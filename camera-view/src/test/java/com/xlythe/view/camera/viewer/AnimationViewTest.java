@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.viewer;
 
+import static com.xlythe.view.camera.ImageViewPlacement.assertPlaced;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -14,11 +15,14 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import android.widget.ImageView;
 
 import androidx.test.core.app.ApplicationProvider;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+
+import com.xlythe.view.camera.ImageViewPlacement;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -122,18 +126,47 @@ public class AnimationViewTest {
     public void aPictureCanFillTheView() throws IOException {
         AnimationView view = gifView(GifTestFiles.gif(4, 2, new int[] {0xFF0000, 0x00FF00},
                 GifTestFiles.fill(0, 0, 4, 2, 1)));
-        assertTrue(view.isFitsInside());
+        assertEquals(ImageView.ScaleType.FIT_CENTER, view.getScaleType());
         assertEquals(0, drawView(view).getPixel(80, 5));
 
-        view.setFitsInside(false);
-        assertFalse(view.isFitsInside());
+        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.getScaleType());
         Bitmap filled = drawView(view);
         assertEquals(Color.GREEN, filled.getPixel(80, 5));
         assertEquals(Color.GREEN, filled.getPixel(1, 118));
     }
 
+    /**
+     * Each scale type draws an animation where ImageView puts a picture of its size, in a
+     * portrait view: one smaller than the view and one larger.
+     */
+    @Test
+    @Config(sdk = 27)
+    public void eachScaleTypeDrawsWhereImageViewWould() throws IOException {
+        for (int[] size : new int[][] {{40, 30}, {400, 300}}) {
+            AnimationView view = gifView(GifTestFiles.gif(size[0], size[1],
+                    new int[] {0xFF0000, 0x00FF00},
+                    GifTestFiles.fill(0, 0, size[0], size[1], 1)),
+                    ImageViewPlacement.VIEW_WIDTH, ImageViewPlacement.VIEW_HEIGHT);
+            for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+                view.setScaleType(type);
+                drawView(view);
+                assertPlaced(type + " " + size[0] + "x" + size[1],
+                        ImageViewPlacement.of(type, size[0], size[1],
+                                ImageViewPlacement.VIEW_WIDTH, ImageViewPlacement.VIEW_HEIGHT),
+                        view.getDrawnBounds(), 1e-3f);
+            }
+            view.release();
+        }
+    }
+
     /** An AnimationView on a GIF, laid out at 160x120, decoded on the calling thread. */
     private static AnimationView gifView(byte[] gif) throws IOException {
+        return gifView(gif, 160, 120);
+    }
+
+    /** An AnimationView on a GIF, laid out at a size, decoded on the calling thread. */
+    private static AnimationView gifView(byte[] gif, int width, int height) throws IOException {
         File file = File.createTempFile("animation", ".gif");
         file.deleteOnExit();
         Files.write(file.toPath(), gif);
@@ -149,9 +182,9 @@ public class AnimationViewTest {
             @Override
             public void onImageFailed() {}
         });
-        view.measure(View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY));
-        view.layout(0, 0, 160, 120);
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        view.layout(0, 0, width, height);
         view.setLocation(ImageLocation.of(file));
         ShadowLooper.idleMainLooper();
         assertTrue(loaded[0]);

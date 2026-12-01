@@ -128,9 +128,10 @@ fun Photosphere(
  * @param showProgress Whether a thin line shows how far playback has got.
  * @param showError Whether the library's icon shows in place of a file that cannot be shown;
  *     turn it off to show your own from [onFailed].
- * @param scaleType How a picture or video is placed: [ImageView.ScaleType.FIT_CENTER] shows all of
- *     it, and [ImageView.ScaleType.CENTER_CROP] fills the view, cropping evenly what overflows, as a
- *     thumbnail does. No other scale type is taken.
+ * @param scaleType Where a picture or video is placed, as [ImageView] places a picture for the same
+ *     scale type: [ImageView.ScaleType.FIT_CENTER] shows all of it, and
+ *     [ImageView.ScaleType.CENTER_CROP] fills the view, cropping evenly what overflows, as a
+ *     thumbnail does. See [MediaView.setScaleType].
  * @param looping Whether a video starts again from the beginning when it ends.
  * @param volume How loud a video or sound plays, from 0 to 1.
  * @param onLoaded Called once the file is showing, with what it shows as.

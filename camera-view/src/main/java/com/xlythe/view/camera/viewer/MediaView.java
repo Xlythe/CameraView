@@ -160,6 +160,18 @@ public class MediaView extends FrameLayout {
     /** How large the library's icons are drawn, as a fraction of the view's shorter side. */
     private static final float PLACEHOLDER_FRACTION = 0.25f;
 
+    /** What {@code android:scaleType}'s values stand for, in order, as ImageView reads them. */
+    private static final ImageView.ScaleType[] SCALE_TYPES = {
+            ImageView.ScaleType.MATRIX,
+            ImageView.ScaleType.FIT_XY,
+            ImageView.ScaleType.FIT_START,
+            ImageView.ScaleType.FIT_CENTER,
+            ImageView.ScaleType.FIT_END,
+            ImageView.ScaleType.CENTER,
+            ImageView.ScaleType.CENTER_CROP,
+            ImageView.ScaleType.CENTER_INSIDE,
+    };
+
     /** Posts the worker's results back to the main thread. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
@@ -195,10 +207,7 @@ public class MediaView extends FrameLayout {
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
 
-    /**
-     * How pictures and videos are placed: {@link ImageView.ScaleType#FIT_CENTER}, all of each
-     * showing, or {@link ImageView.ScaleType#CENTER_CROP}, filling the view.
-     */
+    /** How pictures and videos are placed, as ImageView places a picture for the same type. */
     @NonNull
     private ImageView.ScaleType mScaleType = ImageView.ScaleType.FIT_CENTER;
 
@@ -260,6 +269,10 @@ public class MediaView extends FrameLayout {
     @Nullable
     private TextureView mClipView;
 
+    /** The clip's upright width and height, once read off the main thread; null until then. */
+    @Nullable
+    private int[] mClipSize;
+
     /** Whether a held motion photo is playing its clip. */
     private boolean mHolding;
 
@@ -320,9 +333,8 @@ public class MediaView extends FrameLayout {
                 mVolume = Math.max(0f, Math.min(1f,
                         a.getFloat(R.styleable.MediaView_mediaVolume, 1f)));
                 int scaleType = a.getInt(R.styleable.MediaView_android_scaleType, -1);
-                if (scaleType >= 0) {
-                    // The attribute's values are ImageView.ScaleType's, in its order.
-                    setScaleType(ImageView.ScaleType.values()[scaleType]);
+                if (scaleType >= 0 && scaleType < SCALE_TYPES.length) {
+                    setScaleType(SCALE_TYPES[scaleType]);
                 }
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
@@ -507,7 +519,7 @@ public class MediaView extends FrameLayout {
                 break;
             case ANIMATION: {
                 AnimationView animation = new AnimationView(getContext(), mAnimationExecutor);
-                animation.setFitsInside(fitsInside());
+                animation.setScaleType(mScaleType);
                 animation.setImageLoadListener(imageListener());
                 setContent(animation);
                 animation.setLocation(location);
@@ -522,7 +534,7 @@ public class MediaView extends FrameLayout {
 
     @MainThread
     private void showPicture(@NonNull LargeImageView view, @NonNull ImageLocation location) {
-        view.setFitsInside(fitsInside());
+        view.setScaleType(mScaleType);
         view.setImageLoadListener(imageListener());
         setContent(view);
         if (location.isFile()) {
@@ -565,7 +577,7 @@ public class MediaView extends FrameLayout {
     @MainThread
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
-        video.setFitsInside(fitsInside());
+        video.setScaleType(mScaleType);
         video.setShouldLoop(mLooping);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
@@ -984,11 +996,18 @@ public class MediaView extends FrameLayout {
             @Override
             public void onSurfaceTextureUpdated(@NonNull SurfaceTexture texture) {}
         });
+        // Laid out after the still, so it is placed over where the still now is.
+        clip.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop,
+                oldRight, oldBottom) -> {
+            if (clip == mClipView) {
+                placeClip();
+            }
+        });
         addView(clip, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** Turns and fits the clip over the still, as the still is fitted. */
+    /** Reads the clip's size, then places it over the still as the still is placed. */
     @MainThread
     private void fitClip(@NonNull final TextureView clip, @NonNull final ImageLocation location,
             final long offset, final long length) {
@@ -999,19 +1018,62 @@ public class MediaView extends FrameLayout {
                 if (size == null || clip != mClipView) {
                     return;
                 }
-                RectF whole = new RectF(0, 0, size[0], size[1]);
-                Matrix placed = fitsInside()
-                        ? TransformMath.centerInside(whole, size[2], false, clip.getWidth(),
-                                clip.getHeight())
-                        : TransformMath.centerCrop(whole, size[2], false, clip.getWidth(),
-                                clip.getHeight());
-                clip.setTransform(TransformMath.asTextureTransform(placed, size[0], size[1],
-                        clip.getWidth(), clip.getHeight()));
+                mClipSize = size;
+                placeClip();
             });
         });
     }
 
-    /** A clip's width, height and rotation, or null if they cannot be read. */
+    /** Places the clip showing over its still, once its size is known. */
+    @MainThread
+    private void placeClip() {
+        TextureView clip = mClipView;
+        int[] size = mClipSize;
+        if (clip == null || size == null) {
+            return;
+        }
+        LargeImageView still = mContent instanceof LargeImageView
+                ? (LargeImageView) mContent : null;
+        clip.setTransform(clipTransform(size[0], size[1], clip.getWidth(), clip.getHeight(),
+                mScaleType, still == null ? null : still.getUprightSize(),
+                still == null ? null : still.getShownBounds()));
+    }
+
+    /**
+     * The TextureView transform that places a motion photo's clip. It plays over its still
+     * wherever the still shows, as the scale type placed it or as far as it was zoomed: fitted
+     * inside the still's pixels, then moved and stretched with them. A clip the still's shape,
+     * as a camera records one, covers it exactly, whatever their resolutions. Placing the clip by
+     * its own size instead would shrink it under the still for CENTER, CENTER_INSIDE and MATRIX,
+     * which place a picture by its pixels.
+     *
+     * @param stillSize the still's upright width and height, or null while it has not opened,
+     *     when the clip is placed by the scale type alone
+     * @param still where the still shows in the view, or null while it has not opened
+     */
+    @VisibleForTesting
+    @NonNull
+    static Matrix clipTransform(int clipWidth, int clipHeight, int viewWidth, int viewHeight,
+            @NonNull ImageView.ScaleType scaleType, @Nullable int[] stillSize,
+            @Nullable RectF still) {
+        Matrix placed;
+        if (stillSize == null || still == null || still.isEmpty()) {
+            placed = TransformMath.scaleType(scaleType, clipWidth, clipHeight, viewWidth,
+                    viewHeight);
+        } else {
+            RectF stillPixels = new RectF(0, 0, stillSize[0], stillSize[1]);
+            placed = new Matrix();
+            placed.setRectToRect(new RectF(0, 0, clipWidth, clipHeight), stillPixels,
+                    Matrix.ScaleToFit.CENTER);
+            Matrix shown = new Matrix();
+            shown.setRectToRect(stillPixels, still, Matrix.ScaleToFit.FILL);
+            placed.postConcat(shown);
+        }
+        return TransformMath.asTextureTransform(placed, clipWidth, clipHeight, viewWidth,
+                viewHeight);
+    }
+
+    /** A clip's upright width and height, or null if they cannot be read. */
     @WorkerThread
     @Nullable
     private static int[] clipSize(@NonNull Context context, @NonNull ImageLocation location,
@@ -1028,7 +1090,7 @@ public class MediaView extends FrameLayout {
             // The decoder turns the frames itself, so what arrives is already upright.
             boolean turned = rotation == 90 || rotation == 270;
             return width > 0 && height > 0 ? new int[] {turned ? height : width,
-                    turned ? width : height, 0} : null;
+                    turned ? width : height} : null;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to read the clip of " + location, e);
             return null;
@@ -1063,6 +1125,7 @@ public class MediaView extends FrameLayout {
             removeView(mClipView);
             mClipView = null;
         }
+        mClipSize = null;
         mPosition = 0;
         mDuration = 0;
         invalidate();
@@ -1368,34 +1431,33 @@ public class MediaView extends FrameLayout {
     }
 
     /**
-     * Places pictures and videos as {@link ImageView}'s scale types do:
-     * {@link ImageView.ScaleType#FIT_CENTER}, the default, shows all of each, and
-     * {@link ImageView.ScaleType#CENTER_CROP} fills the view, cropping evenly what overflows, as
-     * a camera preview or a thumbnail does. A picture that opens cropped can still be pinched out
-     * until all of it shows. What shows already is placed again. The {@code android:scaleType}
-     * attribute sets it too.
+     * Places pictures and videos where {@link ImageView} places a picture of the same size for
+     * each scale type. {@link ImageView.ScaleType#FIT_CENTER}, the default, shows all of each in
+     * the middle; {@link ImageView.ScaleType#CENTER_CROP} fills the view, cropping evenly what
+     * overflows, as a camera preview or a thumbnail does; {@link ImageView.ScaleType#MATRIX}
+     * leaves each unscaled in the top left corner, as an ImageView with no matrix set does.
+     * Pictures, motion photos and their clips, videos, animated pictures and the covers of
+     * recordings are all placed alike.
      *
-     * @throws IllegalArgumentException for any other scale type
+     * <p>A picture can be pinched out from where it opens until all of it shows, unless it
+     * opens smaller than that. A panorama still opens filling the view from top to bottom to pan
+     * along, and a photo sphere or 360&deg; video still fills the view to look around. What
+     * shows already is placed again. The {@code android:scaleType} attribute sets it too.</p>
      */
     @MainThread
     public void setScaleType(@NonNull ImageView.ScaleType scaleType) {
-        if (scaleType != ImageView.ScaleType.FIT_CENTER
-                && scaleType != ImageView.ScaleType.CENTER_CROP) {
-            throw new IllegalArgumentException(
-                    "MediaView places media as FIT_CENTER or CENTER_CROP, not " + scaleType);
-        }
         mScaleType = scaleType;
-        boolean fits = fitsInside();
         if (mContent instanceof LargeImageView) {
-            ((LargeImageView) mContent).setFitsInside(fits);
+            ((LargeImageView) mContent).setScaleType(scaleType);
         } else if (mContent instanceof VideoView) {
-            ((VideoView) mContent).setFitsInside(fits);
+            ((VideoView) mContent).setScaleType(scaleType);
         } else if (mContent instanceof AnimationView) {
-            ((AnimationView) mContent).setFitsInside(fits);
+            ((AnimationView) mContent).setScaleType(scaleType);
         } else if (mContent instanceof ImageView && mDetection != null
                 && mDetection.coverArt != null) {
             ((ImageView) mContent).setScaleType(scaleType);
         }
+        placeClip();
     }
 
     /** How pictures and videos are placed. See {@link #setScaleType}. */
@@ -1403,11 +1465,6 @@ public class MediaView extends FrameLayout {
     @NonNull
     public ImageView.ScaleType getScaleType() {
         return mScaleType;
-    }
-
-    /** Whether media is fitted inside the view, rather than filling it. */
-    private boolean fitsInside() {
-        return mScaleType != ImageView.ScaleType.CENTER_CROP;
     }
 
     /**
