@@ -254,8 +254,11 @@ public final class ExtensionDeviceTest {
                     if (processed != photoMode) {
                         continue;
                     }
-                    assertEquals("processed after it was taken", "1",
-                            exif.getAttribute(ExifInterface.TAG_CUSTOM_RENDERED));
+                    // Face retouch leaves a picture with no face in it exactly as it was taken.
+                    if (photoMode != CameraView.PhotoMode.FACE_RETOUCH) {
+                        assertEquals("processed after it was taken", "1",
+                                exif.getAttribute(ExifInterface.TAG_CUSTOM_RENDERED));
+                    }
                     double mean = meanLuma(lastPicture);
                     double shadows = shadowLuma(lastPicture);
                     Log.i(TAG, String.format(Locale.US, "%s %s %s against none: mean %.1f to"
@@ -847,11 +850,13 @@ public final class ExtensionDeviceTest {
     }
 
     /**
-     * Whether a picture is clearly brighter than one before it: half as bright again, and by two
-     * levels at least, which a scene all but black still shows.
+     * Whether night clearly brightened a picture: half the way to the brightness it aims for, or
+     * three times as bright, whichever is less, since a scene all but black can only come up so
+     * far under its ceiling on gain.
      */
     private static boolean brightened(double before, double after) {
-        return after > Math.max(1.5 * before, before + 2);
+        double target = 0.42 * 255;
+        return after > Math.min(before + 0.5 * (target - before), 3 * before);
     }
 
     /** The brightness below which the darkest tenth of a reduced copy lies, 0 to 255. */
