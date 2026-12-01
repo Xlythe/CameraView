@@ -809,8 +809,7 @@ final class LevelIndicator extends View implements SensorEventListener {
      * overshooting, and carries its speed when the target moves, so a level following a hand
      * glides rather than stepping at the sensor's rate.
      */
-    @VisibleForTesting
-    static final class Spring {
+    private static final class Spring {
         /** Its natural frequency, in radians a second: the higher, the sooner it settles. */
         private final float mRate;
 
