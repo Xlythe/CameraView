@@ -1774,8 +1774,11 @@ public class SelectionView extends View {
         double frequency = 5.6;
         double damped = frequency * Math.sqrt(1 - damping * damping);
         double decay = Math.exp(-damping * frequency * t);
-        return (float) (1 - decay * (Math.cos(damped * t)
+        float free = (float) (1 - decay * (Math.cos(damped * t)
                 + damping * frequency / damped * Math.sin(damped * t)));
+        // What's left of the swing is drawn in over the last quarter, so the span ends at rest
+        // rather than snapping the last couple of percent.
+        return lerp(free, 1f, smoothstep(0.75f, 1f, t));
     }
 
     @Override
