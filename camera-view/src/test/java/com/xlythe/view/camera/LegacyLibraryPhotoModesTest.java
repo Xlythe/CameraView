@@ -186,6 +186,30 @@ public class LegacyLibraryPhotoModesTest {
         assertFalse("the old API draws nothing live", cameraView.isFrameEffectSupported());
     }
 
+    /** A mode keeps the old API's flash off, and gives it back once the mode is off. */
+    @Test
+    public void aModeKeepsTheFlashOff() {
+        cameraView.open();
+        idle();
+        Camera camera = ShadowJpegCamera.getLastCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        parameters.set("flash-mode-values", "off,auto,on,torch");
+        camera.setParameters(parameters);
+        cameraView.setFlash(CameraView.Flash.ON);
+        assertEquals(Camera.Parameters.FLASH_MODE_ON, flashMode());
+
+        cameraView.setPhotoMode(CameraView.PhotoMode.FACE_RETOUCH);
+        assertEquals(Camera.Parameters.FLASH_MODE_OFF, flashMode());
+
+        cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
+        assertEquals(Camera.Parameters.FLASH_MODE_ON, flashMode());
+    }
+
+    /** The flash mode the open camera was last given. */
+    private static String flashMode() {
+        return ShadowJpegCamera.getLastCamera().getParameters().getFlashMode();
+    }
+
     private void awaitPicture() throws Exception {
         awaitPictures(captured.size() + 1);
     }
