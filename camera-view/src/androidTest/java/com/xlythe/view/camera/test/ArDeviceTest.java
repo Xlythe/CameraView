@@ -94,6 +94,19 @@ public final class ArDeviceTest {
     /** How long an anchor is watched for drift. */
     private static final long DRIFT_WATCH_MILLIS = 10_000;
 
+    /** How long the camera is left to come to rest before an anchor is watched on screen. */
+    private static final long SETTLE_MILLIS = 1_500;
+
+    /** How long an anchor is watched on screen while the camera is held still. */
+    private static final long STILL_WATCH_MILLIS = 6_000;
+
+    /**
+     * How far an anchor may slide across the picture while the camera is held still, as the
+     * distance in the room at the anchor that the slide covers. ARCore holds a phone's still
+     * view to well under this; more is the drawing and the picture coming apart.
+     */
+    private static final float MAX_STILL_SLIDE_METRES = 0.02f;
+
     /** How long the first depth measurement, or a check against it, is waited for. */
     private static final long DEPTH_TIMEOUT_MILLIS = 10_000;
 
@@ -181,6 +194,9 @@ public final class ArDeviceTest {
         /** Whether the walk has been asked to stop. */
         private volatile boolean mStopped;
 
+        /** Whether the camera is being held where it is, neither moving nor turning. */
+        private volatile boolean mHolding;
+
         /** Starts from where the camera began, facing the way the walk looks. */
         Walk(@NonNull EmulatorScene scene) throws IOException {
             mScene = scene;
@@ -197,10 +213,14 @@ public final class ArDeviceTest {
                 double seconds = (SystemClock.uptimeMillis() - start) / 1000.0;
                 double sway = SWAY_RADIANS_PER_SECOND * seconds;
                 try {
-                    mScene.moveAt((float) (SPEED * Math.cos(sway)), 0f,
-                            (float) (-0.3 * SPEED * Math.sin(sway)));
-                    mScene.turnTo((float) (PITCH_DEGREES + 3 * Math.sin(0.33 * seconds)),
-                            (float) (8 * Math.sin(0.23 * seconds)), 0f);
+                    if (mHolding) {
+                        mScene.moveAt(0f, 0f, 0f);
+                    } else {
+                        mScene.moveAt((float) (SPEED * Math.cos(sway)), 0f,
+                                (float) (-0.3 * SPEED * Math.sin(sway)));
+                        mScene.turnTo((float) (PITCH_DEGREES + 3 * Math.sin(0.33 * seconds)),
+                                (float) (8 * Math.sin(0.23 * seconds)), 0f);
+                    }
                     failedSteps = 0;
                 } catch (IOException error) {
                     if (++failedSteps >= MAX_FAILED_STEPS) {
@@ -214,6 +234,16 @@ public final class ArDeviceTest {
                     return;
                 }
             }
+        }
+
+        /** Holds the camera where it is, as a hand holding a phone still does. */
+        void hold() {
+            mHolding = true;
+        }
+
+        /** Walks on from where the camera was held. */
+        void resume() {
+            mHolding = false;
         }
 
         /** Where the camera is, in metres. */
@@ -281,6 +311,15 @@ public final class ArDeviceTest {
          * before each stage is advanced, so read once the check is done.
          */
         final float[] occlusion = new float[3];
+        /** The anchor whose place in the picture every frame records, or null for none. */
+        volatile ArAnchor watched;
+        /**
+         * Where the watched anchor landed in each frame drawn, guarded by itself: {uptime in ms,
+         * x and y in normalized device coordinates, metres from the camera, the projection's
+         * focal lengths across and up in the same coordinates, the frame's width and height,
+         * where the camera stood, and how long after its capture the frame was drawn in ms}.
+         */
+        final List<float[]> landings = new ArrayList<>();
         /** The program that reads the depth back. */
         private int mDepthProgram;
         /** A square covering the viewport, for reading the depth back. */
@@ -347,6 +386,24 @@ public final class ArDeviceTest {
             if (depthTexture != 0) {
                 withDepth.incrementAndGet();
                 firstDepthAt.compareAndSet(0, SystemClock.uptimeMillis());
+            }
+            ArAnchor anchor = watched;
+            float[] model = new float[16];
+            if (anchor != null && hasProjection && hasView && anchor.getModelMatrix(model)) {
+                // Read with this frame's matrices, as an app draws with them.
+                float[] point = {model[12], model[13], model[14]};
+                float[] landed = project(p, v, point);
+                float[] camera = cameraPosition(v);
+                synchronized (landings) {
+                    landings.add(new float[] {
+                            SystemClock.uptimeMillis(), landed[0], landed[1],
+                            distance(point, camera),
+                            (float) Math.hypot(p[0], p[4]), (float) Math.hypot(p[1], p[5]),
+                            frame.getWidth(), frame.getHeight(),
+                            camera[0], camera[1], camera[2],
+                            (SystemClock.elapsedRealtimeNanos() - frame.getTimestampNanos())
+                                    / 1e6f});
+                }
             }
             if ((stage == 1 || stage == 2) && depthTexture != 0 && hasProjection && hasView) {
                 checkOcclusion(frame, stage, p, v);
@@ -980,6 +1037,7 @@ public final class ArDeviceTest {
                 Math.abs(landed[0]) < MAX_ANCHOR_OFFSET && Math.abs(landed[1]) < MAX_ANCHOR_OFFSET);
 
         // The anchor stays put in the room, however the camera moves.
+        probe.watched = anchor;
         float[] cameraAtStart = cameraPosition(v);
         float[] sceneAtStart = walk == null ? null : walk.getPosition();
         float sceneTravel = 0f;
@@ -1020,6 +1078,36 @@ public final class ArDeviceTest {
                 + " samples", trackedSamples * 2 > samples);
         assertTrue("the anchor moved " + drift * 100f + "cm in the room",
                 drift < MAX_ANCHOR_DRIFT_METRES);
+        logLandings("moving", probe);
+
+        // And stays put on screen while the camera is held still, which is where a picture and
+        // what is drawn over it coming apart would show. Only the emulator's camera can be held
+        // still for certain; a phone in a hand is measured but not judged.
+        if (walk != null) {
+            walk.hold();
+        }
+        Thread.sleep(SETTLE_MILLIS);
+        synchronized (probe.landings) {
+            probe.landings.clear();
+        }
+        float[] sceneHeld = walk == null ? null : walk.getPosition();
+        Thread.sleep(STILL_WATCH_MILLIS);
+        float sceneMoved = walk == null ? 0f : distance(sceneHeld, walk.getPosition());
+        float[] still = logLandings("still", probe);
+        if (walk != null) {
+            walk.resume();
+        }
+        Log.i(TAG, "over " + STILL_WATCH_MILLIS + "ms "
+                + (walk == null ? "in the hand" : "held still (the emulator's camera moved "
+                        + sceneMoved * 100f + "cm)")
+                + ", the anchor stayed within " + still[0] + "px of the drawn frame ("
+                + still[1] * 100f + "cm at the anchor) of where it first landed, while ARCore's"
+                + " camera moved " + still[2] * 100f + "cm");
+        if (walk != null) {
+            assertTrue("with the camera held still the anchor slid " + still[1] * 100f
+                            + "cm across the picture (" + still[0] + "px)",
+                    still[1] < MAX_STILL_SLIDE_METRES);
+        }
 
         // Depth, where it is measured.
         boolean depthSupported = onMain(scenario, camera::isArDepthSupported);
@@ -1062,6 +1150,51 @@ public final class ArDeviceTest {
         anchor.detach();
         assertFalse("a detached anchor is still tracked", anchor.isTracking());
         assertFalse("a detached anchor still has a place", anchor.getModelMatrix(model));
+    }
+
+    /**
+     * Logs where the watched anchor landed in every frame since the last time, one line a frame,
+     * and sums it up.
+     *
+     * @return {the furthest it landed from its first place in the drawn frame's pixels, the same
+     *     as a distance in the room at the anchor in metres, and how far the camera moved in
+     *     metres}
+     */
+    @NonNull
+    private static float[] logLandings(@NonNull String phase, @NonNull Probe probe) {
+        List<float[]> landings;
+        synchronized (probe.landings) {
+            landings = new ArrayList<>(probe.landings);
+            probe.landings.clear();
+        }
+        if (landings.isEmpty()) {
+            Log.i(TAG, phase + ": the anchor landed in no frame");
+            return new float[] {0f, 0f, 0f};
+        }
+        float[] first = landings.get(0);
+        float pixels = 0f;
+        float metres = 0f;
+        float travel = 0f;
+        List<Float> lags = new ArrayList<>();
+        for (float[] landing : landings) {
+            Log.i(TAG, "landing," + phase + "," + java.util.Arrays.toString(landing));
+            float dx = landing[1] - first[1];
+            float dy = landing[2] - first[2];
+            pixels = Math.max(pixels, (float) Math.hypot(dx * landing[6] / 2f,
+                    dy * landing[7] / 2f));
+            metres = Math.max(metres, (float) Math.hypot(dx / landing[4], dy / landing[5])
+                    * landing[3]);
+            travel = Math.max(travel, distance(new float[] {first[8], first[9], first[10]},
+                    new float[] {landing[8], landing[9], landing[10]}));
+            lags.add(landing[11]);
+        }
+        Collections.sort(lags);
+        Log.i(TAG, phase + ": " + landings.size() + " frames over "
+                + (landings.get(landings.size() - 1)[0] - first[0]) + "ms; the anchor landed up"
+                + " to " + pixels + "px (" + metres * 100f + "cm at " + first[3] + "m) from its"
+                + " first place; ARCore's camera moved up to " + travel * 100f + "cm; frames"
+                + " were drawn a median " + lags.get(lags.size() / 2) + "ms after capture");
+        return new float[] {pixels, metres, travel};
     }
 
     /**
