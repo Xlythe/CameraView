@@ -26,8 +26,8 @@ needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, b
 replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
 API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
 `enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
-`startRecording` reports `onFailure`. The phone's own photo modes need API 31; background blur also works without them,
-with API 21 and `com.google.mlkit:segmentation-selfie`.
+`startRecording` reports `onFailure`. Background blur, as a photo mode, needs API 21 and
+`com.google.mlkit:segmentation-selfie` too.
 
 Permissions
 -----------------
@@ -385,7 +385,7 @@ if (mCameraView.isMotionPhotoSupported()) {
 The picture itself is unchanged, and the clip is turned and mirrored as the picture is. A picture
 is reported about a second and a half after its shutter, once its clip is in, and the camera
 keeps a few seconds of video while motion photos are on. Pictures carry no clip while recording
-or streaming, in a picture format other than JPEG, while frames are drawn, or with an extension.
+or streaming, in a picture format other than JPEG, while frames are drawn, or in a photo mode.
 
 Stops recording
 ```java
@@ -608,26 +608,36 @@ whose API takes the name of a texture it made. Changing it briefly restarts the 
 
 Photo modes
 -----------------
-setPhotoMode takes pictures through the phone maker's own processing: their background blur, HDR,
-night mode, face retouching, or an automatic choice among them. Which a phone has depends on the
-phone and the lens, so ask isPhotoModeSupported once the camera opens, and again after a lens
-switch. Background blur works on more phones than the rest: where the camera has none of its own,
-CameraView blurs the background itself, which takes `com.google.mlkit:segmentation-selfie` and
-isFrameEffectSupported.
+setPhotoMode takes pictures in a photo mode: background blur, HDR, night, face retouch, or an
+automatic choice among them. A mode runs through the phone maker's own processing where the camera
+has it, and through CameraView's where it does not, so every camera has every mode. Night takes a
+short burst, lines its frames up, averages away the noise and brightens the result. HDR does the
+same with fewer frames and brings the shadows up towards the highlights; where Ultra HDR is chosen
+and the camera writes it, the pictures are Ultra HDR instead. Auto takes the burst and picks night
+or HDR by the scene. Face retouch smooths the skin of the faces it finds. Background blur keeps the
+subject sharp and blurs what is behind them, in the preview too where frames can be drawn, and
+needs `com.google.mlkit:segmentation-selfie`. getSupportedPhotoModes lists the modes the camera can
+take once it opens, and again after a lens switch.
 ```java
-if (mCameraView.isPhotoModeSupported(CameraView.PhotoMode.NIGHT)) {
-    mCameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+for (int photoMode : mCameraView.getSupportedPhotoModes()) {
+    // Offer a button for each, PhotoMode.NONE among them.
 }
+mCameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
 mCameraView.setPhotoMode(CameraView.PhotoMode.NONE); // back to ordinary pictures
 ```
 While a mode is on, the camera shows a preview and takes pictures, and nothing else: startRecording
-reports onFailure, startFrameAnalysis, enterBarcodeScanner and enterBackgroundReplacement return
-false, and stream throws. The flash never fires, the torch, low-light boost and stabilization stay
-off until the mode is, a frame renderer is kept but not called, and pictures are JPEGs. A mode set
-while any of those is running is refused. A night mode can take a second or more to capture, so
-keep the phone still until the picture is reported.
+reports onFailure, startFrameAnalysis, enterBarcodeScanner, enterBackgroundReplacement and
+startPanorama return false, a burst finishes with no pictures, and stream throws. The flash never
+fires, the torch, low-light boost and stabilization stay off until the mode is, a frame renderer is
+kept but not called, and pictures are JPEGs, but for the phone maker's own HDR, which writes Ultra
+HDR where it is chosen and the camera can. A mode set while any of those is running is refused.
+A night mode can take a second or more to capture, so keep the phone still until the picture is
+reported; the shutter is heard once.
 
-The mode is kept across a lens switch, and does nothing on a lens without it. In Compose, pass
+CameraFragment sets a photo mode aside while a hold records, and puts it back once the recording
+has ended.
+
+The mode is kept across a lens switch and the camera closing and opening again. In Compose, pass
 photoMode to Camera and read supportedPhotoModes from CameraState.
 
 A picture taken while something is drawing is drawn as the preview shows it and written as a
