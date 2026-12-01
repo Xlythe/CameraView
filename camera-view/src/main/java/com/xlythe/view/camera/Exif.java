@@ -307,6 +307,21 @@ public class Exif {
     }
 
     /**
+     * Reads the private directory from a bare TIFF block of a file's directories, when the
+     * start of the file this read did not reach it. A TIFF may keep its directories anywhere,
+     * and an edit appends new ones at its end; ExifInterface reads the whole file itself.
+     */
+    @AnyThread
+    void readDirectoryFrom(@NonNull byte[] tiff) {
+        if (!mDirectory.isEmpty()) {
+            return;
+        }
+        mDirectory = ExifTags.readAll(tiff);
+        mTags.clear();
+        mTags.putAll(ownTags(mDirectory));
+    }
+
+    /**
      * The entries of a private directory ExifInterface does not keep, which every save writes
      * back. It keeps an entry only if it has a name for the tag and could read the value.
      */
