@@ -451,6 +451,27 @@ public abstract class ICameraModule {
         return mView.getSurfaceTexture();
     }
 
+    /**
+     * Sizes the preview's buffers for the stream this backend writes into them, and keeps that
+     * size when the view is resized, which would otherwise reset it to the view's size.
+     *
+     * @param owner the stream writing at this size, which alone can let it go again with
+     *     {@link #clearPreviewBufferSize}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void setPreviewBufferSize(@NonNull Object owner,
+            @NonNull SurfaceTexture texture, int width, int height) {
+        mView.setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at {@code owner}'s size, once it no longer streams. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void clearPreviewBufferSize(@NonNull Object owner) {
+        mView.clearPreviewBufferSize(owner);
+    }
+
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
     }

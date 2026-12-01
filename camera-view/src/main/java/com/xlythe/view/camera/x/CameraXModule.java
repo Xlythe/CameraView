@@ -3244,7 +3244,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         HdrStreams.Hold hdrHold = isTenBitHdr(request.getDynamicRange())
                 ? getHdrStreams().hold() : null;
         Size resolution = request.getResolution();
-        texture.setDefaultBufferSize(resolution.getWidth(), resolution.getHeight());
+        // CameraX reads the texture's size when it configures the session, after this returns,
+        // so the size is kept through any resize until then and for as long as the stream lasts.
+        setPreviewBufferSize(request, texture, resolution.getWidth(), resolution.getHeight());
         request.setTransformationInfoListener(mMainExecutor, information -> {
             if (generation != mGeneration) return;
             mPreviewResolution = resolution;
@@ -3255,6 +3257,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
+            clearPreviewBufferSize(request);
             if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
         });
