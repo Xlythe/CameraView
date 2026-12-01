@@ -866,8 +866,10 @@ Captions captions = new Captions.Builder()
 captions.write(Captions.sidecarFor(recording, CaptionFormat.SUB_RIP), CaptionFormat.SUB_RIP);
 ```
 SpeechTranscriber writes the cues from what was said in a recording, with the device's own speech
-recognizer. It needs Android 13 and a recognizer, which isSupported checks. From Android 14 each
-caption starts as its first word is said; before that, within a few seconds of it.
+recognizer. It needs Android 13 and a recognizer, which isSupported checks, and the RECORD_AUDIO
+permission, which the recognizers check even when they read a file. From Android 14 each caption
+starts as its first word is said; before that, within a few seconds of it. The on-device recognizer
+is used, or the default one when the on-device one lacks the language.
 ```java
 SpeechTranscriber transcriber = new SpeechTranscriber(context, recording);
 transcriber.setLanguage(Locale.US);
@@ -911,10 +913,12 @@ captions.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {
 });
 captions.start();
 ```
-start() listens to the microphone, and needs the RECORD_AUDIO permission. To caption audio the app
-has instead, such as the far side of a call, write 16-bit PCM into the stream start(sampleRate,
-channelCount) returns, and close it when the audio ends; this needs Android 13. Captioning carries
-on through silences until stop().
+start() listens to the microphone. To caption audio the app has instead, such as the far side of a
+call, write 16-bit PCM into the stream start(sampleRate, channelCount) returns, and close it when
+the audio ends; this needs Android 13. Captioning carries
+on through silences until stop(). Both need the RECORD_AUDIO permission, which the recognizers check
+even for audio from the app. As with transcription, the on-device recognizer is used, or the
+default one when the on-device one lacks the language.
 ```java
 OutputStream farSide = captions.start(48000, 1);
 ```
