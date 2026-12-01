@@ -24,6 +24,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * frame for it; to use a model of your own, set it as the frame renderer and hand it masks with
  * {@link #setMask}.
  *
+ * <p>Instead of a colour or an image, the background can be the camera's own, drawn through a
+ * {@link Look} with {@link #setBackgroundLook}: grey behind a subject in colour, or a darkened
+ * and grainy background behind a clean one.</p>
+ *
  * <p>Masks arrive slower than frames, so the newest mask is drawn with the newest frame, and the
  * edge trails a subject that moves quickly. A picture is drawn with the mask made nearest to it
  * instead. Until the first mask arrives, frames are drawn unchanged.</p>
@@ -52,6 +56,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private static final int VERTEX_COUNT = 4;
     /** The largest value of an 8-bit colour channel. */
     private static final float BYTE_MAX = 255f;
+    /** The texture unit a background look's table is read from, after the frame and the mask. */
+    private static final int LOOK_TABLE_UNIT = 2;
 
     /** Positions the quad and passes on the camera, mask and background coordinates. */
     private static final String VERTEX_SHADER =
@@ -93,6 +99,40 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             // Without a mask every pixel is subject, so the camera frame comes through whole.
             + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
             + "  gl_FragColor = mix(background, camera, subject);\n"
+            + "}\n";
+
+    /** Positions the quad and passes on the camera and mask coordinates, and the output's. */
+    private static final String LOOK_VERTEX_SHADER =
+            "uniform mat4 uTextureMatrix;\n"
+            + "uniform mat4 uMaskMatrix;\n"
+            + "attribute vec4 aPosition;\n"
+            + "attribute vec4 aTextureCoordinate;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + "varying vec2 vMaskCoordinate;\n"
+            + "varying vec2 vPosition;\n"
+            + "void main() {\n"
+            + "  gl_Position = aPosition;\n"
+            + "  vTextureCoordinate = (uTextureMatrix * aTextureCoordinate).xy;\n"
+            + "  vMaskCoordinate = (uMaskMatrix * aTextureCoordinate).xy;\n"
+            + "  vPosition = aTextureCoordinate.xy;\n"
+            + "}\n";
+
+    /** Mixes the camera frame over itself drawn through the background look, by the mask. */
+    private static final String LOOK_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n"
+            + LookShader.PRECISION
+            + "uniform samplerExternalOES uTexture;\n"
+            + "uniform sampler2D uMask;\n"
+            + "uniform float uHasMask;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + "varying vec2 vMaskCoordinate;\n"
+            + "varying vec2 vPosition;\n"
+            + LookShader.FUNCTIONS
+            + "void main() {\n"
+            + "  vec4 camera = texture2D(uTexture, vTextureCoordinate);\n"
+            + "  vec3 background = look(camera.rgb, vPosition);\n"
+            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            + "  gl_FragColor = vec4(mix(background, camera.rgb, subject), 1.0);\n"
             + "}\n";
 
     /**
@@ -201,6 +241,10 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     @Nullable private volatile Bitmap mBackground;
     /** The background colour as RGBA from 0 to 1, guarded by itself. */
     private final float[] mBackgroundColor = {0f, 0f, 0f, 1f};
+    /** The look the camera's own background is drawn through, or null for the colour or image. */
+    @Nullable private volatile Look mBackgroundLook;
+    /** Draws the background look's uniforms and table. */
+    private final LookShader mLookShader = new LookShader();
 
     /** The program for an SDR frame, or null before the renderer starts. */
     @Nullable private Program mProgram;
@@ -227,10 +271,26 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private int mBackgroundHeight;
     /** Whether the mask last uploaded was made from a mirrored frame, and is read mirrored. */
     private boolean mMaskMirrored;
+    /** Whether the mask last uploaded is cropped to the frame's shape rather than stretched. */
+    private boolean mMaskCentred;
     /** The quad's positions and texture coordinates, or null while the renderer is stopped. */
     @Nullable private FloatBuffer mVertices;
     /** Whether the program failed to build, after which frames go through unchanged. */
     private boolean mFailed;
+    /** The program that draws a background look, or 0 before it is built or if it failed. */
+    private int mLookProgram;
+    /** The look program's vertex position attribute. */
+    private int mLookPositionHandle;
+    /** The look program's texture coordinate attribute. */
+    private int mLookTextureCoordinateHandle;
+    /** The look program's camera texture transform. */
+    private int mLookTextureMatrixHandle;
+    /** The look program's mask matrix. */
+    private int mLookMaskMatrixHandle;
+    /** The look program's mask sampler. */
+    private int mLookMaskHandle;
+    /** The look program's flag that says a mask has arrived. */
+    private int mLookHasMaskHandle;
 
     /** The colour behind the subject until an image is given. */
     public void setBackgroundColor(@ColorInt int color) {
@@ -254,6 +314,22 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         if (background == null) {
             mHasBackgroundImage = false;
         }
+    }
+
+    /**
+     * Draws the camera's own background through a look, in place of the colour or image, or
+     * goes back to them for null: with {@link ColorMatrix#grayscale()} the subject stays in
+     * colour against grey. From any thread; it applies from the next frame. Where the device
+     * cannot build the look's shader, the colour or image is drawn instead.
+     */
+    public void setBackgroundLook(@Nullable Look look) {
+        mBackgroundLook = look;
+    }
+
+    /** The look the background is drawn through, or null for the colour or image. */
+    @Nullable
+    public Look getBackgroundLook() {
+        return mBackgroundLook;
     }
 
     /** The newest mask, from any thread. It replaces any mask not yet drawn. */
@@ -285,6 +361,45 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             Log.w(TAG, "Unable to build the background program; frames will go through as they"
                     + " are", error);
             mFailed = true;
+            return;
+        }
+        startLookProgram();
+    }
+
+    /**
+     * Builds the program that draws a background look, apart from the replacing one, so a
+     * driver that refuses it still replaces backgrounds with a colour or image.
+     */
+    private void startLookProgram() {
+        try {
+            int vertexShader = compile(GLES20.GL_VERTEX_SHADER, LOOK_VERTEX_SHADER);
+            int fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, LOOK_FRAGMENT_SHADER);
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, vertexShader);
+            GLES20.glAttachShader(program, fragmentShader);
+            GLES20.glLinkProgram(program);
+            int[] linked = new int[1];
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
+            if (linked[0] == 0) {
+                String log = GLES20.glGetProgramInfoLog(program);
+                GLES20.glDeleteProgram(program);
+                throw new IllegalStateException("Background look program would not link: " + log);
+            }
+            GLES20.glDeleteShader(vertexShader);
+            GLES20.glDeleteShader(fragmentShader);
+            mLookPositionHandle = GLES20.glGetAttribLocation(program, "aPosition");
+            mLookTextureCoordinateHandle =
+                    GLES20.glGetAttribLocation(program, "aTextureCoordinate");
+            mLookTextureMatrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix");
+            mLookMaskMatrixHandle = GLES20.glGetUniformLocation(program, "uMaskMatrix");
+            mLookMaskHandle = GLES20.glGetUniformLocation(program, "uMask");
+            mLookHasMaskHandle = GLES20.glGetUniformLocation(program, "uHasMask");
+            mLookShader.start(program);
+            mLookProgram = program;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to build the background look program; a look set is drawn as"
+                    + " the background colour or image", error);
+            mLookProgram = 0;
         }
     }
 
@@ -316,6 +431,14 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         uploadMask(maskFor(frame.getTimestampNanos()));
         uploadPendingBackground();
 
+        Look look = mBackgroundLook;
+        // The look program reads the camera as an external texture, which an HLG frame is not;
+        // HLG frames come only with an HDR output, which draws the background without its look.
+        if (look != null && mLookProgram != 0 && !hlg) {
+            drawWithLook(frame, look);
+            return true;
+        }
+
         float[] color = new float[4];
         synchronized (mBackgroundColor) {
             System.arraycopy(mBackgroundColor, 0, color, 0, 4);
@@ -338,8 +461,10 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         GLES20.glUniform1i(program.background, 2);
 
         GLES20.glUniformMatrix4fv(program.textureMatrix, 1, false, frame.getTextureMatrix(), 0);
-        GLES20.glUniformMatrix4fv(program.maskMatrix, 1, false,
-                GlMath.topRowFirst(mMaskMirrored), 0);
+        GLES20.glUniformMatrix4fv(program.maskMatrix, 1, false, mMaskCentred
+                ? croppedToFrame(GlMath.topRowFirst(mMaskMirrored), frame.getWidth(),
+                        frame.getHeight(), mMaskWidth, mMaskHeight)
+                : GlMath.topRowFirst(mMaskMirrored), 0);
         // Never mirrored: a background shows the way it was given, whichever lens is in use.
         GLES20.glUniformMatrix4fv(program.backgroundMatrix, 1, false,
                 backgroundMatrix(frame.getWidth(), frame.getHeight(), mBackgroundWidth,
@@ -368,12 +493,61 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         return true;
     }
 
+    /** Draws a frame over itself drawn through the background look, by the mask. */
+    private void drawWithLook(@NonNull GlFrame frame, @NonNull Look look) {
+        GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
+        GLES20.glUseProgram(mLookProgram);
+        mLookShader.bind(look, LOOK_TABLE_UNIT, frame.getWidth(), frame.getHeight(),
+                LookShader.seed(frame.getTimestampNanos()));
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, frame.getTextureName());
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(mLookProgram, "uTexture"), 0);
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mMaskTexture);
+        GLES20.glUniform1i(mLookMaskHandle, 1);
+
+        GLES20.glUniformMatrix4fv(mLookTextureMatrixHandle, 1, false, frame.getTextureMatrix(),
+                0);
+        GLES20.glUniformMatrix4fv(mLookMaskMatrixHandle, 1, false,
+                GlMath.topRowFirst(mMaskMirrored), 0);
+        GLES20.glUniform1f(mLookHasMaskHandle, mMaskWidth > 0 ? 1f : 0f);
+
+        int stride = FLOATS_PER_VERTEX * BYTES_PER_FLOAT;
+        mVertices.position(0);
+        GLES20.glVertexAttribPointer(mLookPositionHandle, COORDINATES_PER_ATTRIBUTE,
+                GLES20.GL_FLOAT, false, stride, mVertices);
+        GLES20.glEnableVertexAttribArray(mLookPositionHandle);
+        mVertices.position(COORDINATES_PER_ATTRIBUTE);
+        GLES20.glVertexAttribPointer(mLookTextureCoordinateHandle, COORDINATES_PER_ATTRIBUTE,
+                GLES20.GL_FLOAT, false, stride, mVertices);
+        GLES20.glEnableVertexAttribArray(mLookTextureCoordinateHandle);
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, VERTEX_COUNT);
+
+        GLES20.glDisableVertexAttribArray(mLookPositionHandle);
+        GLES20.glDisableVertexAttribArray(mLookTextureCoordinateHandle);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + LOOK_TABLE_UNIT);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glUseProgram(0);
+    }
+
     @Override
     public void onRendererStopped() {
         if (mProgram != null) {
             GLES20.glDeleteProgram(mProgram.program);
             mProgram = null;
         }
+        if (mLookProgram != 0) {
+            GLES20.glDeleteProgram(mLookProgram);
+            mLookProgram = 0;
+        }
+        mLookShader.stop();
+
         if (mHlgProgram != null) {
             GLES20.glDeleteProgram(mHlgProgram.program);
             mHlgProgram = null;
@@ -472,6 +646,7 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         mMaskWidth = mask.getWidth();
         mMaskHeight = mask.getHeight();
         mMaskMirrored = mask.isMirrored();
+        mMaskCentred = mask.isCentred();
     }
 
     /** Uploads the newest background image, if one arrived since the last frame. */
@@ -497,7 +672,18 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     @NonNull
     static float[] backgroundMatrix(int frameWidth, int frameHeight, int imageWidth,
             int imageHeight) {
-        float[] matrix = GlMath.topRowFirst(false);
+        return croppedToFrame(GlMath.topRowFirst(false), frameWidth, frameHeight, imageWidth,
+                imageHeight);
+    }
+
+    /**
+     * The matrix, reading an image cropped about its centre to the frame's shape rather than
+     * stretched over it. Mirroring commutes with the crop, which is about the same centre.
+     */
+    @VisibleForTesting
+    @NonNull
+    static float[] croppedToFrame(@NonNull float[] matrix, int frameWidth, int frameHeight,
+            int imageWidth, int imageHeight) {
         if (frameWidth <= 0 || frameHeight <= 0 || imageWidth <= 0 || imageHeight <= 0) {
             return matrix;
         }
