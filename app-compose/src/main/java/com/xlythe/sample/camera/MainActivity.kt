@@ -292,7 +292,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
     // How many times faster than real time the next recording plays back; 1 records normally.
-    var timeLapseSpeed by remember { mutableStateOf(TIME_LAPSE_SPEEDS[0]) }
+    var timeLapseSpeed by remember { mutableIntStateOf(TIME_LAPSE_SPEEDS[0]) }
     // The frame rate the next recording is taken at for slow motion, where the camera can; 0
     // records normally.
     var slowMotionFrameRate by remember { mutableIntStateOf(0) }
