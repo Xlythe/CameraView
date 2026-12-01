@@ -2985,7 +2985,9 @@ public class CameraView extends FrameLayout {
      *     each keeping its setting for when the mode is off again;</li>
      *     <li>a {@link #setFrameRenderer renderer} and a
      *     {@link #setCameraTextureProvider texture provider} are kept, but not called;</li>
-     *     <li>pictures are JPEGs, and {@link #isPictureFormatSupported} says so.</li>
+     *     <li>pictures are JPEGs, and {@link #isPictureFormatSupported} says so. The one
+     *     exception is the phone maker's own HDR, which writes {@link PictureFormat#ULTRA_HDR}
+     *     where that is asked for and the camera lists it for the mode.</li>
      * </ul>
      *
      * <p>Setting a mode is refused, and changes nothing, while one of those is already running:

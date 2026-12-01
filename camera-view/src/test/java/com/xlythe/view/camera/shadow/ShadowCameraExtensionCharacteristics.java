@@ -59,6 +59,8 @@ public class ShadowCameraExtensionCharacteristics {
         @Nullable Range<Float> mZoomRange;
         /** Whether its modes list a preview and a still size, which a usable mode does. */
         boolean mSized = true;
+        /** The modes that also list an Ultra HDR still. */
+        final Set<Integer> mUltraHdr = new HashSet<>();
     }
 
     /**
@@ -82,6 +84,15 @@ public class ShadowCameraExtensionCharacteristics {
         listing.mExtensions.add(extension);
         listing.mSized = false;
         sListings.put(cameraId, listing);
+    }
+
+    /** Has a mode a camera already lists also list an Ultra HDR still, at the JPEG size. */
+    public static void addUltraHdr(@NonNull String cameraId, int extension) {
+        Listing listing = sListings.get(cameraId);
+        if (listing == null) {
+            throw new IllegalStateException("List the camera's extensions first");
+        }
+        listing.mUltraHdr.add(extension);
     }
 
     /** How many times any camera's modes were asked for since the last reset. */
@@ -116,8 +127,11 @@ public class ShadowCameraExtensionCharacteristics {
     @Implementation
     protected List<Size> getExtensionSupportedSizes(int extension, int format) {
         Listing listing = listing();
-        if (listing == null || !listing.mSized || format != ImageFormat.JPEG
-                || !listing.mExtensions.contains(extension)) {
+        if (listing == null || !listing.mSized || !listing.mExtensions.contains(extension)) {
+            return Collections.emptyList();
+        }
+        boolean ultraHdr = format == ImageFormat.JPEG_R && listing.mUltraHdr.contains(extension);
+        if (format != ImageFormat.JPEG && !ultraHdr) {
             return Collections.emptyList();
         }
         return Collections.singletonList(JPEG_SIZE);

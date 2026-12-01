@@ -468,6 +468,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * guarded by mSnapshotLock.
      */
     private Set<Integer> mSnapshotPhotoModes = Collections.emptySet();
+    /**
+     * Snapshot of whether the active lens's own HDR writes Ultra HDR pictures, guarded by
+     * mSnapshotLock.
+     */
+    private boolean mSnapshotOwnHdrWritesUltraHdr;
 
     public CameraXModule(CameraView cameraView) {
         super(cameraView);
@@ -490,6 +495,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void publishSnapshot() {
         boolean hasFrontCamera = false;
         Set<Integer> photoModes = new HashSet<>();
+        boolean ownHdrWritesUltraHdr = false;
         ProcessCameraProvider provider = mCameraProvider;
         if (provider != null) {
             try {
@@ -503,6 +509,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                                 selector, toExtensionMode(photoMode))) {
                             photoModes.add(photoMode);
                         }
+                    }
+                    if (Build.VERSION.SDK_INT >= 34
+                            && photoModes.contains(CameraView.PhotoMode.HDR)) {
+                        ownHdrWritesUltraHdr = writesUltraHdr(provider.getCameraInfo(
+                                extensionsManager.getExtensionEnabledCameraSelector(
+                                        selector, ExtensionMode.HDR)));
                     }
                 }
             } catch (CameraInfoUnavailableException | RuntimeException error) {
@@ -586,6 +598,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotLowLightBoostSupported = lowLightBoostSupported;
             mSnapshotDisplayP3Supported = displayP3Supported;
             mSnapshotPhotoModes = Collections.unmodifiableSet(photoModes);
+            mSnapshotOwnHdrWritesUltraHdr = ownHdrWritesUltraHdr;
         }
     }
 
@@ -1257,6 +1270,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override protected boolean offersOwnPhotoMode(@CameraView.PhotoMode int photoMode) {
         synchronized (mSnapshotLock) {
             return mSnapshotPhotoModes.contains(photoMode);
+        }
+    }
+
+    @AnyThread
+    @Override protected boolean ownPhotoModeWritesUltraHdr() {
+        if (getOwnPhotoMode() != CameraView.PhotoMode.HDR) return false;
+        synchronized (mSnapshotLock) {
+            return mSnapshotOwnHdrWritesUltraHdr;
         }
     }
 
@@ -3517,8 +3538,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @NonNull private ImageCapture createImageCapture(@NonNull CameraInfo cameraInfo,
             boolean drawing, boolean analyzing, boolean besideRecording,
             boolean throughPhotoMode) {
+        // A photo mode writes a JPEG, but for the camera's own HDR where it writes Ultra HDR.
+        boolean photoModeJpeg = isPhotoModeOn() && !ownPhotoModeWritesUltraHdr();
         CameraView.PictureFormat format = boundPictureFormat(getPictureFormat(),
-                drawing || analyzing || isPhotoModeOn(), besideRecording);
+                drawing || analyzing || photoModeJpeg, besideRecording);
         int captureMode = getCaptureMode(cameraInfo, format, analyzing, throughPhotoMode);
         boolean keepsFrames = captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG;
         ImageCapture.Builder builder = new ImageCapture.Builder()

@@ -1308,6 +1308,20 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    @AnyThread
+    @Override
+    protected boolean ownPhotoModeWritesUltraHdr() {
+        if (getOwnPhotoMode() != CameraView.PhotoMode.HDR) {
+            return false;
+        }
+        try {
+            return mExtensionSupport.writesUltraHdr(getActiveCamera());
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its HDR's formats", e);
+            return false;
+        }
+    }
+
     /**
      * Rebuilds the session around the new mode: through the camera's own processing, or an
      * ordinary one, with the frames drawn or not to match.

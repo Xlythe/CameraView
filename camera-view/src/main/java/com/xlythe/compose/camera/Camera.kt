@@ -965,8 +965,9 @@ private fun KeyHoldAction.toCameraView() = when (this) {
  *  frame analysis, barcode scanning, background replacement and sweeps are refused, a stream
  *  throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
  *  stabilization stay off, [frameRenderer] and [cameraTextureProvider] are kept but not called,
- *  and pictures are JPEGs. A mode set while one of those is running is refused. A mode can take
- *  a second or more to capture.
+ *  and pictures are JPEGs, but for the camera's own HDR with [PictureFormat.ULTRA_HDR] where it
+ *  writes it. A mode set while one of those is running is refused. A mode can take a second or
+ *  more to capture.
  * @param pictureQuality How hard a still capture is compressed, from 1 to 100.
  * @param stabilizationEnabled Steadies the preview and recorded video against hand shake, on a
  *  camera with [CameraState.isStabilizationSupported]. A change reconfigures the camera, and one

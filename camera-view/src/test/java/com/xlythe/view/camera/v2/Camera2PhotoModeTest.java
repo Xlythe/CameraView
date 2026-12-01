@@ -158,6 +158,38 @@ public class Camera2PhotoModeTest {
         assertTrue("an ordinary session, for the library's", activeSession() instanceof PictureSession);
     }
 
+    /**
+     * The camera's own HDR writes Ultra HDR where it lists a gain map beside it and Ultra HDR is
+     * asked for, as one HDR setting would want: the mode's still is a JPEG_R.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theCamerasOwnHdrWritesUltraHdrWhereItCan() throws Exception {
+        ShadowCameraExtensionCharacteristics.setExtensions(FakeCamera2.BACK_ID,
+                new int[] {CameraExtensionCharacteristics.EXTENSION_HDR}, FOCUS_KEYS, null);
+        ShadowCameraExtensionCharacteristics.addUltraHdr(FakeCamera2.BACK_ID,
+                CameraExtensionCharacteristics.EXTENSION_HDR);
+        module.setPhotoMode(CameraView.PhotoMode.HDR);
+        assertTrue(module.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
+        module.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
+        open();
+
+        assertTrue(activeSession() instanceof ExtensionSession);
+        assertNotNull("the still is Ultra HDR",
+                ShadowInjectableImageReader.latestReader(ImageFormat.JPEG_R));
+    }
+
+    /** Where the camera's own HDR lists no gain map, its pictures are JPEGs. */
+    @Test
+    @Config(sdk = 37)
+    public void theCamerasOwnHdrWritesJpegWhereItListsNoGainMap() throws Exception {
+        ShadowCameraExtensionCharacteristics.setExtensions(FakeCamera2.BACK_ID,
+                new int[] {CameraExtensionCharacteristics.EXTENSION_HDR}, FOCUS_KEYS, null);
+        module.setPhotoMode(CameraView.PhotoMode.HDR);
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
+    }
+
     /** The mode runs in a session of its own, over a preview and a still and nothing else. */
     @Test
     public void aModeRunsInASessionOfItsOwn() throws Exception {

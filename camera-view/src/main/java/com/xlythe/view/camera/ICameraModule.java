@@ -1620,13 +1620,23 @@ public abstract class ICameraModule {
     /** Whether this camera can write pictures in a given format. JPEG it always can. */
     /**
      * Whether pictures can be written in a format now. While a photo mode is on, its pictures
-     * are JPEGs: the camera's processing makes one, and so does the library's.
+     * are JPEGs: the camera's processing makes one, and so does the library's. The one exception
+     * is the camera's own HDR, which can write Ultra HDR where the camera says so.
      */
     public final boolean isPictureFormatSupported(CameraView.PictureFormat format) {
         if (format != CameraView.PictureFormat.JPEG && isPhotoModeOn()) {
-            return false;
+            return format == CameraView.PictureFormat.ULTRA_HDR && ownPhotoModeWritesUltraHdr();
         }
         return writesPictureFormat(format);
+    }
+
+    /**
+     * Whether the camera's own photo mode, now on, writes Ultra HDR pictures: its HDR, on a
+     * camera that lists a gain map beside it.
+     */
+    @AnyThread
+    protected boolean ownPhotoModeWritesUltraHdr() {
+        return false;
     }
 
     /** Whether the active camera writes pictures in a format, photo modes aside. */

@@ -134,7 +134,15 @@ class ExtensionSession extends SessionImpl {
                 characteristics.getExtensionSupportedSizes(mExtension, SurfaceTexture.class));
         List<Size> jpegSizes =
                 characteristics.getExtensionSupportedSizes(mExtension, ImageFormat.JPEG);
-        if (jpegSizes.isEmpty()) {
+        List<Size> ultraHdrSizes = Build.VERSION.SDK_INT >= 34
+                && photoMode == CameraView.PhotoMode.HDR
+                && camera2Module.getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                ? characteristics.getExtensionSupportedSizes(mExtension, ImageFormat.JPEG_R)
+                : Collections.<Size>emptyList();
+        if (!ultraHdrSizes.isEmpty()) {
+            // The phone maker's HDR with a gain map beside it, where Ultra HDR is asked for.
+            mStill = new StillOutput(camera2Module, mPreview, ImageFormat.JPEG_R, ultraHdrSizes);
+        } else if (jpegSizes.isEmpty()) {
             // JPEG is what nearly every mode writes. One that only hands back YUV is compressed
             // here, the way a YUV still from an ordinary session would be.
             mStill = new StillOutput(camera2Module, mPreview, ImageFormat.YUV_420_888,
@@ -488,7 +496,10 @@ class ExtensionSession extends SessionImpl {
         @NonNull
         private final CameraSurface mPreview;
 
-        /** The format the mode writes: JPEG, or YUV where it offers nothing else. */
+        /**
+         * The format the mode writes: JPEG, JPEG_R for its HDR where Ultra HDR is asked for, or
+         * YUV where it offers nothing else.
+         */
         private final int mFormat;
 
         /** The sizes the mode can write a still at. */

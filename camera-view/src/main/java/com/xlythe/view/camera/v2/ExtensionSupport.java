@@ -66,6 +66,12 @@ final class ExtensionSupport {
      */
     private final Map<String, Set<Integer>> mPhotoModes = new HashMap<>();
 
+    /**
+     * Whether each camera's own HDR writes Ultra HDR, by camera id, asked for once as
+     * {@link #mPhotoModes} is. Guarded by this.
+     */
+    private final Map<String, Boolean> mUltraHdr = new HashMap<>();
+
     ExtensionSupport(@NonNull CameraManager cameraManager) {
         mCameraManager = cameraManager;
     }
@@ -74,6 +80,34 @@ final class ExtensionSupport {
     @AnyThread
     boolean offers(@NonNull String cameraId, @CameraView.PhotoMode int photoMode) {
         return photoMode != CameraView.PhotoMode.NONE && photoModes(cameraId).contains(photoMode);
+    }
+
+    /**
+     * Whether a camera's own HDR writes Ultra HDR pictures, which the platform can list from
+     * API 34: the phone maker's HDR processing, with a gain map beside it.
+     */
+    @AnyThread
+    synchronized boolean writesUltraHdr(@NonNull String cameraId) {
+        if (Build.VERSION.SDK_INT < 34 || !offers(cameraId, CameraView.PhotoMode.HDR)) {
+            return false;
+        }
+        Boolean writes = mUltraHdr.get(cameraId);
+        if (writes == null) {
+            writes = askWhetherHdrWritesUltraHdr(cameraId);
+            mUltraHdr.put(cameraId, writes);
+        }
+        return writes;
+    }
+
+    @RequiresApi(34)
+    private boolean askWhetherHdrWritesUltraHdr(@NonNull String cameraId) {
+        try {
+            return !mCameraManager.getCameraExtensionCharacteristics(cameraId)
+                    .getExtensionSupportedSizes(EXTENSION_HDR, ImageFormat.JPEG_R).isEmpty();
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera " + cameraId + " cannot list its HDR's formats", error);
+            return false;
+        }
     }
 
     /**
