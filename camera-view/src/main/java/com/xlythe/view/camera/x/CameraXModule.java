@@ -118,6 +118,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
@@ -2284,12 +2285,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
         Recorder recorder;
         if (slowMotion != null) {
-            // Bare but for its rotation: the session refuses a recording that names a mirror mode
-            // or a frame rate of its own, and has no room for stabilization or HDR.
+            // Bare but for its rotation and the frame times: the session refuses a recording that
+            // names a mirror mode or a frame rate of its own, and has no room for stabilization
+            // or HDR.
             recorder = new Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(slowMotion.mQuality)).build();
-            mVideoCapture = new VideoCapture.Builder<>(recorder)
-                    .setTargetRotation(getTargetRotation()).build();
+            VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
+                    .setTargetRotation(getTargetRotation());
+            applyFrameTimes(videoBuilder);
+            mVideoCapture = videoBuilder.build();
             mSlowMotion = slowMotion;
         } else {
             recorder = new Recorder.Builder()
@@ -2304,6 +2308,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     videoBuilder.setVideoStabilizationEnabled(true);
                 }
             }
+            applyFrameTimes(videoBuilder);
             mVideoCapture = videoBuilder.build();
         }
         if (!reconcileUseCases(false)) {
@@ -2355,6 +2360,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = Math.max(mRecordedVideoDurationMillis,
                 event.getRecordingStats().getRecordedDurationNanos() / 1_000_000L);
         if (event instanceof VideoRecordEvent.Start) {
+            // The encoder takes the frames captured from when it started, which it says here.
+            onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
             mState = State.RECORDING;
@@ -2438,6 +2445,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelDurationStop();
         mState = State.STOPPING;
         try {
+            // The recorder keeps the frames captured until it is told to stop.
+            onRecorderStopping();
             recording.stop();
             scheduleRecordingFinalizeTimeout(mVideoOperationId);
         } catch (RuntimeException error) {
@@ -3502,6 +3511,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return builder.build();
     }
 
+    /**
+     * Tells the module when the camera captures each frame while recording, so the camera's
+     * motion is timed from the first frame the recorder takes.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyFrameTimes(@NonNull VideoCapture.Builder<Recorder> builder) {
+        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(
+                new CameraCaptureSession.CaptureCallback() {
+                    @WorkerThread
+                    @Override public void onCaptureStarted(
+                            @NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                        onCameraFrame(timestamp);
+                    }
+                });
+    }
+
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private void applyRawCaptureCallback(@NonNull ImageCapture.Builder builder) {
         new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(mRawCaptureCallback);
@@ -4260,7 +4286,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    private int getSensorOrientation() {
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+        return LensGeometry.ofCamera2(
+                info.getCameraCharacteristic(
+                        CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                getZoomRatio());
+    }
+
+    @Override
+    protected int getSensorOrientation() {
         Camera camera = mActiveCamera;
         return camera == null ? mSensorOrientation : camera.getCameraInfo().getSensorRotationDegrees();
     }

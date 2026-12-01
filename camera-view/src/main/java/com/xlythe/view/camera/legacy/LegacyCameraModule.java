@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.location.Location;
@@ -28,6 +29,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
@@ -833,6 +835,11 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     @Override
     public void onPreviewFrameShown() {
+        SurfaceTexture texture = getSurfaceTexture();
+        if (texture != null) {
+            // The camera draws straight into the preview, and its frames are the recording's.
+            onCameraFrameShown(texture.getTimestamp());
+        }
         Runnable action = mOnPreviewFrame;
         if (action == null) {
             return;
@@ -970,6 +977,8 @@ public class LegacyCameraModule extends ICameraModule {
 
         try {
             mVideoRecorder.prepare();
+            // MediaRecorder takes the frames captured from when start() is called.
+            onRecorderStarted();
             mVideoRecorder.start();
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();
@@ -986,6 +995,7 @@ public class LegacyCameraModule extends ICameraModule {
      * on MediaRecorder's own thread.</p>
      */
     private void finishLimitedRecording() {
+        onRecorderStoppedItself();
         new Handler(Looper.getMainLooper()).post(() -> {
             if (isRecording()) {
                 stopRecording();
@@ -997,6 +1007,8 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
+                // MediaRecorder keeps the frames captured until stop() is called.
+                onRecorderStopping();
                 mVideoRecorder.stop();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
@@ -1516,6 +1528,19 @@ public class LegacyCameraModule extends ICameraModule {
         return fieldOfView(false /* horizontal */);
     }
 
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera.Parameters parameters = camera.getParameters();
+        return LensGeometry.ofViewAngles(parameters.getFocalLength(),
+                parameters.getHorizontalViewAngle(), parameters.getVerticalViewAngle(),
+                getZoomRatio());
+    }
+
     private float fieldOfView(boolean horizontal) {
         Camera camera = mCamera;
         if (camera == null) {
@@ -1665,7 +1690,8 @@ public class LegacyCameraModule extends ICameraModule {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), isUsingFrontFacingCamera(), isPreview);
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(getActiveCamera(), info);
         return info.orientation;
