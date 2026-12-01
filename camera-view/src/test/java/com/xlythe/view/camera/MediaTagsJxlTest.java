@@ -10,6 +10,8 @@ import static org.junit.Assert.assertTrue;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -163,6 +165,36 @@ public class MediaTagsJxlTest {
         char[] text = new char[length];
         Arrays.fill(text, 'a');
         return new String(text);
+    }
+
+    @Before
+    public void setUp() {
+        JpegXl.setCodecForTesting(null);
+    }
+
+    @After
+    public void tearDown() {
+        JpegXl.setCodecForTesting(null);
+    }
+
+    @Test
+    public void theAddOnReadsACompressedPacketAndASaveReplacesIt() throws IOException {
+        JpegXl.setCodecForTesting(FakeJxlCodec.class);
+        byte[] original = resource(EXIF_XMP);
+        File file = MediaFixtures.file(replaceBox(original, "xml ",
+                brob("xml ", contents(original, "xml "))), ".jxl");
+        MediaTags tags = MediaTags.open(file);
+        assertEquals("GIMP 2.10", tags.getXmp(Xmp.NS_XMP, "CreatorTool"));
+        assertTrue(tags.setXmp(Xmp.NS_XMP, "CreatorTool", "CameraView"));
+        tags.save();
+
+        byte[] after = MediaFixtures.read(file);
+        List<String> boxes = boxes(after);
+        assertTrue(boxes.toString(), boxes.get(3).startsWith("xml :"));
+        assertNull(contents(after, "brob"));
+        assertArrayEquals(contents(original, "Exif"), contents(after, "Exif"));
+        assertArrayEquals(contents(original, "jxlc"), contents(after, "jxlc"));
+        assertEquals("CameraView", MediaTags.open(file).getXmp(Xmp.NS_XMP, "CreatorTool"));
     }
 
     @Test

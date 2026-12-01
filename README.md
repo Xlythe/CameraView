@@ -813,7 +813,39 @@ What shows depends on what the device decodes:
 | HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
-| TIFF, JPEG XL, AVI | not shown |
+| JPEG XL | with the [JPEG XL add-on](#jpeg-xl), Android 5.0 and newer, in HDR on Android 14 and newer; without it, not shown |
+| TIFF, AVI | not shown |
+
+JPEG XL
+-----------------
+MediaView shows JPEG XL, and PictureEditor edits it, with an add-on. It is a separate artifact
+because it carries a native decoder, which an app that never shows JPEG XL shouldn't have to ship.
+Add it beside camera-view, at the same version:
+```groovy
+dependencies {
+  implementation 'com.xlythe:camera-view:3.0.0'
+  implementation 'com.xlythe:camera-view-jxl:3.0.0'
+}
+```
+There is nothing to call. The picture shows upright, in HDR where the device can, and its
+metadata reads and writes through MediaTags as any other format's. The add-on needs minSdk 21.
+
+It adds one native library for each ABI the app ships. An app bundle delivers each device only
+its own:
+
+| ABI | Adds |
+|---|---|
+| arm64-v8a | 2.0 MB |
+| armeabi-v7a | 0.8 MB |
+| x86_64 | 1.6 MB |
+| x86 | 1.4 MB |
+
+Without the add-on, a JPEG XL fails cleanly: MediaView calls `onMediaFailed` and shows its error
+placeholder, and PictureEditor calls `onFailure`. MediaTags still reads and writes its metadata.
+
+The decoder is built from libjxl, Highway, Brotli and skcms, under BSD-3-Clause, MIT and Apache-2.0
+licences. Their notices are in the add-on's classes under `META-INF/camera-view-jxl/`, for your
+app's open source licences screen.
 
 Editing pictures
 -----------------

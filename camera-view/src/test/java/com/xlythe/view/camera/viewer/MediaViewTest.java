@@ -89,6 +89,7 @@ public class MediaViewTest {
 
     @Before
     public void setUp() {
+        MediaTestFiles.useFakeJpegXl(false);
         ShadowMediaCodecList.reset();
         ShadowMediaExtractor.reset();
         ShadowMediaPlayer.resetStaticState();
@@ -124,6 +125,7 @@ public class MediaViewTest {
 
     @After
     public void tearDown() {
+        MediaTestFiles.useFakeJpegXl(false);
         ShadowMediaCodecList.reset();
         ShadowMediaExtractor.reset();
         DataSource.reset();
@@ -254,12 +256,8 @@ public class MediaViewTest {
         assertTrue(mView.hasFailed());
     }
 
-    /**
-     * A JPEG XL, which no release of Android decodes, fails and shows the error placeholder,
-     * even where the platform's decoders here would make something of its bytes.
-     */
-    @Test
-    public void aJpegXlFails() throws IOException {
+    /** A real JPEG XL, a bare codestream that stands 924 by 1386 upright. */
+    private static byte[] jpegXl() throws IOException {
         ByteArrayOutputStream jxl = new ByteArrayOutputStream();
         try (InputStream in = MediaViewTest.class.getResourceAsStream(
                 "/media/libjxl_sunset_logo.jxl")) {
@@ -269,7 +267,28 @@ public class MediaViewTest {
                 jxl.write(buffer, 0, read);
             }
         }
-        show(file(jxl.toByteArray(), ".jxl"));
+        return jxl.toByteArray();
+    }
+
+    /** With the add-on, a JPEG XL opens as a picture, decoded by it. */
+    @Test
+    public void aJpegXlShowsWithTheAddOn() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        show(file(jpegXl(), ".jxl"));
+        assertFalse(mRecorder.failed);
+        assertFalse(mView.hasFailed());
+        assertEquals(MediaView.PICTURE, mView.getMediaType());
+        assertTrue(mView.getContentView() instanceof LargeImageView);
+    }
+
+    /**
+     * Without the add-on, a JPEG XL, which no release of Android decodes, fails and shows the
+     * error placeholder, even where the platform's decoders here would make something of its
+     * bytes.
+     */
+    @Test
+    public void aJpegXlFails() throws IOException {
+        show(file(jpegXl(), ".jxl"));
         assertTrue(mRecorder.failed);
         assertEquals(-1, mRecorder.loaded);
         assertEquals(MediaView.UNKNOWN, mView.getMediaType());
