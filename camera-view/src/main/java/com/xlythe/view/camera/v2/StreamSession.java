@@ -93,6 +93,12 @@ class StreamSession extends PictureSession {
         return false;
     }
 
+    /** The camera writes the stream straight into its 8-bit encoder, so it streams SDR. */
+    @Override
+    protected boolean allowsHlgIntoEffect() {
+        return false;
+    }
+
     /**
      * A still is taken as the moment stands, as a recording's snapshot is: the stream's
      * repeating request runs without the flash strategy a pre-flash would be metered against.
