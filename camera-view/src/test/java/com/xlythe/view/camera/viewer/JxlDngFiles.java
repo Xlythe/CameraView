@@ -56,6 +56,15 @@ final class JxlDngFiles {
     /** The DNG tag of the raw's DefaultScale. */
     private static final int DEFAULT_SCALE = 50718;
 
+    /** The DNG tag of the raw's DefaultCropSize. */
+    private static final int DEFAULT_CROP_SIZE = 50720;
+
+    /** Lightroom's private tag of its cache's version, one LONG. */
+    private static final int CACHE_VERSION = 51114;
+
+    /** DNG 1.7's tag of the JPEG XL encoder's effort, one LONG. */
+    private static final int JXL_EFFORT = 52554;
+
     private JxlDngFiles() {}
 
     /**
@@ -93,6 +102,32 @@ final class JxlDngFiles {
         }
         put32(file, entry + 4, kept.length);
         return file;
+    }
+
+    /**
+     * The fixture with a DefaultCrop on its 2048x1365 linear raw, which has none: 2000x1300 from
+     * 16 across and 8 down. Its CacheVersion and JXLEffort entries, one LONG each, are made
+     * DefaultCropOrigin and DefaultCropSize, two SHORTs each, inline.
+     */
+    static byte[] linearRawCropped() throws IOException {
+        byte[] file = real();
+        retag(file, SUB_IFDS[3], CACHE_VERSION, DEFAULT_CROP_ORIGIN, 16, 8);
+        retag(file, SUB_IFDS[3], JXL_EFFORT, DEFAULT_CROP_SIZE, 2000, 1300);
+        return file;
+    }
+
+    /** Makes an IFD entry another tag of two SHORTs, held inline. */
+    private static void retag(byte[] file, int ifd, int tag, int newTag, int first, int second) {
+        int entry = entry(file, ifd, tag);
+        int[] fields = {newTag, 3, 2, 0, first, second};
+        int[] widths = {2, 2, 2, 2, 2, 2};
+        int at = entry;
+        for (int i = 0; i < fields.length; i++) {
+            for (int b = 0; b < widths[i]; b++) {
+                file[at + b] = (byte) (fields[i] >> (8 * b));
+            }
+            at += widths[i];
+        }
     }
 
     /** {@link #cfaMain} with its CFA raw's DefaultCropOrigin moved to an odd place. */
