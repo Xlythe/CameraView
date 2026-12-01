@@ -153,7 +153,9 @@ public final class GridLevelDeviceTest {
             });
             LevelIndicator level = held.get();
             Thread.sleep(SETTLE_MILLIS);
-            SensorManager sensors = (SensorManager) ApplicationProvider.getApplicationContext()
+            // The activity's own sensor service, which the level registered with: each context
+            // has its own, and letting go through another would leave the real sensor feeding it.
+            SensorManager sensors = (SensorManager) level.getContext()
                     .getSystemService(Context.SENSOR_SERVICE);
             boolean hasSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
                     || sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) != null
