@@ -194,7 +194,12 @@ data class CameraState(
     /** Whether [CameraController.enterBackgroundReplacement] is in force. */
     val isReplacingBackground: Boolean = false,
     /** Whether a panorama or photosphere is being swept or saved. */
-    val isCapturingPanorama: Boolean = false
+    val isCapturingPanorama: Boolean = false,
+    /**
+     * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
+     * empty where it cannot record slow motion.
+     */
+    val supportedSlowMotionFrameRates: List<Int> = emptyList()
 )
 
 interface CameraController {
@@ -259,6 +264,14 @@ interface CameraController {
      */
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(): VideoStream?
+
+    /**
+     * Starts a stream shaped by [params]: its size and bit rate, whether it carries audio, the
+     * format the receiving device said it plays, and the speech processing to apply. Null when
+     * there is no camera on screen to stream from.
+     */
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
     fun confirmPicture()
     fun confirmVideo()
@@ -476,6 +489,11 @@ private class CameraControllerImpl(
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? {
         return getView()?.stream()
+    }
+
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    override fun stream(params: VideoStream.Params): VideoStream? {
+        return getView()?.stream(params)
     }
 
     override fun toggleCamera() {
@@ -733,7 +751,8 @@ private fun CameraView.readCameraState(): CameraState {
         isAnalyzingFrames = isAnalyzingFrames,
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
-        isCapturingPanorama = isCapturingPanorama
+        isCapturingPanorama = isCapturingPanorama,
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
     )
 }
 
@@ -857,6 +876,11 @@ private fun Extension.toCameraView() = when (this) {
  *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
+ * @param slowMotionFrameRate How many frames a second a recording is taken at for slow motion, one
+ *  of [CameraState.supportedSlowMotionFrameRates], or 0 to record normally. A slow-motion
+ *  recording plays back at 30 frames a second without sound, so 240 plays eight times slower.
+ *  Read when [CameraController.startRecording] is called. A recording at a rate the camera does
+ *  not take, or while a [frameRenderer] draws, fails, and pictures fail while one runs.
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
@@ -1007,6 +1031,7 @@ fun Camera(
     stabilizationEnabled: Boolean = false,
     lowLightBoostEnabled: Boolean = false,
     motionPhotoEnabled: Boolean = false,
+    slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
     frameRenderer: FrameRenderer? = null,
@@ -1050,6 +1075,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = motionPhotoEnabled,
+        slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         frameRenderer = frameRenderer,
@@ -1146,6 +1172,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = false,
+        slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
         controller = controller,
@@ -1266,6 +1293,7 @@ private fun CameraImpl(
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
+    slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     controller: MutableState<CameraController?>,
@@ -1507,6 +1535,7 @@ private fun CameraImpl(
         view.isStabilizationEnabled = stabilizationEnabled
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
+        view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

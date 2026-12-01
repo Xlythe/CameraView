@@ -49,6 +49,7 @@ android {
         // The video editor needs media3; the picture editor beside it is core.
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory.java'
         sourceSets.main.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
@@ -57,6 +58,7 @@ android {
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzerTest.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
+        sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
     }
 

@@ -44,6 +44,9 @@ public class MainFragment extends CameraFragment {
     /** How long the preview takes to come back after blinking for a picture. */
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
+    /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
+    private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
+
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
     private CameraView mCameraView;
@@ -79,6 +82,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mMotionPhoto;
 
+    /** Shows the speed the next recording plays at, and steps it on a tap. */
+    @Nullable
+    private Button mSpeed;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -105,6 +112,7 @@ public class MainFragment extends CameraFragment {
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
+        mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -125,6 +133,16 @@ public class MainFragment extends CameraFragment {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
                 cameraView.setMotionPhotoEnabled(checked);
+            }
+        });
+        // Holding capture records, so a slow-motion video is made by holding it below 1x.
+        mSpeed.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setSlowMotionFrameRate(nextSlowMotionFrameRate(
+                        cameraView.getSupportedSlowMotionFrameRates(),
+                        cameraView.getSlowMotionFrameRate()));
+                showSpeed();
             }
         });
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
@@ -228,6 +246,7 @@ public class MainFragment extends CameraFragment {
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
+        mSpeed = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -240,6 +259,7 @@ public class MainFragment extends CameraFragment {
         showRaw();
         showHdr();
         showMotionPhoto();
+        showSpeed();
     }
 
     @Override
@@ -252,6 +272,34 @@ public class MainFragment extends CameraFragment {
         showRaw();
         showHdr();
         showMotionPhoto();
+        showSpeed();
+    }
+
+    /**
+     * Offers slow motion where this lens records it, showing the speed the next recording plays
+     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
+     */
+    @MainThread
+    private void showSpeed() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mSpeed == null) {
+            return;
+        }
+        List<Integer> rates = cameraView.getSupportedSlowMotionFrameRates();
+        int rate = cameraView.getSlowMotionFrameRate();
+        if (rate != 0 && !rates.contains(rate)) {
+            rate = 0;
+            cameraView.setSlowMotionFrameRate(rate);
+        }
+        mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
+                : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
+        mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** The slow-motion frame rate after this one, back to normal speed after the slowest. */
+    private static int nextSlowMotionFrameRate(List<Integer> rates, int rate) {
+        int next = rates.indexOf(rate) + 1;
+        return next < rates.size() ? rates.get(next) : 0;
     }
 
     /**

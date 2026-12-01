@@ -1,6 +1,10 @@
 package com.xlythe.view.camera.gl;
 
+import android.graphics.ColorMatrixColorFilter;
+
 import androidx.annotation.NonNull;
+
+import com.xlythe.view.camera.edit.Filters;
 
 /**
  * The colour transforms a {@link ColorFilter} applies, as 4x4 column-major matrices on straight
@@ -24,6 +28,20 @@ public final class ColorMatrix {
     private static final float LUMA_BLUE = 0.114f;
 
     private ColorMatrix() {}
+
+    /**
+     * A matrix as a filter for a {@link android.graphics.Paint} or a view, such as an
+     * ImageView's {@code setColorFilter}, drawing exactly as a live filter and
+     * {@link com.xlythe.view.camera.edit.PictureEditor} do. Alpha is left as it is.
+     */
+    @NonNull
+    public static ColorMatrixColorFilter toColorFilter(@NonNull float[] matrix) {
+        if (matrix.length != SIZE) {
+            throw new IllegalArgumentException("A colour matrix is " + SIZE + " floats, not "
+                    + matrix.length);
+        }
+        return new ColorMatrixColorFilter(Filters.toAndroid(matrix));
+    }
 
     /** The matrix that changes nothing. */
     @NonNull

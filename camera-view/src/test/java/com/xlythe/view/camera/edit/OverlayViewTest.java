@@ -45,6 +45,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -378,6 +379,38 @@ public class OverlayViewTest {
         assertEquals(0, Color.alpha(view.toBitmap(80, 40, 500).getPixel(40, 20)));
         assertEquals(Color.RED, view.toBitmap(80, 40, 1500).getPixel(40, 20));
         assertEquals(0, Color.alpha(view.toBitmap(80, 40, 2000).getPixel(40, 20)));
+    }
+
+    @Test
+    public void aMomentOfAVideoShowsEachItemWhereItsKeyframesPutIt() throws IOException {
+        addSticker(solid(100, 100, Color.RED), new PointF(400, 200));
+        // From 1 s it slides from a quarter of the way across to three quarters, fading out.
+        view.updateOverlay(new Overlay.Builder(view.getOverlays().get(0))
+                .setTimeRangeMillis(1000, Overlay.UNSET_TIME)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(200, 200).setOpacity(1).build(),
+                        new Keyframe.Builder(1000).setCenter(600, 200).setOpacity(0).build()))
+                .build());
+
+        Bitmap start = view.toBitmap(80, 40, 1000);
+        assertEquals(Color.RED, start.getPixel(20, 20));
+        assertEquals(0, Color.alpha(start.getPixel(40, 20)));
+
+        Bitmap halfway = view.toBitmap(80, 40, 1500);
+        assertEquals(0, Color.alpha(halfway.getPixel(20, 20)));
+        assertEquals("half faded", 128, Color.alpha(halfway.getPixel(40, 20)), 2);
+
+        Bitmap end = view.toBitmap(80, 40, 2500);
+        assertEquals("faded out where it stopped", 0, Color.alpha(end.getPixel(60, 20)));
+    }
+
+    @Test
+    public void anItemIsDrawnAsOpaqueAsItIs() throws IOException {
+        addSticker(solid(100, 100, Color.RED), new PointF(400, 200));
+        view.updateOverlay(new Overlay.Builder(view.getOverlays().get(0)).setOpacity(0.25f)
+                .build());
+
+        assertEquals(64, Color.alpha(view.toBitmap(80, 40, 0).getPixel(40, 20)), 2);
     }
 
     @Test
