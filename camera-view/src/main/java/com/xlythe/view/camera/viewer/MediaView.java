@@ -29,6 +29,7 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.GestureDetector;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -44,12 +45,15 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.Px;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 
 import com.xlythe.view.camera.HdrColorMode;
+import com.xlythe.view.camera.PlaybackKeys;
+import com.xlythe.view.camera.PlaybackSession;
 import com.xlythe.view.camera.R;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoView;
@@ -88,7 +92,7 @@ import java.util.concurrent.TimeUnit;
  * <p>HDR pictures and videos show in HDR on a display that can, with the window in HDR colour
  * mode while they do; it goes back once nothing in the window shows HDR. Whether something is
  * HDR is the file's to say and the display's to show. A video whose frames are HLG or PQ is drawn
- * in HDR, but a 360&deg; one is drawn tone-mapped to standard range.</p>
+ * in HDR, a 360&deg; one included where the device can draw it so; see {@link PhotosphereView}.</p>
  *
  * <h2>What each release shows</h2>
  * <ul>
@@ -243,6 +247,56 @@ public class MediaView extends FrameLayout {
     /** Whether the player is ready. */
     private boolean mPlayerPrepared;
 
+    /** Whether M has silenced the player. */
+    private boolean mMuted;
+
+    /**
+     * Holds the media keys of headsets and remotes from a recording's first play until the view
+     * lets go of it, or null before then and below API 21. Typed loosely so that older releases
+     * never load a class that names the API 21 session.
+     */
+    @Nullable
+    private Object mPlaybackSession;
+
+    /** What the keys and the media session work for sound and 360° video. */
+    private final PlaybackKeys.Player mPlayerKeys = new PlaybackKeys.Player() {
+        @Override
+        public boolean isPlaying() {
+            return MediaView.this.isPlaying();
+        }
+
+        @Override
+        public boolean play() {
+            return MediaView.this.play();
+        }
+
+        @Override
+        public boolean pause() {
+            return MediaView.this.pause();
+        }
+
+        @Override
+        public void seekBy(int deltaMillis) {
+            MediaPlayer player = mPlayer;
+            if (player == null || !mPlayerPrepared) {
+                return;
+            }
+            int target = Math.max(0, player.getCurrentPosition() + deltaMillis);
+            player.seekTo(mDuration > 0 ? Math.min(target, mDuration) : target);
+            updateProgress();
+        }
+
+        @Override
+        public void toggleMute() {
+            mMuted = !mMuted;
+            MediaPlayer player = mPlayer;
+            if (player != null) {
+                float volume = mMuted ? 0f : 1f;
+                player.setVolume(volume, volume);
+            }
+        }
+    };
+
     /** Where a motion photo's clip is drawn while it plays. */
     @Nullable
     private TextureView mClipView;
@@ -285,6 +339,9 @@ public class MediaView extends FrameLayout {
     public MediaView(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         setWillNotDraw(false);
+        // Focusable, so that a keyboard or a remote can reach the playback keys. Not in touch
+        // mode, where it would take focus from the app's own fields.
+        setFocusable(true);
         mGestures = new GestureDetector(context, new Gestures());
         mProgressHeight = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                 DEFAULT_PROGRESS_DP, getResources().getDisplayMetrics()));
@@ -543,6 +600,8 @@ public class MediaView extends FrameLayout {
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
         video.setFitsInside(true);
+        // Keys are this view's to hear, and it passes them on, so focus stays here.
+        video.setFocusable(false);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
         ViewCompat.setImportantForAccessibility(video,
@@ -593,18 +652,25 @@ public class MediaView extends FrameLayout {
         setContent(sphere);
         float[] eye = detection.eye;
         final int generation = mGeneration;
-        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], surface -> {
-            if (generation != mGeneration) {
-                surface.release();
-                return;
-            }
-            if (mPlayer != null) {
-                mPlayer.setSurface(surface);
-                surface.release();
-                return;
-            }
-            preparePlayer(location, -1, -1, surface, true);
-        });
+        sphere.showVideo(detection.sphere, eye[0], eye[1], eye[2], eye[3], detection.transfer,
+                surface -> {
+                    if (generation != mGeneration) {
+                        surface.release();
+                        return;
+                    }
+                    MediaPlayer player = mPlayer;
+                    if (player != null && mPlayerPrepared) {
+                        // A new surface for a prepared player, as after the view came back: it
+                        // carries on from where it was.
+                        player.setSurface(surface);
+                        surface.release();
+                        return;
+                    }
+                    // A player still being prepared may hold a surface that has already gone,
+                    // as when the sphere moves onto the HDR surface just after it starts, so it
+                    // is prepared again with this one.
+                    preparePlayer(location, -1, -1, surface, true);
+                });
     }
 
     @MainThread
@@ -849,6 +915,75 @@ public class MediaView extends FrameLayout {
         if (player != null) {
             player.release();
         }
+        releasePlaybackSession();
+    }
+
+    /**
+     * Answers the playback keys while the view has focus, as {@link VideoView} does: Space or K
+     * plays and pauses, J and L skip ten seconds back and forward, the left and right arrows five,
+     * M mutes, and the media keys do what they say. Headsets and remotes reach a playing video or
+     * recording through a media session, focused or not.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (mContent instanceof VideoView) {
+            return mContent.onKeyDown(keyCode, event);
+        }
+        if (mPlayer != null && PlaybackKeys.onKeyDown(keyCode, event, mPlayerKeys)) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (mContent instanceof VideoView) {
+            return mContent.onKeyUp(keyCode, event);
+        }
+        if (mPlayer != null && PlaybackKeys.onKeyUp(keyCode)) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    /** Tells the media session whether a recording plays, making one at the first play. */
+    @MainThread
+    private void updatePlaybackSession(boolean playing) {
+        if (Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+        if (mPlaybackSession == null) {
+            if (!playing) {
+                return;
+            }
+            mPlaybackSession = PlaybackSession.create(getContext(), mPlayerKeys);
+        }
+        if (mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).setPlaying(playing);
+        }
+    }
+
+    /** Gives the media keys back. */
+    @MainThread
+    private void releasePlaybackSession() {
+        if (Build.VERSION.SDK_INT >= 21 && mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).release();
+        }
+        mPlaybackSession = null;
+    }
+
+    /** The media session of a playing recording, or null before its first play. */
+    @VisibleForTesting
+    @Nullable
+    @RequiresApi(21)
+    PlaybackSession getPlaybackSession() {
+        return (PlaybackSession) mPlaybackSession;
+    }
+
+    /** Whether M has silenced a recording, for a test to read. */
+    @VisibleForTesting
+    boolean isMuted() {
+        return mMuted;
     }
 
     /** Whether a video or recording is playing. */
@@ -888,6 +1023,7 @@ public class MediaView extends FrameLayout {
         }
         mPlayer.start();
         startProgress();
+        updatePlaybackSession(true);
         return true;
     }
 
@@ -909,6 +1045,7 @@ public class MediaView extends FrameLayout {
         }
         mPlayer.pause();
         updateProgress();
+        updatePlaybackSession(false);
         return true;
     }
 
@@ -1362,6 +1499,7 @@ public class MediaView extends FrameLayout {
             // Playback stops with the view; it prepares again when shown again.
             pause();
         }
+        releasePlaybackSession();
         holdHdr(false);
         removeCallbacks(mProgressStep);
         super.onDetachedFromWindow();

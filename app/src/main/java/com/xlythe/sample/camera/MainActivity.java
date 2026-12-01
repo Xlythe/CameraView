@@ -39,11 +39,14 @@ public class MainActivity extends AppCompatActivity {
         NavHostFragment navHostFragment = (NavHostFragment) getSupportFragmentManager().findFragmentById(R.id.nav_host_fragment);
         assert navHostFragment != null;
         NavController navController = navHostFragment.getNavController();
-        mAppBarConfiguration = new AppBarConfiguration.Builder(R.id.main_fragment, R.id.stream_fragment, R.id.resizing_fragment, R.id.panorama_fragment, R.id.qr_code_fragment, R.id.viewer_fragment, R.id.editor_fragment)
+        mAppBarConfiguration = new AppBarConfiguration.Builder(R.id.main_fragment, R.id.stream_fragment, R.id.resizing_fragment, R.id.panorama_fragment, R.id.qr_code_fragment, R.id.viewer_fragment)
                 .setOpenableLayout(drawerLayout)
                 .build();
+        // The toolbar is the action bar, so that screens can add actions to it, such as the
+        // viewer's Edit and the editor's Undo, Redo and Save.
         Toolbar toolbar = findViewById(R.id.toolbar);
-        NavigationUI.setupWithNavController(toolbar, navController, mAppBarConfiguration);
+        setSupportActionBar(toolbar);
+        NavigationUI.setupActionBarWithNavController(this, navController, mAppBarConfiguration);
 
         NavigationView navView = findViewById(R.id.nav_view);
         NavigationUI.setupWithNavController(navView, navController);
