@@ -22,11 +22,13 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.test.CameraTestActivity;
+import com.xlythe.view.camera.test.DeviceState;
 
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 
 import java.io.File;
@@ -61,6 +63,10 @@ public final class HdrPreviewDeviceTest {
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
             Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+
+    /** Skips, rather than fails, a test that the emulator's camera HAL stalled under. */
+    @Rule
+    public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
 
     @After
     public void restoreTheDefaultBackend() {

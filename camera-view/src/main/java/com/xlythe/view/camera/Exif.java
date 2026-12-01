@@ -124,6 +124,8 @@ public class Exif {
 
     /** Thousandths, which is finer than any GPS reports and well inside a rational's range. */
     private static final long RATIONAL_SCALE = 1000;
+    /** The largest numerator an unsigned Exif rational holds. */
+    private static final long MAX_RATIONAL_NUMERATOR = 0xFFFFFFFFL;
 
     /** Exif 2.32, the version whose tags this class writes. */
     private static final String EXIF_VERSION_2_32 = "0232";
@@ -140,8 +142,13 @@ public class Exif {
     /** Y, Cb, Cr and nothing in the fourth slot: bytes 1, 2, 3, 0. */
     private static final String COMPONENTS_Y_CB_CR = "\u0001\u0002\u0003\u0000";
 
-    /** The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0. */
-    private static final String GPS_VERSION_2_3 = "2/1,3/1,0/1,0/1";
+    /**
+     * The GPS tag version every current writer declares, as the four bytes 2, 3, 0, 0.
+     *
+     * <p>Written as characters with those values because ExifInterface stores the characters
+     * of a BYTE tag's value as its bytes. Written as text, the tag would hold the text.</p>
+     */
+    private static final String GPS_VERSION_2_3 = "\u0002\u0003\u0000\u0000";
     /** The datum Android's fixes are expressed in, named because a coordinate needs one. */
     private static final String WGS_84 = "WGS-84";
     private static final String ALTITUDE_ABOVE_SEA_LEVEL = "0";
@@ -1190,13 +1197,41 @@ public class Exif {
     @AnyThread
     @Deprecated
     public void attachAmbientConditions(@NonNull AmbientConditions conditions) {
-        putReading(ExifTags.TAG_TEMPERATURE, conditions.getTemperature(), true);
-        putReading(ExifTags.TAG_HUMIDITY, conditions.getHumidity(), false);
-        putReading(ExifTags.TAG_PRESSURE, conditions.getPressure(), false);
-        putReading(ExifTags.TAG_WATER_DEPTH, conditions.getWaterDepth(), true);
-        putReading(ExifTags.TAG_ACCELERATION, conditions.getAcceleration(), false);
-        putReading(ExifTags.TAG_CAMERA_ELEVATION_ANGLE, conditions.getCameraElevationAngle(),
-                true);
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            putReading(AMBIENT_TAGS[i], readings[i], AMBIENT_SIGNED[i]);
+        }
+    }
+
+    /** The tags Exif records the conditions in, in the order of {@link #ambientReadings}. */
+    private static final int[] AMBIENT_TAGS = {ExifTags.TAG_TEMPERATURE, ExifTags.TAG_HUMIDITY,
+            ExifTags.TAG_PRESSURE, ExifTags.TAG_WATER_DEPTH, ExifTags.TAG_ACCELERATION,
+            ExifTags.TAG_CAMERA_ELEVATION_ANGLE};
+
+    /** Whether each of those tags is a signed rational, which can hold a reading below 0. */
+    private static final boolean[] AMBIENT_SIGNED = {true, false, false, true, false, true};
+
+    @NonNull
+    private static double[] ambientReadings(@NonNull AmbientConditions conditions) {
+        return new double[] {conditions.getTemperature(), conditions.getHumidity(),
+                conditions.getPressure(), conditions.getWaterDepth(),
+                conditions.getAcceleration(), conditions.getCameraElevationAngle()};
+    }
+
+    /**
+     * Whether Exif can hold every reading it records of the conditions, rather than dropping
+     * one, such as a negative humidity or a temperature too far from 0 for a rational.
+     */
+    @AnyThread
+    static boolean canHold(@NonNull AmbientConditions conditions) {
+        double[] readings = ambientReadings(conditions);
+        for (int i = 0; i < AMBIENT_TAGS.length; i++) {
+            if (!Double.isNaN(readings[i])
+                    && ExifTags.rational(readings[i], AMBIENT_SIGNED[i]) == null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1764,11 +1799,17 @@ public class Exif {
     }
 
     /**
-     * Attaches the given location to the file.
+     * Attaches the given location to the file, unless part of it cannot be written: a latitude
+     * or longitude off the globe, or an altitude, speed, bearing or accuracy that is not finite or
+     * is too large for Exif. Then the file keeps the location it had.
      * @deprecated Use {@link MediaTags#setLocation}.
      */
     @Deprecated
     public void attachLocation(Location location) {
+        if (!canHold(location)) {
+            Log.w(TAG, "Keeping the location: Exif cannot hold " + location);
+            return;
+        }
         mExifInterface.setAttribute(ExifInterface.TAG_GPS_PROCESSING_METHOD, location.getProvider());
         mExifInterface.setLatLong(location.getLatitude(), location.getLongitude());
         // 2.3.0.0, the version every GPS IFD written this century declares. A reader that finds
@@ -1899,6 +1940,38 @@ public class Exif {
         } catch (ParseException e) {
             return -1;
         }
+    }
+
+    /**
+     * Whether {@link #attachLocation} can write every part of the location: a latitude and a
+     * longitude on the globe, and an altitude, speed, bearing and accuracy that are finite and
+     * small enough for the unsigned rationals Exif keeps them in. Rounding one that is not would
+     * write the largest long, or a wrapped number, rather than the reading.
+     */
+    @AnyThread
+    static boolean canHold(@NonNull Location location) {
+        // Written so that NaN fails each comparison.
+        if (!(Math.abs(location.getLatitude()) <= 90)
+                || !(Math.abs(location.getLongitude()) <= 180)) {
+            return false;
+        }
+        if (location.hasAltitude() && (!canHoldUnsigned(Math.abs(location.getAltitude()))
+                || !canHoldUnsigned(Math.abs(altitudeAboveSeaLevel(location))))) {
+            return false;
+        }
+        if (location.hasSpeed() && !canHoldUnsigned(
+                Speed.fromMetersPerSecond(location.getSpeed()).toKilometersPerHour())) {
+            return false;
+        }
+        if (location.hasBearing() && !canHoldUnsigned(location.getBearing())) {
+            return false;
+        }
+        return !location.hasAccuracy() || canHoldUnsigned(location.getAccuracy());
+    }
+
+    /** Whether {@link #rational} writes the value into an unsigned rational unchanged. */
+    private static boolean canHoldUnsigned(double value) {
+        return value >= 0 && value * RATIONAL_SCALE <= MAX_RATIONAL_NUMERATOR;
     }
 
     /**

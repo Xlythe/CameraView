@@ -19,6 +19,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.SlowMotionVideo
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -65,6 +68,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -72,12 +76,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -92,6 +100,7 @@ import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.VideoController
+import com.xlythe.view.camera.VideoStream
 import com.xlythe.sample.camera.ui.theme.CameraViewTheme
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -105,14 +114,15 @@ import java.io.File
 /** Where a held burst stops on its own, so a button held by accident does not fill the disk. */
 private const val MAX_BURST_PICTURES = 50
 
-enum class DemoScreen(val title: String) {
+/** The screens; the editor is reached from the viewer, not the drawer. */
+enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
     SIMPLE("Simple Demo"),
     STREAM("Stream Demo"),
     RESIZING("Resizing Demo"),
     PANORAMA("Panorama Demo"),
     QR_CODE("QR Code Demo"),
     VIEWER("Media Demo"),
-    EDITOR("Editor Demo")
+    EDITOR("Edit", inDrawer = false)
 }
 
 /**
@@ -132,9 +142,12 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf(DemoScreen.SIMPLE) }
                 // The picture the viewer opens on, from the simple demo's last capture.
                 var viewerUri by remember { mutableStateOf<Uri?>(null) }
+                // The picture the viewer shows, if it is one the editor can edit.
+                var editableUri by remember { mutableStateOf<Uri?>(null) }
 
                 ModalNavigationDrawer(
                     drawerState = drawerState,
+                    gesturesEnabled = currentScreen.inDrawer,
                     drawerContent = {
                         ModalDrawerSheet(
                             drawerContainerColor = Color(0xFF1E1E1E),
@@ -148,7 +161,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(16.dp))
 
-                            DemoScreen.entries.forEach { screen ->
+                            DemoScreen.entries.filter { it.inDrawer }.forEach { screen ->
                                 NavigationDrawerItem(
                                     label = { Text(screen.title, style = MaterialTheme.typography.bodyLarge) },
                                     selected = currentScreen == screen,
@@ -164,7 +177,7 @@ class MainActivity : ComponentActivity() {
                                             DemoScreen.PANORAMA -> Icon(Icons.Default.Panorama, contentDescription = null)
                                             DemoScreen.QR_CODE -> Icon(Icons.Default.QrCode, contentDescription = null)
                                             DemoScreen.VIEWER -> Icon(Icons.Default.PhotoLibrary, contentDescription = null)
-                                            DemoScreen.EDITOR -> Icon(Icons.Default.Edit, contentDescription = null)
+                                            DemoScreen.EDITOR -> {}
                                         }
                                     },
                                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
@@ -184,7 +197,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         containerColor = Color(0xFF121212),
                         topBar = {
-                            CenterAlignedTopAppBar(
+                            // The editor has its own bar, with undo, redo and save.
+                            if (currentScreen.inDrawer) CenterAlignedTopAppBar(
                                 title = { 
                                     Text(
                                         text = currentScreen.title,
@@ -194,6 +208,17 @@ class MainActivity : ComponentActivity() {
                                 navigationIcon = {
                                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                         Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color.White)
+                                    }
+                                },
+                                actions = {
+                                    val editable = editableUri
+                                    if (currentScreen == DemoScreen.VIEWER && editable != null) {
+                                        IconButton(onClick = {
+                                            viewerUri = editable
+                                            currentScreen = DemoScreen.EDITOR
+                                        }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White)
+                                        }
                                     }
                                 },
                                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -216,8 +241,21 @@ class MainActivity : ComponentActivity() {
                                 DemoScreen.RESIZING -> ResizingDemoScreen()
                                 DemoScreen.PANORAMA -> PanoramaDemoScreen()
                                 DemoScreen.QR_CODE -> QrCodeDemoScreen()
-                                DemoScreen.VIEWER -> ViewerDemoScreen(initialUri = viewerUri)
-                                DemoScreen.EDITOR -> EditorDemoScreen(initialUri = viewerUri)
+                                DemoScreen.VIEWER -> ViewerDemoScreen(
+                                    initialUri = viewerUri,
+                                    onEditable = { editableUri = it },
+                                )
+                                DemoScreen.EDITOR -> viewerUri?.let { picture ->
+                                    EditorDemoScreen(
+                                        uri = picture,
+                                        // The copy shows in the viewer in place of the picture.
+                                        onSaved = { saved ->
+                                            viewerUri = saved
+                                            currentScreen = DemoScreen.VIEWER
+                                        },
+                                        onClose = { currentScreen = DemoScreen.VIEWER },
+                                    )
+                                }
                             }
                         }
                     }
@@ -227,7 +265,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@RequiresPermission(Manifest.permission.CAMERA)
+/** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
+private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
+
+@RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
@@ -243,6 +284,13 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // Pictures with the moments around the shutter, where the camera can take them.
     var motionPhoto by remember { mutableStateOf(false) }
     val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
+    // The frame rate the next recording is taken at for slow motion, where the camera can; 0
+    // records normally.
+    var slowMotionFrameRate by remember { mutableIntStateOf(0) }
+    val slowMotionFrameRates = cameraState.value?.supportedSlowMotionFrameRates.orEmpty()
+    // A lens that cannot keep the rate records at normal speed.
+    val slowMotion = slowMotionFrameRate.takeIf { it in slowMotionFrameRates } ?: 0
+    val recording = cameraState.value?.isRecording == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -299,11 +347,21 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
         }
 
         if (hasRequiredPermissions) {
+            // The volume keys take pictures here, as in a phone's camera app, and held they
+            // record. Keys reach whatever holds the focus, so the camera takes it.
+            val cameraFocus = remember { FocusRequester() }
+            LaunchedEffect(cameraController.value) {
+                cameraController.value?.setVolumeKeysEnabled(true)
+                cameraFocus.requestFocus()
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
+                    .focusRequester(cameraFocus)
+                    .onKeyEvent { cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true }
+                    .focusable()
             ) {
                 Camera(
                     modifier = Modifier.fillMaxSize(),
@@ -314,6 +372,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         else -> PictureFormat.JPEG
                     },
                     motionPhotoEnabled = motionPhoto,
+                    slowMotionFrameRate = slowMotion,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
@@ -321,7 +380,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         lastSaved = uri
                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                     },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" }
+                    onImageCaptureFailed = { uiStatusText = "Capture Failed" },
+                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
+                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
                 )
             }
 
@@ -351,6 +412,19 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     interactionSource = burstInteractions
                 ) {
                     Icon(Icons.Default.BurstMode, contentDescription = "Burst")
+                }
+
+                FilledTonalIconButton(
+                    onClick = {
+                        val controller = cameraController.value ?: return@FilledTonalIconButton
+                        if (recording) controller.stopRecording() else controller.startRecording()
+                    },
+                    enabled = cameraController.value != null
+                ) {
+                    Icon(
+                        if (recording) Icons.Default.Stop else Icons.Default.Videocam,
+                        contentDescription = if (recording) "Stop recording" else "Record"
+                    )
                 }
 
                 Button(
@@ -385,6 +459,23 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = hdr, onCheckedChange = { hdr = it; if (it) raw = false })
                         Text("HDR", color = Color.White)
+                    }
+                }
+                if (slowMotionFrameRates.isNotEmpty()) {
+                    // Read when a recording starts, so it is fixed while one is under way.
+                    TextButton(
+                        onClick = {
+                            val next = slowMotionFrameRates.indexOf(slowMotion) + 1
+                            slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
+                        },
+                        enabled = !recording
+                    ) {
+                        Icon(Icons.Default.SlowMotionVideo, contentDescription = "Recording speed", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
                 if (motionPhotoSupported) {
@@ -422,7 +513,7 @@ fun StreamDemoScreen() {
     val context = LocalContext.current
     val cameraController = remember { mutableStateOf<CameraController?>(null) }
     val videoController = remember { mutableStateOf<VideoController?>(null) }
-    var videoStream by remember { mutableStateOf<com.xlythe.view.camera.VideoStream?>(null) }
+    var videoStream by remember { mutableStateOf<VideoStream?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
     val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
@@ -445,7 +536,17 @@ fun StreamDemoScreen() {
                     modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
                     onCameraOpened = {
-                        videoStream = cameraController.value?.stream()
+                        // The picture-in-picture player is on this device, so these are the
+                        // receiver's capabilities; its audio plays back out of this device's
+                        // speaker, which is what echo cancellation removes from the microphone.
+                        videoStream = cameraController.value?.stream(
+                            VideoStream.Params.Builder()
+                                .setPlaybackCapabilities(VideoStream.getPlaybackCapabilities())
+                                .setEchoCancellationEnabled(true)
+                                .setNoiseSuppressionEnabled(true)
+                                .setAutomaticGainControlEnabled(true)
+                                .build()
+                        )
                     }
                 )
             }
@@ -750,10 +851,11 @@ fun QrCodeDemoScreen() {
 
 /**
  * Shows any picture, video or recording in the library's [Media], which works out what it is,
- * with a picker to open another.
+ * with a picker to open another. [onEditable] hears the file shown once it turns out to be a
+ * picture the editor can edit, and null otherwise.
  */
 @Composable
-fun ViewerDemoScreen(initialUri: Uri?) {
+fun ViewerDemoScreen(initialUri: Uri?, onEditable: (Uri?) -> Unit = {}) {
     val context = LocalContext.current
     var uri by remember(initialUri) { mutableStateOf(initialUri) }
     var shown by remember(uri) { mutableStateOf(MediaView.UNKNOWN) }
@@ -767,6 +869,7 @@ fun ViewerDemoScreen(initialUri: Uri?) {
         }
     }
     val hasRotationSensor = remember { hasRotationSensor(context) }
+    LaunchedEffect(uri, shown) { onEditable(uri?.takeIf { isEditable(shown) }) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -795,6 +898,10 @@ fun ViewerDemoScreen(initialUri: Uri?) {
         }
     }
 }
+
+/** Whether the editor can edit what a file turned out to be: a still picture of some kind. */
+fun isEditable(type: Int): Boolean = type == MediaView.PICTURE || type == MediaView.PANORAMA ||
+    type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO
 
 /** When, where, what and how special a file is, as its metadata says. */
 fun describeMedia(tags: MediaTags): String {
