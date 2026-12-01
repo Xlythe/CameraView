@@ -3214,12 +3214,17 @@ public class Camera2Module extends ICameraModule {
         }
 
         mIsRecording = true;
+        // Both sessions size the preview alike, so this is a no-op unless a camera gives the
+        // recording's session another preview, as a slow-motion session can; then the preview is
+        // carried across, not snapped.
+        expectPreviewTransition();
         setSession(new VideoSession(this, file, highSpeed));
     }
 
     @Override
     public void stopRecording() {
         mIsRecording = false;
+        expectPreviewTransition();
         setSession(newPictureSession());
     }
 
@@ -3276,6 +3281,8 @@ public class Camera2Module extends ICameraModule {
         }
         int displayOrientation = getDisplayRotation();
         int cameraOrientation = getSensorOrientation(getActiveCamera());
+        int bufferWidth = previewWidth;
+        int bufferHeight = previewHeight;
 
         // Camera2 rotates the preview to always face in portrait mode, even if the phone is
         // currently in landscape. This is great for portrait mode, because there's less work to be done.
@@ -3362,7 +3369,7 @@ public class Camera2Module extends ICameraModule {
                     newWidth, newHeight, scaleX, scaleY, scale, translateX, translateY, rotation));
         }
 
-        setTransform(matrix);
+        setPreviewTransform(matrix, bufferWidth, bufferHeight);
 
         FrameRenderThread effect = mEffect;
         if (effect != null) {
