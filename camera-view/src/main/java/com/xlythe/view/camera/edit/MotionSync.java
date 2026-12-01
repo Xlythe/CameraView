@@ -33,7 +33,7 @@ final class MotionSync {
     static final double MIN_LENS_CORRELATION = 0.8;
 
     /** The furthest the measured focal length may be from the one assumed, either way. */
-    static final double MAX_LENS_RATIO = 2;
+    static final double MAX_LENS_RATIO = 3;
 
     /** The least predicted motion, in pixels a frame, that is worth matching. */
     static final double MIN_MOTION_PIXELS = 0.5;

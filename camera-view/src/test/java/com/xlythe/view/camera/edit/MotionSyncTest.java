@@ -130,7 +130,7 @@ public class MotionSyncTest {
         double[][] path = VideoStabilizer.integrate(GYRO_TIMES, RATES, 1);
         long[] frames = frames();
         MotionSync.Result result = MotionSync.match(GYRO_TIMES, path, frames,
-                shifts(path, frames, 0, 3 * FOCAL, 0.5), FOCAL);
+                shifts(path, frames, 0, 4 * FOCAL, 0.5), FOCAL);
         assertTrue(result.trusted);
         assertEquals(1, result.lensRatio, 0);
     }
