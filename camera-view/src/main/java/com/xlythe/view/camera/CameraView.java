@@ -940,8 +940,8 @@ public class CameraView extends FrameLayout {
     /** Warns of a call from another thread, if {@code warned} has not already. */
     private static void warnOffMainThread(@NonNull AtomicBoolean warned, @NonNull String method) {
         if (warned.compareAndSet(false, true)) {
-            Log.w(TAG, method + "() was called off the main thread and is posted there. CameraView"
-                    + " is used from the main thread, like any View.");
+            Log.w(TAG, method + "() was called off the main thread. CameraView is used from the"
+                    + " main thread, like any View.");
         }
     }
 
