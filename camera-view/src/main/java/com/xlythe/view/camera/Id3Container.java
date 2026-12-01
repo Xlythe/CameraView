@@ -21,8 +21,9 @@ import java.util.TimeZone;
 
 /**
  * An MP3, or bare AAC, with an ID3 tag at its start: version 2.2, 2.3 or 2.4 to read, and 2.3
- * or 2.4 to write, keeping the version the file has. A file with only the old ID3v1 tag at its
- * end has that read, and kept up to date as far as its 30 characters allow.
+ * or 2.4 to write, keeping the version the file has, and writing 2.4 into a file that has no
+ * tag, since only 2.4 keeps a time's seconds. A file with only the old ID3v1 tag at its end has
+ * that read, and kept up to date as far as its 30 characters allow.
  *
  * <p>The title is TIT2, the artist TPE1, the description the first COMM, the copyright TCOP,
  * the software TSSE, the recording time TDRC (TYER, TDAT and TIME before 2.4) and the cover the
@@ -296,9 +297,9 @@ final class Id3Container extends MediaContainer {
         return MediaTags.KIND_AUDIO;
     }
 
-    /** The version a changed tag is written in. */
+    /** The version a changed tag is written in: the file's, or 2.4 when it has no tag. */
     private int writeVersion() {
-        return mVersion == 4 ? 4 : 3;
+        return mVersion == 4 || mVersion == 0 ? 4 : 3;
     }
 
     @Override
@@ -545,6 +546,22 @@ final class Id3Container extends MediaContainer {
             }
         }
         return MediaTags.parseIsoTime(iso.toString());
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Version 2.3's TIME holds only the hour and minute, so a time with seconds is refused
+     * rather than cut short. 2.4's TDRC holds the second.</p>
+     */
+    @Override
+    boolean keepsCaptureTime(long millis) {
+        if (writeVersion() == 4) {
+            return true;
+        }
+        Calendar calendar = Calendar.getInstance(TimeZone.getDefault(), Locale.US);
+        calendar.setTimeInMillis(millis);
+        return calendar.get(Calendar.SECOND) == 0;
     }
 
     @Override

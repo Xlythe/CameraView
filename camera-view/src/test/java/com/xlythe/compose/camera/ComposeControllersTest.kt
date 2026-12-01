@@ -13,6 +13,7 @@ import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
@@ -172,5 +173,7 @@ class ComposeControllersTest {
 
         controllerState.value = controller
         assertNotNull(controllerState.value)
+        // A controller written before the query existed promises no second camera.
+        assertFalse(controller.canStreamWith(LensFacing.FRONT))
     }
 }
