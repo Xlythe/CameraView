@@ -47,9 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>The grid is found by difference: the same preview with and without it, whose columns and
  * rows differ only where the lines are. The level is fed readings of up directly, as the
- * sensors would, so the test knows what it should show: lit and level, then tilted, then
- * hidden once the phone leans back. Whether the real sensor reaches it is checked separately,
- * by its listening while shown and not once the activity is in the background.</p>
+ * sensors would, so the test knows what it should show: joined up and lit while level, apart
+ * and in its ordinary colour once tilted, the crosshairs pointing down, joined and lit flat,
+ * then nothing once the phone leans halfway. Whether the real sensor reaches it is checked
+ * separately, by its listening while shown and not once the activity is in the background.</p>
  */
 @RunWith(Parameterized.class)
 public final class GridLevelDeviceTest {
@@ -60,7 +61,7 @@ public final class GridLevelDeviceTest {
     /** Long enough for the preview to settle before frames are compared. */
     private static final long SETTLE_MILLIS = 2_000;
 
-    /** Long enough for the level to have faded in or out and been drawn. */
+    /** Long enough for the level to have eased into place, faded in or out, and been drawn. */
     private static final long FADE_MILLIS = 600;
 
     @Parameterized.Parameters(name = "{0}")
@@ -132,8 +133,9 @@ public final class GridLevelDeviceTest {
     }
 
     /**
-     * Fed readings, the level shows lit while level, in its ordinary colour once tilted, and
-     * hides once the phone leans back; and it reads the real sensor only while it can be seen.
+     * Fed readings, the level shows joined up and lit while level, in its ordinary colour once
+     * tilted, as crosshairs pointing down, and not at all halfway between; and it reads the real
+     * sensor only while it can be seen.
      */
     @Test
     public void theLevelFollowsTheHorizon() throws Exception {
@@ -159,13 +161,19 @@ public final class GridLevelDeviceTest {
             // From here on the test is the sensor, so the real one is let go of.
             sensors.unregisterListener(level);
 
-            // Level, upright in portrait. Fed repeatedly, so the smoothing has caught up.
+            // Level, upright in portrait. Fed repeatedly, so any smoothing has caught up.
             feed(level, 0, 1, 0);
             Bitmap lit = onScreen(camera);
             save(lit, "level-lit");
             int levelColor = level.getLevelColor();
             assertTrue("the level line is not lit at the middle of the preview",
                     nearCentreHas(lit, levelColor));
+            // Joined up, the line runs on through where the gap was into the marks.
+            float density = level.getResources().getDisplayMetrics().density;
+            int gap = Math.round(Math.min(level.getWidth(), level.getHeight())
+                    * LevelIndicator.LINE_FRACTION / 2 + LevelIndicator.GAP_DP * density / 2);
+            assertTrue("the gap is not closed and lit",
+                    near(lit, lit.getWidth() / 2 + gap, lit.getHeight() / 2, levelColor));
 
             // Tilted five degrees clockwise: the line turns and is no longer lit.
             double roll = Math.toRadians(5);
@@ -175,11 +183,31 @@ public final class GridLevelDeviceTest {
             assertTrue("the tilted line is not drawn in its ordinary colour",
                     nearCentreHas(tilted, level.getColor()));
 
-            // Leant back 30 degrees, as when framing something below: it fades out.
+            // Pointing down at a table with its top raised 10 degrees: the moving crosshair
+            // sits 10 degrees towards the bottom of the screen, in the ordinary colour.
+            double tilt = Math.toRadians(10);
+            feed(level, 0, (float) Math.sin(tilt), (float) Math.cos(tilt));
+            Bitmap down = onScreen(camera);
+            save(down, "level-top-down");
+            int offset = Math.round(10 * LevelIndicator.OFFSET_DP_PER_DEGREE * density);
+            assertTrue("the moving crosshair is not where straight down is",
+                    near(down, down.getWidth() / 2, down.getHeight() / 2 + offset,
+                            level.getColor()));
+
+            // Flat: the two crosshairs join into one, lit.
+            feed(level, 0, 0, 1);
+            Bitmap flat = onScreen(camera);
+            save(flat, "level-flat");
+            assertTrue("the crosshairs are not lit at the middle of the preview",
+                    nearCentreHas(flat, levelColor));
+
+            // Leant back 30 degrees, as when framing something below: neither shows.
             double lean = Math.toRadians(30);
             feed(level, 0, (float) Math.cos(lean), (float) Math.sin(lean));
-            InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
-                    assertEquals(0f, level.getAlpha(), 0.01f));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                assertEquals(0f, level.getUprightAlpha(), 0.01f);
+                assertEquals(0f, level.getTopDownAlpha(), 0.01f);
+            });
 
             // In the background it stops reading.
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
@@ -200,10 +228,15 @@ public final class GridLevelDeviceTest {
 
     /** Whether a colour, near enough, is drawn within a few pixels of the middle of the view. */
     private static boolean nearCentreHas(@NonNull Bitmap frame, int color) {
-        int centerX = frame.getWidth() / 2;
-        int centerY = frame.getHeight() / 2;
-        for (int y = centerY - 6; y <= centerY + 6; y++) {
-            for (int x = centerX - 6; x <= centerX + 6; x++) {
+        return near(frame, frame.getWidth() / 2, frame.getHeight() / 2, color);
+    }
+
+    /** Whether a colour, near enough, is drawn within a few pixels of a point. */
+    private static boolean near(@NonNull Bitmap frame, int centerX, int centerY, int color) {
+        for (int y = Math.max(0, centerY - 6); y <= Math.min(frame.getHeight() - 1, centerY + 6);
+                y++) {
+            for (int x = Math.max(0, centerX - 6);
+                    x <= Math.min(frame.getWidth() - 1, centerX + 6); x++) {
                 if (difference(frame.getPixel(x, y), color) < 40) {
                     return true;
                 }

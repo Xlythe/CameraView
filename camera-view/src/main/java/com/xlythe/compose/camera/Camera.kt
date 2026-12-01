@@ -836,9 +836,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
  * @param gridEnabled Draws a grid over the preview, two lines each way dividing what the user sees
  *  of it into thirds, in the theme's colorControlNormal.
- * @param levelEnabled Shows a level over the preview while the phone is held nearly upright, in
- *  portrait or landscape: a line along the horizon that snaps and lights up in the theme's
- *  colorControlActivated within a degree of level.
+ * @param levelEnabled Shows a level over the preview: a line along the horizon while the phone is
+ *  held nearly upright, in portrait or landscape, and crosshairs while it points at the floor or
+ *  the ceiling. Within a degree of level each joins into one and lights up in the theme's
+ *  colorControlActivated.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.
