@@ -44,10 +44,13 @@ public class MainFragment extends CameraFragment {
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
     /**
-     * The time-lapse speeds the speed button steps through, starting from a normal recording: a
-     * crowd at ten times, clouds at thirty, a sunset at a hundred and twenty.
+     * The time-lapse speeds the speed button steps through after a normal recording: a crowd at
+     * ten times, clouds at thirty, a sunset at a hundred and twenty.
      */
-    private static final int[] TIME_LAPSE_SPEEDS = {1, 10, 30, 120};
+    private static final int[] TIME_LAPSE_SPEEDS = {10, 30, 120};
+
+    /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
+    private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
@@ -114,6 +117,12 @@ public class MainFragment extends CameraFragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         mCameraView = view.findViewById(R.id.camera);
+        // The volume keys take pictures here, as in a phone's camera app, and held they record.
+        // Keys reach the focused view, and nothing on this screen takes text, so the camera
+        // holds the focus.
+        mCameraView.setVolumeKeysEnabled(true);
+        mCameraView.setFocusableInTouchMode(true);
+        mCameraView.requestFocus();
         mZoomPresets = view.findViewById(R.id.zoom_presets);
         mExposureControl = view.findViewById(R.id.exposure_control);
         mExposureSlider = view.findViewById(R.id.exposure_slider);
@@ -144,11 +153,16 @@ public class MainFragment extends CameraFragment {
                 cameraView.setMotionPhotoEnabled(checked);
             }
         });
-        // Holding capture records, so a time-lapse is made by holding it at a speed above 1x.
+        // Holding capture records, so a time-lapse is made by holding it above 1x, and a
+        // slow-motion video by holding it below.
         mSpeed.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
-                cameraView.setTimeLapseSpeed(nextTimeLapseSpeed(cameraView.getTimeLapseSpeed()));
+                int[] next = nextSpeed(cameraView.getTimeLapseSpeed(),
+                        cameraView.getSlowMotionFrameRate(),
+                        cameraView.getSupportedSlowMotionFrameRates());
+                cameraView.setTimeLapseSpeed(next[0]);
+                cameraView.setSlowMotionFrameRate(next[1]);
                 showSpeed();
             }
         });
@@ -257,6 +271,7 @@ public class MainFragment extends CameraFragment {
         showRaw();
         showHdr();
         showMotionPhoto();
+        showSpeed();
     }
 
     @Override
@@ -269,26 +284,45 @@ public class MainFragment extends CameraFragment {
         showRaw();
         showHdr();
         showMotionPhoto();
+        showSpeed();
     }
 
-    /** Shows the speed the next recording plays at on the speed button. */
+    /**
+     * Shows the speed the next recording plays at, and goes back to normal speed on a lens that
+     * cannot keep the slow-motion rate asked for.
+     */
     @MainThread
     private void showSpeed() {
         CameraView cameraView = mCameraView;
         if (cameraView == null || mSpeed == null) {
             return;
         }
-        mSpeed.setText(getString(R.string.speed, cameraView.getTimeLapseSpeed()));
+        int rate = cameraView.getSlowMotionFrameRate();
+        if (rate != 0 && !cameraView.getSupportedSlowMotionFrameRates().contains(rate)) {
+            rate = 0;
+            cameraView.setSlowMotionFrameRate(rate);
+        }
+        mSpeed.setText(rate == 0 ? getString(R.string.speed, cameraView.getTimeLapseSpeed())
+                : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
     }
 
-    /** The speed after this one, back to a normal recording after the fastest. */
-    private static int nextTimeLapseSpeed(int speed) {
-        for (int i = 0; i < TIME_LAPSE_SPEEDS.length - 1; i++) {
-            if (TIME_LAPSE_SPEEDS[i] == speed) {
-                return TIME_LAPSE_SPEEDS[i + 1];
+    /**
+     * The speed after this one, as a time-lapse speed and a slow-motion frame rate, one of which
+     * is normal: from a normal recording up through the time-lapse speeds, then through the
+     * slow-motion rates this lens records at, and back to normal.
+     */
+    @VisibleForTesting
+    static int[] nextSpeed(int timeLapseSpeed, int slowMotionFrameRate, List<Integer> rates) {
+        if (slowMotionFrameRate != 0) {
+            int next = rates.indexOf(slowMotionFrameRate) + 1;
+            return new int[] {1, next > 0 && next < rates.size() ? rates.get(next) : 0};
+        }
+        for (int speed : TIME_LAPSE_SPEEDS) {
+            if (speed > timeLapseSpeed) {
+                return new int[] {speed, 0};
             }
         }
-        return TIME_LAPSE_SPEEDS[0];
+        return new int[] {1, rates.isEmpty() ? 0 : rates.get(0)};
     }
 
     /**

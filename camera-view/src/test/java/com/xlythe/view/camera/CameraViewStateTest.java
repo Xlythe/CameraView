@@ -73,6 +73,7 @@ public class CameraViewStateTest {
         cameraView.setStabilizationEnabled(true);
         cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
+        cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
@@ -92,6 +93,7 @@ public class CameraViewStateTest {
         assertTrue(restored.isStabilizationEnabled());
         assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
+        assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());

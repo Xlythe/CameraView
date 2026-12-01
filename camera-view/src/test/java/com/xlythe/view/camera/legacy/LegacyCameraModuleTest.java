@@ -127,6 +127,32 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isUsingFrontFacingCamera());
     }
 
+    /** Asked for a lens the device lacks, the old API opens the one it has and reports it. */
+    @Test
+    public void aMissingFrontLensOpensTheBackOne() {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        module.open();
+
+        assertEquals(0, ShadowCamera.getLastOpenedCameraId());
+        assertFalse(module.isUsingFrontFacingCamera());
+    }
+
+    /** And with only a front lens, that is the one it opens, whatever was asked for. */
+    @Test
+    public void aMissingBackLensOpensTheFrontOne() {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_FRONT, 270);
+
+        module.setLensFacing(CameraView.LensFacing.BACK);
+        module.open();
+
+        assertEquals(0, ShadowCamera.getLastOpenedCameraId());
+        assertTrue(module.isUsingFrontFacingCamera());
+    }
+
     @Test
     public void togglingWalksTheCameraList() {
         module.open();

@@ -72,9 +72,10 @@ pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureC
 maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
 dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-timeLapseSpeed [1 or more], frameRenderer [FrameRenderer, see Filters and masks below] and
-cameraTextureProvider [CameraTextureProvider]. Not every camera can do all of these, so
-CameraState below says which this one supports.
+timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
+frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
+[CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
+one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -107,7 +108,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground and isCapturingPanorama.
+isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -352,6 +353,28 @@ mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() 
   @Override public void onFailure() {}
 });
 ```
+The camera key, Space, Enter and a headset's button take a picture while the view has focus, and so
+does the stylus's button. Held, they record until let go, or burst with
+setKeyHoldAction(KeyHoldAction.BURST). The volume keys do the same once turned on. A camera screen
+with no text fields can let the camera keep the focus; elsewhere, pass keys on from the activity's
+onKeyDown and onKeyUp.
+```java
+mCameraView.setVolumeKeysEnabled(true);
+mCameraView.setFocusableInTouchMode(true);
+mCameraView.requestFocus();
+```
+In Compose, hand the controller the keys the camera's container hears.
+```kotlin
+Box(Modifier.focusRequester(focus).onKeyEvent {
+    cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true
+}.focusable()) {
+    Camera(controller = cameraController)
+}
+```
+VideoView and MediaView answer Space or K (play and pause), J and L (ten seconds back and forward),
+the arrows (five seconds), M (mute) and the media keys while they have focus, and a headset's or
+remote's media keys while they play.
+
 Makes each picture a motion photo: the JPEG carries a short silent clip from about a second and a
 half before the shutter to a second and a half after, which galleries and MediaView play
 ```java
@@ -437,6 +460,25 @@ mCameraView.startRecording();
 ```
 ```kotlin
 Camera(controller = cameraController, timeLapseSpeed = 30)
+```
+
+Slow motion
+-----------------
+Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
+second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
+reports, which are none on many cameras and on front cameras. The rate is read when a recording
+starts, and pictures are refused while a slow-motion recording runs. A recording cannot be both
+slow motion and a time-lapse: one asked to be both fails.
+```java
+List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
+if (!rates.isEmpty()) {
+  mCameraView.setSlowMotionFrameRate(rates.get(rates.size() - 1));
+  mCameraView.startRecording();
+}
+```
+```kotlin
+Camera(controller = cameraController, state = cameraState,
+    slowMotionFrameRate = cameraState.value?.supportedSlowMotionFrameRates?.lastOrNull() ?: 0)
 ```
 
 Focus
@@ -552,6 +594,11 @@ the top of the preview, the recording and the picture, and left stays left, from
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
 frame.getWidth and frame.getHeight are the size of that upright picture.
 
+While the camera frames HDR, the preview through ColorFilter or a background replacement shows in
+HDR as the camera's own preview does, from Android 14, where the camera, the display and the GPU
+can. Recordings and pictures drawn beside it stay SDR. A renderer of your own is always handed
+SDR frames, so the preview through it stays SDR.
+
 For a mask rather than a filter, enterBackgroundReplacement segments the subject out of each frame
 and draws it over a colour or an image, in place of any frame renderer. It takes the frames an
 analyzer would, so it returns false while startFrameAnalysis or the barcode scanner is running,
@@ -639,11 +686,39 @@ A stream runs until you close it, and closing the camera does not close it. When
 the background the video stops, since another app may want the camera, but the audio keeps
 running, so a call carries on.
 
+When the stream goes to another device, ask that device what it can play and pass the answer
+along, and the audio is compressed into the best format the two share. Without it the audio is
+sent uncompressed, which every version of the library plays, so two devices on different versions
+still understand each other.
+```java
+// On the device that will play the stream. Send these bytes however your app asks the other
+// device to start streaming.
+byte[] capabilities = VideoStream.getPlaybackCapabilities();
+
+// On the device with the camera.
+VideoStream stream = mCameraView.stream(new VideoStream.Params.Builder()
+    .setPlaybackCapabilities(capabilities)
+    .setEchoCancellationEnabled(true)
+    .setNoiseSuppressionEnabled(true)
+    .setAutomaticGainControlEnabled(true)
+    .build());
+```
+A lossy stream lowers its bit rate when whoever reads it falls behind and raises it again,
+gradually, once they catch up. Below about 150kbps it sends fewer frames, and then smaller ones,
+rather than blurrier ones. If your link confirms what arrived, report it and the stream notices a
+slowdown sooner.
+```java
+stream.reportVideoReceived(totalBytesReceived);
+```
+In Compose, pass the same parameters to `cameraController.stream(params)`.
+
 
 Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
-more to do. MediaTags reads and writes it afterwards, the same way for pictures, videos and sound:
+more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
+of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
+pictures, videos and sound:
 JPEG, PNG, WebP, HEIF and AVIF, MP4 and QuickTime, MP3, FLAC, Ogg and WAV, and reads it from DNG
 and other camera raws, Matroska and WebM. It works out the format from the file's own bytes.
 ```java
@@ -651,7 +726,7 @@ MediaTags tags = MediaTags.open(file);    // or MediaTags.open(context, uri)
 tags.setTitle("Harbour at dawn");
 tags.setAuthor("A. Photographer");
 tags.setLocation(null);                   // removes it
-tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).build());
+tags.setAmbientConditions(new AmbientConditions.Builder().setTemperature(21.5).setIlluminance(320).build());
 tags.save();
 ```
 Each setter returns false when the file cannot keep that field. A field the format has no place
@@ -759,7 +834,39 @@ What shows depends on what the device decodes:
 | HLG and PQ videos, in HDR | Android 14 and newer, on a screen that shows HDR; 360° videos on a GPU that samples 10-bit frames |
 | Videos and sound | the codecs the device has; 10-bit, Dolby Vision and AV1 vary the most. A video none of them decodes fails rather than playing its sound over nothing |
 | H.264 video, as most phones record it | Baseline on every version; High where the device has a decoder for it, which the decoders Android 5.1 and older come with are not |
-| TIFF, JPEG XL, AVI | not shown |
+| JPEG XL | with the [JPEG XL add-on](#jpeg-xl), Android 5.0 and newer, in HDR on Android 14 and newer; without it, not shown |
+| TIFF, AVI | not shown |
+
+JPEG XL
+-----------------
+MediaView shows JPEG XL, and PictureEditor edits it, with an add-on. It is a separate artifact
+because it carries a native decoder, which an app that never shows JPEG XL shouldn't have to ship.
+Add it beside camera-view, at the same version:
+```groovy
+dependencies {
+  implementation 'com.xlythe:camera-view:3.0.0'
+  implementation 'com.xlythe:camera-view-jxl:3.0.0'
+}
+```
+There is nothing to call. The picture shows upright, in HDR where the device can, and its
+metadata reads and writes through MediaTags as any other format's. The add-on needs minSdk 21.
+
+It adds one native library for each ABI the app ships. An app bundle delivers each device only
+its own:
+
+| ABI | Adds |
+|---|---|
+| arm64-v8a | 2.0 MB |
+| armeabi-v7a | 0.8 MB |
+| x86_64 | 1.6 MB |
+| x86 | 1.4 MB |
+
+Without the add-on, a JPEG XL fails cleanly: MediaView calls `onMediaFailed` and shows its error
+placeholder, and PictureEditor calls `onFailure`. MediaTags still reads and writes its metadata.
+
+The decoder is built from libjxl, Highway, Brotli and skcms, under BSD-3-Clause, MIT and Apache-2.0
+licences. Their notices are in the add-on's classes under `META-INF/camera-view-jxl/`, for your
+app's open source licences screen.
 
 Editing pictures
 -----------------
@@ -815,6 +922,33 @@ Overlays(canvasWidth = width, canvasHeight = height)
 val file = editPicture(context, uri, output, edits)
 ```
 None of the views draws text; each takes its colours from the theme.
+
+SelectionView lets the user tap an object in a picture or draw a loop around it, and ObjectSelector
+picks it out: a mask the size of the picture, and a cutout at its bounds with everything around it
+transparent. The objects are the people the background segmenter finds, each separately. A loop
+around anything else cuts out what it encloses. What happens next, such as filling the hole or
+lifting the cutout into OverlayView, is up to your app. ObjectSelector blocks, so call it off the
+main thread. On the core build it needs `com.google.mlkit:segmentation-selfie` in your own
+dependencies.
+```java
+ObjectSelector selector = new ObjectSelector(picture);
+mSelectionView.setCanvasSize(picture.getWidth(), picture.getHeight());
+mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
+  @Override public void onTap(float x, float y) {
+    executor.execute(() -> show(selector.selectAt(x, y)));
+  }
+
+  @Override public void onLoop(float[] loop) {
+    executor.execute(() -> show(selector.selectWithin(loop)));
+  }
+});
+// show() posts to the main thread: mSelectionView.setSelection(selection), null included, then use
+// selection.getMask(), selection.getCutout() and selection.getBounds().
+```
+```kotlin
+ObjectSelection(canvasWidth = width, canvasHeight = height, selection = selection,
+    onTap = { x, y -> scope.launch(Dispatchers.Default) { selection = selector.selectAt(x, y) } })
+```
 
 VideoEditor
 -----------------
