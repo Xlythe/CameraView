@@ -85,6 +85,7 @@ class CameraSettingsTest {
             motionPhotoEnabled = true
             shutterSoundEnabled = false
             shutterSound = 42
+            slowMotionFrameRate = 120
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -115,6 +116,7 @@ class CameraSettingsTest {
         assertEquals(true, after.motionPhotoEnabled)
         assertEquals(false, after.shutterSoundEnabled)
         assertEquals(42, after.shutterSound)
+        assertEquals(120, after.slowMotionFrameRate)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -220,6 +222,26 @@ class CameraSettingsTest {
 
         assertEquals(CameraView.Quality.LOW, requireCameraView().quality)
         assertNotSame("the session carries the quality", session, activeSession())
+    }
+
+    /**
+     * The volume keys and the hold action, asked of the controller before the camera shows it, as
+     * an app asks once at the start, reach the camera once it binds.
+     */
+    @Test
+    fun keySettingsAskedBeforeTheCameraReachIt() {
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            controller.setVolumeKeysEnabled(true)
+            controller.setKeyHoldAction(KeyHoldAction.BURST)
+            Camera(controller = controller)
+        }
+        awaitUntil { requireCameraView().isOpen }
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isVolumeKeysEnabled)
+        assertEquals(CameraView.KeyHoldAction.BURST, requireCameraView().keyHoldAction)
     }
 
     /** Calls before any camera shows the controller are dropped, and say so, rather than throw. */
