@@ -259,7 +259,7 @@ public class VideoStabilizerTest {
             frameTimes[i] = 10_000L + i * 33_333L;
         }
         RecordedMotion motion = RecordedMotion.of(gyroTimes, gyro, frameTimes, 1, 1280, 720, 90,
-                27, false);
+                27, false, false);
         double[][] homographies = VideoStabilizer.homographies(motion, 90, 720, 1280, 0, 1);
         assertEquals(60, homographies.length);
         double shift = 0;

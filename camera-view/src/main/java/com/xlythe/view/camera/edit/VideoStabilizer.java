@@ -78,7 +78,7 @@ final class VideoStabilizer {
             int height, long offsetUs, double lensRatio) {
         double[][] rates = new double[motion.getGyroscope().length][];
         for (int i = 0; i < rates.length; i++) {
-            rates[i] = arrivalRates(motion.getGyroscope()[i], arrivalTurn, motion.isFront());
+            rates[i] = arrivalRates(motion.getGyroscope()[i], arrivalTurn, motion.isMirrored());
         }
         long[] exposures = exposureTimesUs(motion.getFrameTimesUs());
         for (int i = 0; i < exposures.length; i++) {

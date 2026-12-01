@@ -901,6 +901,10 @@ public abstract class ICameraModule {
         if (front != null) {
             metadata.set(VideoMetadata.Tag.CAMERA_IDENTIFIER,
                     front ? RecordedMotion.FRONT : RecordedMotion.BACK);
+            // Which way round the backend stored the picture: the old API stores a front
+            // camera's as the lens saw it, the others mirrored as the preview showed it.
+            metadata.setLibraryKey(VideoMetadata.KEY_MIRRORED,
+                    front && isFrontVideoMirrored() ? 1 : 0);
         }
         int focalLength35mm = focalLength35mm(file, mRecordingLens);
         if (focalLength35mm > 0) {

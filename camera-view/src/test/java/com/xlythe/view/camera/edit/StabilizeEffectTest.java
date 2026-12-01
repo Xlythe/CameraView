@@ -68,6 +68,6 @@ public class StabilizeEffectTest {
 
     private static RecordedMotion motion(int width, int height, int rotation) {
         return RecordedMotion.of(new long[] {0, 5_000}, new double[][] {{0, 0, 0}, {0, 0, 0}},
-                FRAMES, 1, width, height, rotation, 27, false);
+                FRAMES, 1, width, height, rotation, 27, false, false);
     }
 }
