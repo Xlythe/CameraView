@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -109,12 +110,16 @@ class CameraComposableTest {
                 imageConfirmationEnabled = true,
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
+                gridEnabled = true,
+                levelEnabled = true,
                 controller = controller,
             )
         }
         compose.waitForIdle()
 
         val camera = requireCameraView()
+        assertTrue(camera.isGridEnabled)
+        assertTrue(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.LOW, camera.quality)
         assertEquals(CameraView.Flash.ON, camera.flash)
         assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
@@ -136,6 +141,8 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
+        assertFalse(camera.isGridEnabled)
+        assertFalse(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.HIGH, camera.quality)
         assertEquals(CameraView.Flash.AUTO, camera.flash)
         assertTrue(camera.isPinchToZoomEnabled)
@@ -256,6 +263,26 @@ class CameraComposableTest {
         camera.stopRecording()
         camera.exitBarcodeScanner()
         compose.waitForIdle()
+    }
+
+    /** The controller answers for the camera it holds, as the view does. */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerSaysWhichLensCanStreamBesideIt() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            val controller = mutableStateOf<CameraController?>(null)
+            compose.setContent { Camera(lensFacing = LensFacing.BACK, controller = controller) }
+            compose.waitForIdle()
+            val camera = requireNotNull(controller.value)
+
+            assertTrue(camera.canStreamWith(LensFacing.FRONT))
+            assertFalse(camera.canStreamWith(LensFacing.BACK))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
     }
 
     @Test

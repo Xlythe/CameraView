@@ -119,6 +119,12 @@ class CameraSettings {
     @setparam:RawRes
     var shutterSound by mutableIntStateOf(0)
 
+    /** Whether a grid over the preview divides what the user sees of it into thirds. */
+    var gridEnabled by mutableStateOf(false)
+
+    /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
+    var levelEnabled by mutableStateOf(false)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -134,7 +140,7 @@ class CameraSettings {
                     it.pictureFormat.name, it.dynamicRange.name, it.extension.name,
                     it.pictureQuality, it.stabilizationEnabled, it.lowLightBoostEnabled,
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
-                    it.slowMotionFrameRate,
+                    it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                 )
             },
             restore = { saved ->
@@ -163,6 +169,8 @@ class CameraSettings {
                     shutterSoundEnabled = saved[21] as Boolean
                     shutterSound = saved[22] as Int
                     slowMotionFrameRate = saved[23] as Int
+                    gridEnabled = saved[24] as Boolean
+                    levelEnabled = saved[25] as Boolean
                 }
             },
         )

@@ -13,6 +13,7 @@ import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -86,6 +87,8 @@ class CameraSettingsTest {
             shutterSoundEnabled = false
             shutterSound = 42
             slowMotionFrameRate = 120
+            gridEnabled = true
+            levelEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -117,6 +120,8 @@ class CameraSettingsTest {
         assertEquals(false, after.shutterSoundEnabled)
         assertEquals(42, after.shutterSound)
         assertEquals(120, after.slowMotionFrameRate)
+        assertEquals(true, after.gridEnabled)
+        assertEquals(true, after.levelEnabled)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -131,6 +136,29 @@ class CameraSettingsTest {
         assertNull(settings!!.zoomRatio)
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
+    }
+
+    /** The grid and the level are off unless asked for, and reach the camera when they change. */
+    @Test
+    fun theGridAndLevelReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isGridEnabled)
+        assertFalse(requireCameraView().isLevelEnabled)
+
+        settings.gridEnabled = true
+        settings.levelEnabled = true
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isGridEnabled)
+        assertTrue(requireCameraView().isLevelEnabled)
+
+        settings.gridEnabled = false
+        compose.waitForIdle()
+
+        assertFalse(requireCameraView().isGridEnabled)
+        assertTrue(requireCameraView().isLevelEnabled)
     }
 
     /** A setting changed after the camera shows reaches the camera. */
