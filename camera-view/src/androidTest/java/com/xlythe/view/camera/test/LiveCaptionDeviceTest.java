@@ -186,6 +186,10 @@ public class LiveCaptionDeviceTest {
         assertNotNull("onTranslationAvailable was never called", translationAvailable.get());
         Log.i(TAG, "isTranslationSupported " + translate + ", onTranslationAvailable "
                 + translationAvailable.get());
+        // A translator is made only for a pair the service lists: Samsung's makes one for any
+        // pair, then answers every request with an error.
+        assertEquals("isTranslationSupported and onTranslationAvailable disagree",
+                translate, translationAvailable.get());
         if (translationAvailable.get()) {
             // Each translation lands on the line it translates: the same index, and the same
             // words, as a report of that line made before it.

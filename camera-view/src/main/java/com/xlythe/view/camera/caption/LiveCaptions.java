@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -102,6 +103,14 @@ public final class LiveCaptions {
     /** Failures in a row, with nothing heard between them, after which the recognizer is broken. */
     @VisibleForTesting static final int MAX_CONSECUTIVE_FAILURES = 20;
 
+    /** Asks the translation service which languages it holds, which blocks, off the main thread. */
+    private static final Executor TRANSLATION_CHECKS = Executors.newSingleThreadExecutor(
+            runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-Translation");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     /** Hears what is said as it is said, on the main thread. */
     public interface OnLiveCaptionListener {
         /**
@@ -160,6 +169,12 @@ public final class LiveCaptions {
                 @NonNull Executor executor, @NonNull TranslationCallback callback);
     }
 
+    /** Says whether the device's translation service holds a pair of languages. */
+    interface TranslationReadiness {
+        @WorkerThread
+        boolean isReady(@NonNull Context context, @NonNull Locale from, @NonNull Locale to);
+    }
+
     /** The application context, for the recognizer and translator. */
     @NonNull private final Context mContext;
     /** Makes the translator. */
@@ -209,19 +224,43 @@ public final class LiveCaptions {
     private int mSession;
 
     public LiveCaptions(@NonNull Context context) {
-        this(context, (ctx, from, to, executor, callback) -> {
-            if (Build.VERSION.SDK_INT >= 31) {
-                LiveTranslation.create(ctx, from, to, executor, callback);
-            } else {
-                executor.execute(() -> callback.onTranslation(null));
-            }
-        });
+        this(context, whenReady(LiveCaptions::isTranslationSupported,
+                (ctx, from, to, executor, callback) -> {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        LiveTranslation.create(ctx, from, to, executor, callback);
+                    } else {
+                        executor.execute(() -> callback.onTranslation(null));
+                    }
+                }, TRANSLATION_CHECKS));
     }
 
     @VisibleForTesting
     LiveCaptions(@NonNull Context context, @NonNull Translations translations) {
         mContext = context.getApplicationContext();
         mTranslations = translations;
+    }
+
+    /**
+     * Makes translators only for a pair the translation service lists as on the device, so
+     * {@link OnLiveCaptionListener#onTranslationAvailable} agrees with
+     * {@link #isTranslationSupported}. A service can hand out a translator for a pair it can't
+     * translate: Samsung's lists no pairs, yet makes a translator for any, and answers every
+     * request with an error.
+     *
+     * @param checks where the service is asked, since asking blocks
+     */
+    @VisibleForTesting
+    @NonNull
+    static Translations whenReady(@NonNull TranslationReadiness readiness,
+            @NonNull Translations translations, @NonNull Executor checks) {
+        return (context, from, to, executor, callback) -> checks.execute(() -> {
+            if (readiness.isReady(context, from, to)) {
+                executor.execute(() -> translations.create(context, from, to, executor, callback));
+            } else {
+                Log.i(TAG, "The translation service doesn't hold " + from + " to " + to);
+                executor.execute(() -> callback.onTranslation(null));
+            }
+        });
     }
 
     /** Whether this device has a speech recognizer to caption with. */

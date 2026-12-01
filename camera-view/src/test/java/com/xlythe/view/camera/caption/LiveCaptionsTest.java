@@ -364,6 +364,56 @@ public class LiveCaptionsTest {
         assertNull(listener.last().getTranslation());
     }
 
+    /**
+     * Samsung's translation service lists no pairs, yet makes a translator for any and answers
+     * every request with an error. So a translator is asked for only for a pair the service
+     * lists, and onTranslationAvailable agrees with isTranslationSupported.
+     */
+    @Test
+    public void aTranslatorIsAskedForOnlyForAPairTheServiceHolds() {
+        List<Locale[]> asked = new ArrayList<>();
+        List<Runnable> checks = new ArrayList<>();
+        LiveCaptions captions = new LiveCaptions(context, LiveCaptions.whenReady(
+                (ctx, from, to) -> {
+                    asked.add(new Locale[] {from, to});
+                    return false;
+                }, translations, checks::add));
+        captions.setOnLiveCaptionListener(listener);
+        captions.setLanguage(Locale.ENGLISH);
+        captions.setTranslationLanguage(new Locale("es"));
+        captions.start();
+        idle();
+        assertTrue("the service is asked off the main thread", asked.isEmpty());
+        assertEquals(1, checks.size());
+
+        checks.get(0).run();
+        idle();
+
+        assertEquals(1, asked.size());
+        assertEquals(Locale.ENGLISH, asked.get(0)[0]);
+        assertEquals(new Locale("es"), asked.get(0)[1]);
+        assertNull("no translator is asked for", translations.pending);
+        assertEquals(Arrays.asList(false), listener.translationAvailable);
+        shadowOf(recognizer()).triggerOnResults(results("Hello"));
+        assertEquals("Hello", listener.last().getText());
+        assertNull(listener.last().getTranslation());
+    }
+
+    @Test
+    public void aPairTheServiceHoldsGetsATranslator() {
+        LiveCaptions captions = new LiveCaptions(context, LiveCaptions.whenReady(
+                (ctx, from, to) -> true, translations, Runnable::run));
+        captions.setOnLiveCaptionListener(listener);
+        captions.setTranslationLanguage(Locale.JAPANESE);
+        captions.start();
+        idle();
+        assertEquals(Locale.JAPANESE, translations.to);
+
+        translations.ready();
+
+        assertEquals(Arrays.asList(true), listener.translationAvailable);
+    }
+
     @Test
     public void aTranslatorReadyAfterStopIsLetGo() {
         LiveCaptions captions = captions();
