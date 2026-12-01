@@ -362,7 +362,9 @@ public class FinishPictureAfterCloseTest {
         return device;
     }
 
+    /** Whether a device is closed, once every close handed to the closing thread has run. */
     private static boolean isClosed(CameraDevice device) {
+        DeviceCloser.awaitIdleForTesting();
         return ReflectionHelpers.getField(Shadow.extract(device), "closed");
     }
 

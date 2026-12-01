@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.location.Location;
@@ -239,6 +240,12 @@ public class LegacyCameraModule extends ICameraModule {
             applyPreviewFpsRange(mCamera);
             applyShutterSound();
             transformPreview(getWidth(), getHeight(), getPreviewWidth(), getPreviewHeight(), cameraOrientation);
+            SurfaceTexture texture = getSurfaceTexture();
+            if (texture != null) {
+                // This API streams at its preview size whatever the texture says. The texture is
+                // kept at that size too, so a resize leaves its buffers as the other backends'.
+                setPreviewBufferSize(this, texture, getPreviewWidth(), getPreviewHeight());
+            }
 
             mCamera.startPreview();
             onZoomRatioApplied(zoomRatio);
@@ -261,6 +268,7 @@ public class LegacyCameraModule extends ICameraModule {
             }
             mCamera = null;
             mPreviewSize = null;
+            clearPreviewBufferSize(this);
             onCameraError(e);
         }
     }
@@ -608,6 +616,7 @@ public class LegacyCameraModule extends ICameraModule {
                 mClosingCamera = mCamera;
                 mCamera = null;
                 mPreviewSize = null;
+                clearPreviewBufferSize(this);
                 mHandler.postDelayed(mFinishPictureTimeout, FINISH_PICTURE_TIMEOUT_MILLIS);
                 return;
             }
@@ -616,6 +625,7 @@ public class LegacyCameraModule extends ICameraModule {
             mCamera.release();
             mCamera = null;
             mPreviewSize = null;
+            clearPreviewBufferSize(this);
             // A released camera delivers no picture still being taken, so one that had not
             // reached its shutter fails now.
             mTakingPicture = false;
