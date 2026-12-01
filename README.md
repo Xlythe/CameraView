@@ -614,6 +614,18 @@ mCameraView.startFrameAnalysis(frame -> {
 mCameraView.stopFrameAnalysis();
 ```
 
+PalmDetector is an analyzer that reports an open palm held up for a moment, for a palm timer: start
+your countdown in onPalm. It reports once per raised hand, and only reports. It runs MediaPipe's
+gesture recognizer: add `com.google.mediapipe:tasks-vision` to your dependencies and Google's
+`gesture_recognizer.task` model to your assets, or pass its file. It needs API 24, and
+PalmDetector.isAvailable says whether MediaPipe is there.
+```java
+PalmDetector palms = new PalmDetector(context, () -> startCountdown());
+mCameraView.startFrameAnalysis(palms, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+mCameraView.stopFrameAnalysis();
+palms.close(); // releases the model
+```
+
 Panoramas
 -----------------
 startPanorama sweeps a panorama or a photosphere. CameraView draws the guide over its own
