@@ -93,6 +93,67 @@ public class LensCalibrationTest {
         assertTrue(Float.isNaN(LensCalibration.estimate(north, south)));
     }
 
+    @Test
+    public void refining_bringsARoughScaleToTheLens() {
+        // The emulator's lens again, settled six percent long, as the first quick measurement
+        // can: still frames twenty degrees apart then say what it really is.
+        float published = TRUE_FOCAL * 0.55f;
+        LensCalibration calibration = settled(published);
+        float rough = 1.06f / 0.55f;
+        float refined = Float.NaN;
+        for (int i = 0; i < 6; i++) {
+            float yaw = i * 20f;
+            float scale = calibration.refine(TestScene.render(pose(yaw, TRUE_FOCAL)),
+                    matrixOf(uprightFacing(yaw)), pose(yaw, published * rough), rough);
+            if (!Float.isNaN(scale)) {
+                refined = scale;
+            }
+        }
+        assertEquals(1f / 0.55f, refined, 0.01f / 0.55f);
+    }
+
+    @Test
+    public void refining_leavesAScaleThatIsRightAlone() {
+        LensCalibration calibration = settled(TRUE_FOCAL);
+        for (int i = 0; i < 6; i++) {
+            float yaw = i * 20f;
+            assertTrue(Float.isNaN(calibration.refine(TestScene.render(pose(yaw, TRUE_FOCAL)),
+                    matrixOf(uprightFacing(yaw)), pose(yaw, TRUE_FOCAL), 1f)));
+        }
+    }
+
+    @Test
+    public void refining_waitsForTheScaleToSettle() {
+        LensCalibration calibration = new LensCalibration();
+        assertTrue(Float.isNaN(calibration.refine(TestScene.render(pose(0f, TRUE_FOCAL)),
+                matrixOf(uprightFacing(0f)), pose(0f, TRUE_FOCAL), 1f)));
+    }
+
+    @Test
+    public void refining_findsTheScaleToAFractionOfAStep() {
+        // Two still frames 24 degrees apart, the lens 3.3 percent longer than the scale in use.
+        float scale = 1f / 1.033f;
+        float estimate = LensCalibration.estimateNear(
+                new LensCalibration.Thumbnail(TestScene.render(pose(0f, TRUE_FOCAL)),
+                        matrixOf(uprightFacing(0f)), pose(0f, TRUE_FOCAL * scale),
+                        LensCalibration.REFINING_SIDE, scale),
+                new LensCalibration.Thumbnail(TestScene.render(pose(24f, TRUE_FOCAL)),
+                        matrixOf(uprightFacing(24f)), pose(24f, TRUE_FOCAL * scale),
+                        LensCalibration.REFINING_SIDE, scale),
+                scale);
+        assertEquals(1f, estimate, 0.004f);
+    }
+
+    /** A calibration settled on frames of a steady turn. */
+    private static LensCalibration settled(float publishedFocal) {
+        LensCalibration calibration = new LensCalibration();
+        for (int i = 0; i < 12 && !calibration.isDone(); i++) {
+            offer(calibration, i * 9f, publishedFocal);
+        }
+        assertTrue(calibration.isDone());
+        return calibration;
+    }
+
     /** Offers frames of a steady turn until the calibration settles, and returns its scale. */
     private static float calibrate(float publishedFocal) {
         LensCalibration calibration = new LensCalibration();

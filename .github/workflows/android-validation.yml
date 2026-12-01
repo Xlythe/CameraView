@@ -70,6 +70,10 @@ jobs:
 
   managed-device:
     needs: verify
+    # Emulator time is most of a run's cost, so the device suite runs only when asked for and
+    # weekly. Pull requests and master get the verify job; device suites for them run on the
+    # project's own emulator host, once per batch of pull requests rather than per push.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # One runner per device, so an emulator going down costs only its own results.
