@@ -162,8 +162,12 @@ public final class ArCoreSession implements ArTracker {
     /** Where the texture's corners last landed in the camera image. */
     private final float[] mCorners = new float[TEXTURE_CORNERS.length];
 
-    /** {@link #mCorners} as of the last time the matrices were worked out from them. */
+    /** {@link #mCorners} as of the last time the texture's matrix was worked out from them. */
     private final float[] mLastCorners = new float[TEXTURE_CORNERS.length];
+
+    /** Where the texture sits in the image, as of {@link #mLastCorners}. */
+    @Nullable
+    private float[] mBounds;
 
     /** The matrix to sample the texture with, shaped like a SurfaceTexture's. */
     private float[] mTextureMatrix;
@@ -254,7 +258,9 @@ public final class ArCoreSession implements ArTracker {
                 session.setCameraConfig(backConfigs.get(0));
             }
             Config config = new Config(session);
-            config.setFocusMode(Config.FocusMode.AUTO);
+            // The focus is left at ARCore's default, which it picks for tracking: fixed on most
+            // phones, and automatic only where tracking needs it.
+
             // The renderer asks for a frame when the camera delivers one, so ARCore has no reason
             // to block it waiting for the next.
             config.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);
@@ -565,6 +571,9 @@ public final class ArCoreSession implements ArTracker {
     /**
      * Works out the texture's matrix and the buffer's intrinsics from where the texture sits in
      * the camera image, which is what ARCore's pose and intrinsics describe.
+     *
+     * <p>The intrinsics are read for every frame, as ARCore updates them: a frame projected with
+     * an earlier frame's lens would put what is drawn a little off what the frame shows.</p>
      */
     @WorkerThread
     private void readTexture(@NonNull Frame frame, @NonNull Camera camera) {
@@ -575,22 +584,22 @@ public final class ArCoreSession implements ArTracker {
             // Not every ARCore can relate the two, and the texture's own intrinsics serve.
             Arrays.fill(mCorners, Float.NaN);
         }
-        if (mHasIntrinsics && Arrays.equals(mCorners, mLastCorners)) {
-            return;
-        }
         try {
             if (isFinite(mCorners)) {
                 // Where the texture sits in the image ARCore tracks with, which says which way
                 // round it holds the frame as well as how much of it.
-                float[] bounds = ArMath.textureBounds(mCorners);
+                if (mBounds == null || !Arrays.equals(mCorners, mLastCorners)) {
+                    mBounds = ArMath.textureBounds(mCorners);
+                    mTextureMatrix =
+                            GlMath.multiply(ArMath.bufferToTexture(mCorners), mCameraRequest);
+                    System.arraycopy(mCorners, 0, mLastCorners, 0, mCorners.length);
+                }
                 CameraIntrinsics image = camera.getImageIntrinsics();
                 float[] focal = image.getFocalLength();
                 float[] principal = image.getPrincipalPoint();
                 int[] dimensions = image.getImageDimensions();
                 mIntrinsics = ArMath.bufferIntrinsics(focal[0], focal[1], principal[0],
-                        principal[1], dimensions[0], dimensions[1], bounds);
-                mTextureMatrix =
-                        GlMath.multiply(ArMath.bufferToTexture(mCorners), mCameraRequest);
+                        principal[1], dimensions[0], dimensions[1], mBounds);
             } else {
                 // Unrelated to the image until tracking starts, so the texture's own intrinsics,
                 // for a texture held the way the camera reads its frames out.
@@ -601,7 +610,6 @@ public final class ArCoreSession implements ArTracker {
                 mIntrinsics = ArMath.bufferIntrinsics(focal[0], focal[1], principal[0],
                         principal[1], dimensions[0], dimensions[1], FULL_IMAGE);
             }
-            System.arraycopy(mCorners, 0, mLastCorners, 0, mCorners.length);
             mHasIntrinsics = true;
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "ARCore described its camera in a way that cannot be drawn", error);
@@ -800,6 +808,7 @@ public final class ArCoreSession implements ArTracker {
         mDepthTextureName = 0;
         mDepthTimestampNanos = 0;
         mHasIntrinsics = false;
+        mBounds = null;
         mTracking = false;
         mReported = null;
     }
