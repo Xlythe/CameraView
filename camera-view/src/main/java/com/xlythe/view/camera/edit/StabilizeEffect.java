@@ -158,7 +158,8 @@ final class StabilizeEffect implements GlEffect {
         long[] times = motion.getGyroscopeTimesUs();
         double[][] rates = new double[times.length][];
         for (int i = 0; i < rates.length; i++) {
-            rates[i] = VideoStabilizer.arrivalRates(motion.getGyroscope()[i], 0, motion.isMirrored());
+            rates[i] = VideoStabilizer.arrivalRates(motion.getGyroscope()[i], 0,
+                    motion.isMirrored());
         }
         long from = FrameMotion.windowStartUs(times, rates, motion.getFrameTimesUs(), startUs);
         FrameMotion measured = FrameMotion.measure(file, motion.getFrameTimesUs(), from,
