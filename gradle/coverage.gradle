@@ -128,6 +128,8 @@ def metadataCoverageIncludes = [
         'com/xlythe/view/camera/IsoBoxes$*.class',
         'com/xlythe/view/camera/JpegContainer.class',
         'com/xlythe/view/camera/JpegContainer$*.class',
+        'com/xlythe/view/camera/JxlContainer.class',
+        'com/xlythe/view/camera/JxlContainer$*.class',
         'com/xlythe/view/camera/MatroskaContainer.class',
         'com/xlythe/view/camera/MatroskaContainer$*.class',
         'com/xlythe/view/camera/MediaContainer.class',
