@@ -852,6 +852,19 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes how long the sensor took to read a frame out, from its first row to its last, as
+     * the camera reports it for each frame while recording.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onFrameReadout(long readoutNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onReadout(readoutNs);
+        }
+    }
+
+    /**
      * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
      * backend that hears of frames only that way. The preview shows frames late and skips some,
      * so the frames it never showed before the recorder's stop are counted along the frame rate.

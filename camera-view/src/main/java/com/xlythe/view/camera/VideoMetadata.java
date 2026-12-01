@@ -84,6 +84,14 @@ public final class VideoMetadata {
      */
     static final String KEY_MIRRORED = "com.xlythe.camera.mirrored";
 
+    /**
+     * The key that says how far a recording's picture is stored turned clockwise from the
+     * sensor's own, 0, 90, 180 or 270: the sensor reads its rows out from the top of its own
+     * picture down, so this says which way a rolling shutter runs across the stored one. Only
+     * this library writes and reads it.
+     */
+    static final String KEY_PICTURE_TURN = "com.xlythe.camera.picture-turn";
+
     private static final int TYPE_UTF8 = 1;
     private static final int TYPE_JPEG = 13;
     private static final int TYPE_PNG = 14;
@@ -206,7 +214,13 @@ public final class VideoMetadata {
          * one that would give a 36 by 24 mm frame the same diagonal field of view.
          */
         CAMERA_FOCAL_LENGTH_35MM(null, "com.apple.quicktime.camera.focal_length.35mm_equivalent",
-                TYPE_SIGNED);
+                TYPE_SIGNED),
+        /**
+         * How long the sensor takes to read a frame out, from its first row to its last, in
+         * whole microseconds: a rolling shutter's skew.
+         */
+        CAMERA_FRAME_READOUT_TIME(null,
+                "com.apple.quicktime.camera.framereadouttimeinmicroseconds", TYPE_SIGNED);
 
         /** The three characters after the ©, or null for a field with no user-data box. */
         @Nullable private final String mKey;
