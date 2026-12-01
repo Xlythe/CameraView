@@ -540,7 +540,13 @@ public final class FakeCamera2 {
     }
 
     /** Runs everything the backend posted to the main looper. */
-    static void idleMainLooper() {
+    public static void idleMainLooper() {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        // Devices close on a thread of their own and report onClosed back on the main looper,
+        // which is what a lens switch waits for before opening the next lens.
+        for (int round = 0; round < 2; round++) {
+            DeviceCloser.awaitIdleForTesting();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        }
     }
 }
