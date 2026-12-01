@@ -594,7 +594,7 @@ public abstract class ICameraModule {
      * and background blur.
      */
     @MainThread
-    public final void capturePicture(@NonNull File file) {
+    final void capturePicture(@NonNull File file) {
         int photoMode = getProcessedPhotoMode();
         if (photoMode != CameraView.PhotoMode.NONE && PhotoModeProcessor.takesBurst(photoMode)) {
             takeMergedPicture(file, photoMode);
@@ -1201,6 +1201,7 @@ public abstract class ICameraModule {
      *
      * @throws IllegalArgumentException for a number that is not a {@link CameraView.PhotoMode}
      */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread
     public void setPhotoMode(@CameraView.PhotoMode int photoMode) {
         setPhotoMode(photoMode, false /* ownOnly */);
@@ -1236,6 +1237,7 @@ public abstract class ICameraModule {
     }
 
     /** The photo mode asked for, which the active camera may not have. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread
     @CameraView.PhotoMode
     public synchronized int getPhotoMode() {
@@ -1246,6 +1248,7 @@ public abstract class ICameraModule {
      * Whether the active camera can take pictures in a photo mode: through its own processing,
      * or through the library's where it has none. NONE always.
      */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread
     public boolean isPhotoModeSupported(@CameraView.PhotoMode int photoMode) {
         if (photoMode == CameraView.PhotoMode.NONE) {
