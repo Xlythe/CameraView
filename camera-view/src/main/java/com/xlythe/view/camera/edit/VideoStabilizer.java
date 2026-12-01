@@ -187,7 +187,6 @@ final class VideoStabilizer {
      * picture across its width turns the camera the other way about y and z, which is the same
      * homography as a camera turning by (x, -y, -z), a proper turn.
      */
-    @VisibleForTesting
     @NonNull
     static double[] arrivalRates(@NonNull double[] stored, int arrivalTurn, boolean mirrored) {
         double[] rates = {stored[0], stored[1], stored[2]};
@@ -210,7 +209,6 @@ final class VideoStabilizer {
      * by how much longer the picture's diagonal is, in pixels, than a 36 by 24 mm frame's, in
      * millimetres.
      */
-    @VisibleForTesting
     static double focalLengthPixels(double focalLength35mm, int width, int height) {
         return focalLength35mm * Math.hypot(width, height) / FULL_FRAME_DIAGONAL_MM;
     }
@@ -222,7 +220,6 @@ final class VideoStabilizer {
      * when its exposure started. The usual interval is the median one, which dropped frames
      * leave as it is.
      */
-    @VisibleForTesting
     @NonNull
     static long[] exposureTimesUs(@NonNull long[] frameTimesUs) {
         if (frameTimesUs.length < 2) {
@@ -249,7 +246,6 @@ final class VideoStabilizer {
      * @param rates each reading, in radians a second
      * @param timeScale how much longer the movie shows a moment than it took
      */
-    @VisibleForTesting
     @NonNull
     static double[][] integrate(@NonNull long[] timesUs, @NonNull double[][] rates,
             double timeScale) {
