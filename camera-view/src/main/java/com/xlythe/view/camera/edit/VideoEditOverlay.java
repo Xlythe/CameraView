@@ -111,25 +111,30 @@ final class VideoEditOverlay extends CanvasOverlay {
         if (!mDecoded) {
             decode(Math.max(canvas.getWidth(), canvas.getHeight()));
         }
-        draw(canvas, presentationTimeUs / 1000);
+        draw(canvas, presentationTimeUs);
     }
 
-    /** Draws the items shown at a moment of the output, in milliseconds, over a frame. */
+    /**
+     * Draws the items shown at a moment of the output over a frame. The moment is the frame's
+     * own, in microseconds, so each item stands where its keyframes put it at that frame rather
+     * than at the millisecond before.
+     */
     @VisibleForTesting
     @WorkerThread
-    void draw(@NonNull Canvas canvas, long timeMillis) {
+    void draw(@NonNull Canvas canvas, long timeUs) {
         int saved = canvas.save();
         canvas.scale(canvas.getWidth() / mCanvasWidth, canvas.getHeight() / mCanvasHeight);
         for (Overlay overlay : mOverlays) {
             OverlayContent content = mContents.get(overlay.getId());
-            if (content == null || !overlay.isShownAt(timeMillis)) {
+            if (content == null || !overlay.isShownAtMicros(timeUs)) {
                 continue;
             }
-            Overlay pose = overlay.at(timeMillis);
+            Overlay pose = overlay.atMicros(timeUs);
             int item = canvas.save();
             canvas.concat(pose.matrix());
             mPaint.setAlpha(Math.round(255 * pose.getOpacity()));
-            content.draw(canvas, pose, timeMillis - overlay.getStartMillis(), mPaint);
+            // An animation's frames last whole milliseconds or more, so its clock needs no finer.
+            content.draw(canvas, pose, (timeUs - overlay.getStartMillis() * 1000) / 1000, mPaint);
             canvas.restoreToCount(item);
         }
         canvas.restoreToCount(saved);

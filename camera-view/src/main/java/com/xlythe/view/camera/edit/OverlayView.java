@@ -36,6 +36,12 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.view.ViewCompat;
+
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.LightLine;
+import com.xlythe.view.camera.ui.Motion;
+import com.xlythe.view.camera.ui.Palette;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -72,8 +78,23 @@ import java.util.concurrent.TimeUnit;
  *   {@link #startDrag}, to add it where it lands; see {@link #setDropTargetEnabled}.</li>
  * </ul>
  *
- * <p>The handles and outline are tinted with the theme's {@code colorControlActivated}, and
- * draw no text.</p>
+ * <h2>Over a video</h2>
+ * <p>Given the moment its video is at, with {@link #setTime}, the view shows only the items shown
+ * then, each where its {@link Keyframe}s put it, and the user sets keyframes:</p>
+ * <ul>
+ *   <li>The chosen item shows a fourth handle, a diamond at its bottom left: hollow, or filled
+ *   on one of its keyframes. A tap sets a keyframe there, where the item stands, or takes away
+ *   the one there.</li>
+ *   <li>Once an item has keyframes, moving, scaling or turning it sets its keyframe at that
+ *   moment, adding one or changing the one there; an item without any moves as a whole, so a
+ *   sticker moved while a video plays is not set moving by accident.</li>
+ *   <li>The chosen item's path through its keyframes is drawn as a line of light, with a spark
+ *   at each keyframe.</li>
+ * </ul>
+ *
+ * <p>The handles and outline are tinted with the theme's {@code colorControlActivated}, and the
+ * path is light in the theme's colours; nothing here draws text. Setting a keyframe ticks once,
+ * through the view's haptic feedback.</p>
  */
 public class OverlayView extends View {
     /** The tag this logs under. */
@@ -102,6 +123,27 @@ public class OverlayView extends View {
 
     /** The text size of a new text item, as a share of the canvas's shorter side. */
     private static final float TEXT_SHARE = 0.08f;
+
+    /** The time {@link #mTimeUs} holds while no time is set, as over a still picture. */
+    private static final long NO_TIME = -1;
+
+    /** How keyframes the user sets ease in. */
+    @VisibleForTesting
+    @Keyframe.Easing
+    static final int NEW_KEYFRAME_EASING = Keyframe.EASING_IN_OUT;
+
+    /** How many points a motion path is drawn through. */
+    private static final int PATH_POINTS = 96;
+
+    /** How large the spark at a keyframe of a motion path is, and at the moment shown, in dp. */
+    private static final float KEYFRAME_SPARK_DP = 6f;
+    private static final float CURRENT_KEYFRAME_SPARK_DP = 9f;
+
+    /** How opaque a motion path is: settled, beneath the item it belongs to. */
+    private static final float PATH_ALPHA = 0.8f;
+
+    /** How small the keyframe handle starts as it pops in, against its full size. */
+    private static final float POP_FROM = 0.6f;
 
     /** What a touch is doing. */
     private static final int MODE_NONE = 0;
@@ -138,6 +180,31 @@ public class OverlayView extends View {
     private final long mClockStart = SystemClock.uptimeMillis();
     /** Whether the handles are drawn on the chosen item. */
     private boolean mHandlesShown = true;
+    /**
+     * The moment of the video the view shows, in microseconds from its start, or
+     * {@link #NO_TIME} over a still picture.
+     */
+    private long mTimeUs = NO_TIME;
+    /** The theme's colours, for the motion path. */
+    private final Palette mPalette;
+    /** Draws the chosen item's motion path. */
+    private final LightLine mPathLine;
+    /** The item whose motion path {@link #mPath} holds, or null. */
+    @Nullable private Overlay mPathOf;
+    /** The motion path's points, x then y, in the picture's units. */
+    private final float[] mPath = new float[PATH_POINTS * 2];
+    /** Where each keyframe of the motion path is, x then y, in the picture's units. */
+    @NonNull private float[] mPathKeyframes = new float[0];
+    /** When each keyframe of the motion path is, in milliseconds from its item's start. */
+    @NonNull private long[] mPathKeyframeTimes = new long[0];
+    /** How many keyframes {@link #mPathKeyframes} holds. */
+    private int mPathKeyframeCount;
+    /** A keyframe's place in the view's pixels, as it is drawn. */
+    private final float[] mSpark = new float[2];
+    /** When the keyframe handle began to pop in, in uptime milliseconds, or -1. */
+    private long mPopStart = -1;
+    /** The animator duration scale when the pop began, 0 when animations are off. */
+    private float mPopScale = 1f;
     /** Whether the view is in a window, so the platform's animations play. */
     private boolean mAttached;
     /** Lets the platform's animations redraw this view and time their frames. */
@@ -172,6 +239,13 @@ public class OverlayView extends View {
     private float mPinchAngle;
     /** Whether this gesture has changed anything yet, so the first change commits. */
     private boolean mGestureCommitted;
+    /**
+     * The moment the gesture began at, in microseconds, or {@link #NO_TIME}: its keyframe is
+     * set there however the video moves on meanwhile.
+     */
+    private long mGestureTimeUs = NO_TIME;
+    /** Whether this gesture has added a keyframe, so it ticks once as it ends. */
+    private boolean mGestureAddedKeyframe;
     /** Whether the dragged item is over the delete zone. */
     private boolean mOverDeleteZone;
     /**
@@ -187,6 +261,10 @@ public class OverlayView extends View {
     private final Paint mOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHandleFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mGlyph = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Fills the keyframe handle's diamond on a keyframe. */
+    private final Paint mGlyphFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** A handle's icon, rebuilt for each. */
+    private final Path mGlyphPath = new Path();
 
     public OverlayView(@NonNull Context context) {
         this(context, null);
@@ -205,6 +283,9 @@ public class OverlayView extends View {
         mGlyph.setStrokeWidth(dp(1.75f));
         mGlyph.setStrokeCap(Paint.Cap.ROUND);
         mGlyph.setStrokeJoin(Paint.Join.ROUND);
+        mGlyphFill.setColor(Color.WHITE);
+        mPalette = new Palette(context);
+        mPathLine = new LightLine(context, mPalette);
         mGestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override
             public void onLongPress(@NonNull MotionEvent event) {
@@ -432,6 +513,169 @@ public class OverlayView extends View {
         invalidate();
     }
 
+    // ---------- Time ----------
+
+    /**
+     * The moment of the video the items are over, as the app's player or timeline is at it, from
+     * the video's start. The view then shows only the items shown at that moment, each where its
+     * keyframes put it, and lets the user set keyframes; see the class description. A negative
+     * time, such as {@link Overlay#UNSET_TIME}, goes back to a still picture, where every item
+     * shows where it was placed, as it does until a time is set.
+     *
+     * <p>Pictures the library decodes itself, an animated PNG, or a GIF before Android 9, show
+     * the frame of their animation at that moment, so a scrubbed video shows what its export
+     * will. The platform's own animations play on.</p>
+     */
+    @MainThread
+    public void setTime(long time, @NonNull TimeUnit unit) {
+        long timeUs = time < 0 ? NO_TIME : unit.toMicros(time);
+        if (timeUs == mTimeUs) {
+            return;
+        }
+        mTimeUs = timeUs;
+        invalidate();
+    }
+
+    /** Whether a time is set, so the view shows a moment of a video. */
+    private boolean isTimed() {
+        return mTimeUs != NO_TIME;
+    }
+
+    /** Whether an item shows at the moment the view shows. */
+    private boolean isShownNow(@NonNull Overlay overlay) {
+        return !isTimed() || overlay.isShownAtMicros(mTimeUs);
+    }
+
+    /** An item as it stands at a moment, in microseconds, or as placed with no time. */
+    @NonNull
+    private static Overlay poseAt(@NonNull Overlay overlay, long timeUs) {
+        return timeUs == NO_TIME ? overlay : overlay.atMicros(timeUs);
+    }
+
+    /** Where an item's own animation is at the moment shown, from its start, in milliseconds. */
+    private long clockOf(@NonNull Overlay overlay, long uptime) {
+        return isTimed() ? (mTimeUs - overlay.getStartMillis() * 1000) / 1000 : uptime;
+    }
+
+    /**
+     * The keyframe time a moment is for an item: in whole milliseconds from when it starts
+     * showing, rounded to the nearest.
+     */
+    private static long keyframeTimeOf(@NonNull Overlay overlay, long timeUs) {
+        long sinceStartUs = timeUs - overlay.getStartMillis() * 1000;
+        return Math.max(0, (sinceStartUs + 500) / 1000);
+    }
+
+    /** Where in an item's keyframes one at a time is, or -1. */
+    private static int indexOfKeyframe(@NonNull List<Keyframe> keyframes, long timeMillis) {
+        for (int i = 0; i < keyframes.size(); i++) {
+            if (keyframes.get(i).getTimeMillis() == timeMillis) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Whether one of an item's keyframes is at the moment shown. */
+    @VisibleForTesting
+    @MainThread
+    boolean isOnKeyframe(@NonNull Overlay overlay) {
+        return isTimed()
+                && indexOfKeyframe(overlay.getKeyframes(), keyframeTimeOf(overlay, mTimeUs)) >= 0;
+    }
+
+    /**
+     * An item standing as a pose shows it at a moment: its keyframe there set to the pose, added
+     * if there is none, for an item with keyframes; or moved as a whole, for one without, or
+     * with no time.
+     */
+    @NonNull
+    private Overlay posed(@NonNull Overlay item, @NonNull Overlay pose, long timeUs) {
+        if (timeUs == NO_TIME || item.getKeyframes().isEmpty()) {
+            // The pose is the item itself, changed, keyframes and all.
+            return pose;
+        }
+        long at = keyframeTimeOf(item, timeUs);
+        List<Keyframe> keyframes = new ArrayList<>(item.getKeyframes());
+        int index = indexOfKeyframe(keyframes, at);
+        Keyframe keyframe = keyframeOf(index >= 0 ? new Keyframe.Builder(keyframes.get(index))
+                : new Keyframe.Builder(at).setEasing(NEW_KEYFRAME_EASING), item, pose, timeUs);
+        if (index >= 0) {
+            keyframes.set(index, keyframe);
+        } else {
+            keyframes.add(keyframe);
+            mGestureAddedKeyframe = true;
+        }
+        return new Overlay.Builder(item).setKeyframes(keyframes).build();
+    }
+
+    /**
+     * A keyframe setting every value a pose has. Its turn is the pose's, unwrapped to be the
+     * nearest to where the item is turned at that moment, so a small twist past upright stays
+     * small rather than spinning the item round the other way.
+     */
+    @NonNull
+    private static Keyframe keyframeOf(@NonNull Keyframe.Builder builder, @NonNull Overlay item,
+            @NonNull Overlay pose, long timeUs) {
+        float turned = Keyframe.valueAt(item.getKeyframes(), Keyframe.ROTATION,
+                timeUs - item.getStartMillis() * 1000, item.getRotationDegrees());
+        float difference = (pose.getRotationDegrees() - turned) % 360f;
+        if (difference > 180f) {
+            difference -= 360f;
+        } else if (difference < -180f) {
+            difference += 360f;
+        }
+        return builder.setCenter(pose.getCenterX(), pose.getCenterY())
+                .setScale(pose.getScale())
+                .setRotationDegrees(turned + difference)
+                .setOpacity(pose.getOpacity())
+                .build();
+    }
+
+    /**
+     * Sets a keyframe on an item at the moment shown, where it stands, or takes away the one
+     * there, as a step. Taking away its last leaves the item where it showed.
+     */
+    @VisibleForTesting
+    @MainThread
+    void toggleKeyframe(@NonNull String id) {
+        Overlay item = find(id);
+        if (item == null || !isTimed() || !item.isShownAtMicros(mTimeUs)) {
+            return;
+        }
+        long at = keyframeTimeOf(item, mTimeUs);
+        Overlay pose = item.atMicros(mTimeUs);
+        List<Keyframe> keyframes = new ArrayList<>(item.getKeyframes());
+        int index = indexOfKeyframe(keyframes, at);
+        Overlay.Builder next = new Overlay.Builder(item);
+        if (index >= 0) {
+            keyframes.remove(index);
+            if (keyframes.isEmpty()) {
+                next.setCenter(pose.getCenterX(), pose.getCenterY())
+                        .setScale(pose.getScale())
+                        .setRotationDegrees(pose.getRotationDegrees())
+                        .setOpacity(pose.getOpacity());
+            }
+        } else {
+            keyframes.add(keyframeOf(new Keyframe.Builder(at).setEasing(NEW_KEYFRAME_EASING),
+                    item, pose, mTimeUs));
+        }
+        List<Overlay> items = new ArrayList<>(mHistory.current());
+        items.set(indexOf(items, id), next.setKeyframes(keyframes).build());
+        commit(items);
+        if (index < 0) {
+            keyframeSet();
+        }
+    }
+
+    /** Marks a keyframe newly set: the handle pops, and the view ticks once. */
+    private void keyframeSet() {
+        mPopStart = SystemClock.uptimeMillis();
+        mPopScale = Motion.durationScale(getContext());
+        Haptics.found(this);
+        invalidate();
+    }
+
     // ---------- Drag and drop ----------
 
     /**
@@ -509,8 +753,10 @@ public class OverlayView extends View {
             mViewToCanvas.mapPoints(point);
             List<Overlay> items = new ArrayList<>(mHistory.current());
             int index = indexOf(items, dragged);
-            items.set(index, new Overlay.Builder(items.get(index))
-                    .setCenter(point[0], point[1]).build());
+            Overlay item = items.get(index);
+            Overlay pose = poseAt(item, mTimeUs);
+            items.set(index, posed(item, new Overlay.Builder(pose)
+                    .setCenter(point[0], point[1]).build(), mTimeUs));
             commit(items);
             select(dragged);
             return true;
@@ -621,6 +867,7 @@ public class OverlayView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         mAttached = true;
+        mPathLine.attach(this);
         for (OverlayContent content : mContents.values()) {
             content.setCallback(mDrawableCallback);
         }
@@ -657,16 +904,24 @@ public class OverlayView extends View {
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
+        mPathLine.beginFrame();
         long now = SystemClock.uptimeMillis() - mClockStart;
         int saved = canvas.save();
         canvas.concat(mCanvasToView);
         drawItems(canvas, now, true);
         canvas.restoreToCount(saved);
         Overlay selected = mSelected == null ? null : find(mSelected);
-        if (selected != null && mHandlesShown) {
+        if (selected != null && mHandlesShown && isShownNow(selected)) {
+            if (isTimed()) {
+                drawMotionPath(canvas, selected);
+            }
             drawSelection(canvas, selected);
         }
-        long wait = untilNextFrame(now);
+        if (popping() && isShown()) {
+            ViewCompat.postInvalidateOnAnimation(this);
+        }
+        // With a time set, the library's own animations follow it rather than the clock.
+        long wait = isTimed() ? -1 : untilNextFrame(now);
         if (wait >= 0 && isShown()) {
             postInvalidateDelayed(wait);
         }
@@ -687,16 +942,18 @@ public class OverlayView extends View {
 
     /**
      * Draws every item that has decoded, in order, at a moment. On screen every item shows on
-     * one clock, where it was placed; in a picture of a moment of a video, only the items shown
+     * one clock, where it was placed, or, with a time set, only the items shown at that moment,
+     * each where its keyframes put it; in a picture of a moment of a video, only the items shown
      * then, each animated from when it starts showing and moved by its keyframes.
      */
     private void drawItems(@NonNull Canvas canvas, long timeMillis, boolean screen) {
         for (Overlay overlay : mHistory.current()) {
             OverlayContent content = mContents.get(overlay.getId());
-            if (content == null || (!screen && !overlay.isShownAt(timeMillis))) {
+            if (content == null || (screen ? !isShownNow(overlay)
+                    : !overlay.isShownAt(timeMillis))) {
                 continue;
             }
-            Overlay pose = screen ? overlay : overlay.at(timeMillis);
+            Overlay pose = screen ? poseAt(overlay, mTimeUs) : overlay.at(timeMillis);
             int saved = canvas.save();
             canvas.concat(pose.matrix());
             float alpha = 255 * pose.getOpacity();
@@ -704,17 +961,101 @@ public class OverlayView extends View {
                 alpha /= 2;
             }
             mBitmapPaint.setAlpha(Math.round(alpha));
-            content.draw(canvas, pose,
-                    screen ? timeMillis : timeMillis - overlay.getStartMillis(), mBitmapPaint);
+            content.draw(canvas, pose, screen ? clockOf(overlay, timeMillis)
+                    : timeMillis - overlay.getStartMillis(), mBitmapPaint);
             mBitmapPaint.setAlpha(255);
             canvas.restoreToCount(saved);
         }
     }
 
-    /** Draws the chosen item's outline and handles, in the view's pixels. */
+    /**
+     * Draws the chosen item's path through its keyframes, in the view's pixels: a settled line
+     * of light, with a spark at each keyframe, the brightest at the one at the moment shown.
+     */
+    private void drawMotionPath(@NonNull Canvas canvas, @NonNull Overlay overlay) {
+        if (overlay != mPathOf) {
+            tracePath(overlay);
+        }
+        if (mPathKeyframeCount < 2) {
+            return;
+        }
+        float[] points = mPathLine.points();
+        mCanvasToView.mapPoints(points, 0, mPath, 0, PATH_POINTS);
+        float[] widths = mPathLine.widths();
+        float[] alphas = mPathLine.alphas();
+        float[] heats = mPathLine.heats();
+        float[] phases = mPathLine.phases();
+        float density = mPathLine.density();
+        float along = 0;
+        for (int i = 0; i < PATH_POINTS; i++) {
+            if (i > 0) {
+                along += (float) Math.hypot(points[i * 2] - points[i * 2 - 2],
+                        points[i * 2 + 1] - points[i * 2 - 1]);
+            }
+            widths[i] = 1f;
+            alphas[i] = PATH_ALPHA;
+            heats[i] = 0f;
+            // Settled, so its colours lie still along it, one cycle to the usual length.
+            phases[i] = along / (LightLine.COLOR_CYCLE_DP * density);
+        }
+        mPathLine.draw(canvas, PATH_POINTS, false, 1f, LightLine.EDGE_DP * density,
+                LightLine.EDGE_GLOW_DP * density, LightLine.EDGE_GLOW_ALPHA);
+        long now = keyframeTimeOf(overlay, mTimeUs);
+        for (int i = 0; i < mPathKeyframeCount; i++) {
+            mCanvasToView.mapPoints(mSpark, 0, mPathKeyframes, i * 2, 1);
+            boolean current = mPathKeyframeTimes[i] == now;
+            mPathLine.drawSpark(canvas, mSpark[0], mSpark[1],
+                    dp(current ? CURRENT_KEYFRAME_SPARK_DP : KEYFRAME_SPARK_DP), 1f);
+        }
+    }
+
+    /**
+     * Works out an item's motion path, from its first keyframe that places it to its last, in
+     * the picture's units, once for each change of the item rather than every frame.
+     */
+    private void tracePath(@NonNull Overlay overlay) {
+        mPathOf = overlay;
+        mPathKeyframeCount = 0;
+        List<Keyframe> keyframes = overlay.getKeyframes();
+        if (mPathKeyframes.length < keyframes.size() * 2) {
+            mPathKeyframes = new float[keyframes.size() * 2];
+            mPathKeyframeTimes = new long[keyframes.size()];
+        }
+        long first = -1;
+        long last = -1;
+        long startUs = overlay.getStartMillis() * 1000;
+        for (Keyframe keyframe : keyframes) {
+            if (Float.isNaN(keyframe.getCenterX())) {
+                continue;
+            }
+            if (first < 0) {
+                first = keyframe.getTimeMillis();
+            }
+            last = keyframe.getTimeMillis();
+            // Where the item is then, which a keyframe setting only its middle still says.
+            Overlay pose = overlay.atMicros(startUs + keyframe.getTimeMillis() * 1000);
+            mPathKeyframes[mPathKeyframeCount * 2] = pose.getCenterX();
+            mPathKeyframes[mPathKeyframeCount * 2 + 1] = pose.getCenterY();
+            mPathKeyframeTimes[mPathKeyframeCount] = keyframe.getTimeMillis();
+            mPathKeyframeCount++;
+        }
+        if (mPathKeyframeCount < 2) {
+            return;
+        }
+        for (int i = 0; i < PATH_POINTS; i++) {
+            long timeUs = startUs + Math.round((first + (last - first) * i
+                    / (double) (PATH_POINTS - 1)) * 1000);
+            Overlay pose = overlay.atMicros(timeUs);
+            mPath[i * 2] = pose.getCenterX();
+            mPath[i * 2 + 1] = pose.getCenterY();
+        }
+    }
+
+    /** Draws the chosen item's outline and handles, in the view's pixels, at the moment shown. */
     private void drawSelection(@NonNull Canvas canvas, @NonNull Overlay overlay) {
-        float[] corners = corners(overlay);
-        Path outline = new Path();
+        float[] corners = corners(poseAt(overlay, mTimeUs));
+        Path outline = mGlyphPath;
+        outline.rewind();
         outline.moveTo(corners[0], corners[1]);
         for (int i = 2; i < 8; i += 2) {
             outline.lineTo(corners[i], corners[i + 1]);
@@ -722,30 +1063,81 @@ public class OverlayView extends View {
         outline.close();
         canvas.drawPath(outline, mOutline);
         float radius = dp(HANDLE_DP);
-        for (int handle = 0; handle < 3; handle++) {
+        for (int handle = 0; handle < handleCount(); handle++) {
             float x = corners[handleCorner(handle) * 2];
             float y = corners[handleCorner(handle) * 2 + 1];
-            canvas.drawCircle(x, y, radius, mHandleFill);
-            drawGlyph(canvas, handle, x, y, radius * 0.55f);
+            float size = handle == HANDLE_KEYFRAME ? radius * pop() : radius;
+            canvas.drawCircle(x, y, size, mHandleFill);
+            if (handle == HANDLE_KEYFRAME) {
+                drawKeyframeGlyph(canvas, x, y, size * 0.55f, isOnKeyframe(overlay));
+            } else {
+                drawGlyph(canvas, handle, x, y, size * 0.55f);
+            }
         }
     }
 
     /**
      * The handles: flip at the top left, remove at the top right, scale and turn at the bottom
-     * right.
+     * right, and, with a time set, keyframe at the bottom left.
      */
     private static final int HANDLE_FLIP = 0;
     private static final int HANDLE_REMOVE = 1;
     private static final int HANDLE_TRANSFORM = 2;
+    private static final int HANDLE_KEYFRAME = 3;
 
-    /** Which corner, as seen, a handle sits at: 0 top left, 1 top right, 2 bottom right. */
+    /** How many handles the chosen item shows: the keyframe handle only with a time set. */
+    private int handleCount() {
+        return isTimed() ? 4 : 3;
+    }
+
+    /**
+     * Which corner, as seen, a handle sits at: 0 top left, 1 top right, 2 bottom right, 3 bottom
+     * left.
+     */
     private static int handleCorner(int handle) {
-        return handle == HANDLE_FLIP ? 0 : handle == HANDLE_REMOVE ? 1 : 2;
+        return handle == HANDLE_FLIP ? 0 : handle == HANDLE_REMOVE ? 1
+                : handle == HANDLE_TRANSFORM ? 2 : 3;
+    }
+
+    /** How large the keyframe handle is as it pops in, against its full size. */
+    private float pop() {
+        if (mPopStart < 0) {
+            return 1f;
+        }
+        float t = Motion.elapsed(SystemClock.uptimeMillis(), mPopStart, mPopScale)
+                / Motion.CLOSE_MILLIS;
+        if (t >= 1f) {
+            mPopStart = -1;
+            return 1f;
+        }
+        return Motion.lerp(POP_FROM, 1f, Motion.easeOutBack(t));
+    }
+
+    /** Whether the keyframe handle is still popping in. */
+    private boolean popping() {
+        return mPopStart >= 0;
+    }
+
+    /** Draws the keyframe handle's icon: a diamond, filled on a keyframe. */
+    private void drawKeyframeGlyph(@NonNull Canvas canvas, float x, float y, float size,
+            boolean filled) {
+        Path path = mGlyphPath;
+        path.rewind();
+        path.moveTo(x, y - size);
+        path.lineTo(x + size * 0.8f, y);
+        path.lineTo(x, y + size);
+        path.lineTo(x - size * 0.8f, y);
+        path.close();
+        if (filled) {
+            canvas.drawPath(path, mGlyphFill);
+        }
+        canvas.drawPath(path, mGlyph);
     }
 
     /** Draws a handle's icon: two facing arrowheads, a cross, or a corner arrow. */
     private void drawGlyph(@NonNull Canvas canvas, int handle, float x, float y, float size) {
-        Path path = new Path();
+        Path path = mGlyphPath;
+        path.rewind();
         if (handle == HANDLE_FLIP) {
             path.moveTo(x - size * 0.15f, y - size);
             path.lineTo(x - size, y);
@@ -800,12 +1192,18 @@ public class OverlayView extends View {
             case MotionEvent.ACTION_DOWN: {
                 // A drag out that never reported its end is over by the next touch.
                 mDraggingOut = null;
+                // The gesture keeps to the moment it began at, however the video moves on.
+                mGestureTimeUs = mTimeUs;
+                mGestureAddedKeyframe = false;
                 Overlay selected = mSelected == null ? null : find(mSelected);
+                if (selected != null && !isShownNow(selected)) {
+                    selected = null;
+                }
                 int handle = selected == null || !mHandlesShown ? -1 : handleAt(selected, x, y);
                 if (handle >= 0) {
                     mMode = MODE_HANDLE;
                     mHandle = handle;
-                    mGestureStart = selected;
+                    mGestureStart = poseAt(selected, mGestureTimeUs);
                 } else {
                     Overlay hit = itemAt(x, y);
                     if (hit == null) {
@@ -815,7 +1213,7 @@ public class OverlayView extends View {
                     }
                     select(hit.getId());
                     mMode = MODE_MOVE;
-                    mGestureStart = hit;
+                    mGestureStart = poseAt(hit, mGestureTimeUs);
                 }
                 float[] point = toCanvas(x, y);
                 mDownX = point[0];
@@ -827,9 +1225,12 @@ public class OverlayView extends View {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (mSelected != null && event.getPointerCount() == 2) {
+                Overlay selected = mSelected == null ? null : find(mSelected);
+                if (selected != null && event.getPointerCount() == 2
+                        && (mGestureTimeUs == NO_TIME
+                                || selected.isShownAtMicros(mGestureTimeUs))) {
                     mMode = MODE_PINCH;
-                    mGestureStart = find(mSelected);
+                    mGestureStart = poseAt(selected, mGestureTimeUs);
                     mPinchSpan = span(event);
                     mPinchAngle = angle(event);
                 }
@@ -846,7 +1247,7 @@ public class OverlayView extends View {
                 } else if (mMode == MODE_PINCH && event.getPointerCount() >= 2) {
                     float scale = mPinchSpan > 0 ? span(event) / mPinchSpan : 1f;
                     float turn = angle(event) - mPinchAngle;
-                    apply(new Overlay.Builder(start)
+                    applyPose(new Overlay.Builder(start)
                             .setScale(clampScale(start, start.getScale() * scale))
                             .setRotationDegrees(start.getRotationDegrees() + turn).build());
                 }
@@ -859,7 +1260,8 @@ public class OverlayView extends View {
                     float[] point = toCanvas(event.getX(remaining), event.getY(remaining));
                     mDownX = point[0];
                     mDownY = point[1];
-                    mGestureStart = mSelected == null ? null : find(mSelected);
+                    Overlay selected = mSelected == null ? null : find(mSelected);
+                    mGestureStart = selected == null ? null : poseAt(selected, mGestureTimeUs);
                     mMode = MODE_MOVE;
                 }
                 return true;
@@ -877,11 +1279,18 @@ public class OverlayView extends View {
                 }
                 if (mMode == MODE_HANDLE && event.getActionMasked() == MotionEvent.ACTION_UP
                         && mGestureStart != null && !mGestureCommitted) {
-                    if (mHandle == HANDLE_FLIP) {
-                        apply(new Overlay.Builder(mGestureStart).setFlippedHorizontally(
-                                !mGestureStart.isFlippedHorizontally()).build());
+                    Overlay item = find(mGestureStart.getId());
+                    if (item == null) {
+                        // Taken away meanwhile, such as by the app.
+                        mHandle = -1;
+                    } else if (mHandle == HANDLE_FLIP) {
+                        // A flip is the whole item's, wherever it moves.
+                        apply(new Overlay.Builder(item).setFlippedHorizontally(
+                                !item.isFlippedHorizontally()).build());
                     } else if (mHandle == HANDLE_REMOVE) {
-                        remove(mGestureStart.getId());
+                        remove(item.getId());
+                    } else if (mHandle == HANDLE_KEYFRAME) {
+                        toggleKeyframe(item.getId());
                     }
                 }
                 if (mOverDeleteZone && mSelected != null
@@ -899,9 +1308,14 @@ public class OverlayView extends View {
                 if (mGestureCommitted && mListener != null) {
                     mListener.onOverlaysChanged(mHistory.current());
                 }
+                if (mGestureAddedKeyframe && mGestureCommitted
+                        && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    keyframeSet();
+                }
                 mMode = MODE_NONE;
                 mGestureStart = null;
                 mHandle = -1;
+                mGestureAddedKeyframe = false;
                 return true;
             }
             default:
@@ -913,12 +1327,23 @@ public class OverlayView extends View {
     private void dragTo(@NonNull Overlay start, @NonNull MotionEvent event) {
         float[] point = toCanvas(event.getX(), event.getY());
         if (mMode == MODE_MOVE) {
-            apply(new Overlay.Builder(start).setCenter(
+            applyPose(new Overlay.Builder(start).setCenter(
                     start.getCenterX() + point[0] - mDownX,
                     start.getCenterY() + point[1] - mDownY).build());
             updateDeleteZone(event);
         } else {
-            apply(transformedByHandle(start, point[0], point[1]));
+            applyPose(transformedByHandle(start, point[0], point[1]));
+        }
+    }
+
+    /**
+     * Makes a gesture's change to where an item stands at the gesture's moment: its keyframe
+     * there, for an item with keyframes over a video, or the whole item otherwise.
+     */
+    private void applyPose(@NonNull Overlay pose) {
+        Overlay item = find(pose.getId());
+        if (item != null) {
+            apply(posed(item, pose, mGestureTimeUs));
         }
     }
 
@@ -980,11 +1405,11 @@ public class OverlayView extends View {
         }
     }
 
-    /** Which handle of an item a touch reaches, or -1. */
+    /** Which handle of an item, where it stands at the moment shown, a touch reaches, or -1. */
     private int handleAt(@NonNull Overlay overlay, float x, float y) {
-        float[] corners = corners(overlay);
+        float[] corners = corners(poseAt(overlay, mTimeUs));
         float reach = dp(HANDLE_REACH_DP);
-        for (int handle = 0; handle < 3; handle++) {
+        for (int handle = 0; handle < handleCount(); handle++) {
             float hx = corners[handleCorner(handle) * 2];
             float hy = corners[handleCorner(handle) * 2 + 1];
             if (Math.hypot(x - hx, y - hy) <= reach) {
@@ -994,7 +1419,10 @@ public class OverlayView extends View {
         return -1;
     }
 
-    /** The topmost item a touch lands on, where its picture is not transparent, or null. */
+    /**
+     * The topmost item a touch lands on, where its picture is not transparent, or null: with a
+     * time set, of the items shown then, where they stand.
+     */
     @VisibleForTesting
     @Nullable
     Overlay itemAt(float x, float y) {
@@ -1002,8 +1430,12 @@ public class OverlayView extends View {
         List<Overlay> items = mHistory.current();
         for (int i = items.size() - 1; i >= 0; i--) {
             Overlay overlay = items.get(i);
+            if (!isShownNow(overlay)) {
+                continue;
+            }
+            Overlay pose = poseAt(overlay, mTimeUs);
             Matrix inverse = new Matrix();
-            if (!overlay.matrix().invert(inverse)) {
+            if (!pose.matrix().invert(inverse)) {
                 continue;
             }
             float[] local = point.clone();
@@ -1015,7 +1447,7 @@ public class OverlayView extends View {
             OverlayContent content = mContents.get(overlay.getId());
             if (content == null || content.alphaAt(local[0] / overlay.getWidth(),
                     local[1] / overlay.getHeight(),
-                    SystemClock.uptimeMillis() - mClockStart) >= HIT_ALPHA) {
+                    clockOf(overlay, SystemClock.uptimeMillis() - mClockStart)) >= HIT_ALPHA) {
                 return overlay;
             }
         }

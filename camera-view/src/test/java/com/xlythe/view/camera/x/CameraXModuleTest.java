@@ -14,11 +14,16 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
 import android.util.Size;
+import android.view.Surface;
 
 import androidx.annotation.OptIn;
 import androidx.camera.core.ExperimentalZeroShutterLag;
+import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageCapture;
+import androidx.camera.core.Preview;
+import androidx.camera.core.UseCase;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
@@ -66,8 +71,9 @@ public final class CameraXModuleTest {
     private static final Rect FULL_CROP = new Rect(0, 0, 1920, 1080);
 
     /**
-     * Frame analysis gives way to a recording, which would have CameraX draw the frames it reads
-     * with OpenGL, into buffers it cannot lock as YUV. Any other stream, an encoder's, stays.
+     * Frame analysis bound as a Preview gives way to a recording, which would have CameraX draw
+     * the frames it reads with OpenGL, into buffers it cannot lock as YUV. Any other stream, an
+     * encoder's, stays.
      */
     @Test
     public void frameAnalysisGivesWayToARecording() throws Exception {
@@ -98,6 +104,78 @@ public final class CameraXModuleTest {
         assertTrue(CameraXModule.shouldBindStream(encoder, false /* recording */));
         assertTrue("an encoder's stream stays",
                 CameraXModule.shouldBindStream(encoder, true /* recording */));
+    }
+
+    /**
+     * The analysis slot goes to the first frame stream whose frames are YUV, which is what an
+     * analysis reads. An encoder's stream, and frames in another format, stay Previews.
+     */
+    @Test
+    public void theAnalysisSlotGoesToTheFirstYuvFrameStream() {
+        VideoRecorder.SurfaceProvider encoder = (width, height, orientation, flipped) -> null;
+        FrameStream.FrameSurfaceProvider gpu = new FakeFrames(ImageFormat.PRIVATE);
+        FrameStream.FrameSurfaceProvider first = new FakeFrames(ImageFormat.YUV_420_888);
+        FrameStream.FrameSurfaceProvider second = new FakeFrames(ImageFormat.YUV_420_888);
+
+        assertEquals(first,
+                CameraXModule.streamToAnalyze(Arrays.asList(encoder, gpu, first, second)));
+        assertEquals(second, CameraXModule.streamToAnalyze(Arrays.asList(second, first)));
+        assertNull("nothing for the slot to read",
+                CameraXModule.streamToAnalyze(Arrays.asList(encoder, gpu)));
+        assertNull(CameraXModule.streamToAnalyze(Collections.emptyList()));
+    }
+
+    /**
+     * Frame analysis joins a recording only where the camera holds it beside everything else the
+     * recording binds, and otherwise leaves that bind exactly as it was: the frames pause, and the
+     * recording keeps its still.
+     */
+    @Test
+    public void frameAnalysisJoinsARecordingOnlyWhereTheCameraHoldsIt() {
+        UseCase preview = new Preview.Builder().build();
+        UseCase still = new ImageCapture.Builder().build();
+        UseCase analysis = new ImageAnalysis.Builder().build();
+        List<List<UseCase>> asked = new ArrayList<>();
+
+        List<UseCase> held = new ArrayList<>(Arrays.asList(preview, still));
+        assertTrue(CameraXModule.joinsRecording(held, analysis, useCases -> {
+            asked.add(new ArrayList<>(useCases));
+            return true;
+        }));
+        assertEquals(Arrays.asList(preview, still, analysis), held);
+        assertEquals("the camera is asked about the set with the analysis in it",
+                Collections.singletonList(Arrays.asList(preview, still, analysis)), asked);
+
+        List<UseCase> refused = new ArrayList<>(Arrays.asList(preview, still));
+        assertFalse(CameraXModule.joinsRecording(refused, analysis, useCases -> false));
+        assertEquals("the recording's bind is left as it was",
+                Arrays.asList(preview, still), refused);
+    }
+
+    /** A frame stream as a backend sees it, reading frames in one format. */
+    private static final class FakeFrames implements FrameStream.FrameSurfaceProvider {
+        /** The format its frames are read in. */
+        private final int mImageFormat;
+
+        FakeFrames(int imageFormat) {
+            mImageFormat = imageFormat;
+        }
+
+        @Override
+        public Surface getSurface(int width, int height, int orientation, boolean flipped) {
+            return null;
+        }
+
+        @Override
+        public int getImageFormat() {
+            return mImageFormat;
+        }
+
+        @Override
+        public void offerFrame(@NonNull Image image, int orientation, boolean flipped,
+                @NonNull Runnable release) {
+            release.run();
+        }
     }
 
     /**
