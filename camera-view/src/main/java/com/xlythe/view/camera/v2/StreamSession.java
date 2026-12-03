@@ -113,6 +113,7 @@ class StreamSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {

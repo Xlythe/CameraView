@@ -73,6 +73,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -169,6 +170,11 @@ public class CameraView extends FrameLayout {
     public static final int INDEFINITE_VIDEO_DURATION = -1;
     public static final int INDEFINITE_VIDEO_SIZE = -1;
 
+    /** Leaves the ISO to the camera. See {@link #setIso}. */
+    public static final int ISO_AUTO = 0;
+    /** Leaves the exposure time to the camera. See {@link #setExposureTime}. */
+    public static final long EXPOSURE_TIME_AUTO = 0;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -255,6 +261,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_STABILIZATION = "stabilization";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
+    /** Saved-state key for the app's ISO. */
+    private static final String EXTRA_ISO = "iso";
+    /** Saved-state key for the app's exposure time, in nanoseconds. */
+    private static final String EXTRA_EXPOSURE_TIME = "exposure_time";
     /** Saved-state key for torch state. */
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
@@ -548,6 +558,9 @@ public class CameraView extends FrameLayout {
     // For tap-to-focus
     @Nullable
     private FocusListener mFocusListener;
+    /** Hears the camera's readings, or null. */
+    @Nullable
+    private OnCameraReadingsListener mCameraReadingsListener;
     /** Where the outstanding focus request was aimed, in view coordinates, or null for none. */
     @Nullable
     private RectF mPendingFocusArea;
@@ -954,6 +967,8 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
+        state.putInt(EXTRA_ISO, getIso());
+        state.putLong(EXTRA_EXPOSURE_TIME, getExposureTime(TimeUnit.NANOSECONDS));
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
@@ -1002,6 +1017,9 @@ public class CameraView extends FrameLayout {
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
+            setIso(state.getInt(EXTRA_ISO, ISO_AUTO));
+            setExposureTime(state.getLong(EXTRA_EXPOSURE_TIME, EXPOSURE_TIME_AUTO),
+                    TimeUnit.NANOSECONDS);
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
@@ -3647,6 +3665,144 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isExposureCompensationSupported() {
         return mCameraModule.isExposureCompensationSupported();
+    }
+
+    /**
+     * Exposes at this ISO, from {@link #getMinIso()} to {@link #getMaxIso()}, or leaves it to the
+     * camera with {@link #ISO_AUTO}, the default.
+     *
+     * <p>With the exposure time also set ({@link #setExposureTime}), both are the app's, as in a
+     * camera app's manual mode. With only one set, the other is worked out to keep the exposure the
+     * camera's own metering last chose, shifted by {@link #setExposureCompensation}; it does not
+     * follow the scene after that. It takes a camera that exposes as told
+     * ({@link #isManualExposureSupported()}); on one that cannot, the request is kept and does
+     * nothing. A value outside the range is held to it. It is kept before the camera opens and
+     * across a lens switch, and saved with the view's state. While the ISO or exposure time is
+     * set, {@link Flash#AUTO} does not fire.</p>
+     */
+    @MainThread
+    public void setIso(int iso) {
+        if (postedToMainThread("setIso", () -> setIso(iso))) {
+            return;
+        }
+        if (iso < 0) {
+            throw new IllegalArgumentException("ISO must be ISO_AUTO or positive, not " + iso);
+        }
+        mCameraModule.setIso(iso);
+    }
+
+    /** Returns the ISO {@link #setIso} asked for, or {@link #ISO_AUTO}. */
+    @MainThread
+    public int getIso() {
+        return mCameraModule.getIso();
+    }
+
+    /** Returns the lowest ISO the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public int getMinIso() {
+        return mCameraModule.getMinIso();
+    }
+
+    /** Returns the highest ISO the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public int getMaxIso() {
+        return mCameraModule.getMaxIso();
+    }
+
+    /**
+     * Exposes each frame for this long, from {@link #getMinExposureTime} to
+     * {@link #getMaxExposureTime}, or leaves it to the camera with {@link #EXPOSURE_TIME_AUTO}, the
+     * default. See {@link #setIso} for how the two work together.
+     *
+     * <p>A preview and a recording can't expose a frame for longer than they show one, so a time
+     * longer than that is the picture's: for a night sky or light trails, up to the camera's
+     * longest. The preview meanwhile exposes as long as a frame allows and makes up the rest of the
+     * light with ISO, as far as the camera's range goes. A recording holds its exposure time to
+     * the frame's, so 1/48 s at 24 frames a second is a 180 degree shutter.</p>
+     *
+     * @param time how long, or {@link #EXPOSURE_TIME_AUTO}
+     * @param unit the unit {@code time} is in
+     */
+    @MainThread
+    public void setExposureTime(long time, @NonNull TimeUnit unit) {
+        if (postedToMainThread("setExposureTime", () -> setExposureTime(time, unit))) {
+            return;
+        }
+        if (time < 0) {
+            throw new IllegalArgumentException(
+                    "Exposure time must be EXPOSURE_TIME_AUTO or positive, not " + time);
+        }
+        mCameraModule.setExposureTimeNanos(unit.toNanos(time));
+    }
+
+    /**
+     * Returns the exposure time {@link #setExposureTime} asked for, in the unit asked for, or
+     * {@link #EXPOSURE_TIME_AUTO}. A coarser unit rounds down.
+     */
+    @MainThread
+    public long getExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /** Returns the shortest exposure time the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public long getMinExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getMinExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * Returns the longest exposure time the active camera takes for a picture, or 0 where it takes
+     * none. A preview and a recording expose for at most a frame's time.
+     */
+    @MainThread
+    public long getMaxExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getMaxExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * Returns whether the active camera exposes at an ISO and for a time of the app's, which
+     * {@link #setIso} and {@link #setExposureTime} need. Cameras on one device can differ.
+     */
+    @MainThread
+    public boolean isManualExposureSupported() {
+        return mCameraModule.isManualExposureSupported();
+    }
+
+    /** Hears what the camera is doing as it frames. See {@link #setOnCameraReadingsListener}. */
+    public interface OnCameraReadingsListener {
+        /** Called on the main thread with the camera's latest readings. */
+        @MainThread
+        void onCameraReadings(@NonNull CameraReadings readings);
+    }
+
+    /**
+     * Reports what the camera is doing as it frames, for a pro camera's readout: the ISO and
+     * exposure time, where it is focused and the colour temperature, whether the camera chose
+     * them or the app did. At most four times a second, and only when something changed; a
+     * camera that reports none of them is never heard from. Null stops it.
+     */
+    @MainThread
+    public void setOnCameraReadingsListener(@Nullable OnCameraReadingsListener listener) {
+        if (postedToMainThread("setOnCameraReadingsListener",
+                () -> setOnCameraReadingsListener(listener))) {
+            return;
+        }
+        mCameraReadingsListener = listener;
+    }
+
+    /** Whether something listens to the camera's readings. */
+    @MainThread
+    boolean hasCameraReadingsListener() {
+        return mCameraReadingsListener != null;
+    }
+
+    /** Called by the active backend, on the main thread. */
+    @MainThread
+    void onCameraReadings(@NonNull CameraReadings readings) {
+        OnCameraReadingsListener listener = mCameraReadingsListener;
+        if (listener != null) {
+            listener.onCameraReadings(readings);
+        }
     }
 
     /**

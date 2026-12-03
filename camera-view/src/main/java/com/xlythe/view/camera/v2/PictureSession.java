@@ -423,9 +423,12 @@ class PictureSession extends PreviewSession {
         }
     }
 
-    /** Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. */
+    /**
+     * Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. Not
+     * under the app's own exposure, which turns auto-exposure, and its metering, off.
+     */
     protected boolean metersForFlash() {
-        return true;
+        return getModule().manualExposure(0) == null;
     }
 
     /**
@@ -615,6 +618,8 @@ class PictureSession extends PreviewSession {
             } else {
                 applyStillAeMode(builder);
             }
+            // A burst keeps to the preview's frame time; a single picture takes as long as asked.
+            applyManualExposure(builder, burst ? PREVIEW_FRAME_NANOS : 0);
             if (targets.mJpeg) {
                 builder.addTarget(mPictureSurface.getSurface());
             }
@@ -901,6 +906,7 @@ class PictureSession extends PreviewSession {
             try {
                 CaptureRequest.Builder builder = newStillRequest(mDevice, false /* fromBuffer */);
                 applyBurstAeMode(builder);
+                applyManualExposure(builder, PREVIEW_FRAME_NANOS);
                 builder.addTarget(mPictureSurface.getSurface());
                 if (!mPictureSurface.isMaximumResolution()) {
                     builder.addTarget(getPreviewSurface().getSurface());
