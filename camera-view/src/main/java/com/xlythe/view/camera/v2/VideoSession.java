@@ -156,7 +156,7 @@ class VideoSession extends PictureSession {
             return;
         }
         try {
-            setRepeating(session, createCaptureRequest(device), recordingCallback());
+            setRepeating(session, createCaptureRequest(device), recordingCallback(true));
         } catch (CameraAccessException | RuntimeException error) {
             // A session that can no longer be asked is not filling anything either.
             Log.w(TAG, "Unable to leave the stream out of the recording's requests", error);
@@ -362,19 +362,28 @@ class VideoSession extends PictureSession {
         }
 
         mVideoSurface.mAwaitingRecording = true;
-        setRepeating(session, createCaptureRequest(device), recordingCallback());
+        setRepeating(session, createCaptureRequest(device), recordingCallback(true));
     }
 
     /**
-     * Starts the recorder on the first frame, lets a detached stream go on the first frame
-     * captured without it, and passes every result on to whoever is watching for faces.
+     * What hears of each frame while recording: the module, of when each was captured, so the
+     * camera's motion is timed from the first frame the recorder takes; whoever is watching for
+     * faces; a detached stream, which goes on the first frame captured without it; and, when
+     * asked, the recorder, which starts once the first frame is done.
      */
     @NonNull
-    private CameraCaptureSession.CaptureCallback recordingCallback() {
+    private CameraCaptureSession.CaptureCallback recordingCallback(boolean startsRecorder) {
+        CameraCaptureSession.CaptureCallback faces = repeatingCallback();
         return new CameraCaptureSession.CaptureCallback() {
             @Override
+            public void onCaptureStarted(@NonNull CameraCaptureSession session,
+                    @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                getModule().onCameraFrame(timestamp);
+            }
+
+            @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
-                if (mVideoSurface.mAwaitingRecording) {
+                if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
                     mVideoSurface.startRecording();
                 }
@@ -382,7 +391,6 @@ class VideoSession extends PictureSession {
                     releaseStream();
                 }
                 // Recording does not stop whoever is watching for faces.
-                CameraCaptureSession.CaptureCallback faces = repeatingCallback();
                 if (faces != null) {
                     faces.onCaptureCompleted(session, request, result);
                 }
@@ -411,7 +419,7 @@ class VideoSession extends PictureSession {
             return;
         }
 
-        setRepeating(session, createCaptureRequest(device), recordingCallback());
+        setRepeating(session, createCaptureRequest(device), recordingCallback(false));
     }
 
     /** A pre-flash would light the recording, so a snapshot is taken as the moment stands. */
@@ -971,7 +979,7 @@ class VideoSession extends PictureSession {
 
             try {
                 mCameraView.onRecordingStarting();
-                mMediaRecorder.start();
+                startRecorder();
                 mIsRecordingVideo = true;
                 // Paused before the first frame reached the recorder, or before this recorder
                 // was built again for the same file.
@@ -1015,12 +1023,35 @@ class VideoSession extends PictureSession {
         }
 
         /**
+         * Starts the recorder that writes the file. Every recorder this session writes through
+         * starts here, just after the module hears of it, since the camera's motion is timed from
+         * the first frame the recorder keeps.
+         */
+        private void startRecorder() {
+            // MediaRecorder takes the frames captured from when start() is called.
+            mCameraView.onRecorderStarted();
+            mMediaRecorder.start();
+        }
+
+        /**
+         * Stops the recorder that writes the file. Every recorder this session writes through
+         * stops here, just after the module hears of it, since the camera's motion is timed back
+         * from the last frame the recorder keeps.
+         */
+        private void stopRecorder() {
+            // MediaRecorder keeps the frames captured until stop() is called.
+            mCameraView.onRecorderStopping();
+            mMediaRecorder.stop();
+        }
+
+        /**
          * Delivers a recording that MediaRecorder ended on its own because the duration or file
          * size limit was reached. MediaRecorder has stopped capturing by this point but the file
          * is only finalized by stop(), so hand the session back to the module as an explicit
          * stopRecording() would and let it tear the VideoSession down.
          */
         private void finishLimitedRecording() {
+            mCameraView.onRecorderStoppedItself();
             mCameraView.getHandler().post(() -> {
                 if (mIsRecordingVideo && mCameraView.isRecording()) {
                     mCameraView.stopRecording();
@@ -1043,7 +1074,7 @@ class VideoSession extends PictureSession {
                 mIsRecordingVideo = false;
                 boolean stopped = false;
                 try {
-                    mMediaRecorder.stop();
+                    stopRecorder();
                     stopped = true;
                     mCameraView.onRecordingStopped();
                     mMediaRecorder.reset();

@@ -3824,6 +3824,7 @@ public class Camera2Module extends ICameraModule {
         return orientation == null ? 0 : orientation;
     }
 
+    @Override
     protected int getSensorOrientation() {
         try {
             return getSensorOrientation(getActiveCamera());

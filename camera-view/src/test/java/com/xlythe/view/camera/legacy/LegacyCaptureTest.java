@@ -20,12 +20,15 @@ import android.media.MediaRecorder;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.MlKitForTests;
+import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
@@ -466,6 +469,55 @@ public class LegacyCaptureTest {
         cameraView.resumeRecording();
         assertFalse(cameraView.isRecordingPaused());
         assertNull("no recorder was made", ShadowGeotaggingMediaRecorder.getLastRecorder());
+    }
+
+    /**
+     * The barcode scanner reads the preview callback's frames, rather than a surface painted with
+     * them, which ML Kit cannot read: reading its planes aborted the process.
+     */
+    @Test
+    public void theBarcodeScannerReadsThePreviewFramesRatherThanASurface() {
+        MlKitForTests.bringUp();
+        try {
+            cameraView.open();
+            idle();
+            LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+            assertTrue(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+            idle();
+
+            assertTrue("the preview's frames go to the scanner",
+                    ReflectionHelpers.getField(viewModule, "mPreviewFrameListener")
+                            instanceof PreviewBarcodeScanner);
+            assertNull("nothing paints frames onto a surface for it",
+                    ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+
+            cameraView.exitBarcodeScanner();
+            idle();
+            assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+            assertNull(ReflectionHelpers.getField(viewModule, "mBarcodeScanner"));
+        } finally {
+            MlKitForTests.takeDown();
+        }
+    }
+
+    /**
+     * Where ML Kit cannot scan, the old camera declines, and does not fall back to the scanner
+     * that reads a surface.
+     */
+    @Test
+    public void withoutMlKitTheBarcodeScannerDeclines() {
+        cameraView.open();
+        idle();
+        LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+        assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+        idle();
+
+        assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+        assertNull(ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+        cameraView.exitBarcodeScanner();
+        idle();
     }
 
     /**

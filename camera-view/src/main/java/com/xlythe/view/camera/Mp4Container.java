@@ -137,6 +137,9 @@ final class Mp4Container extends MediaContainer {
     @Nullable
     private Integer mRotation;
 
+    /** Whole tracks to add to the moov, each numbered from the movie header's next number. */
+    private final List<byte[]> mAddedTracks = new ArrayList<>();
+
     /** Whole boxes to add at the end of the video track's first sample entry. */
     private final List<byte[]> mAddedEntryBoxes = new ArrayList<>();
 
@@ -257,6 +260,190 @@ final class Mp4Container extends MediaContainer {
     /** Whether the moov can be written. */
     private boolean canWrite() {
         return mWritable && mMoov != null;
+    }
+
+    // ---------- Camera motion ----------
+
+    /** Where the movie header's fields are, or -1: its timescale, duration and next track. */
+    private int movieHeader() {
+        IsoBoxes.Box mvhd = mMoov == null ? null : IsoBoxes.path(mMoov, mRoot, "mvhd");
+        if (mvhd == null || mvhd.dataSize() < (mMoov[(int) mvhd.data()] == 1 ? 112 : 100)) {
+            return -1;
+        }
+        return (int) mvhd.data();
+    }
+
+    /** The movie header's timescale, or 0. */
+    private long movieTimescale() {
+        int at = movieHeader();
+        return at < 0 ? 0 : Bytes.u32(mMoov, at + (mMoov[at] == 1 ? 20 : 12));
+    }
+
+    /** The movie's duration in microseconds, or -1. */
+    private long movieDurationUs() {
+        int at = movieHeader();
+        long timescale = movieTimescale();
+        if (at < 0 || timescale == 0) {
+            return -1;
+        }
+        long duration = mMoov[at] == 1 ? Bytes.u64(mMoov, at + 24) : Bytes.u32(mMoov, at + 16);
+        return duration * CameraMotionTrack.TIMESCALE / timescale;
+    }
+
+    /** The number the movie header says the next new track takes, or 0. */
+    private long nextTrackId() {
+        int at = movieHeader();
+        return at < 0 ? 0 : Bytes.u32(mMoov, at + (mMoov[at] == 1 ? 108 : 96));
+    }
+
+    /** The camera motion track, or null if the movie has none. */
+    @Nullable
+    private IsoBoxes.Box cameraMotionTrack() {
+        if (mMoov == null) {
+            return null;
+        }
+        for (IsoBoxes.Box child : IsoBoxes.children(mMoov, mRoot, 0)) {
+            if ("trak".equals(child.type) && CameraMotionTrack.isCameraMotion(mMoov, child)) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Where a movie shows its first video frame, in microseconds: later than 0 when an edit
+     * list holds the video back because another track, such as the sound, starts first. 0 for
+     * a movie with no such edit, or none this can read.
+     */
+    @WorkerThread
+    static long firstVideoFrameUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        long timescale = container.movieTimescale();
+        return video == null || timescale == 0 ? 0
+                : CameraMotionTrack.emptyEditUs(container.mMoov, video, timescale);
+    }
+
+    /**
+     * How far apart a movie shows its first and last video frames, in microseconds, or -1 for a
+     * movie with no video track, or one whose tables this cannot read.
+     */
+    @WorkerThread
+    static long videoSpanUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        return video == null ? -1 : CameraMotionTrack.presentationSpanUs(container.mMoov, video);
+    }
+
+    /**
+     * Where a movie shows each video frame, in microseconds from where it shows the first, in
+     * rising order, or null for a movie with no video track, or one whose tables this cannot
+     * read.
+     */
+    @WorkerThread
+    @Nullable
+    static long[] videoFrameTimesUs(@NonNull File file) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, false);
+        }
+        IsoBoxes.Box video = container.videoTrack();
+        return video == null ? null
+                : CameraMotionTrack.presentationTimesUs(container.mMoov, video);
+    }
+
+    @Nullable
+    @Override
+    CameraMotionTrack.Table cameraMotion() {
+        IsoBoxes.Box track = cameraMotionTrack();
+        return track == null ? null
+                : CameraMotionTrack.table(mMoov, track, movieTimescale());
+    }
+
+    /**
+     * Writes readings into a movie as its camera motion track: the samples in an mdat of their
+     * own at the end of the file, and a track in the moov that finds them there. The movie's own
+     * samples never move. Readings after the movie ends are left out.
+     *
+     * @param samples each reading, encoded as CAMM lays it out
+     * @param timesUs each reading's time on the movie's clock, rising, none before 0
+     * @return false if the file cannot be written, is fragmented or already has a motion track
+     */
+    @WorkerThread
+    static boolean addCameraMotion(@NonNull File file, @NonNull List<byte[]> samples,
+            @NonNull long[] timesUs) throws IOException {
+        Mp4Container container;
+        try (ByteSource source = ByteSource.of(file)) {
+            container = read(source, file.canWrite());
+        }
+        long durationUs = container.movieDurationUs();
+        if (!container.canWrite() || container.mFragmented || container.movieHeader() < 0
+                || container.nextTrackId() == 0 || container.cameraMotionTrack() != null
+                || container.mTopLevel.isEmpty()) {
+            return false;
+        }
+        int count = 0;
+        while (count < timesUs.length && (durationUs < 0 || timesUs[count] <= durationUs)) {
+            count++;
+        }
+        if (count == 0) {
+            return false;
+        }
+        IsoBoxes.Box last = container.mTopLevel.get(container.mTopLevel.size() - 1);
+        long length = file.length();
+        if (last.end() != length || (last.toEnd && (last.size > 0xFFFFFFFFL
+                || last.header != 8))) {
+            return false;
+        }
+        int[] sizes = new int[count];
+        long payload = 0;
+        for (int i = 0; i < count; i++) {
+            sizes[i] = samples.get(i).length;
+            payload += sizes[i];
+        }
+        boolean large = payload + 8 > 0xFFFFFFFFL;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+            if (last.toEnd) {
+                // The last box ran to the end of the file; it now has to say how long it is.
+                byte[] size = new byte[4];
+                Bytes.put32(size, 0, last.size);
+                raf.seek(last.offset);
+                raf.write(size);
+            }
+            byte[] header = new byte[large ? 16 : 8];
+            Bytes.put32(header, 0, large ? 1 : payload + 8);
+            System.arraycopy(Bytes.fourCc("mdat"), 0, header, 4, 4);
+            if (large) {
+                Bytes.put64(header, 8, payload + 16);
+            }
+            raf.seek(length);
+            raf.write(header);
+            for (int i = 0; i < count; i++) {
+                raf.write(samples.get(i));
+            }
+            try {
+                Mp4Container grown;
+                try (ByteSource source = ByteSource.of(file)) {
+                    grown = read(source, true);
+                }
+                grown.mAddedTracks.add(CameraMotionTrack.trak(
+                        Arrays.copyOf(timesUs, count), sizes, length + header.length,
+                        container.nextTrackId(), container.movieTimescale()));
+                grown.markDirty();
+                grown.save(file);
+            } catch (IOException | RuntimeException e) {
+                // The samples no track found are taken back off.
+                raf.setLength(length);
+                throw e;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -1041,8 +1228,8 @@ final class Mp4Container extends MediaContainer {
     void save(@NonNull File file) throws IOException {
         byte[] moov = mMoov != null && (!mUserData.isEmpty() || !mKeys.isEmpty()
                 || !mItems.isEmpty() || mHeaderTime != null || mRotation != null
-                || !mAddedEntryBoxes.isEmpty() || !mAddedTrackBoxes.isEmpty())
-                ? editedMoov() : null;
+                || !mAddedTracks.isEmpty() || !mAddedEntryBoxes.isEmpty()
+                || !mAddedTrackBoxes.isEmpty()) ? editedMoov() : null;
         byte[] xmp = null;
         boolean removeXmp = false;
         if (mXmpDirty) {
@@ -1067,6 +1254,7 @@ final class Mp4Container extends MediaContainer {
         mItems.clear();
         mHeaderTime = null;
         mRotation = null;
+        mAddedTracks.clear();
         mAddedEntryBoxes.clear();
         mAddedTrackBoxes.clear();
         mXmpDirty = false;
@@ -1395,6 +1583,24 @@ final class Mp4Container extends MediaContainer {
                 children.set(metaIndex, meta);
             } else {
                 children.add(meta);
+            }
+        }
+        if (!mAddedTracks.isEmpty()) {
+            // After the last track, and the movie header's next number moves past them.
+            int lastTrack = -1;
+            for (int i = 0; i < children.size(); i++) {
+                if ("trak".equals(Bytes.fourCc(children.get(i), 4))) {
+                    lastTrack = i;
+                }
+            }
+            children.addAll(lastTrack + 1, mAddedTracks);
+            int at = movieHeader();
+            for (int i = 0; at >= 0 && i < children.size(); i++) {
+                byte[] child = children.get(i);
+                if ("mvhd".equals(Bytes.fourCc(child, 4))) {
+                    int next = 8 + (child[8] == 1 ? 108 : 96);
+                    Bytes.put32(child, next, nextTrackId() + mAddedTracks.size());
+                }
             }
         }
         return IsoBoxes.box("moov", children);
