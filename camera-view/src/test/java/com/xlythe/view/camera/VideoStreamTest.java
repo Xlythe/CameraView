@@ -116,4 +116,24 @@ public class VideoStreamTest {
     public void anUnknownVoiceIsRejected() {
         new VideoStream.Params.Builder().setVoice(7).build();
     }
+
+    /** A stream sends the voice at its own pitch unless asked for another, which it keeps. */
+    @Test
+    public void paramsCarryAPitch() {
+        assertEquals(1f, new VideoStream.Params.Builder().build().getPitch(), 0);
+        assertEquals(VideoStream.MAX_PITCH, new VideoStream.Params.Builder()
+                .setPitch(VideoStream.MAX_PITCH).build().getPitch(), 0);
+        assertEquals(VideoStream.MIN_PITCH, new VideoStream.Params.Builder()
+                .setPitch(VideoStream.MIN_PITCH).build().getPitch(), 0);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void aPitchBeyondAnOctaveIsRejected() {
+        new VideoStream.Params.Builder().setPitch(2.5f).build();
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void aPitchThatIsNotANumberIsRejected() {
+        new VideoStream.Params.Builder().setPitch(Float.NaN).build();
+    }
 }

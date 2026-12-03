@@ -7,6 +7,7 @@ import android.util.Log;
 import android.util.Size;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
@@ -103,7 +104,8 @@ public class VideoStream implements Closeable {
                         params.isEchoCancellationEnabled(),
                         params.isAutomaticGainControlEnabled(),
                         audioMeter,
-                        params.getVoice()));
+                        params.getVoice(),
+                        params.getPitch()));
         audioRecorder.start();
       }
 
@@ -344,6 +346,11 @@ public class VideoStream implements Closeable {
   /** The narrow band of a phone call, without the voice's lows and highs. */
   public static final int VOICE_PHONE = 3;
 
+  /** The lowest {@link Params.Builder#setPitch pitch}: an octave down. */
+  public static final float MIN_PITCH = 0.5f;
+  /** The highest {@link Params.Builder#setPitch pitch}: an octave up. */
+  public static final float MAX_PITCH = 2f;
+
   public static class Params {
     /** Whether the stream carries an audio channel, which is what needs the microphone. */
     private final boolean mAudioEnabled;
@@ -374,6 +381,8 @@ public class VideoStream implements Closeable {
     private final boolean mAutomaticGainControlEnabled;
     /** The effect on the voice the stream sends. */
     @Voice private final int mVoice;
+    /** The pitch of the voice the stream sends, as a ratio: 1 as spoken. */
+    private final float mPitch;
 
     private Params(boolean audioEnabled,
                    boolean videoEnabled,
@@ -388,9 +397,11 @@ public class VideoStream implements Closeable {
                    boolean noiseSuppressionEnabled,
                    boolean echoCancellationEnabled,
                    boolean automaticGainControlEnabled,
-                   @Voice int voice) {
+                   @Voice int voice,
+                   float pitch) {
       this.mPlaybackCapabilities = playbackCapabilities;
       this.mVoice = voice;
+      this.mPitch = pitch;
       this.mNoiseSuppressionEnabled = noiseSuppressionEnabled;
       this.mEchoCancellationEnabled = echoCancellationEnabled;
       this.mAutomaticGainControlEnabled = automaticGainControlEnabled;
@@ -472,6 +483,10 @@ public class VideoStream implements Closeable {
       return mVoice;
     }
 
+    float getPitch() {
+      return mPitch;
+    }
+
     public static class Builder {
       private int mAudioSampleRate = AudioBuffer.DEFAULT_SAMPLE_RATE;
       private int mAudioChannelCount = AudioBuffer.DEFAULT_CHANNEL_COUNT;
@@ -492,6 +507,8 @@ public class VideoStream implements Closeable {
       private boolean mAutomaticGainControlEnabled;
       /** The effect on the voice the stream sends. */
       @Voice private int mVoice = VOICE_NONE;
+      /** The pitch of the voice the stream sends, as a ratio: 1 as spoken. */
+      private float mPitch = 1f;
 
       public Builder setAudioEnabled(boolean audioEnabled) {
         this.mAudioEnabled = audioEnabled;
@@ -631,6 +648,18 @@ public class VideoStream implements Closeable {
         return this;
       }
 
+      /**
+       * Raises or lowers the voice the stream sends as it is spoken, keeping its pace, from
+       * {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave down, and 1,
+       * the default, the voice as spoken. It goes with a {@link #setVoice voice}, which is applied
+       * to the pitched sound, as in a video export. The change delays the sound by a few tens of
+       * milliseconds.
+       */
+      public Builder setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
+        mPitch = pitch;
+        return this;
+      }
+
       public Params build() {
         if (!mAudioEnabled && !mVideoEnabled) {
           throw new IllegalStateException("Cannot create a stream with both audio and video disabled");
@@ -649,10 +678,14 @@ public class VideoStream implements Closeable {
         if (mVoice < VOICE_NONE || mVoice > VOICE_PHONE) {
           throw new IllegalArgumentException("No such voice: " + mVoice);
         }
+        if (!(mPitch >= MIN_PITCH && mPitch <= MAX_PITCH)) {
+          throw new IllegalArgumentException(
+                  "Pitch must be " + MIN_PITCH + " to " + MAX_PITCH + ", not " + mPitch);
+        }
         return new Params(mAudioEnabled, mVideoEnabled, mBitRate, mFrameRate, mIFrameInterval,
                 mIsLossy, mMaxSize, mAudioSampleRate, mAudioChannelCount, mPlaybackCapabilities,
                 mNoiseSuppressionEnabled, mEchoCancellationEnabled, mAutomaticGainControlEnabled,
-                mVoice);
+                mVoice, mPitch);
       }
     }
   }
