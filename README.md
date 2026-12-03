@@ -799,9 +799,10 @@ Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
 more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
-of those sensors the phone has, and how far above the horizon the lens pointed. Where the app
-holds a location permission, it includes which way the lens faced from true north too.
-MediaTags reads and writes it afterwards, the same way for
+of those sensors the phone has, and how far above the horizon the lens pointed, and which way
+the lens faced: from true north where the app holds a location permission, and otherwise from
+magnetic north, which MediaTags.isHeadingMagnetic() says. MediaTags reads and writes it
+afterwards, the same way for
 pictures, videos and sound: JPEG, PNG, WebP, HEIF, AVIF, JPEG XL, GIF, DNG and TIFF, MP4,
 QuickTime, Matroska and WebM, MP3, AAC, FLAC, Ogg and WAV. It works out the format from the file's
 own bytes. A camera's own raw format and AMR are never written into: opened from a file, their

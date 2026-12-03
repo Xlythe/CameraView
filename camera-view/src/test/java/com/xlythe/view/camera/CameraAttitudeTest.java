@@ -184,13 +184,52 @@ public class CameraAttitudeTest {
         }
     }
 
+    /**
+     * Without a location there is nothing to turn the compass to true north by, so the heading
+     * is the compass's own, from magnetic north, and says so.
+     */
     @Test
-    public void withoutALocationThereIsAnElevationButNoHeading() {
+    public void withoutALocationTheHeadingIsFromMagneticNorth() {
         CameraAttitude.Reading reading = CameraAttitude.attitude(gravity(30, 30, 0),
                 field(30, 30, 0), false, 0, null, System.currentTimeMillis());
 
         assertEquals(30, reading.elevation, DEGREES);
-        assertTrue(Float.isNaN(reading.heading));
+        assertEquals(30, reading.heading, DEGREES);
+        assertTrue(reading.magnetic);
+
+        CameraAttitude.Reading turned = CameraAttitude.attitude(gravity(250, 0, 0),
+                field(250, 0, 0), false, 0, null, System.currentTimeMillis());
+        assertEquals(250, turned.heading, DEGREES);
+        assertTrue(turned.magnetic);
+    }
+
+    /** With a location, the heading is from true north, and isn't marked magnetic. */
+    @Test
+    public void withALocationTheHeadingIsFromTrueNorth() {
+        CameraAttitude.Reading reading = CameraAttitude.attitude(gravity(30, 30, 0),
+                field(30, 30, 0), false, 0, location, System.currentTimeMillis());
+        assertEquals(30 + declination, reading.heading, DEGREES);
+        assertFalse(reading.magnetic);
+    }
+
+    /**
+     * Without a location, a field is still checked against the earth's, as anywhere on it might
+     * be, so a magnet or a shield still gives no heading; one with no field gives none at all.
+     */
+    @Test
+    public void withoutALocationAFieldFarFromAnyOfTheEarthsGivesNoHeading() {
+        float[] magnet = scaled(field(0, 0, 0), 4);
+        float[] shielded = scaled(field(0, 0, 0), 0.2f);
+        for (float[] off : new float[][] {magnet, shielded}) {
+            CameraAttitude.Reading reading = CameraAttitude.attitude(gravity(0, 0, 0), off,
+                    false, 0, null, System.currentTimeMillis());
+            assertTrue(Float.isNaN(reading.heading));
+            assertFalse(reading.magnetic);
+        }
+        CameraAttitude.Reading unreliable = CameraAttitude.attitude(gravity(0, 0, 0), null,
+                false, 0, null, System.currentTimeMillis());
+        assertTrue(Float.isNaN(unreliable.heading));
+        assertFalse(unreliable.magnetic);
     }
 
     @Test
@@ -311,6 +350,7 @@ public class CameraAttitudeTest {
         MediaTags tags = handedOn.get(0);
         assertEquals(12, tags.getAmbientConditions().getCameraElevationAngle(), 0.01);
         assertEquals(120 + declination, tags.getHeading(), 0.01);
+        assertFalse("from true north", tags.isHeadingMagnetic());
         assertNotNull("Exif's own elevation",
                 tags.getExifTag(ExifTags.TAG_CAMERA_ELEVATION_ANGLE));
         ExifInterface exif = new ExifInterface(picture.getPath());
@@ -318,6 +358,69 @@ public class CameraAttitudeTest {
                 exif.getAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF));
         assertEquals((120 + declination) % 360,
                 exif.getAttributeDouble(ExifInterface.TAG_GPS_IMG_DIRECTION, -1), 0.01);
+    }
+
+    /**
+     * With no location, a picture still records which way its lens faced, from magnetic north,
+     * as Exif's GPSImgDirectionRef "M", which MediaTags reads back as magnetic.
+     */
+    @Test
+    public void aPictureTakenWithoutALocationRecordsAMagneticHeading() throws IOException {
+        Sensor gravity = add(Sensor.TYPE_GRAVITY);
+        Sensor magnetometer = add(Sensor.TYPE_MAGNETIC_FIELD);
+        attitude.start();
+        report(gravity, gravity(200, 5, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        report(magnetometer, field(200, 5, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        File picture = jpeg();
+        List<MediaTags> handedOn = listenForPictures();
+        ICameraModule module = new LegacyCameraModule(cameraView);
+
+        module.noteCaptureStarting(picture);
+        module.showImageConfirmation(picture);
+        awaitHandOff(handedOn, 1);
+
+        MediaTags tags = handedOn.get(0);
+        assertEquals(200, tags.getHeading(), 0.01);
+        assertTrue(tags.isHeadingMagnetic());
+        ExifInterface exif = new ExifInterface(picture.getPath());
+        assertEquals("magnetic north", "M",
+                exif.getAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF));
+        assertEquals(200, exif.getAttributeDouble(ExifInterface.TAG_GPS_IMG_DIRECTION, -1),
+                0.01);
+    }
+
+    /** A video taken with no location records a magnetic heading, as QuickTime's "M". */
+    @Test
+    public void aVideoTakenWithoutALocationRecordsAMagneticHeading() throws IOException {
+        Sensor gravity = add(Sensor.TYPE_GRAVITY);
+        Sensor magnetometer = add(Sensor.TYPE_MAGNETIC_FIELD);
+        attitude.start();
+        report(gravity, gravity(275, -8, 90), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        report(magnetometer, field(275, -8, 90), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        File video = resource("chromium_bear_rotate_90.mp4");
+        List<File> handedOn = new ArrayList<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override
+            public void onVideoConfirmation() {}
+
+            @Override
+            public void onVideoCaptured(File file) {
+                handedOn.add(file);
+            }
+
+            @Override
+            public void onFailure() {}
+        });
+        ICameraModule module = new LegacyCameraModule(cameraView);
+
+        module.noteCaptureStarting(video);
+        module.showVideoConfirmation(video);
+        awaitHandOff(handedOn, 1);
+
+        MediaTags tags = MediaTags.open(video);
+        assertEquals(275, tags.getHeading(), 0.01);
+        assertTrue(tags.isHeadingMagnetic());
+        assertEquals("+275.00M", VideoMetadata.read(video, VideoMetadata.Tag.DIRECTION_FACING));
     }
 
     @Test
@@ -334,7 +437,7 @@ public class CameraAttitudeTest {
 
         MediaTags tags = handedOn.get(0);
         assertEquals(-30, tags.getAmbientConditions().getCameraElevationAngle(), 0.01);
-        assertTrue("no location, so no heading", Float.isNaN(tags.getHeading()));
+        assertTrue("no magnetometer, so no heading", Float.isNaN(tags.getHeading()));
     }
 
     @Test

@@ -1181,13 +1181,14 @@ public abstract class ICameraModule {
         AmbientConditions conditions = withElevation(getAmbientConditions(),
                 attitude == null ? Double.NaN : attitude.elevation);
         float heading = attitude == null ? Float.NaN : attitude.heading;
+        boolean magnetic = attitude != null && attitude.magnetic;
         if (conditions == null && Float.isNaN(heading) && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
-            writeAmbientConditions(files, conditions, heading);
+            writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
                 then.run();
@@ -1223,11 +1224,12 @@ public abstract class ICameraModule {
      * Writes the conditions and the heading into each file that can keep them, logging those
      * that cannot.
      *
-     * @param heading which way the lens faced, in degrees clockwise from true north, or NaN
+     * @param heading which way the lens faced, in degrees clockwise from north, or NaN
+     * @param magnetic whether the heading is from magnetic north rather than true north
      */
     @WorkerThread
     private static void writeAmbientConditions(@NonNull List<File> files,
-            @Nullable AmbientConditions conditions, float heading) {
+            @Nullable AmbientConditions conditions, float heading, boolean magnetic) {
         if (conditions == null && Float.isNaN(heading)) {
             return;
         }
@@ -1238,7 +1240,7 @@ public abstract class ICameraModule {
             try {
                 MediaTags tags = MediaTags.open(file);
                 boolean changed = conditions != null && tags.setAmbientConditions(conditions);
-                changed |= !Float.isNaN(heading) && tags.setHeading(heading);
+                changed |= !Float.isNaN(heading) && tags.setHeading(heading, magnetic);
                 if (changed) {
                     tags.save();
                 }

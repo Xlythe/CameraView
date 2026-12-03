@@ -16,12 +16,13 @@ import androidx.annotation.Nullable;
 /**
  * Follows which way the device points while the camera is open, from gravity and the earth's
  * magnetic field, so that a capture can record how far above the horizontal its lens pointed and
- * which way it faced from true north.
+ * which way it faced.
  *
  * <p>The elevation needs gravity alone: it is the angle between the lens axis and the horizontal.
- * The heading needs the magnetic field too, which points to magnetic north, and the device's
- * location, where {@link GeomagneticField} gives how far magnetic north lies from true north.
- * That is 20 degrees and more in places, so without a location there is no heading.</p>
+ * The heading needs the magnetic field too, which points to magnetic north. Where the device's
+ * location is known, {@link GeomagneticField} gives how far magnetic north lies there from true
+ * north, which is 20 degrees and more in places, and the heading is from true north. Without a
+ * location, it stays the compass's own, from magnetic north, and says so.</p>
  *
  * <p>A lens pointing nearly straight up or down faces no direction on the horizon, and the little
  * it does face swings with every tremor. There the heading is the way the photographer faced:
@@ -58,6 +59,14 @@ final class CameraAttitude implements SensorEventListener {
      */
     private static final double FIELD_TOLERANCE = 0.5;
 
+    /**
+     * The weakest and strongest the earth's field is anywhere, in microtesla, which a field has
+     * to be near, by {@link #FIELD_TOLERANCE}, when there is no location to say what it should
+     * be: about 22 in the South Atlantic and 67 near the magnetic poles.
+     */
+    private static final double WEAKEST_EARTH_FIELD = 22;
+    private static final double STRONGEST_EARTH_FIELD = 67;
+
     /** Null only on a device with no sensor service, where nothing is ever read. */
     @Nullable private final SensorManager mSensorManager;
 
@@ -88,20 +97,28 @@ final class CameraAttitude implements SensorEventListener {
         final double elevation;
 
         /**
-         * Which way the lens faced, in degrees clockwise from true north, from 0 up to 360, or
-         * NaN when the location or a trustworthy field was not known.
+         * Which way the lens faced, in degrees clockwise from north, from 0 up to 360, or NaN
+         * when a trustworthy field was not known.
          */
         final float heading;
 
-        Reading(double elevation, float heading) {
+        /**
+         * Whether the heading is from magnetic north, there being no location to turn it to
+         * true north by; false for true north.
+         */
+        final boolean magnetic;
+
+        Reading(double elevation, float heading, boolean magnetic) {
             this.elevation = elevation;
             this.heading = heading;
+            this.magnetic = magnetic;
         }
 
         @NonNull
         @Override
         public String toString() {
-            return "Reading{elevation=" + elevation + ", heading=" + heading + '}';
+            return "Reading{elevation=" + elevation + ", heading=" + heading
+                    + (magnetic ? " magnetic" : "") + '}';
         }
     }
 
@@ -162,7 +179,7 @@ final class CameraAttitude implements SensorEventListener {
      * @param displayRotation how far the screen's content is turned, in degrees, which says
      *     where the top of a picture taken now is
      * @param location where the device is, which gives how far magnetic north is from true
-     *     north, or null, which leaves the heading out
+     *     north, or null, which leaves the heading from magnetic north
      */
     @AnyThread
     @Nullable
@@ -202,27 +219,34 @@ final class CameraAttitude implements SensorEventListener {
         double[] lens = {0, 0, front ? 1 : -1};
         double up = dot(lens, gravity) / pull;
         double elevation = Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, up))));
-        return new Reading(elevation, heading(gravity, field, lens, elevation, displayRotation,
-                location, timeMillis));
+        float heading = heading(gravity, field, lens, elevation, displayRotation, location,
+                timeMillis);
+        return new Reading(elevation, heading, !Float.isNaN(heading) && location == null);
     }
 
     /**
-     * Which way the lens faces, in degrees clockwise from true north, or NaN when the field
-     * cannot be trusted or there is no location to find true north from.
+     * Which way the lens faces, in degrees clockwise from true north where there is a location,
+     * and from magnetic north where there is none, or NaN when the field cannot be trusted.
      */
     @AnyThread
     private static float heading(@NonNull float[] gravity, @Nullable float[] field,
             @NonNull double[] lens, double elevation, int displayRotation,
             @Nullable Location location, long timeMillis) {
-        if (field == null || location == null) {
+        if (field == null) {
             return Float.NaN;
         }
-        GeomagneticField earth = new GeomagneticField((float) location.getLatitude(),
-                (float) location.getLongitude(),
+        GeomagneticField earth = location == null ? null : new GeomagneticField(
+                (float) location.getLatitude(), (float) location.getLongitude(),
                 location.hasAltitude() ? (float) location.getAltitude() : 0f, timeMillis);
-        // The model gives nanotesla, the magnetometer microtesla.
-        double expected = earth.getFieldStrength() / 1000.0;
-        if (!(Math.abs(length(field) - expected) <= FIELD_TOLERANCE * expected)) {
+        double strength = length(field);
+        if (earth != null) {
+            // The model gives nanotesla, the magnetometer microtesla.
+            double expected = earth.getFieldStrength() / 1000.0;
+            if (!(Math.abs(strength - expected) <= FIELD_TOLERANCE * expected)) {
+                return Float.NaN;
+            }
+        } else if (!(strength >= WEAKEST_EARTH_FIELD * (1 - FIELD_TOLERANCE)
+                && strength <= STRONGEST_EARTH_FIELD * (1 + FIELD_TOLERANCE))) {
             return Float.NaN;
         }
         // The rows of the rotation are east, north and up, each along the device's axes.
@@ -243,7 +267,7 @@ final class CameraAttitude implements SensorEventListener {
             return Float.NaN;
         }
         double magnetic = Math.toDegrees(Math.atan2(east, north));
-        double degrees = (magnetic + earth.getDeclination()) % 360;
+        double degrees = (magnetic + (earth == null ? 0 : earth.getDeclination())) % 360;
         return (float) (degrees < 0 ? degrees + 360 : degrees);
     }
 
