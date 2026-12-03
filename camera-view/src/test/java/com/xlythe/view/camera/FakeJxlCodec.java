@@ -6,13 +6,16 @@ import android.graphics.Color;
 import android.graphics.Paint;
 
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Stands in for the JPEG XL add-on, whose decoder is native code that a JVM cannot load. It
  * reads a picture's size and orientation from its real header, as libjxl does, and decodes it
  * as four coloured quarters of its upright size: red, green, blue and yellow, from the top left.
- * It develops a linear raw's tile as four quarters too: cyan, magenta, white and black. Its
- * Brotli reads only stored meta-blocks, which is what the tests write.
+ * It develops a linear raw's tile as four quarters too: cyan, magenta, white and black. It
+ * develops a CFA raw as its tiles, each in one colour by its place in the list, after checking
+ * each is a JPEG XL of its tile's size. Its Brotli reads only stored meta-blocks, which is what the
+ * tests write.
  */
 public final class FakeJxlCodec {
     private FakeJxlCodec() {}
@@ -59,6 +62,46 @@ public final class FakeJxlCodec {
             return null;
         }
         return quarters(tile, sampleSize, Color.CYAN, Color.MAGENTA, Color.WHITE, Color.BLACK);
+    }
+
+    /** The colours of a CFA raw's tiles, by their place in the list, over again. */
+    public static final int[] CFA_TILE_COLORS = {Color.RED, Color.GREEN, Color.BLUE, Color.WHITE};
+
+    /** How many times each CFA tile was asked for, the last time a CFA raw was developed. */
+    public static int[] cfaTileReads = new int[0];
+
+    /** Whether developing a CFA raw fails, as a native development that refuses a tile does. */
+    public static boolean failCfa;
+
+    public static Bitmap developCfaRaw(List<byte[]> tiles, int[] layout, float[] recipe,
+            int sampleSize) {
+        if (failCfa || layout.length < 16 || recipe.length < 29) {
+            return null;
+        }
+        int tileWidth = layout[2];
+        int tileHeight = layout[3];
+        int across = (layout[0] + tileWidth - 1) / tileWidth;
+        int top = layout[8];
+        int left = layout[9];
+        int width = (layout[11] - left + sampleSize - 1) / sampleSize;
+        int height = (layout[10] - top + sampleSize - 1) / sampleSize;
+        cfaTileReads = new int[tiles.size()];
+        for (int i = 0; i < tiles.size(); i++) {
+            int[] info = getInfo(tiles.get(i));
+            cfaTileReads[i]++;
+            if (info == null || info[0] != tileWidth || info[1] != tileHeight) {
+                return null;
+            }
+        }
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int tile = ((top + y * sampleSize) / tileHeight) * across
+                        + (left + x * sampleSize) / tileWidth;
+                pixels[y * width + x] = CFA_TILE_COLORS[tile % CFA_TILE_COLORS.length];
+            }
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
     public static byte[] decompress(byte[] brotli) {
