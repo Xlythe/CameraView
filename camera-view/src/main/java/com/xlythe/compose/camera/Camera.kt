@@ -210,7 +210,19 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether this camera's lens can be told a distance to focus at, with autofocus off. */
+    val isManualFocusSupported: Boolean = false,
+    /**
+     * The closest this camera's lens focuses, in diopters (one over the distance in metres), or 0
+     * for a fixed-focus camera.
+     */
+    val minimumFocusDistance: Float = 0f,
+    /**
+     * Whether this camera's focus distances are in diopters. Where it is false they are only
+     * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
+     */
+    val isFocusDistanceCalibrated: Boolean = false
 )
 
 interface CameraController {
@@ -829,7 +841,10 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isManualFocusSupported = isManualFocusSupported,
+        minimumFocusDistance = minimumFocusDistance,
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated
     )
 }
 
