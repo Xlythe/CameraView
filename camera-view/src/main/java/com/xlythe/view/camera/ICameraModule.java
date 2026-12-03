@@ -38,7 +38,10 @@ import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -646,7 +649,99 @@ public abstract class ICameraModule {
                 }
             });
         }
+        // The readings over each picture's exposure arrive after it, so they are kept a while.
+        MotionHistory history = motionHistory();
+        history.hold();
+        burst.whenFinished(history::release);
         startBurst(burst);
+    }
+
+    /** The most burst pictures whose exposure is kept until written: more than are in flight. */
+    private static final int MAX_EXPOSURES = 64;
+
+    /**
+     * Keeps the last few seconds of motion while a burst runs, or null before the first burst.
+     * Touched on the main thread only.
+     */
+    @Nullable
+    private MotionHistory mMotionHistory;
+
+    /**
+     * How each burst picture was exposed, by its file, until its motion is read: when its first
+     * row's exposure started, on the elapsed-realtime clock, how long each row was exposed and
+     * how long the rolling shutter took, in nanoseconds. Guarded by itself.
+     */
+    private final Map<File, long[]> mExposures = new LinkedHashMap<>();
+
+    /** The motion history, made the first time a burst asks for it. */
+    @MainThread
+    @NonNull
+    MotionHistory motionHistory() {
+        if (mMotionHistory == null) {
+            mMotionHistory = new MotionHistory(getContext());
+        }
+        return mMotionHistory;
+    }
+
+    /**
+     * Notes how a burst picture was exposed, as the camera says once it has captured it: when
+     * the first row's exposure started, on the camera's clock, how long each row was exposed,
+     * and how long the rolling shutter took from the first row to the last, or 0 where the
+     * camera does not say.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onPictureExposed(@NonNull File file, long timestampNs, long exposureNs,
+            long skewNs) {
+        long startNs = MotionRecorder.toElapsedRealtime(timestampNs, System.nanoTime(),
+                elapsedRealtimeNanos());
+        synchronized (mExposures) {
+            mExposures.remove(file);
+            mExposures.put(file, new long[] {startNs, exposureNs, skewNs});
+            Iterator<File> eldest = mExposures.keySet().iterator();
+            while (mExposures.size() > MAX_EXPOSURES) {
+                eldest.next();
+                eldest.remove();
+            }
+        }
+    }
+
+    /**
+     * The camera's motion over a burst picture's exposure, in the axes of the picture as its
+     * file stores it, or null when its exposure or the readings are not known.
+     *
+     * @param fileTurn how far the file says to turn its picture clockwise to show it
+     */
+    @AnyThread
+    @Nullable
+    List<MediaTags.MotionSample> pictureMotion(@NonNull File file, int fileTurn) {
+        long[] exposure;
+        synchronized (mExposures) {
+            exposure = mExposures.remove(file);
+        }
+        MotionHistory history = mMotionHistory;
+        if (exposure == null || history == null) {
+            return null;
+        }
+        long fromNs = exposure[0] - FrameMotion.MARGIN_NS;
+        long toNs = exposure[0] + exposure[1] + exposure[2] + FrameMotion.MARGIN_NS;
+        List<MotionHistory.Reading> readings = history.between(fromNs, toNs);
+        if (readings.isEmpty()) {
+            return null;
+        }
+        boolean front = isUsingFrontFacingCamera();
+        int sensorOrientation = getSensorOrientation();
+        // Captures are mirrored as the preview is, which for a front camera is mirrored.
+        int pictureTurn = MotionRecorder.pictureTurn(getRelativeImageOrientation(
+                getDisplayRotation(), sensorOrientation, front, false), fileTurn, front);
+        return FrameMotion.over(readings, exposure[0], exposure[1], exposure[2],
+                MotionRecorder.axes(sensorOrientation, front), pictureTurn);
+    }
+
+    /** Now, on the elapsed-realtime clock, in nanoseconds. */
+    private static long elapsedRealtimeNanos() {
+        return Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
+                : SystemClock.elapsedRealtime() * 1_000_000L;
     }
 
     /**

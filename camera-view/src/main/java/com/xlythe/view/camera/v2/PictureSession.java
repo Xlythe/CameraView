@@ -772,6 +772,13 @@ class PictureSession extends PreviewSession {
                     }
 
                     @Override
+                    public void onCaptureCompleted(@NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request,
+                            @NonNull TotalCaptureResult result) {
+                        onPictureExposed(request, result);
+                    }
+
+                    @Override
                     public void onCaptureFailed(@NonNull CameraCaptureSession session,
                             @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
                         if (!failure.wasImageCaptured()) {
@@ -869,6 +876,22 @@ class PictureSession extends PreviewSession {
         }
 
         /** A picture of the camera's own frames that the camera dropped. */
+        /**
+         * Tells the module how a burst picture was exposed, so its motion over the exposure can be
+         * picked out once it is written.
+         */
+        private void onPictureExposed(@NonNull CaptureRequest request,
+                @NonNull TotalCaptureResult result) {
+            Object tag = request.getTag();
+            Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+            Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            if (!(tag instanceof File) || timestamp == null || exposure == null) {
+                return;
+            }
+            Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+            getModule().onPictureExposed((File) tag, timestamp, exposure, skew == null ? 0 : skew);
+        }
+
         private void onPictureLost(@NonNull CaptureRequest request) {
             Object tag = request.getTag();
             if (!(tag instanceof File)) {
