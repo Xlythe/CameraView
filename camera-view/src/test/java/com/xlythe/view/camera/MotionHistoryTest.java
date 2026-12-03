@@ -81,11 +81,12 @@ public class MotionHistoryTest {
 
         List<MotionHistory.Reading> readings = history.between(3_000_000L, 5_000_000L);
 
+        // In the order they were read, which is each sensor's own order.
         assertEquals(4, readings.size());
         assertEquals(3_000_000L, readings.get(0).timeNs);
-        assertEquals(MediaTags.MotionSample.TYPE_ACCELEROMETER, readings.get(2).type);
-        assertArrayEquals(new float[] {0, 9.8f, 0}, readings.get(2).values, 0);
-        assertArrayEquals(new float[] {5, -5, 0.5f}, readings.get(3).values, 0);
+        assertArrayEquals(new float[] {5, -5, 0.5f}, readings.get(2).values, 0);
+        assertEquals(MediaTags.MotionSample.TYPE_ACCELEROMETER, readings.get(3).type);
+        assertArrayEquals(new float[] {0, 9.8f, 0}, readings.get(3).values, 0);
     }
 
     @Test
