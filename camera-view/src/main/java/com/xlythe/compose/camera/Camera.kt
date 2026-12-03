@@ -15,6 +15,8 @@ import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import androidx.annotation.RawRes
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
@@ -325,6 +327,32 @@ interface CameraController {
     ) = enterBarcodeScanner(listener, *formats)
 
     /**
+     * Starts reporting the codes the camera can see, hears what the barcode highlight does with
+     * them, as the overload with onBarcodeChosen and onBarcodeDismissed does, and offers actions
+     * beside the code it lifts.
+     *
+     * Every callback runs on the main thread, and all but [listener] only while the camera's
+     * barcodeHighlightEnabled is on.
+     *
+     * @param onCreateBarcodeActions called as a code is chosen, after onBarcodeChosen, to add an
+     *     item to the menu for each action to offer for it. Each grows out of the lifted code as a
+     *     round button drawn with the item's icon, beside it where there is room. Nothing is drawn
+     *     as text: the item's content description, or else its title, is what accessibility
+     *     services read out. Items with no icon, and any that don't fit in a row, are left out.
+     * @param onBarcodeActionClicked called as one of those actions is pressed, returning whether
+     *     it was handled. If not, the item's intent, if it has one, is started. The code stays up
+     *     until [dismissBarcode], or a tap beside it.
+     */
+    fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) = enterBarcodeScanner(listener, onBarcodeChosen, onBarcodeDismissed, *formats)
+
+    /**
      * Puts the code the barcode highlight lifted back where it sits in the scene. Does nothing
      * if none is lifted.
      */
@@ -613,6 +641,26 @@ private class CameraControllerImpl(
             override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
             override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
             override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+        }, formats)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        startBarcodeScanner(object : CameraView.BarcodeDetectorListener {
+            override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
+            override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
+            override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+            override fun onCreateBarcodeActions(barcode: Barcode, menu: Menu) =
+                onCreateBarcodeActions(barcode, menu)
+            override fun onBarcodeActionClicked(barcode: Barcode, item: MenuItem) =
+                onBarcodeActionClicked(barcode, item)
         }, formats)
     }
 

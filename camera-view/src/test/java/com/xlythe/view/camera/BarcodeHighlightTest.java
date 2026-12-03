@@ -11,15 +11,24 @@ import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.animation.ValueAnimator;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
+import android.view.animation.AnimationUtils;
 
 import androidx.annotation.NonNull;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+import androidx.core.view.accessibility.AccessibilityNodeProviderCompat;
 import androidx.test.core.app.ApplicationProvider;
 
 import com.xlythe.view.camera.ui.Haptics;
@@ -37,6 +46,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
@@ -57,6 +67,10 @@ public class BarcodeHighlightTest {
     private final List<Barcode> chosen = new ArrayList<>();
     /** The codes it put back, in order. */
     private final List<Barcode> dismissed = new ArrayList<>();
+    /** The actions pressed, in order. */
+    private final List<MenuItem> pressed = new ArrayList<>();
+    /** Adds the actions the app offers for a chosen code; none unless a test sets some. */
+    private BiConsumer<Barcode, Menu> offer = (barcode, menu) -> {};
     /** How far the display is turned. */
     private int displayRotation;
     private BarcodeHighlight view;
@@ -82,6 +96,16 @@ public class BarcodeHighlightTest {
             @Override
             public void onBarcodeDismissed(@NonNull Barcode barcode) {
                 dismissed.add(barcode);
+            }
+
+            @Override
+            public void onCreateBarcodeActions(@NonNull Barcode barcode, @NonNull Menu menu) {
+                offer.accept(barcode, menu);
+            }
+
+            @Override
+            public void onBarcodeActionClicked(@NonNull Barcode barcode, @NonNull MenuItem item) {
+                pressed.add(item);
             }
         });
         view.setHighlighting(true);
@@ -424,6 +448,271 @@ public class BarcodeHighlightTest {
 
         assertSame(lifted, view.getChosen());
         assertEquals(BarcodeHighlight.CHOSEN, view.getState());
+    }
+
+    @Test
+    public void offeredNoActionsTheCodeLiftsOnItsOwn() {
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS);
+
+        assertTrue(view.getActions().isEmpty());
+        assertTrue(view.onTap(540, 600));
+        assertEquals("a tap above it puts it back, with nothing there to press",
+                BarcodeHighlight.RETURNING, view.getState());
+    }
+
+    @Test
+    public void theAppsActionsGrowOutOfTheCodeOneAfterAnotherAsItLands() {
+        offerThree();
+        chooseOne();
+        float[] centres = new float[6];
+        float[] growth = new float[3];
+
+        view.actionsAt(now(), centres, growth);
+        assertEquals(3, view.getActions().size());
+        assertArrayEquals("none before it lands", new float[3], growth, 0f);
+
+        idle(LANDING + BarcodeHighlight.ACTION_STAGGER_MILLIS / 2);
+        view.actionsAt(now(), centres, growth);
+        assertTrue("the first starts as it lands", growth[0] > 0f);
+        assertEquals("the next a moment later", 0f, growth[1], 0f);
+        float[] card = new float[8];
+        view.chosenCorners(now(), card);
+        float top = Math.min(Math.min(card[1], card[3]), Math.min(card[5], card[7]));
+        assertEquals("growing out of the card's top edge", top, centres[1], 3f);
+
+        idle(Motion.MORPH_MILLIS + 2 * BarcodeHighlight.ACTION_STAGGER_MILLIS);
+        int side = view.actionsAt(now(), centres, growth);
+
+        assertEquals(BarcodeActionLayout.ABOVE, side);
+        // The card is 648 across, centred: its top at 636. A row of three 40 px buttons, 12
+        // apart, 16 above it.
+        assertArrayEquals(new float[] {488, 600, 540, 600, 592, 600}, centres, 0.5f);
+        assertArrayEquals(new float[] {1, 1, 1}, growth, 0.001f);
+    }
+
+    @Test
+    public void onlyVisibleItemsWithIconsShowInOrderAndNoMoreThanTheMost() {
+        offer = (barcode, menu) -> {
+            menu.add(Menu.NONE, 1, 0, "a").setIcon(icon());
+            menu.add(Menu.NONE, 2, 1, "no icon");
+            menu.add(Menu.NONE, 3, 2, "hidden").setIcon(icon()).setVisible(false);
+            for (int i = 4; i <= 10; i++) {
+                menu.add(Menu.NONE, i, i, "item " + i).setIcon(icon());
+            }
+        };
+
+        chooseOne();
+
+        List<Integer> shown = new ArrayList<>();
+        for (BarcodeHighlight.Action action : view.getActions()) {
+            shown.add(action.item.getItemId());
+        }
+        assertEquals(java.util.Arrays.asList(1, 4, 5, 6, 7, 8), shown);
+        assertEquals(BarcodeHighlight.MAX_ACTIONS, shown.size());
+    }
+
+    @Test
+    public void aTapOnAnActionIsTheAppsAndTheCodeStaysUp() {
+        offerThree();
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 200);
+
+        assertTrue(view.onTap(545, 595));
+
+        assertEquals(1, pressed.size());
+        assertEquals("copy", pressed.get(0).getTitle().toString());
+        assertEquals(BarcodeHighlight.CHOSEN, view.getState());
+        assertTrue(dismissed.isEmpty());
+    }
+
+    @Test
+    public void anActionTakesATapAsWideAsAFingerTip() {
+        offerThree();
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 200);
+
+        // 24 px from its middle, past its 20 px edge, still presses it.
+        view.onTap(488, 624);
+
+        assertEquals(1, pressed.size());
+        assertEquals("open", pressed.get(0).getTitle().toString());
+    }
+
+    @Test
+    public void anActionNotYetOutIsNotPressed() {
+        offerThree();
+        chooseOne();
+        // The card is all but up, and the first action not yet out of it.
+        idle(LANDING - 20);
+
+        view.onTap(540, 600);
+
+        assertTrue(pressed.isEmpty());
+        assertEquals("a tap beside the card, as before it had actions",
+                BarcodeHighlight.RETURNING, view.getState());
+    }
+
+    @Test
+    public void aDisabledActionShowsButTakesTheTapWithoutPressing() {
+        offer = (barcode, menu) -> menu.add(Menu.NONE, 1, 0, "off").setIcon(icon())
+                .setEnabled(false);
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 200);
+
+        assertTrue(view.onTap(540, 600));
+
+        assertEquals(1, view.getActions().size());
+        assertTrue(pressed.isEmpty());
+        assertEquals(BarcodeHighlight.CHOSEN, view.getState());
+    }
+
+    @Test
+    public void dismissedTheActionsGoBackIntoTheCodeAndAreLetGo() {
+        offerThree();
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 200);
+        float[] centres = new float[6];
+        float[] growth = new float[3];
+
+        view.dismiss();
+        idle(Motion.CLEAR_MILLIS);
+        view.actionsAt(now(), centres, growth);
+
+        assertEquals("the clear runs the reveal partly back", 1f - Motion.CLEAR_REVERSE,
+                growth[1], 0.01f);
+        assertFalse("and they can't be pressed", view.onTap(centres[2], centres[3]));
+        assertTrue(pressed.isEmpty());
+
+        idle(Motion.MORPH_MILLIS);
+        see();
+
+        assertTrue(view.getActions().isEmpty());
+        assertEquals(BarcodeHighlight.TRACKING, view.getState());
+    }
+
+    @Test
+    public void turnedOffTheActionsGoAtOnce() {
+        offerThree();
+        chooseOne();
+
+        view.setHighlighting(false);
+
+        assertTrue(view.getActions().isEmpty());
+    }
+
+    @Test
+    public void withAnimationsOffTheActionsAreOutAtOnce() {
+        setDurationScale(0f);
+        offerThree();
+        chooseOne();
+        float[] centres = new float[6];
+        float[] growth = new float[3];
+
+        view.actionsAt(now(), centres, growth);
+
+        assertArrayEquals(new float[] {1, 1, 1}, growth, 0f);
+        assertArrayEquals(new float[] {488, 600, 540, 600, 592, 600}, centres, 0.5f);
+    }
+
+    @Test
+    public void rightToLeftTheFirstActionIsOnTheRight() {
+        // A view only lays out right to left in an app that says it supports it.
+        ApplicationInfo app = view.getContext().getApplicationInfo();
+        int flags = app.flags;
+        app.flags |= ApplicationInfo.FLAG_SUPPORTS_RTL;
+        try {
+            view.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            // Measured again, which resolves the direction as a layout pass would.
+            view.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY));
+            view.layout(0, 0, WIDTH, HEIGHT);
+            assertEquals(View.LAYOUT_DIRECTION_RTL, view.getLayoutDirection());
+            offerThree();
+            chooseOne();
+            idle(LANDING + Motion.MORPH_MILLIS + 200);
+            float[] centres = new float[6];
+
+            view.actionsAt(now(), centres, new float[3]);
+
+            assertArrayEquals(new float[] {592, 600, 540, 600, 488, 600}, centres, 0.5f);
+        } finally {
+            app.flags = flags;
+        }
+    }
+
+    @Test
+    public void theActionsAreDrawnBesideTheLiftedCode() {
+        offer = (barcode, menu) -> menu.add(Menu.NONE, 1, 0, "copy")
+                .setIcon(new ColorDrawable(Color.BLACK));
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 600);
+        Bitmap drawn = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+        drawn.eraseColor(Color.WHITE);
+
+        view.draw(new Canvas(drawn));
+
+        int icon = drawn.getPixel(540, 600);
+        assertTrue("its icon, tinted white: " + Integer.toHexString(icon),
+                Color.red(icon) > 230 && Color.green(icon) > 230 && Color.blue(icon) > 230);
+        int pool = drawn.getPixel(540, 586);
+        int dimmed = drawn.getPixel(540, 540);
+        assertTrue("its pool darker than the scrim round it: " + Integer.toHexString(pool)
+                        + " against " + Integer.toHexString(dimmed),
+                Color.red(pool) < Color.red(dimmed) - 30);
+        int ring = drawn.getPixel(560, 600);
+        assertTrue("a ring of light round it: " + Integer.toHexString(ring),
+                Color.red(ring) + Color.green(ring) + Color.blue(ring)
+                        > Color.red(pool) + Color.green(pool) + Color.blue(pool) + 120);
+    }
+
+    @Test
+    public void aScreenReaderFindsEachActionByItsTitleAndCanPressIt() {
+        offer = (barcode, menu) -> {
+            menu.add(Menu.NONE, 1, 0, "open").setIcon(icon());
+            MenuItem copy = menu.add(Menu.NONE, 2, 1, "copy").setIcon(icon());
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                copy.setContentDescription("copy what it says");
+            }
+        };
+        chooseOne();
+        idle(LANDING + Motion.MORPH_MILLIS + 200);
+        AccessibilityNodeProviderCompat provider =
+                view.getAccessibility().getAccessibilityNodeProvider(view);
+
+        AccessibilityNodeInfoCompat open = provider.createAccessibilityNodeInfo(0);
+        AccessibilityNodeInfoCompat copy = provider.createAccessibilityNodeInfo(1);
+
+        assertEquals("open", open.getContentDescription().toString());
+        assertEquals("its content description over its title", "copy what it says",
+                copy.getContentDescription().toString());
+        assertEquals(android.widget.Button.class.getName(), copy.getClassName().toString());
+        assertTrue((copy.getActions() & AccessibilityNodeInfoCompat.ACTION_CLICK) != 0);
+        Rect bounds = new Rect();
+        copy.getBoundsInParent(bounds);
+        assertTrue(bounds.toShortString(), bounds.contains(566, 600));
+        assertEquals(48, bounds.width());
+
+        assertTrue(provider.performAction(1, AccessibilityNodeInfoCompat.ACTION_CLICK, null));
+        assertEquals(1, pressed.size());
+        assertEquals(2, pressed.get(0).getItemId());
+    }
+
+    /** Offers to open, copy and share the code, in that order. */
+    private void offerThree() {
+        offer = (barcode, menu) -> {
+            menu.add(Menu.NONE, 1, 0, "open").setIcon(icon());
+            menu.add(Menu.NONE, 2, 1, "copy").setIcon(icon());
+            menu.add(Menu.NONE, 3, 2, "share").setIcon(icon());
+        };
+    }
+
+    private static Drawable icon() {
+        return new ColorDrawable(Color.BLACK);
+    }
+
+    private static long now() {
+        return AnimationUtils.currentAnimationTimeMillis();
     }
 
     /** Sees one code, frame by frame, until the frame the highlight chooses it in. */

@@ -179,6 +179,11 @@ class ComposeControllersTest {
         controller.dismissBarcode()
         assertEquals(1, scanned.size)
         assertArrayEquals(intArrayOf(Barcode.Format.QR_CODE), scanned[0])
+        // And when asked for actions beside the code, which it has nowhere to show.
+        controller.enterBarcodeScanner({}, {}, {}, { _, _ -> }, { _, _ -> false },
+            Barcode.Format.AZTEC)
+        assertEquals(2, scanned.size)
+        assertArrayEquals(intArrayOf(Barcode.Format.AZTEC), scanned[1])
         // A controller written before the query existed promises no second camera.
         assertFalse(controller.canStreamWith(LensFacing.FRONT))
     }

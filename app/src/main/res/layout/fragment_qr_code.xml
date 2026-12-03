@@ -45,7 +45,7 @@
             android:layout_alignParentBottom="true"
             android:layout_margin="16dp"
             android:visibility="gone"
-            app:cardBackgroundColor="#388E3C"
+            app:cardBackgroundColor="#E6202124"
             app:cardCornerRadius="16dp"
             app:cardElevation="8dp">
 
@@ -63,7 +63,8 @@
                     android:padding="16dp"
                     android:textColor="#FFFFFF"
                     android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:maxLines="2"
+                    android:ellipsize="end" />
 
                 <ImageButton
                     android:id="@+id/suggestion_close"
