@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The count's look in the device tests: magenta, a colour no emulator scene has, so the test
+      can find the number on screen whatever the camera shows behind it.
+    -->
+    <style name="CountdownTestNumber">
+        <item name="android:textColor">#FFFF00FF</item>
+    </style>
+</resources>

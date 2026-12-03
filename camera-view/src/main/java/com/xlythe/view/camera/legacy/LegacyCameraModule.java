@@ -23,14 +23,17 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
+import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
@@ -102,6 +105,31 @@ public class LegacyCameraModule extends ICameraModule {
      */
     private boolean mTakingPicture;
 
+    /** Whether the shutter has fired for the picture being taken. */
+    private boolean mPictureExposed;
+
+    /**
+     * A camera closed while it finished a picture past its shutter, released once the picture is
+     * in; null otherwise. See {@link ICameraModule#close}.
+     */
+    @Nullable
+    private Camera mClosingCamera;
+
+    /** Whether an open waits for {@link #mClosingCamera} to be released, which may be its camera. */
+    private boolean mOpenAfterPicture;
+
+    /** Gives up on the picture {@link #mClosingCamera} is kept for, if it never comes. */
+    private final Runnable mFinishPictureTimeout = () -> {
+        if (mClosingCamera == null) {
+            return;
+        }
+        Log.w(TAG, "A closed camera never delivered the picture it was kept open for");
+        mTakingPicture = false;
+        mPictureExposed = false;
+        releaseClosingCamera();
+        onImageFailed();
+    };
+
     /**
      * The zoom, as a ratio. While a camera is open it is the entry of its zoom table the camera is
      * set to; while none is, it is what was asked for, which the next open applies.
@@ -128,6 +156,13 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** Where preview frames go for a sweep, or null while none is running. */
     @Nullable private PreviewFrameListener mPreviewFrameListener;
+
+    /**
+     * Scans the preview frames for barcodes while the barcode scanner runs, or null. Typed as an
+     * Object because its class needs ML Kit and API 21, neither of which an app on the core build
+     * need have.
+     */
+    @Nullable private Object mBarcodeScanner;
 
     /** The surfaces handed out for streaming, each with the holder that feeds it. */
     private final Map<VideoRecorder.SurfaceProvider, LegacySurfaceHolder> mSurfaceProviders = new ArrayMap<>();
@@ -183,6 +218,12 @@ public class LegacyCameraModule extends ICameraModule {
     public void open() {
         Log.d(TAG, "onOpen() activeCamera="+getActiveCamera());
         mBusyRetry.cancel();
+        if (mClosingCamera != null) {
+            // The camera this opens may be the one still finishing a picture, and an old device
+            // opens one camera at a time, so it waits for that one to be released.
+            mOpenAfterPicture = true;
+            return;
+        }
         openCamera();
     }
 
@@ -598,18 +639,57 @@ public class LegacyCameraModule extends ICameraModule {
             // answering yes for a camera that no longer exists.
             stopRecording();
         }
+        // A close while a picture finishes takes back the open that was waiting for it.
+        mOpenAfterPicture = false;
         if (mCamera != null) {
             // Frames already queued for the preview callback are still handled after release(),
             // and for a callback set without buffers the camera re-arms it on each one, which
             // throws on a released camera. With the callback taken off first, they're dropped.
             mCamera.setPreviewCallback(null);
+            if (mTakingPicture && mPictureExposed) {
+                // Released, the camera would never deliver the picture its shutter has fired
+                // for, so it is kept until it does. Its preview has stopped for the picture.
+                mClosingCamera = mCamera;
+                mCamera = null;
+                mPreviewSize = null;
+                clearPreviewBufferSize(this);
+                mHandler.postDelayed(mFinishPictureTimeout, FINISH_PICTURE_TIMEOUT_MILLIS);
+                return;
+            }
+            boolean lost = mTakingPicture;
             mCamera.stopPreview();
             mCamera.release();
             mCamera = null;
             mPreviewSize = null;
             clearPreviewBufferSize(this);
-            // A released camera delivers no picture still being taken.
+            // A released camera delivers no picture still being taken, so one that had not
+            // reached its shutter fails now.
             mTakingPicture = false;
+            mPictureExposed = false;
+            if (lost) {
+                onImageFailed();
+            }
+        }
+    }
+
+    /** Releases a camera kept for a picture, and opens the one an open was waiting to. */
+    @MainThread
+    private void releaseClosingCamera() {
+        Camera camera = mClosingCamera;
+        if (camera == null) {
+            return;
+        }
+        mClosingCamera = null;
+        mHandler.removeCallbacks(mFinishPictureTimeout);
+        try {
+            camera.stopPreview();
+            camera.release();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to release a camera kept for a picture", e);
+        }
+        if (mOpenAfterPicture) {
+            mOpenAfterPicture = false;
+            openCamera();
         }
     }
 
@@ -745,10 +825,20 @@ public class LegacyCameraModule extends ICameraModule {
                 file, getRelativeCameraOrientation(false /* isPreview */),
                 isUsingFrontFacingCamera(), exifCaptureParameters(), this);
         mTakingPicture = true;
+        mPictureExposed = false;
         try {
-            mCamera.takePicture(this::onShutter, null, (data, camera) -> {
+            mCamera.takePicture(() -> {
+                // Before onShutter, because an app may close the camera from inside it, and the
+                // close has to see the picture it is to wait for.
+                mPictureExposed = true;
+                onShutter();
+            }, null, (data, camera) -> {
                 mTakingPicture = false;
+                mPictureExposed = false;
                 listener.onPictureTaken(data, camera);
+                if (camera == mClosingCamera) {
+                    releaseClosingCamera();
+                }
             });
         } catch (RuntimeException e) {
             // Thrown rather than reported, as for a picture asked for while the preview is
@@ -1490,6 +1580,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     @Override
     public void setLensFacing(CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            // The old camera API lists only the built-in cameras, so there is none to switch to,
+            // and the camera in use stays open.
+            Log.w(TAG, "The old camera API cannot open an external camera");
+            return;
+        }
         boolean shouldOpen = isOpenOrOpening();
         close();
 
@@ -1532,6 +1628,25 @@ public class LegacyCameraModule extends ICameraModule {
         return false;
     }
 
+    /** Which cameras the old API lists: only the built-in ones, never one plugged in. */
+    @Override
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        int facing = lensFacing == CameraView.LensFacing.FRONT
+                ? Camera.CameraInfo.CAMERA_FACING_FRONT : Camera.CameraInfo.CAMERA_FACING_BACK;
+        int numberOfCameras = Camera.getNumberOfCameras();
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == facing) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public boolean isUsingFrontFacingCamera() {
         Camera.CameraInfo info = new Camera.CameraInfo();
@@ -1542,6 +1657,17 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     protected int getRelativeCameraOrientation() {
         return getRelativeCameraOrientation(true /* isPreview */);
+    }
+
+    /**
+     * The turn without the front camera's mirroring taken off, as the other backends report it.
+     * The preview's turn here is the one {@link Camera#setDisplayOrientation} takes, which for a
+     * front camera runs the other way to make up for the mirror; mapped through it, a tap on a
+     * front camera landed half a turn from the finger.
+     */
+    @Override
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation(false /* isPreview */);
     }
 
     /**
@@ -1559,6 +1685,19 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public float getVerticalFieldOfView() {
         return fieldOfView(false /* horizontal */);
+    }
+
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera.Parameters parameters = camera.getParameters();
+        return LensGeometry.ofViewAngles(parameters.getFocalLength(),
+                parameters.getHorizontalViewAngle(), parameters.getVerticalViewAngle(),
+                getZoomRatio());
     }
 
     private float fieldOfView(boolean horizontal) {
@@ -1622,6 +1761,44 @@ public class LegacyCameraModule extends ICameraModule {
             mStreamCallback = null;
             installPreviewCallback();
         }
+    }
+
+    /**
+     * Scans the preview frames for barcodes, from the camera's own callback as a sweep reads them.
+     * A surface painted with them cannot be scanned: ML Kit aborts reading its planes.
+     *
+     * @return whether scanning started. False below API 21, and where ML Kit cannot scan.
+     */
+    @MainThread
+    @Override
+    protected boolean startBarcodeScanner(CameraView.BarcodeDetectorListener listener,
+            @Barcode.Format int format, @Barcode.Format int... formats) {
+        if (Build.VERSION.SDK_INT < 21 || listener == null || mBarcodeScanner != null) {
+            return false;
+        }
+        PreviewBarcodeScanner scanner;
+        try {
+            scanner = new PreviewBarcodeScanner(listener, format, formats);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for ML Kit's model.
+            Log.w(TAG, "Barcode scanning is unavailable on this device", error);
+            return false;
+        }
+        mBarcodeScanner = scanner;
+        setPreviewFrameListener(scanner);
+        return true;
+    }
+
+    @MainThread
+    @Override
+    protected void stopBarcodeScanner() {
+        Object scanner = mBarcodeScanner;
+        if (scanner == null || Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+        mBarcodeScanner = null;
+        setPreviewFrameListener(null);
+        ((PreviewBarcodeScanner) scanner).close();
     }
 
     /**

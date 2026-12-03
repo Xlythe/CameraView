@@ -3,6 +3,7 @@ package com.xlythe.view.camera.edit;
 import android.graphics.RectF;
 
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -10,6 +11,8 @@ import androidx.annotation.Nullable;
 import com.xlythe.view.camera.TransformMath;
 
 import java.io.File;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,6 +32,26 @@ public final class VideoEdits {
 
     /** The fastest {@link Builder#setSpeed speed}: four times the recorded pace. */
     public static final float MAX_SPEED = 4f;
+
+    /** An effect on the recorded voice. */
+    @IntDef({VOICE_NONE, VOICE_ROBOT, VOICE_ECHO, VOICE_PHONE})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface Voice {}
+
+    /** The voice as it was recorded. The default. */
+    public static final int VOICE_NONE = 0;
+    /** A metallic robot, the voice ring modulated by a low hum. */
+    public static final int VOICE_ROBOT = 1;
+    /** The voice coming back a quarter of a second later, fainter each time. */
+    public static final int VOICE_ECHO = 2;
+    /** The narrow band of a phone call, without the voice's lows and highs. */
+    public static final int VOICE_PHONE = 3;
+
+    /** The lowest {@link Builder#setPitch pitch}: an octave down. */
+    public static final float MIN_PITCH = 0.5f;
+
+    /** The highest {@link Builder#setPitch pitch}: an octave up. */
+    public static final float MAX_PITCH = 2f;
 
     private final long mStartMs;
     private final long mEndMs;
@@ -54,6 +77,12 @@ public final class VideoEdits {
     /** The size of the canvas the items are placed on, stretched over each frame. */
     private final float mOverlayCanvasWidth;
     private final float mOverlayCanvasHeight;
+    /** Whether each recording is steadied from the camera motion recorded with it. */
+    private final boolean mStabilized;
+    /** The effect on the recorded voice. */
+    @Voice private final int mVoice;
+    /** How much higher the recorded sound is pitched, where 1 leaves it alone. */
+    private final float mPitch;
 
     private VideoEdits(@NonNull Builder builder) {
         this.mStartMs = builder.mStartMs;
@@ -73,6 +102,9 @@ public final class VideoEdits {
         this.mOverlays = Collections.unmodifiableList(new ArrayList<>(builder.mOverlays));
         this.mOverlayCanvasWidth = builder.mOverlayCanvasWidth;
         this.mOverlayCanvasHeight = builder.mOverlayCanvasHeight;
+        this.mStabilized = builder.mStabilized;
+        this.mVoice = builder.mVoice;
+        this.mPitch = builder.mPitch;
     }
 
     /** Where the clip starts, in milliseconds from the start of the recording. */
@@ -168,7 +200,23 @@ public final class VideoEdits {
         return mOverlayCanvasHeight;
     }
 
+    /** The effect on the recorded voice: {@link #VOICE_NONE} for the voice as recorded. */
+    @Voice
+    public int getVoice() {
+        return mVoice;
+    }
+
+    /** How much higher the recorded sound is pitched: 1 for its own pitch, 2 an octave up. */
+    public float getPitch() {
+        return mPitch;
+    }
+
     /** A recording joined after the first, and the part of it to keep. Clips are immutable. */
+    /** Whether each recording is steadied; see {@link Builder#setStabilized}. */
+    public boolean isStabilized() {
+        return mStabilized;
+    }
+
     public static final class Clip {
         /** The recording, which is never written to. */
         @NonNull private final File mFile;
@@ -218,6 +266,10 @@ public final class VideoEdits {
         @NonNull private List<Overlay> mOverlays = Collections.emptyList();
         private float mOverlayCanvasWidth;
         private float mOverlayCanvasHeight;
+        /** Whether each recording is steadied from the camera motion recorded with it. */
+        private boolean mStabilized;
+        @Voice private int mVoice = VOICE_NONE;
+        private float mPitch = 1f;
 
         /**
          * Keeps only the part of the recording between two timestamps.
@@ -334,6 +386,36 @@ public final class VideoEdits {
             return this;
         }
 
+        /**
+         * Steadies each recording from the camera's motion recorded with it, as CameraView
+         * records with every video: the camera's shake is taken out and its intended movement
+         * kept. Each frame is cropped by 5% on every side to leave room to move it, and scaled
+         * back to its size. A recording with no camera motion is left as it is.
+         */
+        public Builder setStabilized(boolean stabilized) {
+            mStabilized = stabilized;
+            return this;
+        }
+
+        /**
+         * Changes the recorded voice: a robot, an echo or a phone call. The sound keeps its
+         * length, so it stays in step with the picture.
+         */
+        public Builder setVoice(@Voice int voice) {
+            mVoice = voice;
+            return this;
+        }
+
+        /**
+         * Pitches the recorded sound higher or lower without changing its pace, from
+         * {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave down. It
+         * goes with a {@link #setVoice voice}, which is applied to the pitched sound.
+         */
+        public Builder setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
+            mPitch = pitch;
+            return this;
+        }
+
         public VideoEdits build() {
             if (mAudioRemoved && mAudioSource != null) {
                 throw new IllegalStateException("Cannot both remove the audio track and replace it");
@@ -341,6 +423,17 @@ public final class VideoEdits {
             if (mBackgroundMusic != null && (mAudioRemoved || mAudioSource != null)) {
                 throw new IllegalStateException(
                         "Music goes under the recorded sound, which is removed or replaced");
+            }
+            if ((mVoice != VOICE_NONE || mPitch != 1f) && (mAudioRemoved || mAudioSource != null)) {
+                throw new IllegalStateException(
+                        "A voice changes the recorded sound, which is removed or replaced");
+            }
+            if (mVoice < VOICE_NONE || mVoice > VOICE_PHONE) {
+                throw new IllegalArgumentException("No such voice: " + mVoice);
+            }
+            if (!(mPitch >= MIN_PITCH && mPitch <= MAX_PITCH)) {
+                throw new IllegalArgumentException("Pitch must be " + MIN_PITCH + " to " + MAX_PITCH
+                        + ": " + mPitch);
             }
             checkTimeRange(mStartMs, mEndMs);
             for (Clip clip : mClips) {
