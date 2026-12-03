@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
+import androidx.annotation.VisibleForTesting;
 
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions;
 import com.google.mlkit.vision.barcode.BarcodeScanning;
@@ -51,10 +52,17 @@ public final class PreviewBarcodeScanner implements ICameraModule.PreviewFrameLi
      */
     public PreviewBarcodeScanner(@NonNull CameraView.BarcodeDetectorListener listener,
             @Barcode.Format int format, @Barcode.Format int... formats) {
-        mListener = listener;
-        mScanner = BarcodeScanning.getClient(new BarcodeScannerOptions.Builder()
+        this(listener, BarcodeScanning.getClient(new BarcodeScannerOptions.Builder()
                 .setBarcodeFormats(format, formats)
-                .build());
+                .build()));
+    }
+
+    /** With a scanner of the caller's, which a test fakes. */
+    @VisibleForTesting
+    PreviewBarcodeScanner(@NonNull CameraView.BarcodeDetectorListener listener,
+            @NonNull com.google.mlkit.vision.barcode.BarcodeScanner scanner) {
+        mListener = listener;
+        mScanner = scanner;
     }
 
     @UiThread
