@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.app.Instrumentation;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.SystemClock;
@@ -29,8 +30,10 @@ import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,8 +53,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * taps is taken out, so that a scene that brightens or darkens by itself, as the emulator's does,
  * can't pass for the camera following the taps.</p>
  *
- * <p>Brightness is measured from screenshots held in memory, so only numbers are logged. The back
- * camera is used unless {@code -e tap_lens front} asks for the front one.</p>
+ * <p>Each lens is measured with the screen upright and turned to either side, since a lens that
+ * is mirrored needs a flip where one that isn't needs a turn. The device stays where it is: only
+ * the activity's orientation changes. A lens facing nothing with light and dark parts, such as a
+ * back camera lying on a table, skips. {@code -e tap_lens back} or {@code front} measures just
+ * one lens.</p>
+ *
+ * <p>Brightness is measured from screenshots held in memory, so only numbers are logged.</p>
  */
 @RunWith(Parameterized.class)
 public final class TapMeteringDeviceTest {
@@ -81,10 +89,16 @@ public final class TapMeteringDeviceTest {
     private static final String[] TURNS = {"as tapped", "turned 90", "turned 180", "turned 270",
             "flipped left to right", "flipped top to bottom", "transposed", "anti-transposed"};
 
-    @Parameterized.Parameters(name = "{0}")
-    public static Collection<CameraView.Backend> backends() {
-        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
-                CameraView.Backend.LEGACY);
+    @Parameterized.Parameters(name = "{0} {1}")
+    public static Collection<Object[]> backendsAndLenses() {
+        List<Object[]> parameters = new ArrayList<>();
+        for (CameraView.Backend backend : new CameraView.Backend[] {CameraView.Backend.CAMERA2,
+                CameraView.Backend.CAMERA_X, CameraView.Backend.LEGACY}) {
+            for (String lens : new String[] {"back", "front"}) {
+                parameters.add(new Object[] {backend, lens});
+            }
+        }
+        return parameters;
     }
 
     @Rule
@@ -97,13 +111,20 @@ public final class TapMeteringDeviceTest {
 
     private final CameraView.Backend backend;
 
-    public TapMeteringDeviceTest(CameraView.Backend backend) {
+    /** Whether the lens faces the user. */
+    private final boolean front;
+
+    public TapMeteringDeviceTest(CameraView.Backend backend, String lens) {
         this.backend = backend;
+        this.front = "front".equals(lens);
     }
 
     @Before
     public void chooseTheBackend() {
         DeviceState.assumeATestableCamera();
+        String lens = InstrumentationRegistry.getArguments().getString("tap_lens");
+        Assume.assumeTrue("only the " + lens + " lens is measured",
+                lens == null || lens.equals(front ? "front" : "back"));
         CameraView.setDefaultBackend(backend);
     }
 
@@ -112,14 +133,35 @@ public final class TapMeteringDeviceTest {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
+    /** With the screen upright. */
     @Test
     public void aTapMetersWhereTheFingerIs() throws Exception {
-        boolean front = "front".equals(
-                InstrumentationRegistry.getArguments().getString("tap_lens"));
+        measure(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, "portrait");
+    }
+
+    /** With the screen turned onto its side. */
+    @Test
+    public void aTapMetersWhereTheFingerIsInLandscape() throws Exception {
+        measure(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, "landscape");
+    }
+
+    /** With the screen turned onto its other side. */
+    @Test
+    public void aTapMetersWhereTheFingerIsInReverseLandscape() throws Exception {
+        measure(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "reverse landscape");
+    }
+
+    /**
+     * Taps each middle cell in turn with the activity in this orientation, and checks that the
+     * frame's brightness follows the cells as tapped.
+     */
+    private void measure(int orientation, @NonNull String name) throws Exception {
+        String lens = (front ? "front" : "back") + " " + name;
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
+            turn(scenario, orientation);
             CameraView camera = open(scenario, front);
-            Log.i(TAG, backend + " " + (front ? "front" : "back") + ": " + layout(camera));
+            Log.i(TAG, backend + " " + lens + ": " + layout(camera));
             double[][] scene = cells(camera);
             double lightest = 0;
             double darkest = 255;
@@ -129,6 +171,10 @@ public final class TapMeteringDeviceTest {
                     darkest = Math.min(darkest, scene[y][x]);
                 }
             }
+            Log.i(TAG, String.format(Locale.US, "%s %s: middle cells %.1f to %.1f", backend,
+                    lens, darkest, lightest));
+            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
+                    + " meter on (%.1f)", lightest - darkest), lightest - darkest >= CONTRAST);
             int middle = GRID - 2;
             double[] measured = new double[middle * middle];
             for (int cell : ORDER) {
@@ -155,15 +201,34 @@ public final class TapMeteringDeviceTest {
                 log.append(String.format(Locale.US, "%s %.2f; ", TURNS[turn], correlations[turn]));
             }
             Log.i(TAG, String.format(Locale.US, "%s %s: middle cells %.1f to %.1f; frame after"
-                            + " each tap %s; correlation %s best: %s", backend,
-                    front ? "front" : "back", darkest, lightest, Arrays.toString(round(measured)),
-                    log, TURNS[best]));
-            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
-                    + " meter on (%.1f)", lightest - darkest), lightest - darkest >= CONTRAST);
+                            + " each tap %s; correlation %s best: %s", backend, lens, darkest,
+                    lightest, Arrays.toString(round(measured)), log, TURNS[best]));
             Assume.assumeTrue(backend + "'s exposure doesn't follow a tap at all",
                     correlations[best] <= -FOLLOWS);
-            assertEquals(backend + " metered somewhere other than the tap", TURNS[0],
-                    TURNS[best]);
+            assertEquals(backend + " " + lens + " metered somewhere other than the tap",
+                    TURNS[0], TURNS[best]);
+        }
+    }
+
+    /**
+     * Turns the activity to an orientation, which recreates it unless it is already that way
+     * round, and waits for its CameraView to be laid out so. The device itself stays where it is.
+     */
+    private static void turn(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            int orientation) throws InterruptedException {
+        scenario.onActivity(activity -> activity.setRequestedOrientation(orientation));
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        boolean[] turned = new boolean[1];
+        while (!turned[0]) {
+            assertTrue("the activity never turned", SystemClock.uptimeMillis() < deadline);
+            Thread.sleep(200);
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                boolean wide = camera.getWidth() > camera.getHeight();
+                turned[0] = activity.getRequestedOrientation() == orientation
+                        && camera.getWidth() > 0
+                        && wide == (orientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            });
         }
     }
 
