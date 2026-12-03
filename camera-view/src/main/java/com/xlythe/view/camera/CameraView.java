@@ -589,6 +589,12 @@ public class CameraView extends FrameLayout {
     private Runnable mDelayedCapture;
     /** Whether the capture waiting is a recording, which stopRecording cancels. */
     private boolean mDelayedCaptureIsVideo;
+    /**
+     * The listener of the capture waiting, which hears a cancelled count as a failure, or null
+     * when it has none.
+     */
+    @Nullable
+    private OnCaptureResultListener mDelayedCaptureListener;
     /** Hears the count, or null. */
     @Nullable
     private OnCountdownListener mOnCountdownListener;
@@ -2125,7 +2131,8 @@ public class CameraView extends FrameLayout {
      */
     private void requestPicture(@NonNull File file, @Nullable OnCaptureResultListener listener) {
         // A picture taken while recording is a snapshot of the recording, and is not delayed.
-        if (countDownFirst(false /* isVideo */, () -> takePictureNow(file, listener))) {
+        if (countDownFirst(false /* isVideo */, listener,
+                () -> takePictureNow(file, listener))) {
             return;
         }
         takePictureNow(file, listener);
@@ -2474,7 +2481,7 @@ public class CameraView extends FrameLayout {
      */
     private void requestRecording(@NonNull File file,
             @Nullable OnCaptureResultListener listener) {
-        if (countDownFirst(true /* isVideo */, () -> recordTo(file, listener))) {
+        if (countDownFirst(true /* isVideo */, listener, () -> recordTo(file, listener))) {
             return;
         }
         recordTo(file, listener);
@@ -3862,8 +3869,10 @@ public class CameraView extends FrameLayout {
      * An {@link OnCountdownListener} hears each second.</p>
      *
      * <p>A tap on the preview, {@link #cancelCapture()}, the camera closing or the view leaving
-     * the screen cancels the count, and the {@link OnCountdownListener} hears it. A picture taken
-     * while recording is a snapshot of the recording, and is taken at once.</p>
+     * the screen cancels the count, and the {@link OnCountdownListener} hears it, as does an
+     * {@link OnCaptureResultListener} the capture was asked for with, as a
+     * {@link CaptureResult.Failure}. A picture taken while recording is a snapshot of the
+     * recording, and is taken at once.</p>
      */
     @MainThread
     public void setCaptureDelay(long delayMillis) {
@@ -3892,6 +3901,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         mDelayedCapture = null;
+        OnCaptureResultListener listener = mDelayedCaptureListener;
+        mDelayedCaptureListener = null;
         mHandler.removeCallbacks(mCountdownTick);
         if (mCountdown != null) {
             mCountdown.clear();
@@ -3899,6 +3910,10 @@ public class CameraView extends FrameLayout {
         Log.v(TAG, "Cancelled a delayed capture");
         if (mOnCountdownListener != null) {
             mOnCountdownListener.onCountdownCancelled();
+        }
+        if (listener != null) {
+            listener.onCaptureResult(new CaptureResult.Failure(
+                    new CameraError.Cancelled("The countdown was cancelled")));
         }
     }
 
@@ -3920,12 +3935,20 @@ public class CameraView extends FrameLayout {
     /**
      * Starts the countdown for a capture, when there is a delay, or cancels the one running.
      *
+     * @param listener the capture's own listener, if it has one, which hears it come to nothing
+     *     when the count is cancelled
      * @return whether the capture is taken care of, so it is not to be taken now
      */
-    private boolean countDownFirst(boolean isVideo, @NonNull Runnable capture) {
+    private boolean countDownFirst(boolean isVideo, @Nullable OnCaptureResultListener listener,
+            @NonNull Runnable capture) {
         if (mDelayedCapture != null) {
             // Asking again while it counts is how a self-timer is stopped.
             cancelCapture();
+            if (listener != null) {
+                // This call took nothing, so its own listener hears that too.
+                listener.onCaptureResult(new CaptureResult.Failure(
+                        new CameraError.Cancelled("The call cancelled a countdown")));
+            }
             return true;
         }
         if (mCaptureDelayMillis <= 0 || (!isVideo && isRecording())) {
@@ -3933,6 +3956,7 @@ public class CameraView extends FrameLayout {
         }
         mDelayedCapture = capture;
         mDelayedCaptureIsVideo = isVideo;
+        mDelayedCaptureListener = listener;
         mCaptureAtMillis = SystemClock.uptimeMillis() + mCaptureDelayMillis;
         mShownFirstCount = false;
         onCountdownTick();
@@ -3951,6 +3975,7 @@ public class CameraView extends FrameLayout {
         long remaining = mCaptureAtMillis - SystemClock.uptimeMillis();
         if (remaining <= 0) {
             mDelayedCapture = null;
+            mDelayedCaptureListener = null;
             capture.run();
             return;
         }
