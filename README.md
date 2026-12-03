@@ -18,6 +18,12 @@ dependencies {
 }
 ```
 
+A few features use a library only if you add it, and report that they're unsupported without it:
+- **Object selection beyond people, and the palm timer:** `com.google.mediapipe:tasks-vision`, with
+  Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
+- **The smile shutter:** `com.google.mlkit:face-detection`.
+- **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under JPEG XL below.
+
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
 If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
@@ -1016,6 +1022,12 @@ mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
 ```kotlin
 ObjectSelection(canvasWidth = width, canvasHeight = height, selection = selection,
     onTap = { x, y -> scope.launch(Dispatchers.Default) { selection = selector.selectAt(x, y) } })
+```
+To select any object rather than people, add MediaPipe and its interactive segmentation model, as
+listed under Where to Download, or pass the model's file. Then build the selector with a Context. It needs API 24, and without
+MediaPipe or the model it selects people as above.
+```java
+ObjectSelector selector = new ObjectSelector(context, picture);
 ```
 
 VideoEditor
