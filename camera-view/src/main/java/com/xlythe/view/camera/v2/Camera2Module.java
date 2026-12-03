@@ -55,6 +55,7 @@ import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -3249,6 +3250,23 @@ public class Camera2Module extends ICameraModule {
         StreamConfigurationMap map = highSpeedConfigurations();
         return map == null ? Collections.emptyList()
                 : SlowMotion.frameRates(Arrays.asList(map.getHighSpeedVideoFpsRanges()));
+    }
+
+    /** The frame rates the active camera's auto-exposure can hold steady, slowest first. */
+    @NonNull
+    @Override
+    public List<Integer> getSupportedVideoFrameRates() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        Range<Integer>[] ranges = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> bounds = new ArrayList<>();
+        for (Range<Integer> range : ranges) {
+            bounds.add(new int[] {range.getLower(), range.getUpper()});
+        }
+        return VideoFormats.fixedFrameRates(bounds);
     }
 
     /**

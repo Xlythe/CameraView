@@ -100,6 +100,21 @@ enum class PictureFormat {
     RAW_JPEG
 }
 
+/**
+ * The codec a recording's video is encoded with. See [CameraState.supportedVideoCodecs] and
+ * [CameraSettings.videoCodec].
+ */
+enum class VideoCodec {
+    /** The camera's own choice for the quality, which is usually H.264. */
+    AUTO,
+    /** H.264 (AVC), which plays everywhere. */
+    H264,
+    /** H.265 (HEVC), about half H.264's size for the same picture. */
+    HEVC,
+    /** AV1, smaller again, which few phones encode and older players can't play. */
+    AV1
+}
+
 /** Standard or high dynamic range video. See [CameraState.supportedDynamicRanges]. */
 enum class DynamicRange {
     SDR,
@@ -219,7 +234,14 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /**
+     * The frame rates [CameraSettings.videoFrameRate] holds a recording to on this camera,
+     * slowest first, or empty where it lists none.
+     */
+    val supportedVideoFrameRates: List<Int> = emptyList(),
+    /** The codecs [CameraSettings.videoCodec] can encode recordings with on this device. */
+    val supportedVideoCodecs: Set<VideoCodec> = setOf(VideoCodec.AUTO)
 )
 
 interface CameraController {
@@ -910,8 +932,19 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        supportedVideoFrameRates = supportedVideoFrameRates,
+        supportedVideoCodecs = supported(VideoCodec.entries) {
+            supportedVideoCodecs.contains(it.toCameraView())
+        }
     )
+}
+
+private fun VideoCodec.toCameraView() = when (this) {
+    VideoCodec.AUTO -> CameraView.VideoCodec.AUTO
+    VideoCodec.H264 -> CameraView.VideoCodec.H264
+    VideoCodec.HEVC -> CameraView.VideoCodec.HEVC
+    VideoCodec.AV1 -> CameraView.VideoCodec.AV1
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1100,6 +1133,10 @@ fun Camera(
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        videoFrameRate = settings.videoFrameRate,
+        videoCodec = settings.videoCodec,
+        videoBitRate = settings.videoBitRate,
+        timecodeEnabled = settings.timecodeEnabled,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1727,6 +1764,10 @@ private fun CameraImpl(
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    videoFrameRate: Int = CameraView.VIDEO_FRAME_RATE_AUTO,
+    videoCodec: VideoCodec = VideoCodec.AUTO,
+    videoBitRate: Int = CameraView.VIDEO_BIT_RATE_AUTO,
+    timecodeEnabled: Boolean = false,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2007,6 +2048,10 @@ private fun CameraImpl(
         view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        view.videoFrameRate = videoFrameRate
+        view.videoCodec = videoCodec.toCameraView()
+        view.videoBitRate = videoBitRate
+        view.isTimecodeEnabled = timecodeEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

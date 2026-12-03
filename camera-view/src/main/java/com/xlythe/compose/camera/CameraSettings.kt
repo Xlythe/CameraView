@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 
 /**
@@ -144,6 +145,32 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * The steady frame rate recordings are taken at, one of
+     * [CameraState.supportedVideoFrameRates], or [CameraView.VIDEO_FRAME_RATE_AUTO] for the
+     * camera's own. A slow-motion recording takes its own rate instead.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoFrameRate by mutableIntStateOf(CameraView.VIDEO_FRAME_RATE_AUTO)
+
+    /** The codec recordings are encoded with, one of [CameraState.supportedVideoCodecs]. */
+    var videoCodec by mutableStateOf(VideoCodec.AUTO)
+
+    /**
+     * The bit rate recordings are encoded at, in bits a second, held to the encoder's range, or
+     * [CameraView.VIDEO_BIT_RATE_AUTO] for the camera's own.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoBitRate by mutableIntStateOf(CameraView.VIDEO_BIT_RATE_AUTO)
+
+    /**
+     * Whether each recording carries a timecode, the time of day of its first frame, which
+     * editors show as the clip's start.
+     */
+    var timecodeEnabled by mutableStateOf(false)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -162,6 +189,7 @@ class CameraSettings {
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
+                    it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
                 )
             },
             restore = { saved ->
@@ -195,6 +223,10 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
+                    videoFrameRate = saved[28] as Int
+                    videoCodec = VideoCodec.valueOf(saved[29] as String)
+                    videoBitRate = saved[30] as Int
+                    timecodeEnabled = saved[31] as Boolean
                 }
             },
         )

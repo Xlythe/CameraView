@@ -156,5 +156,16 @@
     <string name="speed_slow">1/%1$dx</string>
     <!-- What the speed button is, for accessibility services -->
     <string name="speed_description">Recording speed</string>
+    <!-- The video format button: the frame rate, or Auto for the camera's own -->
+    <string name="video_format_auto">Auto fps</string>
+    <string name="video_format_fps">%1$d fps</string>
+    <!-- What the video format button is, for accessibility services -->
+    <string name="video_format_description">Video format</string>
+    <!-- The video format menu's sections and choices -->
+    <string name="video_codec_auto">Codec: auto</string>
+    <string name="video_codec">Codec: %1$s</string>
+    <string name="video_bit_rate_auto">Bit rate: auto</string>
+    <string name="video_bit_rate">Bit rate: %1$d Mbps</string>
+    <string name="timecode">Timecode</string>
 
 </resources>

@@ -35,6 +35,7 @@ import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
@@ -175,6 +176,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** The burst being taken, or null when none is. */
     @Nullable private Burst mBurst;
+
+    /**
+     * Whether a recording holds the camera to a steady frame rate, which its end lets go of.
+     * Main thread.
+     */
+    private boolean mHoldingFrameRate;
 
     /**
      * Where the burst picture the camera is taking goes, or null between pictures. A camera that
@@ -1033,6 +1040,14 @@ public class LegacyCameraModule extends ICameraModule {
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
 
+        // Read while the camera is still the app's: from unlock() until the recorder starts, the
+        // camera service refuses its parameters.
+        int frameRate = steadyFrameRate();
+        if (frameRate > 0) {
+            // Held steady, rather than slowed in the dark, to the rate the file is written at.
+            holdFrameRate(frameRate);
+            mHoldingFrameRate = true;
+        }
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1047,34 +1062,21 @@ public class LegacyCameraModule extends ICameraModule {
         // overload returns the first back-facing camera's profile whatever camera is open, so on
         // the front camera it handed MediaRecorder a size and encoder configuration belonging to
         // a different sensor - which is one way to get a recording full of green lines.
-        switch (getQuality()) {
-            case MAX:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH));
-                    break;
-                }
-                // Fall-through
-            case HIGH:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_1080P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P));
-                    break;
-                }
-                // Fall-through
-            case MEDIUM:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_720P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P));
-                    break;
-                }
-                // Fall-through
-            case LOW:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_480P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P));
-                    break;
-                }
-                // Fall-through
-            default:
-                mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW));
-                break;
+        CamcorderProfile profile = recordingProfile();
+        CameraView.VideoCodec codec = videoCodec();
+        if (codec != CameraView.VideoCodec.AUTO || frameRate > 0) {
+            VideoFormats.setProfile(mVideoRecorder, profile, codec == CameraView.VideoCodec.AUTO
+                    ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec), frameRate);
+        } else {
+            mVideoRecorder.setProfile(profile);
+        }
+        int bitRate = VideoFormats.clampBitRate(codec, getVideoBitRate());
+        if (bitRate > 0) {
+            mVideoRecorder.setVideoEncodingBitRate(bitRate);
+        } else if (frameRate > 0 && profile.videoFrameRate > 0) {
+            // The profile's rate is for its own frame rate; a faster one needs more.
+            mVideoRecorder.setVideoEncodingBitRate((int) Math.min(Integer.MAX_VALUE,
+                    (long) profile.videoBitRate * frameRate / profile.videoFrameRate));
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
@@ -1106,7 +1108,112 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();
             mVideoRecorder = null;
+            releaseFrameRate();
             onVideoFailed();
+        }
+    }
+
+    /**
+     * The profile for the quality asked for, from the camera actually in use, falling back to
+     * the next quality down that it has.
+     */
+    @NonNull
+    private CamcorderProfile recordingProfile() {
+        switch (getQuality()) {
+            case MAX:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH);
+                }
+                // Fall-through
+            case HIGH:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_1080P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P);
+                }
+                // Fall-through
+            case MEDIUM:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_720P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P);
+                }
+                // Fall-through
+            case LOW:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_480P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P);
+                }
+                // Fall-through
+            default:
+                return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW);
+        }
+    }
+
+    /**
+     * The steady frame rate asked for, where the camera holds that rate, or 0 for the camera's
+     * own.
+     */
+    private int steadyFrameRate() {
+        int asked = getVideoFrameRate();
+        if (asked > 0 && !getSupportedVideoFrameRates().contains(asked)) {
+            Log.w(TAG, "This camera doesn't hold " + asked + " frames a second; recording at its"
+                    + " own");
+            return 0;
+        }
+        return asked;
+    }
+
+    /** The codec asked for, where this device has an encoder for it, or AUTO. */
+    @NonNull
+    private CameraView.VideoCodec videoCodec() {
+        CameraView.VideoCodec asked = getVideoCodec();
+        if (!getSupportedVideoCodecs().contains(asked)) {
+            Log.w(TAG, "No encoder for " + asked + "; recording with the camera's own");
+            return CameraView.VideoCodec.AUTO;
+        }
+        return asked;
+    }
+
+    /** The frame rates the open camera holds steady, slowest first. */
+    @MainThread
+    @NonNull
+    @Override
+    public List<Integer> getSupportedVideoFrameRates() {
+        if (mCamera == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> ranges;
+        try {
+            ranges = mCamera.getParameters().getSupportedPreviewFpsRange();
+        } catch (RuntimeException e) {
+            return Collections.emptyList();
+        }
+        if (ranges == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> bounds = new ArrayList<>();
+        for (int[] range : ranges) {
+            // This API counts in thousandths of a frame.
+            bounds.add(new int[] {range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] / 1000,
+                    range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000});
+        }
+        return VideoFormats.fixedFrameRates(bounds);
+    }
+
+    /** Gives the camera back its own preview frame rate range once a recording has ended. */
+    @MainThread
+    private void releaseFrameRate() {
+        if (mHoldingFrameRate && mCamera != null) {
+            applyPreviewFpsRange(mCamera);
+        }
+        mHoldingFrameRate = false;
+    }
+
+    /** Holds the camera to a steady frame rate for a recording, where it lists that rate. */
+    @MainThread
+    private void holdFrameRate(int framesPerSecond) {
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            parameters.setPreviewFpsRange(framesPerSecond * 1000, framesPerSecond * 1000);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not hold " + framesPerSecond + " frames a second", e);
         }
     }
 
@@ -1139,6 +1246,7 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed();
             }
             mVideoRecorder = null;
+            releaseFrameRate();
             // A recording turns off the camera's preview callback and leaves it off once stopped,
             // though it is still set on this side, so nothing reading preview frames would get
             // another until the camera reopened. Setting it again turns it back on.

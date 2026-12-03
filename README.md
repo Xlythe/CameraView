@@ -81,7 +81,9 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
-cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
+cancels it], gridEnabled [boolean], levelEnabled [boolean], videoFrameRate [0, or one of
+supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0
+for the camera's own] and timecodeEnabled [boolean]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
 every camera can do all of these, so CameraState below says which this one supports.
 
@@ -108,7 +110,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates, supportedVideoFrameRates
+and supportedVideoCodecs.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -476,6 +479,33 @@ if (!rates.isEmpty()) {
 Camera(controller = cameraController, state = cameraState,
     slowMotionFrameRate = cameraState.value?.supportedSlowMotionFrameRates?.lastOrNull() ?: 0)
 ```
+
+Video format
+-----------------
+Recordings can be held to a steady frame rate the camera lists, encoded with a codec the device
+has, at a bit rate of your choosing, and stamped with a timecode, the time of day of their first
+frame, which editors show as the clip's start. Each is read when a recording starts. A frame rate
+or codec the camera can't do is recorded at its own, and a bit rate is held to the encoder's
+range.
+```java
+if (mCameraView.getSupportedVideoFrameRates().contains(24)) {
+  mCameraView.setVideoFrameRate(24);
+}
+if (mCameraView.getSupportedVideoCodecs().contains(CameraView.VideoCodec.HEVC)) {
+  mCameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
+}
+mCameraView.setVideoBitRate(20_000_000);
+mCameraView.setTimecodeEnabled(true);
+```
+```kotlin
+val settings = rememberCameraSettings {
+    videoFrameRate = 24
+    videoCodec = VideoCodec.HEVC
+    videoBitRate = 20_000_000
+    timecodeEnabled = true
+}
+```
+`CameraState.supportedVideoFrameRates` and `supportedVideoCodecs` say what the camera offers.
 
 Focus
 -----------------

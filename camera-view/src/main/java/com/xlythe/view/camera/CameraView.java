@@ -174,6 +174,10 @@ public class CameraView extends FrameLayout {
 
     public static final int INDEFINITE_VIDEO_DURATION = -1;
     public static final int INDEFINITE_VIDEO_SIZE = -1;
+    /** Records at the camera's own frame rate. See {@link #setVideoFrameRate}. */
+    public static final int VIDEO_FRAME_RATE_AUTO = 0;
+    /** Records at the encoder's own bit rate for the size. See {@link #setVideoBitRate}. */
+    public static final int VIDEO_BIT_RATE_AUTO = 0;
 
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
@@ -269,6 +273,14 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_MOTION_PHOTO = "motion_photo";
     /** Saved-state key for the slow-motion frame rate. */
     private static final String EXTRA_SLOW_MOTION_FRAME_RATE = "slow_motion_frame_rate";
+    /** Saved-state key for the video frame rate. */
+    private static final String EXTRA_VIDEO_FRAME_RATE = "video_frame_rate";
+    /** Saved-state key for the video codec, by name. */
+    private static final String EXTRA_VIDEO_CODEC = "video_codec";
+    /** Saved-state key for the video bit rate. */
+    private static final String EXTRA_VIDEO_BIT_RATE = "video_bit_rate";
+    /** Saved-state key for whether recordings carry a timecode. */
+    private static final String EXTRA_TIMECODE = "timecode";
     /** Saved-state key for whether the camera's sounds play. */
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
@@ -409,6 +421,24 @@ public class CameraView extends FrameLayout {
             }
             throw new IllegalArgumentException();
         }
+    }
+
+    /**
+     * The codec a recording's video is encoded with. See {@link #setVideoCodec}.
+     *
+     * <p>H.264 plays everywhere. HEVC takes about half the space for the same picture and plays
+     * on nearly every phone and computer from the last several years. AV1 takes less again, but
+     * few phones can encode it, and older players can't play it.</p>
+     */
+    public enum VideoCodec {
+        /** The camera's own choice for the quality, which is usually H.264. The default. */
+        AUTO,
+        /** H.264 (AVC). */
+        H264,
+        /** H.265 (HEVC). */
+        HEVC,
+        /** AV1. */
+        AV1
     }
 
     /** Selects standard or high dynamic range video when supported by the active backend. */
@@ -1037,6 +1067,10 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
         state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
+        state.putInt(EXTRA_VIDEO_FRAME_RATE, getVideoFrameRate());
+        state.putString(EXTRA_VIDEO_CODEC, getVideoCodec().name());
+        state.putInt(EXTRA_VIDEO_BIT_RATE, getVideoBitRate());
+        state.putBoolean(EXTRA_TIMECODE, isTimecodeEnabled());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
@@ -1086,6 +1120,10 @@ public class CameraView extends FrameLayout {
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
             setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
+            setVideoFrameRate(state.getInt(EXTRA_VIDEO_FRAME_RATE));
+            setVideoCodec(videoCodecNamed(state.getString(EXTRA_VIDEO_CODEC)));
+            setVideoBitRate(state.getInt(EXTRA_VIDEO_BIT_RATE));
+            setTimecodeEnabled(state.getBoolean(EXTRA_TIMECODE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
             setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
@@ -3289,6 +3327,149 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isSnapshotWhileRecordingSupported() {
         return mCameraModule.isSnapshotWhileRecordingSupported();
+    }
+
+    /**
+     * Records at a steady frame rate: one of {@link #getSupportedVideoFrameRates()}, such as 24
+     * for a film look or 60 for smooth motion, or {@link #VIDEO_FRAME_RATE_AUTO}, the default,
+     * for the camera's own, which can slow in the dark to let in more light.
+     *
+     * <p>Kept across a lens switch, and read when a recording starts, so a change waits for the
+     * next one. A rate the active camera doesn't hold steady is recorded at the camera's own. A
+     * {@link #setSlowMotionFrameRate slow-motion} recording takes its own rate instead.</p>
+     */
+    @MainThread
+    public void setVideoFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            // Checked before posting, so the caller hears of the mistake.
+            throw new IllegalArgumentException(
+                    "Video frame rate cannot be negative: " + framesPerSecond);
+        }
+        if (postedToMainThread("setVideoFrameRate", () -> setVideoFrameRate(framesPerSecond))) {
+            return;
+        }
+        mCameraModule.setVideoFrameRate(framesPerSecond);
+    }
+
+    /**
+     * Returns the frame rate recordings are taken at, or {@link #VIDEO_FRAME_RATE_AUTO} for the
+     * camera's own.
+     */
+    @MainThread
+    @IntRange(from = 0)
+    public int getVideoFrameRate() {
+        return mCameraModule.getVideoFrameRate();
+    }
+
+    /**
+     * Returns the frame rates the active camera holds steady while it records, slowest first,
+     * such as 24, 30 and 60, or an empty list for a camera that lists none. Cameras on one
+     * device can differ, so read it once the camera has opened, and again after a lens switch.
+     */
+    @MainThread
+    @NonNull
+    public List<Integer> getSupportedVideoFrameRates() {
+        return mCameraModule.getSupportedVideoFrameRates();
+    }
+
+    /**
+     * Encodes recordings with a codec: one of {@link #getSupportedVideoCodecs()}, or
+     * {@link VideoCodec#AUTO}, the default, for the camera's own choice.
+     *
+     * <p>Kept across a lens switch, and read when a recording starts. A codec this device has
+     * no encoder for is recorded with the camera's own choice. An HDR recording is always HEVC,
+     * the codec HDR video is played in.</p>
+     */
+    @MainThread
+    public void setVideoCodec(@NonNull VideoCodec codec) {
+        if (postedToMainThread("setVideoCodec", () -> setVideoCodec(codec))) {
+            return;
+        }
+        mCameraModule.setVideoCodec(codec);
+    }
+
+    /** Returns the codec recordings are encoded with. */
+    @MainThread
+    @NonNull
+    public VideoCodec getVideoCodec() {
+        return mCameraModule.getVideoCodec();
+    }
+
+    /**
+     * Returns the codecs recordings can be encoded with on this device: always
+     * {@link VideoCodec#AUTO}, and each codec it has an encoder for.
+     */
+    @MainThread
+    @NonNull
+    public Set<VideoCodec> getSupportedVideoCodecs() {
+        return mCameraModule.getSupportedVideoCodecs();
+    }
+
+    /**
+     * Encodes recordings at a bit rate, in bits a second, such as 20_000_000 for a sharper 4K
+     * recording than the camera's own, or {@link #VIDEO_BIT_RATE_AUTO}, the default, for the
+     * camera's own rate for the size.
+     *
+     * <p>Kept across a lens switch, and read when a recording starts. A rate outside what the
+     * device's encoder takes is held to its range. The sound keeps its own rate.</p>
+     */
+    @MainThread
+    public void setVideoBitRate(@IntRange(from = 0) int bitsPerSecond) {
+        if (bitsPerSecond < 0) {
+            // Checked before posting, so the caller hears of the mistake.
+            throw new IllegalArgumentException(
+                    "Video bit rate cannot be negative: " + bitsPerSecond);
+        }
+        if (postedToMainThread("setVideoBitRate", () -> setVideoBitRate(bitsPerSecond))) {
+            return;
+        }
+        mCameraModule.setVideoBitRate(bitsPerSecond);
+    }
+
+    /**
+     * Returns the bit rate recordings are encoded at, or {@link #VIDEO_BIT_RATE_AUTO} for the
+     * camera's own.
+     */
+    @MainThread
+    @IntRange(from = 0)
+    public int getVideoBitRate() {
+        return mCameraModule.getVideoBitRate();
+    }
+
+    /**
+     * Writes a timecode into each recording: the time of day its first frame was taken, as
+     * hours, minutes, seconds and frames, in a QuickTime timecode track, which editors show as
+     * the clip's start and line clips from several cameras up by. Off by default.
+     *
+     * <p>The timecode counts at the recording's frame rate, rounded to a whole frame, and is
+     * written once the recording has finished, before {@link OnVideoCapturedListener} hears of
+     * it.</p>
+     */
+    @MainThread
+    public void setTimecodeEnabled(boolean enabled) {
+        if (postedToMainThread("setTimecodeEnabled", () -> setTimecodeEnabled(enabled))) {
+            return;
+        }
+        mCameraModule.setTimecodeEnabled(enabled);
+    }
+
+    /** Returns whether recordings carry a timecode. */
+    @MainThread
+    public boolean isTimecodeEnabled() {
+        return mCameraModule.isTimecodeEnabled();
+    }
+
+    /** A codec from its saved name, or AUTO for none or one this release doesn't know. */
+    @NonNull
+    private static VideoCodec videoCodecNamed(@Nullable String name) {
+        if (name != null) {
+            for (VideoCodec codec : VideoCodec.values()) {
+                if (codec.name().equals(name)) {
+                    return codec;
+                }
+            }
+        }
+        return VideoCodec.AUTO;
     }
 
     /**

@@ -75,6 +75,10 @@ public class CameraViewStateTest {
         cameraView.setStabilizationEnabled(true);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
+        cameraView.setVideoFrameRate(24);
+        cameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
+        cameraView.setVideoBitRate(25_000_000);
+        cameraView.setTimecodeEnabled(true);
         cameraView.setExposureCompensation(3);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
@@ -94,6 +98,10 @@ public class CameraViewStateTest {
         assertTrue(restored.isStabilizationEnabled());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
+        assertEquals(24, restored.getVideoFrameRate());
+        assertEquals(CameraView.VideoCodec.HEVC, restored.getVideoCodec());
+        assertEquals(25_000_000, restored.getVideoBitRate());
+        assertTrue(restored.isTimecodeEnabled());
         assertEquals(3, restored.getExposureCompensation());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());

@@ -7,12 +7,14 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.Button;
+import android.widget.PopupMenu;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -23,6 +25,7 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import androidx.annotation.AnyThread;
@@ -46,6 +49,15 @@ public class MainFragment extends CameraFragment {
 
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
+
+    /** The video format menu's groups: frame rates, codecs, bit rates and the timecode. */
+    private static final int MENU_FRAME_RATE = 1;
+    private static final int MENU_CODEC = 2;
+    private static final int MENU_BIT_RATE = 3;
+    private static final int MENU_TIMECODE = 4;
+
+    /** The bit rates the video format menu offers, in megabits a second; 0 is the camera's own. */
+    private static final int[] VIDEO_BIT_RATES_MBPS = {0, 10, 20, 50};
 
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
@@ -93,6 +105,9 @@ public class MainFragment extends CameraFragment {
     /** Shows the speed the next recording plays at, and steps it on a tap. */
     @Nullable
     private Button mSpeed;
+    /** Opens the video format menu, showing the frame rate the next recording is taken at. */
+    @Nullable
+    private Button mVideoFormat;
 
     /** Opens the last picture filed in the viewer. */
     @Nullable
@@ -128,6 +143,8 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
+        mVideoFormat = view.findViewById(R.id.video_format);
+        mVideoFormat.setOnClickListener(this::showVideoFormatMenu);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -289,6 +306,7 @@ public class MainFragment extends CameraFragment {
         }
         mPalmTimerToggle = null;
         mSpeed = null;
+        mVideoFormat = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -305,6 +323,7 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showVideoFormat();
     }
 
     @Override
@@ -318,6 +337,7 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showVideoFormat();
     }
 
     /**
@@ -353,6 +373,80 @@ public class MainFragment extends CameraFragment {
         mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
                 : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
         mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /**
+     * Shows the frame rate the next recording is taken at, and goes back to the camera's own on
+     * a lens that doesn't hold the rate asked for.
+     */
+    @MainThread
+    private void showVideoFormat() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mVideoFormat == null) {
+            return;
+        }
+        int rate = cameraView.getVideoFrameRate();
+        if (rate != CameraView.VIDEO_FRAME_RATE_AUTO
+                && !cameraView.getSupportedVideoFrameRates().contains(rate)) {
+            rate = CameraView.VIDEO_FRAME_RATE_AUTO;
+            cameraView.setVideoFrameRate(rate);
+        }
+        mVideoFormat.setText(rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                ? getString(R.string.video_format_auto) : getString(R.string.video_format_fps, rate));
+    }
+
+    /**
+     * Offers the frame rates this lens holds steady, the codecs this device encodes, a few bit
+     * rates, and a timecode, ticking the ones in use.
+     */
+    @MainThread
+    private void showVideoFormatMenu(@NonNull View anchor) {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        PopupMenu popup = new PopupMenu(requireContext(), anchor);
+        Menu menu = popup.getMenu();
+        List<Integer> rates = new ArrayList<>();
+        rates.add(CameraView.VIDEO_FRAME_RATE_AUTO);
+        rates.addAll(cameraView.getSupportedVideoFrameRates());
+        for (int rate : rates) {
+            menu.add(MENU_FRAME_RATE, rate, Menu.NONE, rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                    ? getString(R.string.video_format_auto)
+                    : getString(R.string.video_format_fps, rate))
+                    .setChecked(rate == cameraView.getVideoFrameRate());
+        }
+        for (CameraView.VideoCodec codec : cameraView.getSupportedVideoCodecs()) {
+            menu.add(MENU_CODEC, codec.ordinal(), Menu.NONE,
+                    codec == CameraView.VideoCodec.AUTO ? getString(R.string.video_codec_auto)
+                            : getString(R.string.video_codec, codec.name()))
+                    .setChecked(codec == cameraView.getVideoCodec());
+        }
+        for (int megabits : VIDEO_BIT_RATES_MBPS) {
+            menu.add(MENU_BIT_RATE, megabits, Menu.NONE, megabits == 0
+                    ? getString(R.string.video_bit_rate_auto)
+                    : getString(R.string.video_bit_rate, megabits))
+                    .setChecked(megabits * 1_000_000 == cameraView.getVideoBitRate());
+        }
+        menu.add(MENU_TIMECODE, 0, Menu.NONE, R.string.timecode)
+                .setCheckable(true).setChecked(cameraView.isTimecodeEnabled());
+        menu.setGroupCheckable(MENU_FRAME_RATE, true, true);
+        menu.setGroupCheckable(MENU_CODEC, true, true);
+        menu.setGroupCheckable(MENU_BIT_RATE, true, true);
+        popup.setOnMenuItemClickListener(item -> {
+            if (item.getGroupId() == MENU_FRAME_RATE) {
+                cameraView.setVideoFrameRate(item.getItemId());
+            } else if (item.getGroupId() == MENU_CODEC) {
+                cameraView.setVideoCodec(CameraView.VideoCodec.values()[item.getItemId()]);
+            } else if (item.getGroupId() == MENU_BIT_RATE) {
+                cameraView.setVideoBitRate(item.getItemId() * 1_000_000);
+            } else if (item.getGroupId() == MENU_TIMECODE) {
+                cameraView.setTimecodeEnabled(!cameraView.isTimecodeEnabled());
+            }
+            showVideoFormat();
+            return true;
+        });
+        popup.show();
     }
 
     /** The slow-motion frame rate after this one, back to normal speed after the slowest. */
