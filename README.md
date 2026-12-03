@@ -465,10 +465,9 @@ To show a picture's text in another language, Google Lens style, translate each 
 with ML Kit's on-device translator or any service, and build a TranslatedText from the picture the
 text was read from. Each block is filled with the colour around it, and your text is drawn in the
 colour of its ink, sized to the block and turned with it. A TranslatedTextView draws it over the
-camera view, where the picture is the preview as the view shows it.
+camera view; for the camera, the builder reads the preview as the view shows it.
 ```java
-TranslatedText.Builder builder =
-    new TranslatedText.Builder(text, mCameraView.asTextureView().getBitmap());
+TranslatedText.Builder builder = new TranslatedText.Builder(text, mCameraView.asTextureView());
 for (RecognizedText.Block block : text.getBlocks()) {
   builder.setText(block, translations.get(block));
 }

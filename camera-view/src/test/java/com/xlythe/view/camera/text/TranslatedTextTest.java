@@ -13,14 +13,18 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.view.TextureView;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+
+import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -76,6 +80,44 @@ public class TranslatedTextTest {
         assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
         assertArrayEquals(new int[] {LETTERS}, translated.inks());
         assertEquals("Exit", translated.getText());
+    }
+
+    /**
+     * From a camera preview, the colours are read where the view shows them: through its own
+     * transform, here a mirror, which the texture's own bitmap leaves out.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPreviewIsReadAsItIsShown() {
+        Bitmap texture = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        texture.eraseColor(Color.RED);
+        for (int x = 100; x < 200; x++) {
+            for (int y = 0; y < 100; y++) {
+                texture.setPixel(x, y, SIGN);
+            }
+        }
+        Matrix mirror = new Matrix();
+        mirror.setScale(-1, 1, 100, 0);
+        TextureView preview = new TextureView(ApplicationProvider.getApplicationContext()) {
+            @Override
+            public Bitmap getBitmap(int width, int height) {
+                return Bitmap.createScaledBitmap(texture, width, height, false);
+            }
+
+            @Override
+            public Matrix getTransform(Matrix transform) {
+                return new Matrix(mirror);
+            }
+        };
+        preview.layout(0, 0, 200, 100);
+        // On the left of the view, where the mirror shows the texture's blue right half.
+        RecognizedText.Block block = block("links", box(20, 30, 60, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(block));
+
+        TranslatedText translated = new TranslatedText.Builder(text, preview)
+                .setText(block, "left").build();
+
+        assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
     }
 
     @Test

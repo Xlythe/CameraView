@@ -11,9 +11,11 @@ import android.os.Build;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.view.TextureView;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -164,14 +166,48 @@ public final class TranslatedText {
 
         /**
          * @param recognized the text whose blocks are given new text
-         * @param picture the picture it was read from, in the same coordinates: the bitmap given
-         *     to {@link TextRecognizer#recognize}, or for text from the camera, what the camera
-         *     view shows, as {@code cameraView.asTextureView().getBitmap()} gives it
+         * @param picture the picture it was read from, in the same coordinates, such as the
+         *     bitmap given to {@link TextRecognizer#recognize}
          */
         @AnyThread
         public Builder(@NonNull RecognizedText recognized, @NonNull Bitmap picture) {
             mRecognized = recognized;
             mPicture = picture;
+        }
+
+        /**
+         * Reads the colours from what a camera preview shows now, for text from
+         * {@link com.xlythe.view.camera.CameraView#enterTextRecognizer}: pass
+         * {@code cameraView.asTextureView()}.
+         *
+         * @param recognized the text whose blocks are given new text, in the preview's
+         *     coordinates
+         * @param preview the view the camera is previewed on
+         */
+        @MainThread
+        public Builder(@NonNull RecognizedText recognized, @NonNull TextureView preview) {
+            this(recognized, shown(preview));
+        }
+
+        /**
+         * What a texture view shows: its texture drawn through the view's own transform, which
+         * turns and crops a camera preview to fill the view, and which {@code getBitmap()}
+         * leaves out. Clear where the texture isn't ready.
+         */
+        @MainThread
+        @NonNull
+        private static Bitmap shown(@NonNull TextureView preview) {
+            int width = Math.max(1, preview.getWidth());
+            int height = Math.max(1, preview.getHeight());
+            Bitmap shown = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Bitmap content = preview.getBitmap(width, height);
+            if (content != null) {
+                Canvas canvas = new Canvas(shown);
+                canvas.concat(preview.getTransform(null));
+                canvas.drawBitmap(content, 0, 0, new Paint(Paint.FILTER_BITMAP_FLAG));
+                content.recycle();
+            }
+            return shown;
         }
 
         /**
