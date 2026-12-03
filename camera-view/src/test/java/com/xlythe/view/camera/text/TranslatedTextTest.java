@@ -120,6 +120,40 @@ public class TranslatedTextTest {
         assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
     }
 
+    /**
+     * A sign whose panel ends just past its text, with a grey wall beyond, as an emulator's
+     * camera showed one: the block is filled with the panel's blue, not the wall's grey.
+     */
+    @Test
+    public void aPanelEndingJustPastTheTextIsStillTheBackground() {
+        Bitmap picture = Bitmap.createBitmap(200, 160, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(0xFFEBEBEB);
+        for (int y = 40; y < 120; y++) {
+            for (int x = 0; x < 200; x++) {
+                picture.setPixel(x, y, SIGN);
+            }
+        }
+        for (int x = 42; x < 158; x += 8) {
+            for (int stroke = 0; stroke < 3; stroke++) {
+                for (int y = 52; y < 108; y++) {
+                    picture.setPixel(x + stroke, y, LETTERS);
+                }
+            }
+        }
+        // Two lines, filling the panel but for a margin less than the ring reaches.
+        RecognizedText.Block block = block("Ausgang", box(40, 50, 160, 110));
+        RecognizedText.Block twoLines = new RecognizedText.Block(block.getText(),
+                block.getCornerPoints(), 0.9f, "de",
+                Arrays.asList(block.getLines().get(0), block.getLines().get(0)));
+        RecognizedText text = new RecognizedText(Collections.singletonList(twoLines));
+
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(twoLines, "Salida").build();
+
+        assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
+        assertArrayEquals(new int[] {LETTERS}, translated.inks());
+    }
+
     @Test
     public void inkTooFaintToReadIsDrawnInBlackOrWhite() {
         Bitmap plain = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);

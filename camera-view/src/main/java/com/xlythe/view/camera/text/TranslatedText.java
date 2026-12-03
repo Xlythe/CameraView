@@ -366,9 +366,11 @@ public final class TranslatedText {
     }
 
     /**
-     * The colour around a box: the middle value of each channel along a ring just outside it,
-     * where nothing of the text reaches. Points off the picture are skipped; with none on it, the
-     * middle of the box stands in.
+     * The colour behind a box's text: the middle value of each channel over a ring just outside
+     * the box, where nothing of the text reaches, and over the box itself, where the text's
+     * strokes are the fewer points. The box counts as well because a sign's panel can end
+     * within the ring's reach, with a wall beyond it. Points off the picture are skipped; with
+     * none on it, white.
      */
     @VisibleForTesting
     @ColorInt
@@ -385,8 +387,12 @@ public final class TranslatedText {
             addSample(samples, picture, boxToText, -reach, y);
             addSample(samples, picture, boxToText, width + reach, y);
         }
-        if (samples.isEmpty()) {
-            addSample(samples, picture, boxToText, width / 2f, height / 2f);
+        int rows = INK_ROWS_PER_LINE * lines;
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < INK_COLUMNS; column++) {
+                addSample(samples, picture, boxToText, (column + 0.5f) * width / INK_COLUMNS,
+                        (row + 0.5f) * height / rows);
+            }
         }
         if (samples.isEmpty()) {
             return Color.WHITE;
