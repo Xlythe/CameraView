@@ -2349,7 +2349,7 @@ public class CameraView extends FrameLayout {
          * com.xlythe.view.camera.text.TextSelectionView} laid over it. Empty when there is none.
          * Called on the main thread.
          */
-        @UiThread
+        @MainThread
         void onTextRecognized(@NonNull RecognizedText text);
     }
 
