@@ -47,9 +47,11 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
@@ -523,57 +525,70 @@ public class Camera2Module extends ICameraModule {
      * caller's, is drawn from SDR frames as it always has been.
      */
     private boolean allowsHdrEffect() {
-        return Build.VERSION.SDK_INT >= 34 && getDynamicRange() == CameraView.DynamicRange.HDR
-                && getFrameRenderer() instanceof HdrFrameRenderer
-                && getCameraTextureProvider() == null && drawsHdrOutput();
+        return getDynamicRange() == CameraView.DynamicRange.HDR && effectCouldDrawHdr()
+                && drawsHdrOutput();
     }
 
     /**
-     * Whether an effect draws into an output that is HDR, which is the only reason for the camera
-     * to stream HLG into it: the preview, on Android 14 and up, where the display shows HDR and
-     * EGL makes HLG windows. Recordings and streams an effect draws are 8-bit. Without an HDR
-     * output the camera streams SDR into the effect and nothing is tone-mapped, exactly as before
-     * an effect could draw HLG, since the tone map is measured on one camera.
+     * Whether an effect can draw into an output that is HDR, which is the only reason for the
+     * camera to stream HLG into it: the preview, where the display shows HDR, or a recording in
+     * HEVC Main 10, on Android 14 and up where EGL makes HLG windows. The camera streams HLG
+     * into the effect only while one is in use ({@link #effectInputProfile}); otherwise it
+     * streams SDR and nothing is tone-mapped, exactly as before an effect could draw HLG, since
+     * the tone map is measured on one camera.
      */
     @MainThread
     @VisibleForTesting
     boolean drawsHdrOutput() {
-        return Build.VERSION.SDK_INT >= 34 && showsHdrPreview()
-                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+        return Build.VERSION.SDK_INT >= 34 && HdrEglSurface.isSupported(HdrEglSurface.HLG)
+                && (showsHdrPreview() || main10Level() > 0);
     }
 
     /**
-     * Whether the renderer set could show the preview in HDR, as far as can be known before its
-     * effect is made: one of the library's own, on Android 14 and up, where EGL makes HLG windows.
+     * Whether the renderer set could draw HDR, as far as can be known before its effect is made:
+     * one of the library's own, on Android 14 and up, where EGL makes HLG windows.
      */
-    private boolean effectCouldShowHdr() {
+    private boolean effectCouldDrawHdr() {
         return Build.VERSION.SDK_INT >= 34 && getFrameRenderer() instanceof HdrFrameRenderer
                 && getCameraTextureProvider() == null
                 && HdrEglSurface.isSupported(HdrEglSurface.HLG);
     }
 
     /**
-     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
-     * to draw it and this camera streams it, and otherwise 8-bit, as before.
-     *
-     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
-     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     * Whether this camera streams HLG10 beside an 8-bit output in one request, which an effect
+     * needs: its still input stays 8-bit.
      */
     @RequiresApi(33)
-    long effectInputProfile() {
-        FrameRenderThread effect = mEffect;
-        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
-                || !allowsHdrEffect()) {
-            return STANDARD_PROFILE;
-        }
-        CameraCharacteristics characteristics = getCameraCharacteristics();
-        if (hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
-            return STANDARD_PROFILE;
+    private boolean streamsHlgBesideSdr(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null
+                || hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return false;
         }
         DynamicRangeProfiles profiles = characteristics.get(
                 CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
         return profiles != null && streamsBeside(
-                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10));
+    }
+
+    /**
+     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
+     * to draw it, this camera streams it, and an HDR output is in use - the preview on a display
+     * that shows HDR, or this session's recording - and otherwise 8-bit, as before.
+     *
+     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
+     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     *
+     * @param recordsHdr whether the session records in HEVC Main 10
+     */
+    @MainThread
+    @RequiresApi(33)
+    long effectInputProfile(boolean recordsHdr) {
+        FrameRenderThread effect = mEffect;
+        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
+                || !allowsHdrEffect() || !(recordsHdr || showsHdrPreview())) {
+            return STANDARD_PROFILE;
+        }
+        return streamsHlgBesideSdr(getCameraCharacteristics())
                 ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
     }
 
@@ -724,6 +739,71 @@ public class Camera2Module extends ICameraModule {
         if (analyzer != null) {
             // After the stream, so no frame arrives for a model that has been released.
             analyzer.close();
+        }
+    }
+
+    /** The frames faces are found in, or null when nothing is finding them. */
+    @Nullable
+    private FrameStream mFaceStream;
+
+    /**
+     * Where the face frames go, kept to start again on another lens and when the camera reopens,
+     * until {@link #stopFaceTracking}; or null.
+     */
+    @Nullable
+    private FaceTracker mFaceTracker;
+
+    /**
+     * Starts handing frames to a face tracker, through a stream of this session's own, as
+     * segmenting does and for the same reasons. Frames are capped at the size the tracker reads.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        if (!isFrameAnalysisSupported()) {
+            return false;
+        }
+        closeFaceStream();
+        try {
+            FrameStream stream = FrameStream.forLibrary(getCanvas(), new FrameStream.Params()
+                    .setMaxSize(new Size(FaceTracker.MAX_FRAME_SIDE, FaceTracker.MAX_FRAME_SIDE)),
+                    tracker);
+            stream.start();
+            mFaceStream = stream;
+            mFaceTracker = tracker;
+            return true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to start finding faces", error);
+            mFaceTracker = null;
+            return false;
+        }
+    }
+
+    /**
+     * Finds faces in the next lens's frames through a stream of their own, if anything is finding
+     * them, for the reasons {@link #restartSegmentation} gives; and in the frames of a camera
+     * opening again after a close, which stopped the last stream.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void restartFaceTracking() {
+        FaceTracker tracker = mFaceTracker;
+        if (tracker != null) {
+            startFaceTracking(tracker);
+        }
+    }
+
+    @Override
+    protected void stopFaceTracking() {
+        mFaceTracker = null;
+        closeFaceStream();
+    }
+
+    /** Stops the face frames, keeping the tracker to start again when the camera reopens. */
+    private void closeFaceStream() {
+        FrameStream stream = mFaceStream;
+        mFaceStream = null;
+        if (stream != null) {
+            stream.close();
         }
     }
 
@@ -980,6 +1060,10 @@ public class Camera2Module extends ICameraModule {
 
     @SuppressLint("MissingPermission")
     private void openCamera(int generation) {
+        // Before the camera opens, as a lens switch starts it: the stream waits for the session.
+        if (mFaceStream == null) {
+            restartFaceTracking();
+        }
         try {
             mActiveCamera = getActiveCamera();
             // Beside the cameras other views have open where the device streams them together;
@@ -1494,8 +1578,11 @@ public class Camera2Module extends ICameraModule {
         if (dynamicRange != CameraView.DynamicRange.HDR) {
             return super.isDynamicRangeSupported(dynamicRange);
         }
-        // A recording drawn through the renderer is 8-bit by the time it reaches the encoder.
-        return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
+        // A recording drawn through a caller's renderer is 8-bit by the time it reaches the
+        // encoder; one drawn through the library's own is HLG, where the effect can draw it.
+        return Build.VERSION.SDK_INT >= 33
+                && (!isDrawingFrames() || (effectCouldDrawHdr()
+                        && streamsHlgBesideSdr(getCameraCharacteristics())))
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && main10Level() > 0;
     }
@@ -1520,13 +1607,18 @@ public class Camera2Module extends ICameraModule {
 
     /** Whether an HDR recording is wanted, and this camera can make one. */
     boolean recordsHdr() {
-        return getDynamicRange() == CameraView.DynamicRange.HDR
-                && isDynamicRangeSupported(CameraView.DynamicRange.HDR);
+        if (getDynamicRange() != CameraView.DynamicRange.HDR
+                || !isDynamicRangeSupported(CameraView.DynamicRange.HDR)) {
+            return false;
+        }
+        // Through an effect, only where it came up able to draw HLG into the encoder.
+        FrameRenderThread effect = mEffect;
+        return effect == null || (effect.isHdrInputReady() && effect.canDrawHlgOutput());
     }
 
     @Override
     public boolean isHdrPreviewSupported() {
-        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldShowHdr())
+        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldDrawHdr())
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && getHdrStreams().isAvailable();
     }
@@ -1752,6 +1844,7 @@ public class Camera2Module extends ICameraModule {
         cancelPendingPicture();
         cancelPendingBurst();
         stopSegmentation();
+        closeFaceStream();
         FrameRenderThread effect = mEffect;
         mEffect = null;
         // A picture past its shutter may be one the effect is still to draw, so the effect is
@@ -1890,9 +1983,7 @@ public class Camera2Module extends ICameraModule {
     public void setLensFacing(CameraView.LensFacing lensFacing) {
         try {
             String matchingCamera = preferredCamera(getAvailableCameraIds(),
-                    lensFacing == CameraView.LensFacing.FRONT
-                            ? CameraCharacteristics.LENS_FACING_FRONT
-                            : CameraCharacteristics.LENS_FACING_BACK);
+                    toCamera2(lensFacing));
             if (matchingCamera == null) {
                 Log.w(TAG, "No camera found for lens facing " + lensFacing);
                 return;
@@ -1904,6 +1995,52 @@ public class Camera2Module extends ICameraModule {
             switchCamera(matchingCamera);
         } catch (CameraAccessException | RuntimeException e) {
             Log.e(TAG, "Failed to change lens facing", e);
+        }
+    }
+
+    @NonNull
+    @Override
+    public CameraView.LensFacing getLensFacing() {
+        try {
+            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                    .get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                return CameraView.LensFacing.FRONT;
+            }
+            if (facing != null && Build.VERSION.SDK_INT >= 23
+                    && facing == CameraCharacteristics.LENS_FACING_EXTERNAL) {
+                return CameraView.LensFacing.EXTERNAL;
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.e(TAG, "Failed to query camera", e);
+        }
+        return CameraView.LensFacing.BACK;
+    }
+
+    @Override
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        try {
+            return preferredCamera(getAvailableCameraIds(), toCamera2(lensFacing)) != null;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.e(TAG, "Failed to query cameras", e);
+            return false;
+        }
+    }
+
+    /**
+     * The Camera2 lens facing for ours. A camera plugged into the device reports
+     * LENS_FACING_EXTERNAL from API 23; before it there is no such camera, and -1 matches none.
+     */
+    private static int toCamera2(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return CameraCharacteristics.LENS_FACING_FRONT;
+            case EXTERNAL:
+                return Build.VERSION.SDK_INT >= 23
+                        ? CameraCharacteristics.LENS_FACING_EXTERNAL : -1;
+            case BACK:
+            default:
+                return CameraCharacteristics.LENS_FACING_BACK;
         }
     }
 
@@ -1927,6 +2064,7 @@ public class Camera2Module extends ICameraModule {
         mActiveCamera = cameraId;
         clampZoomToActiveCamera();
         restartSegmentation();
+        restartFaceTracking();
         if (shouldReopen) {
             mIsOpen = true;
             int nextGeneration = ++mGeneration;
@@ -4025,6 +4163,21 @@ public class Camera2Module extends ICameraModule {
         CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
         Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
         return orientation == null ? 0 : orientation;
+    }
+
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null) {
+            return null;
+        }
+        return LensGeometry.ofCamera2(
+                characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                getZoomRatio());
     }
 
     @Override

@@ -33,6 +33,14 @@ public class VideoEditsTest {
         assertEquals(0, edits.getRotationDegrees());
         assertFalse(edits.isAudioRemoved());
         assertNull(edits.getAudioSource());
+        assertFalse(edits.isStabilized());
+    }
+
+    @Test
+    public void steadyingIsKept() {
+        assertTrue(new VideoEdits.Builder().setStabilized(true).build().isStabilized());
+        assertFalse(new VideoEdits.Builder().setStabilized(true).setStabilized(false).build()
+                .isStabilized());
     }
 
     @Test

@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
@@ -17,6 +18,7 @@ import androidx.exifinterface.media.ExifInterface;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.TransformMath;
 
 import org.junit.After;
 import org.junit.Before;
@@ -272,6 +274,50 @@ public class LegacyCameraModuleTest {
         module.open();
 
         assertEquals("the shadowed camera cannot zoom at all", 1f, module.getZoomRatio(), 0f);
+    }
+
+    /**
+     * A tap on the front camera lands where Camera's documented driver-to-view matrix puts the
+     * finger: the sensor's frame mirrored, then turned as setDisplayOrientation turns the preview.
+     * Mapped through the preview's turn instead, a tap landed half a turn from the finger.
+     */
+    @Test
+    public void aFrontCameraTapLandsUnderTheFinger() {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        module.open();
+        assertTrue(module.isUsingFrontFacingCamera());
+        int preview = module.getRelativeCameraOrientation();
+        int areas = module.getAreaOrientation();
+        assertEquals("the preview's turn makes up for the mirror; the areas' doesn't",
+                (360 - areas) % 360, preview);
+
+        int width = 1000;
+        int height = 2000;
+        Matrix driverToView = new Matrix();
+        driverToView.setScale(-1, 1);
+        driverToView.postRotate(preview);
+        driverToView.postScale(width / 2000f, height / 2000f);
+        driverToView.postTranslate(width / 2f, height / 2f);
+        Matrix viewToDriver = new Matrix();
+        assertTrue(driverToView.invert(viewToDriver));
+        // Away from the middle and off the diagonals, where a turn or a flip would show.
+        for (float[] tap : new float[][] {{100, 300}, {800, 400}, {300, 1700}, {900, 1900}}) {
+            float[] driver = tap.clone();
+            viewToDriver.mapPoints(driver);
+            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas, 0.1f);
+            assertEquals("across, for a tap at " + Arrays.toString(tap), driver[0],
+                    area.centerX(), 20);
+            assertEquals("down, for a tap at " + Arrays.toString(tap), driver[1],
+                    area.centerY(), 20);
+        }
+    }
+
+    /** The back camera, which isn't mirrored, maps taps by the same turn as its preview. */
+    @Test
+    public void aBackCameraTapIsMappedByThePreviewsTurn() {
+        module.open();
+        assertFalse(module.isUsingFrontFacingCamera());
+        assertEquals(module.getRelativeCameraOrientation(), module.getAreaOrientation());
     }
 
     /** Querying zoom before opening must answer rather than throw. */

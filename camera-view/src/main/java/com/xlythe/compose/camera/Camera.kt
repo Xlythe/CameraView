@@ -20,8 +20,10 @@ import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -40,6 +42,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
 
@@ -61,7 +64,12 @@ enum class Flash {
 
 enum class LensFacing {
     BACK,
-    FRONT
+    FRONT,
+    /**
+     * A camera plugged into the device, such as a USB webcam, where the device offers one to
+     * apps. [CameraController.hasCamera] says whether one is plugged in now.
+     */
+    EXTERNAL
 }
 
 /** A gesture on the preview that [Camera] reports to onGesture once it is in gestures. */
@@ -290,6 +298,12 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
+     * then calls [Camera]'s onCountdownCancelled. Does nothing when nothing is counting down.
+     */
+    fun cancelCapture() {}
+
+    /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
      * onVideoSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onVideoCaptureFailed is called instead.
@@ -318,6 +332,13 @@ interface CameraController {
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
+
+    /**
+     * Whether the device has a camera facing that way now. [LensFacing.EXTERNAL] is true while a
+     * camera is plugged in that the device offers to apps. Read in a composition, it recomposes
+     * when a camera is plugged in or out, so a lens picker offers what is there.
+     */
+    fun hasCamera(lensFacing: LensFacing): Boolean = false
 
     /**
      * Whether a second [Camera] on the [other] lens can open beside this one, with both showing
@@ -435,6 +456,23 @@ interface CameraController {
     fun exitBackgroundReplacement()
 
     /**
+     * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
+     * frameRenderer, or with null stops painting it and draws through the frameRenderer again.
+     * Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see [FaceMask]. The model loads off the main thread, so faces are masked a moment after the
+     * call, and a model MediaPipe refuses takes the mask off again.
+     *
+     * @return whether the mask is now as asked: true once null clears it. Returns false,
+     *     changing nothing, while [startFrameAnalysis], the barcode scanner or a background
+     *     replacement is running, since they read the same frames. False also on a camera that
+     *     cannot draw frames, which [CameraState.isFrameEffectSupported] says in advance, below
+     *     API 24, and where MediaPipe or the mask's model is missing.
+     * @throws IllegalStateException if a mask is given while the camera is not open
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun applyFaceMask(mask: FaceMask?): Boolean = false
+
+    /**
      * Hands the camera a key, as a phone's camera app hears them: the camera key, Space, Enter
      * and a headset's button take a picture, held they do what [setKeyHoldAction] says, and the
      * volume keys do the same once [setVolumeKeysEnabled] turns them on. Pass on what
@@ -463,7 +501,9 @@ private class CameraControllerImpl(
      * the camera rather than announced by it, so nothing else would notice that a recording has
      * started, or that a lens switch has left another camera's capabilities published.
      */
-    private val onCameraStateChanged: () -> Unit
+    private val onCameraStateChanged: () -> Unit,
+    /** Counts cameras being plugged in or out, read by [hasCamera] to be recomposed by it. */
+    private val camerasChanged: MutableIntState = mutableIntStateOf(0)
 ) : CameraController {
     private fun getView(): CameraView? {
         return viewProvider()
@@ -529,6 +569,15 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for stopBurst")
     }
 
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     override fun startRecording() {
         val view = getView()
@@ -579,6 +628,12 @@ private class CameraControllerImpl(
         }
         view.toggleCamera()
         onCameraStateChanged()
+    }
+
+    override fun hasCamera(lensFacing: LensFacing): Boolean {
+        // Read so that a composition asking is recomposed when the cameras change.
+        camerasChanged.intValue
+        return getView()?.hasCamera(lensFacing.toCameraView()) ?: false
     }
 
     override fun canStreamWith(other: LensFacing): Boolean {
@@ -783,6 +838,23 @@ private class CameraControllerImpl(
         onCameraStateChanged()
     }
 
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for applyFaceMask")
+            return false
+        }
+        val applied = view.applyFaceMask(mask)
+        if (mask == null || !applied) {
+            // A cleared mask hands the frames back to the caller's renderer, and a refusal can
+            // clear the view's renderer, which was the caller's.
+            frameEffects.restore(view)
+        }
+        onCameraStateChanged()
+        return applied
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val view = getView() ?: return false
         // Straight to the view's own handling: a view group only dispatches a key to itself
@@ -894,6 +966,7 @@ private fun Flash.toCameraView() = when (this) {
 private fun LensFacing.toCameraView() = when (this) {
     LensFacing.BACK -> CameraView.LensFacing.BACK
     LensFacing.FRONT -> CameraView.LensFacing.FRONT
+    LensFacing.EXTERNAL -> CameraView.LensFacing.EXTERNAL
 }
 
 private fun Gesture.toCameraView() = when (this) {
@@ -982,6 +1055,9 @@ private fun Extension.toCameraView() = when (this) {
  *  file was filed.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
+ * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
+ *  counting down and then once a second, with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1003,6 +1079,8 @@ fun Camera(
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1055,6 +1133,9 @@ fun Camera(
         slowMotionFrameRate = settings.slowMotionFrameRate,
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
+        captureDelayMillis = settings.captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         exposureLocked = settings.exposureLocked,
@@ -1264,6 +1345,9 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1554,6 +1638,9 @@ fun Camera(
         slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = false,
         levelEnabled = false,
         controller = controller,
@@ -1612,9 +1699,9 @@ private class ZoomSync {
 
 /**
  * Pushes [Camera]'s frameRenderer and cameraTextureProvider to the view when they change, rather
- * than on every recomposition. A background replacement draws in the renderer's place, and neither
- * an unrelated recomposition nor a new renderer may undo it; once it ends, [restore] puts the
- * latest renderer back.
+ * than on every recomposition. A background replacement or a face mask draws in the renderer's
+ * place, and neither an unrelated recomposition nor a new renderer may undo it; once it ends,
+ * [restore] puts the latest renderer back.
  */
 private class FrameEffectSync {
     /** The frameRenderer [Camera] was last given, which the view starts out matching as null. */
@@ -1631,7 +1718,7 @@ private class FrameEffectSync {
         }
         if (renderer !== this.renderer) {
             this.renderer = renderer
-            if (!view.isReplacingBackground) {
+            if (!view.isReplacingBackground && !view.isShowingFaceMask) {
                 view.frameRenderer = renderer
             }
         }
@@ -1677,6 +1764,9 @@ private fun CameraImpl(
     slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
+    captureDelayMillis: Long,
+    onCountdown: (remainingMillis: Long) -> Unit,
+    onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     exposureLocked: Boolean = false,
@@ -1719,6 +1809,8 @@ private fun CameraImpl(
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnCountdown by rememberUpdatedState(onCountdown)
+    val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
     val currentState by rememberUpdatedState(state)
 
@@ -1727,6 +1819,9 @@ private fun CameraImpl(
     val publishState = { camera: CameraView ->
         currentState.value = if (camera.isOpen) camera.readCameraState() else null
     }
+
+    // Counts cameras plugged in or out, which the controller's hasCamera reads.
+    val camerasChanged = remember { mutableIntStateOf(0) }
 
     // Initialize and then cache our CameraView.
     val cameraView = remember {
@@ -1757,6 +1852,16 @@ private fun CameraImpl(
 
                 override fun onFailure() {
                     currentOnImageCaptureFailed()
+                }
+            })
+
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
+                override fun onCountdown(remainingMillis: Long) {
+                    currentOnCountdown(remainingMillis)
+                }
+
+                override fun onCountdownCancelled() {
+                    currentOnCountdownCancelled()
                 }
             })
 
@@ -1794,6 +1899,12 @@ private fun CameraImpl(
                     publishState(this@apply)
                     currentOnCameraClosed()
                 }
+
+                override fun onCamerasChanged() {
+                    // The view may have moved off a lens that went away.
+                    publishState(this@apply)
+                    camerasChanged.intValue++
+                }
             })
 
             this.setOnZoomChangedListener { ratio -> currentOnZoomChanged(ratio) }
@@ -1805,7 +1916,8 @@ private fun CameraImpl(
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
-        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) })
+        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) },
+            camerasChanged)
     }
     DisposableEffect(cameraController) {
         controller.value = cameraController
@@ -1938,6 +2050,7 @@ private fun CameraImpl(
         view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
+        view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         if (view.isExposureLocked != exposureLocked) {
