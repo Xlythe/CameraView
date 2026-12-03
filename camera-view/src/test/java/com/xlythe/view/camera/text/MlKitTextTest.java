@@ -102,13 +102,78 @@ public class MlKitTextTest {
     @Test
     public void cornersComeFromThePointsOrElseTheBox() {
         Matrix identity = new Matrix();
+        MlKitText.Frame upright = new MlKitText.Frame(0, 0, 0);
         assertArrayEquals(new float[] {1, 2, 3, 4, 5, 6, 7, 8}, MlKitText.corners(new Point[] {
                 new Point(1, 2), new Point(3, 4), new Point(5, 6), new Point(7, 8)}, null,
-                identity), TOLERANCE);
+                upright, identity), TOLERANCE);
         assertArrayEquals(new float[] {1, 2, 3, 2, 3, 4, 1, 4},
-                MlKitText.corners(new Point[0], new Rect(1, 2, 3, 4), identity), TOLERANCE);
+                MlKitText.corners(new Point[0], new Rect(1, 2, 3, 4), upright, identity),
+                TOLERANCE);
         assertArrayEquals("nothing to go on is a point at the origin", new float[8],
-                MlKitText.corners(null, null, identity), TOLERANCE);
+                MlKitText.corners(null, null, upright, identity), TOLERANCE);
+    }
+
+    /**
+     * A frame read with a quarter turn: ML Kit's box is upright, but its corners are where the
+     * camera wrote them, as an emulator's camera showed for a word on a menu.
+     */
+    @Test
+    public void cornersWhereTheCameraWroteThemAreTurnedUpright() {
+        MlKitText.Frame turned = new MlKitText.Frame(90, 1280, 960);
+        Point[] written = {new Point(679, 903), new Point(668, 663), new Point(720, 660),
+                new Point(731, 900)};
+
+        float[] corners = MlKitText.corners(written, new Rect(57, 668, 300, 731), turned,
+                new Matrix());
+
+        assertArrayEquals(new float[] {57, 679, 297, 668, 300, 720, 60, 731}, corners,
+                TOLERANCE);
+    }
+
+    @Test
+    public void cornersAlreadyUprightAreKept() {
+        MlKitText.Frame turned = new MlKitText.Frame(90, 1280, 960);
+        Point[] upright = {new Point(57, 679), new Point(297, 668), new Point(300, 720),
+                new Point(60, 731)};
+
+        assertArrayEquals(new float[] {57, 679, 297, 668, 300, 720, 60, 731},
+                MlKitText.corners(upright, new Rect(57, 668, 300, 731), turned, new Matrix()),
+                TOLERANCE);
+    }
+
+    @Test
+    public void cornersOffTheBoxEitherWayGiveWayToTheBox() {
+        MlKitText.Frame turned = new MlKitText.Frame(270, 1280, 960);
+        Point[] elsewhere = {new Point(0, 0), new Point(10, 0), new Point(10, 10),
+                new Point(0, 10)};
+
+        assertArrayEquals(new float[] {57, 668, 300, 668, 300, 731, 57, 731},
+                MlKitText.corners(elsewhere, new Rect(57, 668, 300, 731), turned, new Matrix()),
+                TOLERANCE);
+    }
+
+    /** Each turn the camera can need is undone for the corners, back to the upright frame. */
+    @Test
+    public void everyTurnIsUndone() {
+        // A word at (100, 50)-(300, 90) in an upright frame, written as each turn would write it.
+        float[] upright = {100, 50, 300, 50, 300, 90, 100, 90};
+        // Each frame is 640 wide as written; W and H are its width and height as written.
+        int[][] written = {
+                {50, 860, 50, 660, 90, 660, 90, 860},          // 90, H 960: x = v, y = H - u
+                {540, 430, 340, 430, 340, 390, 540, 390},      // 180, H 480: x = W - u, y = H - v
+                {590, 100, 590, 300, 550, 300, 550, 100},      // 270, H 960: x = W - v, y = u
+        };
+        int[] rotations = {90, 180, 270};
+        int[] heights = {960, 480, 960};
+        for (int i = 0; i < 3; i++) {
+            MlKitText.Frame frame = new MlKitText.Frame(rotations[i], 640, heights[i]);
+            Point[] points = new Point[4];
+            for (int j = 0; j < 4; j++) {
+                points[j] = new Point(written[i][j * 2], written[i][j * 2 + 1]);
+            }
+            assertArrayEquals("turned " + rotations[i], upright, MlKitText.corners(points,
+                    new Rect(100, 50, 300, 90), frame, new Matrix()), TOLERANCE);
+        }
     }
 
     private static Text.Element element(String text, Point[] corners, float confidence) {
