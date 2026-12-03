@@ -436,6 +436,24 @@ listener. Formats come from Barcode.Format, and the camera must already be open.
 mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
 ```
+With the barcode highlight on, found codes get brackets of light that follow them. The only code in
+view is chosen once it holds still, or the one tapped is, and it lifts above the dimmed preview
+until dismissBarcode or a tap beside it. The listener hears of both, and can offer actions for the
+chosen code: they grow out of it as round buttons drawn with their icons, beside it where there is
+room. Their titles are read out by accessibility services; an item's intent opens when the press
+isn't handled.
+```java
+mCameraView.setBarcodeHighlightEnabled(true); // or app:barcodeHighlightEnabled="true"
+mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
+  @Override public void onBarcodeFound(List<Barcode> barcodes) { ... }
+  @Override public void onBarcodeChosen(Barcode barcode) { ... }
+  @Override public void onCreateBarcodeActions(Barcode barcode, Menu menu) {
+    menu.add(Menu.NONE, R.id.copy, 0, R.string.copy).setIcon(R.drawable.ic_copy);
+  }
+  @Override public boolean onBarcodeActionClicked(Barcode barcode, MenuItem item) { ... }
+  @Override public void onBarcodeDismissed(Barcode barcode) { ... }
+}, Barcode.Format.QR_CODE);
+```
 
 
 Burst
