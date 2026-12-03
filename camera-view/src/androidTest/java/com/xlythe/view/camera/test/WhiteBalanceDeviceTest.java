@@ -44,7 +44,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * balancing for daylight, by preset and by colour temperature, and a picture taken under a preset
  * says in its Exif that its white balance was set by hand. A camera that offers neither says so.
  *
- * <p>Pass {@code -e keepScreenshots true} to keep what the view showed under each.</p>
+ * <p>Pass {@code -e keepScreenshots true} to keep what the view showed under each. The back
+ * camera is used unless {@code -e wb_lens front} asks for the front one, for a device whose back
+ * camera faces a table.</p>
  */
 @RunWith(Parameterized.class)
 public final class WhiteBalanceDeviceTest {
@@ -186,13 +188,23 @@ public final class WhiteBalanceDeviceTest {
                     captured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             scenario.onActivity(activity -> activity.getCameraView().close());
         }
-        assertNotNull(backend + " failed the picture", saved.get());
-        ExifInterface exif = new ExifInterface(saved.get().getAbsolutePath());
-        String whiteBalance = exif.getAttribute(ExifInterface.TAG_WHITE_BALANCE);
+        String whiteBalance;
+        try {
+            assertNotNull(backend + " failed the picture", saved.get());
+            whiteBalance = new ExifInterface(saved.get().getAbsolutePath())
+                    .getAttribute(ExifInterface.TAG_WHITE_BALANCE);
+        } finally {
+            // The picture is only read here, never kept.
+            if (saved.get() != null && saved.get().exists() && !saved.get().delete()) {
+                Log.w(TAG, "Unable to delete " + saved.get());
+            }
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "Unable to delete " + file);
+            }
+        }
         Log.i(TAG, backend + ": the picture's Exif white balance is " + whiteBalance);
         assertEquals(backend + "'s picture did not say its white balance was set", "1",
                 whiteBalance);
-        assertTrue(!saved.get().exists() || saved.get().delete());
     }
 
     /**
@@ -215,6 +227,9 @@ public final class WhiteBalanceDeviceTest {
         scenario.onActivity(activity -> {
             CameraView camera = activity.getCameraView();
             held.set(camera);
+            if ("front".equals(InstrumentationRegistry.getArguments().getString("wb_lens"))) {
+                camera.setLensFacing(CameraView.LensFacing.FRONT);
+            }
             DeviceState.turnTheFlashOff(camera);
             camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
                 @Override public void onCameraOpened() {
