@@ -25,7 +25,6 @@ import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ui.Haptics;
-import com.xlythe.view.camera.ui.LightLine;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.ui.Palette;
 import com.xlythe.view.camera.ui.Scrim;
@@ -55,12 +54,10 @@ import com.xlythe.view.camera.ui.Scrim;
  *       A small map of the sphere along the top shows what is taken and the dots left.</li>
  * </ul>
  *
- * <p>The reticle, its progress, the chevrons and the targets are drawn as light, in the
- * library's visual language: each with a faint glow in its own colour round it, over a soft shade
- * so it reads on a bright scene. The line along the horizon is chrome, like a grid, and stays
- * plain. The reticle snaps onto a target on the shared spring, a frame being taken blooms and
- * ticks, and the maps sit on the shared scrim. With the system's animations off, nothing spins or
- * pulses.</p>
+ * <p>It moves in the library's visual language: the reticle snaps onto a target on the shared
+ * spring, a frame being taken ticks, and the maps sit on the shared scrim. Its strokes stay crisp,
+ * each over a soft shade so it reads on a bright scene, without the glow a finding has. With the
+ * system's animations off, nothing spins or pulses.</p>
  */
 @RequiresApi(19)
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -94,18 +91,6 @@ public class PanoramaGuideView extends View {
 
     /** How much larger the reticle is as it starts to snap onto a target. */
     private static final float SNAP_SCALE = 1.15f;
-
-    /**
-     * How opaque the glow round the guide's strokes is: fainter than a finding's edge, since the
-     * guide is with the user the whole sweep, over whatever the scene is.
-     */
-    private static final float GLOW_ALPHA = 0.3f;
-
-    /** How much brighter the guide's light is at a frame being taken. */
-    private static final float CAPTURE_GLOW = 0.8f;
-
-    /** How wide the bloom of a frame being taken is in time, either side of it, in ms. */
-    private static final float CAPTURE_BLOOM_MILLIS = 170f;
 
     /** The reticle's radius. */
     private static final float RETICLE_DP = 30f;
@@ -211,32 +196,11 @@ public class PanoramaGuideView extends View {
     /** Lines, chevrons and the tick. */
     private final Path mPath = new Path();
 
-    /** Draws the glow round every stroke. */
-    private final LightLine mLight;
-
     /** Behind the maps: the shared scrim's dim. */
     @ColorInt private final int mMapBackground;
 
-    /** The white strokes drawn this frame, for their glow. */
-    private final Path mWhiteGlow = new Path();
-
-    /** The accent's strokes drawn this frame, for their glow. */
-    private final Path mAccentGlow = new Path();
-
-    /** The warning's strokes drawn this frame, for their glow. */
-    private final Path mWarningGlow = new Path();
-
-    /** The ring of a frame being taken, for its own fading glow. */
-    private final Path mFlashGlow = new Path();
-
-    /** Where a glow's path reaches. */
-    private final RectF mGlowBounds = new RectF();
-
     /** When the reticle came onto the next target, for its snap; -1 while it is off it. */
     private long mAlignedAt = -1;
-
-    /** How bright the flash's ring is this frame, out of 1. */
-    private float mFlashOpacity;
 
     /** The system's animator duration scale, as of the sweep starting. */
     private float mScale = 1f;
@@ -247,7 +211,6 @@ public class PanoramaGuideView extends View {
         mStroke.setStrokeCap(Paint.Cap.ROUND);
         mStroke.setStrokeJoin(Paint.Join.ROUND);
         mFill.setStyle(Paint.Style.FILL);
-        mLight = new LightLine(context, new Palette(context));
         mMapBackground = Palette.withAlpha(Color.BLACK, new Scrim(context).dim());
         setWillNotDraw(false);
         setClickable(false);
@@ -273,12 +236,6 @@ public class PanoramaGuideView extends View {
         invalidate();
     }
 
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        mLight.attach(this);
-    }
-
     /** Draws as if at this moment, so a screenshot of an animation is the same every time. */
     @VisibleForTesting
     void freezeTime(long uptimeMillis) {
@@ -302,12 +259,6 @@ public class PanoramaGuideView extends View {
             return;
         }
         long now = mFrozenTime >= 0 ? mFrozenTime : SystemClock.uptimeMillis();
-        mLight.beginFrame();
-        mWhiteGlow.rewind();
-        mAccentGlow.rewind();
-        mWarningGlow.rewind();
-        mFlashGlow.rewind();
-        mFlashOpacity = 0f;
         CameraPose pose = null;
         Matrix frameToView = null;
         if (source.getDisplayRotation(mRotation)) {
@@ -334,37 +285,9 @@ public class PanoramaGuideView extends View {
             }
         }
         drawReticle(canvas, state, aligned, now);
-        float bloom = 0f;
         if (state.photosphere) {
-            bloom = drawFlash(canvas, state, now);
+            drawFlash(canvas, state, now);
         }
-        drawGlows(canvas, 1f + CAPTURE_GLOW * bloom);
-    }
-
-    /** The glow round each colour's strokes, added as light, and the flash's ring. */
-    private void drawGlows(@NonNull Canvas canvas, float boost) {
-        float width = dp(LightLine.EDGE_GLOW_DP);
-        float glow = GLOW_ALPHA * boost;
-        glow(canvas, mWhiteGlow, WHITE, width, glow);
-        glow(canvas, mAccentGlow, ACCENT, width, glow);
-        glow(canvas, mWarningGlow, WARNING, width, glow);
-        glow(canvas, mFlashGlow, WHITE, width * 1.5f, GLOW_ALPHA * 2f * mFlashOpacity);
-    }
-
-    private void glow(@NonNull Canvas canvas, @NonNull Path path, @ColorInt int colour,
-            float width, float glow) {
-        if (path.isEmpty()) {
-            return;
-        }
-        path.computeBounds(mGlowBounds, false);
-        mLight.drawPathGlow(canvas, path, mGlowBounds, colour, width, glow);
-    }
-
-    /** The glow path for strokes of a colour. */
-    @NonNull
-    private Path glowFor(@ColorInt int colour) {
-        int opaque = colour | 0xFF000000;
-        return opaque == ACCENT ? mAccentGlow : opaque == WARNING ? mWarningGlow : mWhiteGlow;
     }
 
     /**
@@ -443,9 +366,7 @@ public class PanoramaGuideView extends View {
                 drawing = true;
             }
         }
-        // The line is chrome, like a grid, so it is drawn plain, without light of its own.
-        strokeWithShadow(canvas, mPath, dp(offLevel ? 2.5f : 1.5f), lineColour, lineAlpha,
-                false);
+        strokeWithShadow(canvas, mPath, dp(offLevel ? 2.5f : 1.5f), lineColour, lineAlpha);
 
         // Which way along the line to turn: towards the side still to sweep, or both ways until
         // the sweep has gone one way.
@@ -497,7 +418,6 @@ public class PanoramaGuideView extends View {
                 mStroke.setColor(WHITE);
                 mStroke.setAlpha(0xC0);
                 canvas.drawCircle(mPoint[0], mPoint[1], dp(DOT_DP), mStroke);
-                mWhiteGlow.addCircle(mPoint[0], mPoint[1], dp(DOT_DP), Path.Direction.CW);
             }
         }
         int next = state.nextTarget;
@@ -523,8 +443,6 @@ public class PanoramaGuideView extends View {
             mStroke.setColor(aligned ? ACCENT : WHITE);
             mStroke.setAlpha(0x90);
             canvas.drawCircle(mPoint[0], mPoint[1], radius * 2f, mStroke);
-            glowFor(aligned ? ACCENT : WHITE).addCircle(mPoint[0], mPoint[1], radius,
-                    Path.Direction.CW);
         }
         float distance = visible
                 ? (float) Math.hypot(mPoint[0] - centreX, mPoint[1] - centreY) : Float.MAX_VALUE;
@@ -557,7 +475,7 @@ public class PanoramaGuideView extends View {
             mPath.lineTo(x, y);
             mPath.lineTo(x - dx * half + dy * half, y - dy * half - dx * half);
             boolean lit = i == (int) (phase * CHEVRONS);
-            strokeWithShadow(canvas, mPath, dp(2.5f) * scale, colour, lit ? 0xFF : 0x90, lit);
+            strokeWithShadow(canvas, mPath, dp(2.5f) * scale, colour, lit ? 0xFF : 0x90);
         }
     }
 
@@ -600,7 +518,6 @@ public class PanoramaGuideView extends View {
         mStroke.setStrokeWidth(dp(2f));
         mStroke.setColor(colour);
         canvas.drawCircle(centreX, centreY, radius, mStroke);
-        glowFor(colour).addCircle(centreX, centreY, radius, Path.Direction.CW);
 
         float ring = radius + dp(RING_GAP_DP);
         mRect.set(centreX - ring, centreY - ring, centreX + ring, centreY + ring);
@@ -617,14 +534,9 @@ public class PanoramaGuideView extends View {
                 mStroke.setColor(WHITE);
             }
             canvas.drawArc(mRect, spin - 90f, 90f, false, mStroke);
-            glowFor(state.status == GuideState.SETTLING ? WHITE : ACCENT)
-                    .addArc(mRect, spin - 90f, 90f);
         } else {
-            float sweep = 360f * Math.max(0f, Math.min(1f, state.progress));
-            canvas.drawArc(mRect, -90f, sweep, false, mStroke);
-            if (sweep > 0f) {
-                mAccentGlow.addArc(mRect, -90f, sweep);
-            }
+            canvas.drawArc(mRect, -90f, 360f * Math.max(0f, Math.min(1f, state.progress)),
+                    false, mStroke);
         }
 
         if (finished) {
@@ -632,19 +544,17 @@ public class PanoramaGuideView extends View {
             mPath.moveTo(centreX - radius * 0.4f, centreY + radius * 0.02f);
             mPath.lineTo(centreX - radius * 0.1f, centreY + radius * 0.32f);
             mPath.lineTo(centreX + radius * 0.45f, centreY - radius * 0.3f);
-            strokeWithShadow(canvas, mPath, dp(3f), WHITE, 0xFF, true);
+            strokeWithShadow(canvas, mPath, dp(3f), WHITE, 0xFF);
         }
     }
 
     /**
-     * A ring of light flying out of the reticle and fading as a photosphere's frame is taken,
-     * with one tick for each frame after the first.
-     *
-     * @return how strong the bloom of the frame being taken is, peaking as it is taken
+     * A ring flying out of the reticle and fading as a photosphere's frame is taken, with one tick
+     * for each frame after the first.
      */
-    private float drawFlash(@NonNull Canvas canvas, @NonNull GuideState state, long now) {
+    private void drawFlash(@NonNull Canvas canvas, @NonNull GuideState state, long now) {
         if (state.thumbnail == null) {
-            return 0f;
+            return;
         }
         if (mFlashVersion != state.thumbnailVersion) {
             // A new frame was taken; the first one is the sweep's start rather than a capture
@@ -656,12 +566,12 @@ public class PanoramaGuideView extends View {
             mFlashStart = now;
         }
         if (mFlashStart < 0) {
-            return 0f;
+            return;
         }
         float elapsed = mFrozenTime >= 0 ? now - mFlashStart
                 : Motion.elapsed(now, mFlashStart, mScale);
         if (elapsed > FLASH_MILLIS) {
-            return 0f;
+            return;
         }
         float t = elapsed / FLASH_MILLIS;
         float fade = 1f - Motion.easeOut(t);
@@ -670,9 +580,6 @@ public class PanoramaGuideView extends View {
         mStroke.setColor(WHITE);
         mStroke.setAlpha(Math.round(0xFF * fade));
         canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, radius, mStroke);
-        mFlashGlow.addCircle(getWidth() / 2f, getHeight() / 2f, radius, Path.Direction.CW);
-        mFlashOpacity = fade;
-        return (float) Math.exp(-Motion.sq(elapsed / CAPTURE_BLOOM_MILLIS));
     }
 
     /**
@@ -890,13 +797,9 @@ public class PanoramaGuideView extends View {
                 && point[1] >= inset && point[1] <= getHeight() - inset;
     }
 
-    /**
-     * A stroke over a wider dark one, so it reads against any scene.
-     *
-     * @param glow whether it is kept for the glow its colour's light adds round it
-     */
+    /** A white stroke over a wider dark one, so it reads against any scene. */
     private void strokeWithShadow(@NonNull Canvas canvas, @NonNull Path path, float width,
-            @ColorInt int colour, int alpha, boolean glow) {
+            @ColorInt int colour, int alpha) {
         mStroke.setStrokeWidth(width + dp(2f));
         mStroke.setColor(SHADOW);
         canvas.drawPath(path, mStroke);
@@ -904,9 +807,6 @@ public class PanoramaGuideView extends View {
         mStroke.setColor(colour);
         mStroke.setAlpha(alpha);
         canvas.drawPath(path, mStroke);
-        if (glow) {
-            glowFor(colour).addPath(path);
-        }
     }
 
     /** How far the display is turned from the device's natural orientation, in degrees. */
