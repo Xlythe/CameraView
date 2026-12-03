@@ -2315,6 +2315,11 @@ public class CameraView extends FrameLayout {
         if (mUsingModuleBarcodeScanner) {
             return true;
         }
+        if (!mCameraModule.isFrameAnalysisSupported()) {
+            // The shared scanner reads frames from a surface, which this camera can only paint.
+            Log.w(TAG, "The " + getBackend() + " backend cannot scan barcodes on this device");
+            return false;
+        }
         try {
             mBarcodeScanner = new BarcodeScanner(
                     mCameraModule.getCanvas(), this, listener, format, formats);
