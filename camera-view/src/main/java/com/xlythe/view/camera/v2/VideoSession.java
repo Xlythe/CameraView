@@ -420,6 +420,15 @@ class VideoSession extends PictureSession {
         return false;
     }
 
+    /**
+     * The recording ends with the camera, even while the session stays open for a snapshot
+     * whose shutter has fired.
+     */
+    @Override
+    void onCameraClosing() {
+        mVideoSurface.stopRecording();
+    }
+
     @MainThread
     @Override
     public void close() {
@@ -787,6 +796,8 @@ class VideoSession extends PictureSession {
         @Nullable
         private Surface mRecorderSurface;
 
+        /** Whether the recording has been stopped, so a second stop does not report it again. */
+        private boolean mStopped;
         /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
          * renderer drawing into the recorder mirrors across.
@@ -973,6 +984,10 @@ class VideoSession extends PictureSession {
         }
 
         void stopRecording() {
+            if (mStopped) {
+                return;
+            }
+            mStopped = true;
             if (mAwaitingRecording) {
                 mAwaitingRecording = false;
                 if (DEBUG) Log.d(TAG, "Cancelled recording before it started");

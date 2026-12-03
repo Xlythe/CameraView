@@ -80,6 +80,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.UiThread;
 
 import static java.lang.String.format;
 
@@ -862,6 +863,10 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private CameraDevice mPendingCloseDevice;
 
+    /** A camera kept open after it was closed, for a picture whose shutter had fired, or null. */
+    @Nullable
+    private PictureDrain mPictureDrain;
+
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
 
@@ -1010,6 +1015,10 @@ public class Camera2Module extends ICameraModule {
     private void handleCameraFailure(@NonNull CameraDevice cameraDevice, int generation,
             String message, boolean busy, boolean permanent) {
         Log.e(TAG, message);
+        if (mPictureDrain != null && mPictureDrain.mDevice == cameraDevice) {
+            // A camera that has failed will not deliver the picture it was kept open for.
+            mPictureDrain.finish();
+        }
         // Off the main thread: a device that failed may be one whose HAL has stalled.
         DeviceCloser.close(cameraDevice);
         if (generation != mGeneration) {
@@ -1622,6 +1631,49 @@ public class Camera2Module extends ICameraModule {
         mIsRecording = false;
     }
 
+    /**
+     * Closes the camera as {@link #closeCameraResources} does, except under a picture whose
+     * shutter has fired, which the camera stays open for. See {@link ICameraModule#close}.
+     *
+     * <p>Only for a camera being put away. One that has failed will not deliver the picture, and
+     * is closed outright.</p>
+     */
+    private void closeCameraFinishingPicture(@Nullable FrameRenderThread effect) {
+        CameraCaptureSession captureSession = mCaptureSession;
+        Session activeSession = mActiveSession;
+        CameraDevice cameraDevice = mCameraDevice;
+        if (!isFinishingPicture()) {
+            if (effect != null) {
+                effect.stop();
+            }
+            closeCameraResources();
+            return;
+        }
+        if (mPictureDrain != null) {
+            mPictureDrain.finish();
+        }
+        Session registeringSession = mRegisteringSession;
+        mCaptureSession = null;
+        mRegisteringSession = null;
+        mActiveSession = null;
+        mCameraDevice = null;
+        if (registeringSession != activeSession) {
+            closeSession(registeringSession);
+        }
+        mPictureDrain = new PictureDrain(cameraDevice, captureSession,
+                (PictureSession) activeSession, effect);
+        mPictureDrain.start();
+        mIsPaused = false;
+        mIsRecording = false;
+    }
+
+    /** Whether the open camera is finishing a picture whose shutter has fired. */
+    private boolean isFinishingPicture() {
+        return mCameraDevice != null && mCaptureSession != null
+                && mActiveSession instanceof PictureSession
+                && ((PictureSession) mActiveSession).isFinishingPicture();
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     @Override
     public void open() {
@@ -1639,7 +1691,15 @@ public class Camera2Module extends ICameraModule {
         mBusyRetry.cancel();
         mPendingOpenGeneration = 0;
         mPendingCloseDevice = null;
-        openCamera(++mGeneration);
+        int generation = ++mGeneration;
+        if (mPictureDrain != null) {
+            // The device this opens may be the one still finishing a picture, so it waits for
+            // that one to close, as a lens switch does.
+            mPendingOpenGeneration = generation;
+            mPendingCloseDevice = mPictureDrain.mDevice;
+        } else {
+            openCamera(generation);
+        }
     }
 
     @Override
@@ -1650,7 +1710,10 @@ public class Camera2Module extends ICameraModule {
         stopSegmentation();
         FrameRenderThread effect = mEffect;
         mEffect = null;
-        if (effect != null) {
+        // A picture past its shutter may be one the effect is still to draw, so the effect is
+        // then stopped as the camera finishes with it.
+        boolean finishing = isFinishingPicture();
+        if (effect != null && !finishing) {
             // Before the session, because it is drawing into surfaces the session owns and
             // stopping it blocks until it has.
             effect.stop();
@@ -1662,7 +1725,7 @@ public class Camera2Module extends ICameraModule {
         mPendingCloseDevice = null;
         mIsFocusPending = false;
         mGeneration++;
-        closeCameraResources();
+        closeCameraFinishingPicture(finishing ? effect : null);
         letCameraGo();
     }
 
@@ -1804,6 +1867,10 @@ public class Camera2Module extends ICameraModule {
     private void switchCamera(String cameraId) {
         boolean shouldReopen = mIsOpen;
         CameraDevice deviceToClose = mCameraDevice;
+        if (deviceToClose == null && mPictureDrain != null) {
+            // Still finishing a picture from before, and not to be opened over.
+            deviceToClose = mPictureDrain.mDevice;
+        }
         boolean mustAwaitDeviceClose = deviceToClose != null;
         mIsOpen = false;
         mReopenAttempts = 0;
@@ -1811,7 +1878,8 @@ public class Camera2Module extends ICameraModule {
         mPendingOpenGeneration = 0;
         mPendingCloseDevice = null;
         mGeneration++;
-        closeCameraResources();
+        // The picture keeps the lens it was exposed on, and the new lens opens once it is in.
+        closeCameraFinishingPicture(null);
         mActiveCamera = cameraId;
         clampZoomToActiveCamera();
         restartSegmentation();
@@ -3799,6 +3867,80 @@ public class Camera2Module extends ICameraModule {
             } catch (CameraAccessException | RuntimeException e) {
                 Log.e(TAG, "Failed to adjust the camera after a layout change", e);
             }
+        }
+    }
+
+    /**
+     * A camera that has been closed, kept open for a picture whose shutter had fired.
+     *
+     * <p>Closing the device discards a capture in flight, so the device, its capture session and
+     * the picture session all stay open, the preview stopped, until the frame reaches its reader
+     * or the camera gives up on it. Then they close as they would have. Runs as its own timeout.
+     * </p>
+     */
+    private final class PictureDrain implements Runnable {
+        /** The device the picture is coming from. */
+        final CameraDevice mDevice;
+
+        /** The configured session the picture's request went to. */
+        private final CameraCaptureSession mCaptureSession;
+
+        /** The session whose reader the picture arrives in. */
+        private final PictureSession mSession;
+
+        /** The effect that may still be drawing the picture, stopped once it is in; or null. */
+        @Nullable
+        private final FrameRenderThread mEffect;
+
+        PictureDrain(@NonNull CameraDevice device, @NonNull CameraCaptureSession captureSession,
+                @NonNull PictureSession session, @Nullable FrameRenderThread effect) {
+            mDevice = device;
+            mCaptureSession = captureSession;
+            mSession = session;
+            mEffect = effect;
+        }
+
+        @UiThread
+        void start() {
+            mSession.setOnPictureSettledListener(this::finish);
+            mSession.onCameraClosing();
+            try {
+                mCaptureSession.stopRepeating();
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.w(TAG, "Failed to stop the preview of a closing camera", e);
+            }
+            mHandler.postDelayed(this, FINISH_PICTURE_TIMEOUT_MILLIS);
+        }
+
+        @UiThread
+        @Override
+        public void run() {
+            Log.w(TAG, "A closed camera never delivered the picture it was kept open for");
+            finish();
+        }
+
+        /** Closes everything, failing the picture if its frame never came. */
+        @UiThread
+        void finish() {
+            if (mPictureDrain != this) {
+                return;
+            }
+            mPictureDrain = null;
+            mHandler.removeCallbacks(this);
+            mSession.setOnPictureSettledListener(null);
+            if (mEffect != null) {
+                // Before the session, because it draws into surfaces the session owns.
+                mEffect.stop();
+            }
+            try {
+                mCaptureSession.close();
+            } catch (RuntimeException e) {
+                Log.e(TAG, "Failed to close Camera2 capture session", e);
+            }
+            closeSession(mSession);
+            // Off the main thread, as every close is: a lens switch or an open waiting on this
+            // device hears of it through onClosed.
+            DeviceCloser.close(mDevice);
         }
     }
 
