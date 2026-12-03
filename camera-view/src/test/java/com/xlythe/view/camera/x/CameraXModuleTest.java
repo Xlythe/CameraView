@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
+import android.media.MediaFormat;
 import android.util.Size;
 import android.view.Surface;
 
@@ -825,5 +826,15 @@ public final class CameraXModuleTest {
         known.setScale(0.36f, 0.36f);
         assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), new Matrix(), known));
         assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), known, new Matrix()));
+    }
+
+    /**
+     * A recording's sound is AAC wherever the device encodes it, as Robolectric's does, rather
+     * than whatever the camera's recording profile names, which CameraX would otherwise take.
+     */
+    @Test
+    public void recordingsAskForAacSound() {
+        assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+                CameraXModule.newRecorderBuilder().build().getAudioMimeType());
     }
 }
