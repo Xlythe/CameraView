@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.RectF;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -134,6 +135,27 @@ public class FaceMaskCameraViewTest {
         assertNull(cameraView.getFrameRenderer());
         assertNull(faceStream());
         assertEquals(1, cameraView.landmarkers.get(0).closes);
+    }
+
+    /** The mask's tracker takes the frames subject tracking was reading, which gives way. */
+    @Test
+    public void aMaskTakesTheFramesSubjectTrackingWasReading() {
+        cameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull RectF bounds) {}
+
+            @Override
+            public void onSubjectLost() {}
+        });
+        idle();
+        SubjectTracking tracking = ReflectionHelpers.getField(cameraView, "mSubjectTracking");
+        assertTrue("a listener starts the frames", tracking.isReadingFrames());
+
+        assertTrue(cameraView.applyFaceMask(mask));
+
+        assertFalse("the mask's tracker takes them", tracking.isReadingFrames());
+        assertFalse("tracking does not take them back while the mask shows",
+                tracking.prepare());
     }
 
     @Test

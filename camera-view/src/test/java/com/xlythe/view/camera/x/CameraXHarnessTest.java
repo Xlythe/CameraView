@@ -200,6 +200,7 @@ public class CameraXHarnessTest {
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
             exerciseExposureLock(module);
+            exerciseSubjectArea(module);
             exerciseColorSpace(module);
             exerciseCloseDuringAPicture(module, host);
 
@@ -898,6 +899,37 @@ public class CameraXHarnessTest {
      * Holding exposure and white balance reaches every repeating request, through Camera2
      * interop, survives a rebind, and lets go again.
      */
+    /**
+     * A followed subject's area is a focus and metering action the camera keeps until told
+     * otherwise. Each is a focus search, so one that arrives while the last is still running waits
+     * for it, newest only; letting the subject go cancels what is held.
+     */
+    private static void exerciseSubjectArea(CameraXModule module) {
+        boolean supported = module.isSubjectTrackingSupported();
+        assertTrue("asking must not cost the bind", module.isCameraBoundForTesting());
+
+        Rect first = new Rect(-300, -300, -100, -100);
+        Rect second = new Rect(100, 100, 300, 300);
+        Rect third = new Rect(200, 200, 400, 400);
+        module.setSubjectArea(first);
+        module.setSubjectArea(second);
+        module.setSubjectArea(third);
+        if (supported) {
+            assertTrue(ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+            if (ReflectionHelpers.<Boolean>getField(module, "mSubjectActionRunning")) {
+                assertEquals("only the newest area waits", third,
+                        ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+            }
+        }
+
+        module.setSubjectArea(null);
+        FakeCameraXHost.idle();
+        assertFalse("nothing is held once the subject goes",
+                ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+        assertNull(ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseExposureLock(CameraXModule module) throws Exception {
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
