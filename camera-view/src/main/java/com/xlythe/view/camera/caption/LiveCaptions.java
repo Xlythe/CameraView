@@ -21,6 +21,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
@@ -40,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -62,18 +64,17 @@ import java.util.concurrent.TimeUnit;
  * as more is heard, so a caller replaces the line with the same {@link LiveCaption#getIndex}
  * rather than appending. Captioning carries on through silences until {@link #stop}.</p>
  *
- * <p>{@link #start()} listens to the microphone: the near side of a call. {@link #start(int,
- * int)} listens to audio the app writes in, such as the far side of a call, and needs Android
- * 13. Nothing here needs a camera, so each side of a call gets its own LiveCaptions.
+ * <p>{@link #start()} listens to the microphone: the near side of a call.
+ * {@link #start(AudioFormat)} listens to audio the app writes in, such as the far side of a call.
+ * Nothing here needs a camera, so each side of a call gets its own LiveCaptions.
  * The on-device recognizer is used where there is one, and the default recognizer when the
  * on-device one lacks the language. Both are asked to stay offline, but the default one may use
  * the network for a language it hasn't downloaded.</p>
  *
- * <p>Translation uses the on-device translator Android 12 added, so it needs no library. The
- * device's translation service holds the languages; {@link #isTranslationSupported} says whether
- * it has a pair and {@link #getTranslationSettingsIntent} is where the user downloads one. Without
- * one, lines arrive untranslated and {@link OnLiveCaptionListener#onTranslationAvailable} says
- * so.</p>
+ * <p>Translation runs on the device, and needs no library. The device's translation service
+ * holds the languages; {@link #isTranslationSupported} says whether it has a pair and
+ * {@link #getTranslationSettingsIntent} is where the user downloads one. Without one, lines
+ * arrive untranslated and {@link OnLiveCaptionListener#onTranslationAvailable} says so.</p>
  */
 public final class LiveCaptions {
     /** Tag for logging. */
@@ -84,7 +85,7 @@ public final class LiveCaptions {
     @Retention(RetentionPolicy.SOURCE)
     public @interface Error {}
 
-    /** The device has no speech recognizer, or, for audio the app writes in, is before 13. */
+    /** The device has no speech recognizer. */
     public static final int ERROR_UNSUPPORTED = 1;
     /** The recognizer wasn't allowed the microphone. */
     public static final int ERROR_PERMISSION = 2;
@@ -101,6 +102,14 @@ public final class LiveCaptions {
 
     /** Failures in a row, with nothing heard between them, after which the recognizer is broken. */
     @VisibleForTesting static final int MAX_CONSECUTIVE_FAILURES = 20;
+
+    /** Asks the translation service which languages it holds, which blocks, off the main thread. */
+    private static final Executor TRANSLATION_CHECKS = Executors.newSingleThreadExecutor(
+            runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-Translation");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     /** Hears what is said as it is said, on the main thread. */
     public interface OnLiveCaptionListener {
@@ -160,6 +169,12 @@ public final class LiveCaptions {
                 @NonNull Executor executor, @NonNull TranslationCallback callback);
     }
 
+    /** Says whether the device's translation service holds a pair of languages. */
+    interface TranslationReadiness {
+        @WorkerThread
+        boolean isReady(@NonNull Context context, @NonNull Locale from, @NonNull Locale to);
+    }
+
     /** The application context, for the recognizer and translator. */
     @NonNull private final Context mContext;
     /** Makes the translator. */
@@ -209,19 +224,44 @@ public final class LiveCaptions {
     private int mSession;
 
     public LiveCaptions(@NonNull Context context) {
-        this(context, (ctx, from, to, executor, callback) -> {
-            if (Build.VERSION.SDK_INT >= 31) {
-                LiveTranslation.create(ctx, from, to, executor, callback);
-            } else {
-                executor.execute(() -> callback.onTranslation(null));
-            }
-        });
+        this(context, whenReady((ctx, from, to) -> Build.VERSION.SDK_INT >= 31
+                        && LiveTranslation.isReady(ctx, from, to),
+                (ctx, from, to, executor, callback) -> {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        LiveTranslation.create(ctx, from, to, executor, callback);
+                    } else {
+                        executor.execute(() -> callback.onTranslation(null));
+                    }
+                }, TRANSLATION_CHECKS));
     }
 
     @VisibleForTesting
     LiveCaptions(@NonNull Context context, @NonNull Translations translations) {
         mContext = context.getApplicationContext();
         mTranslations = translations;
+    }
+
+    /**
+     * Makes translators only for a pair the translation service lists as on the device, so
+     * {@link OnLiveCaptionListener#onTranslationAvailable} agrees with
+     * {@link #isTranslationSupported}. A service can hand out a translator for a pair it can't
+     * translate: Samsung's lists no pairs, yet makes a translator for any, and answers every
+     * request with an error.
+     *
+     * @param checks where the service is asked, since asking blocks
+     */
+    @VisibleForTesting
+    @NonNull
+    static Translations whenReady(@NonNull TranslationReadiness readiness,
+            @NonNull Translations translations, @NonNull Executor checks) {
+        return (context, from, to, executor, callback) -> checks.execute(() -> {
+            if (readiness.isReady(context, from, to)) {
+                executor.execute(() -> translations.create(context, from, to, executor, callback));
+            } else {
+                Log.i(TAG, "The translation service doesn't hold " + from + " to " + to);
+                executor.execute(() -> callback.onTranslation(null));
+            }
+        });
     }
 
     /** Whether this device has a speech recognizer to caption with. */
@@ -237,9 +277,10 @@ public final class LiveCaptions {
      * either. Blocks while the device's translation service answers, which can take seconds.
      */
     @WorkerThread
+    @RequiresApi(31)
     public static boolean isTranslationSupported(@NonNull Context context, @NonNull Locale from,
             @NonNull Locale to) {
-        return Build.VERSION.SDK_INT >= 31 && LiveTranslation.isReady(context, from, to);
+        return LiveTranslation.isReady(context, from, to);
     }
 
     /**
@@ -248,8 +289,9 @@ public final class LiveCaptions {
      */
     @AnyThread
     @Nullable
+    @RequiresApi(31)
     public static PendingIntent getTranslationSettingsIntent(@NonNull Context context) {
-        return Build.VERSION.SDK_INT >= 31 ? LiveTranslation.settingsIntent(context) : null;
+        return LiveTranslation.settingsIntent(context);
     }
 
     /** The language being spoken. The device's language unless set. Set before starting. */
@@ -260,6 +302,7 @@ public final class LiveCaptions {
 
     /** The language to translate each line into, or null for none. Set before starting. */
     @MainThread
+    @RequiresApi(31)
     public void setTranslationLanguage(@Nullable Locale language) {
         mTranslationLanguage = language;
     }
@@ -281,32 +324,39 @@ public final class LiveCaptions {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void start() {
         stop();
-        begin(request(null));
+        begin(request());
     }
 
     /**
      * Starts captioning audio the app writes in, such as the far side of a call, stopping any
-     * captioning already running. Write signed 16-bit little-endian PCM to the stream this
-     * returns, as it arrives, and close it when the audio ends; captioning stops once the last
-     * of it has been heard. A write after captioning stops fails rather than waits.
+     * captioning already running. Write the audio to the stream this returns as it arrives, as
+     * little-endian samples, interleaved if stereo, and close it when the audio ends;
+     * captioning stops once the last of it has been heard. A write after captioning stops fails
+     * rather than waits.
      *
-     * <p>Needs RECORD_AUDIO even though nothing is recorded: the recognizers check it for audio
-     * from an app as they do for the microphone, and report {@link #ERROR_PERMISSION}
-     * without it.</p>
-     *
+     * @param format the audio's sample rate and channels, and
+     *     {@link AudioFormat#ENCODING_PCM_16BIT}
      * @return where to write the audio, or null if the device can't caption it, in which case
-     *     the listener hears {@link #ERROR_UNSUPPORTED}
+     *     the listener hears why
+     * @throws IllegalArgumentException if the format isn't 16-bit PCM, has no sample rate, or
+     *     isn't mono or stereo
      */
     @MainThread
     @Nullable
+    @RequiresApi(33)
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-    public OutputStream start(int sampleRate, int channelCount) {
-        stop();
-        if (Build.VERSION.SDK_INT < 33) {
-            Log.w(TAG, "Captioning audio from the app needs Android 13");
-            report(ERROR_UNSUPPORTED);
-            return null;
+    public OutputStream start(@NonNull AudioFormat format) {
+        if (format.getEncoding() != AudioFormat.ENCODING_PCM_16BIT) {
+            throw new IllegalArgumentException("The audio must be ENCODING_PCM_16BIT");
         }
+        if (format.getSampleRate() <= 0) {
+            throw new IllegalArgumentException("The audio needs a sample rate");
+        }
+        int channels = format.getChannelCount();
+        if (channels != 1 && channels != 2) {
+            throw new IllegalArgumentException("The audio must be mono or stereo");
+        }
+        stop();
         ParcelFileDescriptor[] pipe;
         try {
             pipe = ParcelFileDescriptor.createPipe();
@@ -315,11 +365,19 @@ public final class LiveCaptions {
             report(ERROR_RECOGNIZER);
             return null;
         }
-        Intent request = request(pipe[0])
+        Intent request = request()
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
                         AudioFormat.ENCODING_PCM_16BIT)
-                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, sampleRate)
-                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, channelCount);
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE,
+                        format.getSampleRate())
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, channels)
+                // A recognizer reading audio from an app doesn't end a phrase on a pause, as it
+                // does on the microphone, so without segments a line would grow until the audio
+                // ends. A segmented session settles each phrase as a segment, and runs until the
+                // audio does.
+                .putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+                        RecognizerIntent.EXTRA_AUDIO_SOURCE);
         mAudio = pipe[0];
         CaptionAudio stream = new CaptionAudio(pipe[1]);
         mAudioStream = stream;
@@ -370,25 +428,16 @@ public final class LiveCaptions {
         }
     }
 
-    /** The request for one phrase, from the microphone or from a pipe. */
+    /** The request for one phrase, from the microphone unless the caller adds a source. */
     @NonNull
-    private Intent request(@Nullable ParcelFileDescriptor audio) {
-        Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    private Intent request() {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag(mLanguage))
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-        if (audio != null && Build.VERSION.SDK_INT >= 33) {
-            request.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio);
-            // A recognizer reading audio from an app doesn't end a phrase on a pause, as it does
-            // on the microphone, so without segments a line would grow until the audio ends. A
-            // segmented session settles each phrase as a segment, and runs until the audio does.
-            request.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,
-                    RecognizerIntent.EXTRA_AUDIO_SOURCE);
-        }
-        return request;
     }
 
     /** Creates the recognizer and starts listening. Returns false, having reported, if it can't. */

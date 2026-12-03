@@ -174,7 +174,7 @@ public class StreamFragment extends CameraFragment {
             return;
         }
         mLiveCaptions = new LiveCaptions(requireContext());
-        if (Build.VERSION.SDK_INT >= 24 && LocaleList.getDefault().size() > 1) {
+        if (Build.VERSION.SDK_INT >= 31 && LocaleList.getDefault().size() > 1) {
             mLiveCaptions.setTranslationLanguage(LocaleList.getDefault().get(1));
         }
         mLiveCaptions.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {

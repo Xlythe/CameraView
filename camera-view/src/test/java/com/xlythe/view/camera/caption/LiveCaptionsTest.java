@@ -157,6 +157,15 @@ public class LiveCaptionsTest {
         shadowOf(Looper.getMainLooper()).idle();
     }
 
+    /** 16-bit PCM at a sample rate, with a channel mask. */
+    private static AudioFormat pcm(int sampleRate, int channelMask) {
+        return new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(channelMask)
+                .build();
+    }
+
     private static void restart() {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(
                 LiveCaptions.RESTART_DELAY_MS));
@@ -258,7 +267,7 @@ public class LiveCaptionsTest {
                 new IntentFilter(RecognitionService.SERVICE_INTERFACE));
         LiveCaptions captions = captions();
         captions.setTranslationLanguage(Locale.FRENCH);
-        OutputStream audio = captions.start(16_000, 1);
+        OutputStream audio = captions.start(pcm(16_000, AudioFormat.CHANNEL_IN_MONO));
         idle();
         SpeechRecognizer onDevice = recognizer();
         Intent request = shadowOf(onDevice).getLastRecognizerIntent();
@@ -364,6 +373,56 @@ public class LiveCaptionsTest {
         assertNull(listener.last().getTranslation());
     }
 
+    /**
+     * Samsung's translation service lists no pairs, yet makes a translator for any and answers
+     * every request with an error. So a translator is asked for only for a pair the service
+     * lists, and onTranslationAvailable agrees with isTranslationSupported.
+     */
+    @Test
+    public void aTranslatorIsAskedForOnlyForAPairTheServiceHolds() {
+        List<Locale[]> asked = new ArrayList<>();
+        List<Runnable> checks = new ArrayList<>();
+        LiveCaptions captions = new LiveCaptions(context, LiveCaptions.whenReady(
+                (ctx, from, to) -> {
+                    asked.add(new Locale[] {from, to});
+                    return false;
+                }, translations, checks::add));
+        captions.setOnLiveCaptionListener(listener);
+        captions.setLanguage(Locale.ENGLISH);
+        captions.setTranslationLanguage(new Locale("es"));
+        captions.start();
+        idle();
+        assertTrue("the service is asked off the main thread", asked.isEmpty());
+        assertEquals(1, checks.size());
+
+        checks.get(0).run();
+        idle();
+
+        assertEquals(1, asked.size());
+        assertEquals(Locale.ENGLISH, asked.get(0)[0]);
+        assertEquals(new Locale("es"), asked.get(0)[1]);
+        assertNull("no translator is asked for", translations.pending);
+        assertEquals(Arrays.asList(false), listener.translationAvailable);
+        shadowOf(recognizer()).triggerOnResults(results("Hello"));
+        assertEquals("Hello", listener.last().getText());
+        assertNull(listener.last().getTranslation());
+    }
+
+    @Test
+    public void aPairTheServiceHoldsGetsATranslator() {
+        LiveCaptions captions = new LiveCaptions(context, LiveCaptions.whenReady(
+                (ctx, from, to) -> true, translations, Runnable::run));
+        captions.setOnLiveCaptionListener(listener);
+        captions.setTranslationLanguage(Locale.JAPANESE);
+        captions.start();
+        idle();
+        assertEquals(Locale.JAPANESE, translations.to);
+
+        translations.ready();
+
+        assertEquals(Arrays.asList(true), listener.translationAvailable);
+    }
+
     @Test
     public void aTranslatorReadyAfterStopIsLetGo() {
         LiveCaptions captions = captions();
@@ -422,7 +481,7 @@ public class LiveCaptionsTest {
     @Test
     public void theAppsAudioSettlesAPhraseAtATimeAsSegments() throws IOException {
         LiveCaptions captions = captions();
-        OutputStream audio = captions.start(16_000, 1);
+        OutputStream audio = captions.start(pcm(16_000, AudioFormat.CHANNEL_IN_MONO));
         idle();
         SpeechRecognizer recognizer = recognizer();
 
@@ -460,7 +519,7 @@ public class LiveCaptionsTest {
     @Test
     public void writingAfterCaptioningStopsFailsRatherThanHangs() throws IOException {
         LiveCaptions captions = captions();
-        OutputStream audio = captions.start(16_000, 1);
+        OutputStream audio = captions.start(pcm(16_000, AudioFormat.CHANNEL_IN_MONO));
         idle();
         audio.write(new byte[640]);
 
@@ -477,7 +536,7 @@ public class LiveCaptionsTest {
     public void audioTheAppWritesInIsCaptionedUntilItIsClosed() throws IOException {
         LiveCaptions captions = captions();
 
-        OutputStream audio = captions.start(48_000, 2);
+        OutputStream audio = captions.start(pcm(48_000, AudioFormat.CHANNEL_IN_STEREO));
         idle();
         assertNotNull(audio);
         Intent request = shadowOf(recognizer()).getLastRecognizerIntent();
@@ -505,16 +564,63 @@ public class LiveCaptionsTest {
         assertTrue(listener.errors.isEmpty());
     }
 
+    /** Audio decoded for playback carries an output channel mask, which is read the same. */
     @Test
-    @Config(sdk = 32)
-    public void audioFromTheAppNeedsAndroid13() {
+    public void aPlaybackChannelMaskIsReadForItsChannels() throws IOException {
         LiveCaptions captions = captions();
 
-        assertNull(captions.start(16_000, 1));
+        OutputStream audio = captions.start(pcm(24_000, AudioFormat.CHANNEL_OUT_MONO));
         idle();
 
-        assertEquals(Arrays.asList(LiveCaptions.ERROR_UNSUPPORTED), listener.errors);
-        assertFalse(captions.isRunning());
+        Intent request = shadowOf(recognizer()).getLastRecognizerIntent();
+        assertEquals(24_000,
+                request.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 0));
+        assertEquals(1, request.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 0));
+        audio.close();
+        captions.stop();
+    }
+
+    /**
+     * A format the recognizers can't read is refused before anything stops: 16-bit PCM only,
+     * with a sample rate, in one or two channels.
+     */
+    @Test
+    public void aFormatTheRecognizersCantReadIsRefusedWithoutStopping() {
+        LiveCaptions captions = captions();
+        captions.start();
+        idle();
+        SpeechRecognizer running = recognizer();
+
+        List<AudioFormat> refused = Arrays.asList(
+                new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setSampleRate(16_000)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build(),
+                new AudioFormat.Builder()
+                        .setSampleRate(16_000)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build(),
+                new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build(),
+                new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(16_000)
+                        .build(),
+                pcm(16_000, AudioFormat.CHANNEL_OUT_5POINT1));
+        for (AudioFormat format : refused) {
+            assertThrows(format.toString(), IllegalArgumentException.class,
+                    () -> captions.start(format));
+        }
+        idle();
+
+        assertTrue("captioning already running carries on", captions.isRunning());
+        assertSame(running, recognizer());
+        assertFalse(shadowOf(running).isDestroyed());
+        assertTrue(listener.errors.isEmpty());
+        captions.stop();
     }
 
     @Test
@@ -525,7 +631,7 @@ public class LiveCaptionsTest {
         assertFalse(LiveCaptions.isSupported(context));
         captions.start();
         idle();
-        assertNull(captions.start(16_000, 1));
+        assertNull(captions.start(pcm(16_000, AudioFormat.CHANNEL_IN_MONO)));
         idle();
 
         assertEquals(Arrays.asList(LiveCaptions.ERROR_UNSUPPORTED,
