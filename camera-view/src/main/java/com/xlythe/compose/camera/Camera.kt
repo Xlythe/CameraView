@@ -210,7 +210,11 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether a recording is running and paused by [CameraController.pauseRecording]. */
+    val isRecordingPaused: Boolean = false,
+    /** Whether [CameraController.pauseRecording] can pause a recording on this camera. */
+    val isRecordingPauseSupported: Boolean = false
 )
 
 interface CameraController {
@@ -267,6 +271,17 @@ interface CameraController {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     fun startRecording(file: File)
     fun stopRecording()
+
+    /**
+     * Pauses the recording in progress, keeping its file open: [resumeRecording] carries on
+     * into it, and the video plays straight through the pause. Does nothing when no recording
+     * runs, when it is already paused, and where [CameraState.isRecordingPauseSupported] is
+     * false. [stopRecording] finishes a paused recording as it does any other.
+     */
+    fun pauseRecording() {}
+
+    /** Carries a paused recording on into the same file. Does nothing unless one is paused. */
+    fun resumeRecording() {}
 
     /**
      * A stream carries audio as well as video, so it needs the microphone too - the implementation
@@ -524,6 +539,26 @@ private class CameraControllerImpl(
             return
         }
         view.stopRecording()
+        onCameraStateChanged()
+    }
+
+    override fun pauseRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for pauseRecording")
+            return
+        }
+        view.pauseRecording()
+        onCameraStateChanged()
+    }
+
+    override fun resumeRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for resumeRecording")
+            return
+        }
+        view.resumeRecording()
         onCameraStateChanged()
     }
 
@@ -829,7 +864,9 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isRecordingPaused = isRecordingPaused,
+        isRecordingPauseSupported = isRecordingPauseSupported
     )
 }
 

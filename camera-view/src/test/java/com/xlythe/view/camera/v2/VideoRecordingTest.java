@@ -26,6 +26,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaActionSound;
 
 import java.io.File;
@@ -230,6 +231,76 @@ public class VideoRecordingTest {
 
         assertFalse(module.isRecording());
         assertNotNull("the module should survive closing mid-recording", module);
+    }
+
+    /** A running recorder pauses and resumes, and stays the one recorder throughout. */
+    @Test
+    public void aRecordingPausesAndResumesIntoTheSameRecorder() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertTrue(module.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder = lastRecorder();
+
+        module.pauseRecording();
+        assertTrue(module.isRecordingPaused());
+        assertTrue(recorder.isPaused());
+
+        module.resumeRecording();
+        assertFalse(module.isRecordingPaused());
+        assertFalse(recorder.isPaused());
+        assertEquals(1, recorder.getPauseCount());
+        assertEquals(1, recorder.getResumeCount());
+        assertTrue(activeSession() instanceof VideoSession);
+    }
+
+    /**
+     * A recording paused before its first frame reached the recorder starts paused, rather than
+     * recording what came between the pause and the first frame.
+     */
+    @Test
+    public void aRecordingPausedBeforeItsFirstFrameStartsPaused() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(module.isRecordingPaused());
+        assertTrue("the recorder starts paused", lastRecorder().isPaused());
+    }
+
+    /** Stopping a paused recording finishes it, and the next recording starts unpaused. */
+    @Test
+    public void stoppingAPausedRecordingLeavesTheNextUnpaused() {
+        AtomicReference<File> captured = new AtomicReference<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+            @Override public void onVideoCaptured(File file) { captured.set(file); }
+            @Override public void onFailure() {}
+        });
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        module.pauseRecording();
+
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(output, captured.get());
+        assertFalse(module.isRecordingPaused());
+        module.startRecording(new File(context.getCacheDir(), "next.mp4"));
+        FakeCamera2.idleMainLooper();
+        assertFalse(module.isRecordingPaused());
+        assertFalse(lastRecorder().isPaused());
+    }
+
+    /** The shadow of the recorder made last. */
+    private static ShadowGeotaggingMediaRecorder lastRecorder() {
+        return Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
     }
 
     private Camera2Module.Session activeSession() {

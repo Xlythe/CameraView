@@ -634,6 +634,20 @@ class VideoSession extends PictureSession {
         return mVideoSurface.isRecording();
     }
 
+    /** Pauses the recorder. One that has not started yet starts paused. */
+    @RequiresApi(24)
+    @MainThread
+    void pauseRecording() {
+        mVideoSurface.pauseRecording();
+    }
+
+    /** Carries a paused recorder on into the same file. */
+    @RequiresApi(24)
+    @MainThread
+    void resumeRecording() {
+        mVideoSurface.resumeRecording();
+    }
+
     static final class VideoSurface extends CameraSurface {
         /**
          * The audio rate to record at, given the profile and the size actually being recorded.
@@ -959,6 +973,11 @@ class VideoSession extends PictureSession {
                 mCameraView.onRecordingStarting();
                 mMediaRecorder.start();
                 mIsRecordingVideo = true;
+                // Paused before the first frame reached the recorder, or before this recorder
+                // was built again for the same file.
+                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()) {
+                    mMediaRecorder.pause();
+                }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
                 onVideoFailed();
@@ -966,6 +985,32 @@ class VideoSession extends PictureSession {
                 // MediaRecorder can crash with 'start failed.'
                 Log.e(TAG, "Let me guess. 'start failed.'?", e);
                 onVideoFailed();
+            }
+        }
+
+        /** Pauses the recorder once started; {@link #startRecording} pauses one that is not. */
+        @RequiresApi(24)
+        void pauseRecording() {
+            if (!mIsRecordingVideo) {
+                return;
+            }
+            try {
+                mMediaRecorder.pause();
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to pause the recording", e);
+            }
+        }
+
+        /** Carries a paused recorder on into the same file. */
+        @RequiresApi(24)
+        void resumeRecording() {
+            if (!mIsRecordingVideo) {
+                return;
+            }
+            try {
+                mMediaRecorder.resume();
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to resume the recording", e);
             }
         }
 

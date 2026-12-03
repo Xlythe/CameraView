@@ -73,6 +73,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -809,6 +810,12 @@ public class Camera2Module extends ICameraModule {
      * If true, we are currently recording.
      */
     private boolean mIsRecording = false;
+
+    /**
+     * Whether the recording is paused. A recorder that has not started yet starts paused, and
+     * one built again for the same file starts paused too.
+     */
+    private boolean mRecordingPaused;
 
     /**
      * Incremented for every open/close cycle so callbacks from an obsolete camera request can be
@@ -3441,6 +3448,7 @@ public class Camera2Module extends ICameraModule {
         }
 
         mIsRecording = true;
+        mRecordingPaused = false;
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
@@ -3460,6 +3468,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void stopRecording() {
         mIsRecording = false;
+        mRecordingPaused = false;
         expectPreviewTransition();
         setSession(newPictureSession());
     }
@@ -3469,16 +3478,54 @@ public class Camera2Module extends ICameraModule {
         return mIsRecording;
     }
 
+    /** MediaRecorder pauses from API 24. */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
+    @Override
+    public boolean isRecordingPauseSupported() {
+        return Build.VERSION.SDK_INT >= 24;
+    }
+
+    @MainThread
+    @Override
+    public void pauseRecording() {
+        if (Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        mRecordingPaused = true;
+        if (mActiveSession instanceof VideoSession) {
+            ((VideoSession) mActiveSession).pauseRecording();
+        }
+    }
+
+    @MainThread
+    @Override
+    public void resumeRecording() {
+        if (Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        mRecordingPaused = false;
+        if (mActiveSession instanceof VideoSession) {
+            ((VideoSession) mActiveSession).resumeRecording();
+        }
+    }
+
+    @Override
+    public boolean isRecordingPaused() {
+        return mIsRecording && mRecordingPaused;
+    }
+
     @Override
     public void showVideoConfirmation(File file) {
         super.showVideoConfirmation(file);
         mIsRecording = false;
+        mRecordingPaused = false;
     }
 
     @Override
     public void onVideoFailed() {
         super.onVideoFailed();
         mIsRecording = false;
+        mRecordingPaused = false;
     }
 
     /**

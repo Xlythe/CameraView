@@ -155,6 +155,14 @@ Stops recording
 ```kotlin
 cameraController.stopRecording()
 ```
+Pauses a recording and carries it on into the same file, which plays straight through the pause.
+The camera state says whether it is paused, and whether this camera can pause at all.
+```kotlin
+if (cameraState.value?.isRecordingPauseSupported == true) {
+    cameraController.pauseRecording()
+}
+cameraController.resumeRecording()
+```
 Takes up to 50 pictures in quick succession, until stopBurst is called, filing each in the gallery.
 Given a directory first, startBurst writes the pictures there and reports each file instead.
 ```kotlin
@@ -390,6 +398,14 @@ or streaming, in a picture format other than JPEG, while frames are drawn, or wi
 Stops recording
 ```java
 mCameraView.stopRecording();
+```
+Pauses a recording and carries it on into the same file, which plays straight through the pause.
+stopRecording() finishes a paused recording as it does any other.
+```java
+if (mCameraView.isRecordingPauseSupported()) {
+  mCameraView.pauseRecording();
+}
+mCameraView.resumeRecording();
 ```
 Returns a stream of bytes for both audio and video channels. These bytes can then be played with VideoView.
 ```java

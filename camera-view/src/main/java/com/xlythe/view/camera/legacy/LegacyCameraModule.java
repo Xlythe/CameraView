@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -135,6 +136,9 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** The recorder for a recording in progress, or null when nothing is being recorded. */
     private MediaRecorder mVideoRecorder;
+
+    /** Whether {@link #mVideoRecorder} is paused. */
+    private boolean mRecordingPaused;
 
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
@@ -1017,6 +1021,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
+        mRecordingPaused = false;
 
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
@@ -1119,6 +1124,7 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed();
             }
             mVideoRecorder = null;
+            mRecordingPaused = false;
             // A recording turns off the camera's preview callback and leaves it off once stopped,
             // though it is still set on this side, so nothing reading preview frames would get
             // another until the camera reopened. Setting it again turns it back on.
@@ -1131,6 +1137,46 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isRecording() {
         return mVideoRecorder != null;
+    }
+
+    /** MediaRecorder pauses from API 24. */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
+    @Override
+    public boolean isRecordingPauseSupported() {
+        return Build.VERSION.SDK_INT >= 24;
+    }
+
+    @MainThread
+    @Override
+    public void pauseRecording() {
+        if (mVideoRecorder == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            mVideoRecorder.pause();
+            mRecordingPaused = true;
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Unable to pause the recording", e);
+        }
+    }
+
+    @MainThread
+    @Override
+    public void resumeRecording() {
+        if (mVideoRecorder == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            mVideoRecorder.resume();
+            mRecordingPaused = false;
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Unable to resume the recording", e);
+        }
+    }
+
+    @Override
+    public boolean isRecordingPaused() {
+        return mVideoRecorder != null && mRecordingPaused;
     }
 
     @Override
