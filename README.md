@@ -1065,6 +1065,14 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
+The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
+keeping its pace.
+```java
+new VideoEdits.Builder()
+    .setPitch(1.5f)
+    .setVoice(VideoEdits.VOICE_ROBOT)
+    .build();
+```
 Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each
 item where it stands then, and lets the user set keyframes: the chosen item's diamond keys it
 where it is, and once it has a keyframe, moving it keys it at that moment. Easings are linear,
