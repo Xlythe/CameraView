@@ -203,6 +203,37 @@ public class HlgOutputTest {
         assertEquals(8, (int) surfaceOver(window).config.get(EGL14.EGL_RED_SIZE));
     }
 
+    /**
+     * An encoder writing HLG is a 10-bit HLG window too, drawn the canvas as it is, and given
+     * each frame's time on the encoder's clock.
+     */
+    @Test
+    public void anHlgEncoderIsDrawnTheCanvasAsItIs() {
+        givenHlgWindows();
+        FrameRenderThread thread = started(true);
+        thread.setInputBufferSize(PORTRAIT);
+        Surface encoder = new Surface(new SurfaceTexture(0));
+        thread.addEncoderOutput("recording", encoder, PORTRAIT, identity(), 90, false,
+                HdrEglSurface.HLG);
+        ShadowFrameSurfaceTexture.setFrameDataSpace(HLG_DATASPACE);
+
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        ShadowConfiguredEgl14.WindowSurface hlg = surfaceOver(encoder);
+        assertEquals(10, (int) hlg.config.get(EGL14.EGL_RED_SIZE));
+        assertEquals(HLG_COLOR_SPACE, (int) hlg.attributes.get(
+                ShadowConfiguredEgl14.EGL_GL_COLORSPACE_KHR));
+        assertEquals(1, drawsOntoSurfaces().size());
+        assertEquals(1, ShadowRecordingEglExt.presentationTimes().size());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void anEncoderIsSdrOrHlg() {
+        FrameRenderThread thread = started(false);
+        thread.addEncoderOutput("recording", new Surface(new SurfaceTexture(0)), PORTRAIT,
+                identity(), 0, false, HdrEglSurface.PQ);
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void anOutputIsSdrOrHlg() {
         FrameRenderThread thread = started(false);

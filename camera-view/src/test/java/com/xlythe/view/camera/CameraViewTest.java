@@ -61,9 +61,9 @@ public class CameraViewTest {
 
     @Test
     public void programmaticConstructionCreatesPreviewViews() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level, and the focus
-        // reticle over them.
-        assertEquals(6, cameraView.getChildCount());
+        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown,
+        // focus peaking, and the focus reticle over them.
+        assertEquals(8, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
     }
 
