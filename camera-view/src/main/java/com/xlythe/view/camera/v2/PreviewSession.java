@@ -105,6 +105,13 @@ class PreviewSession extends SessionImpl {
         return newPreviewRequest(device).build();
     }
 
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return newPreviewRequest(device);
+    }
+
     /** The preview's request, which a one-off request such as a metering trigger starts from. */
     @NonNull
     CaptureRequest.Builder newPreviewRequest(@NonNull CameraDevice device)
@@ -114,10 +121,7 @@ class PreviewSession extends SessionImpl {
         applyAeMode(builder, true /* withFlashStrategy */);
         applyExposureCompensation(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
         applyFaceDetection(builder);

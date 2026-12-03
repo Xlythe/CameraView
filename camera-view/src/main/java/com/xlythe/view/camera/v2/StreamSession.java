@@ -110,21 +110,25 @@ class StreamSession extends PictureSession {
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
+        return newRepeatingRequestBuilder(device).build();
+    }
+
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
-        return builder.build();
+        return builder;
     }
 
     @Override

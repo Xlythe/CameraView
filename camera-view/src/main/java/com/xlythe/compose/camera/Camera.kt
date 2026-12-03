@@ -74,7 +74,13 @@ enum class Gesture {
      * Two taps in quick succession at about the same place, on which Instagram and Snapchat switch
      * cameras. The first tap still focuses; the second only reports the gesture.
      */
-    DOUBLE_TAP
+    DOUBLE_TAP,
+    /**
+     * A finger held still on the preview, on which Samsung's and Pixel's cameras lock exposure and
+     * focus. The camera focuses and meters there and holds both, with the reticle kept up in its
+     * locked colour, until the next tap; it is reported once both are held.
+     */
+    LONG_PRESS_LOCK
 }
 
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
@@ -854,11 +860,13 @@ private fun LensFacing.toCameraView() = when (this) {
 private fun Gesture.toCameraView() = when (this) {
     Gesture.SWIPE_VERTICAL -> CameraView.Gesture.SWIPE_VERTICAL
     Gesture.DOUBLE_TAP -> CameraView.Gesture.DOUBLE_TAP
+    Gesture.LONG_PRESS_LOCK -> CameraView.Gesture.LONG_PRESS_LOCK
 }
 
 private fun CameraView.Gesture.toCompose() = when (this) {
     CameraView.Gesture.SWIPE_VERTICAL -> Gesture.SWIPE_VERTICAL
     CameraView.Gesture.DOUBLE_TAP -> Gesture.DOUBLE_TAP
+    CameraView.Gesture.LONG_PRESS_LOCK -> Gesture.LONG_PRESS_LOCK
 }
 
 private fun ColorSpace.toCameraView() = when (this) {

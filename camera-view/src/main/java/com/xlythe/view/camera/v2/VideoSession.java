@@ -292,15 +292,27 @@ class VideoSession extends PictureSession {
         if (mHighSpeed != null) {
             return createHighSpeedRequest(device, mHighSpeed);
         }
+        return newRecordingRequest(device).build();
+    }
+
+    /** A high-speed session takes requests only in bursts, so it sends no one-off trigger. */
+    @Nullable
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return mHighSpeed != null ? null : newRecordingRequest(device);
+    }
+
+    /** The recording's repeating request, to every output the recording feeds. */
+    @NonNull
+    private CaptureRequest.Builder newRecordingRequest(@NonNull CameraDevice device)
+            throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
         applyFaceDetection(builder);
@@ -314,7 +326,7 @@ class VideoSession extends PictureSession {
         } else if (mStreamTarget != null) {
             builder.setTag(WITHOUT_STREAM);
         }
-        return builder.build();
+        return builder;
     }
 
     /**
@@ -328,10 +340,7 @@ class VideoSession extends PictureSession {
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mVideoSurface.getSurface());

@@ -722,8 +722,15 @@ class PictureSession extends PreviewSession {
             cropRegion = toMaximumResolution(cropRegion);
         }
         if (metering != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{metering});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{metering});
+        }
+        MeteringRectangle[] exposure = getModule().meteringRegions(mMeteringRectangle);
+        if (exposure != null && Build.VERSION.SDK_INT >= 31
+                && mPictureSurface.isMaximumResolution()) {
+            exposure = toMaximumResolution(exposure);
+        }
+        if (exposure != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, exposure);
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
@@ -1349,6 +1356,18 @@ class PictureSession extends PreviewSession {
      */
     @RequiresApi(31)
     @Nullable
+    @NonNull
+    private MeteringRectangle[] toMaximumResolution(@NonNull MeteringRectangle[] regions) {
+        List<MeteringRectangle> converted = new ArrayList<>();
+        for (MeteringRectangle region : regions) {
+            MeteringRectangle maximum = toMaximumResolution(region);
+            if (maximum != null) {
+                converted.add(maximum);
+            }
+        }
+        return converted.toArray(new MeteringRectangle[0]);
+    }
+
     private MeteringRectangle toMaximumResolution(@Nullable MeteringRectangle metering) {
         if (metering == null) {
             return null;

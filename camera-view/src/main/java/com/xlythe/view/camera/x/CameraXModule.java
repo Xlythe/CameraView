@@ -118,6 +118,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -177,6 +178,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long RECORDING_FINALIZE_TIMEOUT_MILLIS = 10_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
+    /**
+     * How long a bound camera's auto-exposure and white balance run before a hold keeps them,
+     * since CameraX says nothing of when they settle.
+     */
+    private static final long SETTLE_MILLIS = 1_500;
+    /** How long CameraX's focus-and-metering action stands before it cancels itself. */
+    private static final long TAP_AUTO_CANCEL_MILLIS = 5_000;
 
     /** Internal CameraX lifecycle states, serialized on the main thread. */
     private enum State { CLOSED, SUSPENDED, WAITING_FOR_PROVIDER, BINDING, OPEN, RECORDING, STOPPING, ERROR }
@@ -522,6 +530,35 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mClosingAfterPicture;
     /** The burst being taken, or null. Rebinding waits for it, as it does for a picture. */
     @Nullable private Burst mBurst;
+    /**
+     * Whether the bound camera has had time to settle, so that a hold keeps a settled exposure
+     * rather than a camera's first guess. Main thread.
+     */
+    private boolean mSettled;
+    /** Applies the holds once the bound camera has had time to settle. */
+    private final Runnable mSettleRunnable = () -> {
+        mSettled = true;
+        applyExposureLockOnMainThread();
+    };
+    /**
+     * The metering area of the point last focused on, in {@link CameraView#focus}'s coordinates,
+     * where a spot meters, or null for none. Main thread.
+     */
+    @Nullable private Rect mFocusedArea;
+    /** The focus area of the point last focused on, where a held focus holds, or null. */
+    @Nullable private Rect mFocusedFocusArea;
+    /** Whether a focus-and-metering action of the holds' or the metering's is standing. */
+    private boolean mStandingAction;
+    /** Whether the standing action holds the focus. */
+    private boolean mFocusHoldApplied;
+    /** The exposure areas the standing action meters, or null before one. */
+    @Nullable private List<MeteringAreas.Area> mAppliedAreas;
+    /** Stands the app's metering again once a tap's own action has cancelled itself. */
+    private final Runnable mReapplyMetering = () -> {
+        mStandingAction = false;
+        mAppliedAreas = null;
+        applyStandingActionOnMainThread();
+    };
     /** Pending maximum-duration stop task for the active recording. */
     @Nullable private Runnable mDurationStopTask;
     /** Pending still-image timeout task. */
@@ -1129,18 +1166,37 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         if (camera == null || preview == null || width <= 0 || height <= 0) return;
+        mFocusedArea = new Rect(metering);
+        mFocusedFocusArea = new Rect(focus);
         SurfaceOrientedMeteringPointFactory factory = new SurfaceOrientedMeteringPointFactory(width, height, preview);
-        MeteringPoint focusPoint = factory.createPoint(
-                CameraXMath.toSurfaceCoordinate(focus.centerX(), width),
-                CameraXMath.toSurfaceCoordinate(focus.centerY(), height),
-                CameraXMath.toMeteringSize(focus));
-        MeteringPoint meteringPoint = factory.createPoint(
-                CameraXMath.toSurfaceCoordinate(metering.centerX(), width),
-                CameraXMath.toSurfaceCoordinate(metering.centerY(), height),
-                CameraXMath.toMeteringSize(metering));
-        FocusMeteringAction action = new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF)
-                .addPoint(meteringPoint, FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB)
-                .build();
+        MeteringPoint focusPoint = meteringPoint(factory, focus, width, height);
+        FocusMeteringAction.Builder builder =
+                new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF);
+        CameraView.Metering chosen = getMetering();
+        if (chosen == CameraView.Metering.MATRIX) {
+            builder.addPoint(meteringPoint(factory, metering, width, height),
+                    FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB);
+        } else {
+            // The app's metering stands, with a spot moved to the new point.
+            for (MeteringAreas.Area area : MeteringAreas.forMetering(chosen, mFocusedArea, 1)) {
+                builder.addPoint(meteringPoint(factory, area.rect, width, height),
+                        FocusMeteringAction.FLAG_AE);
+            }
+        }
+        boolean hold = holdsFocus();
+        if (hold) {
+            // Focused there and held, rather than let go after CameraX's few seconds.
+            builder.disableAutoCancel();
+        }
+        FocusMeteringAction action = builder.build();
+        mMainHandler.removeCallbacks(mReapplyMetering);
+        mStandingAction = hold;
+        mFocusHoldApplied = hold;
+        mAppliedAreas = null;
+        if (!hold && chosen != CameraView.Metering.MATRIX) {
+            // Cancelling itself takes the app's metering with it, so it stands again after.
+            mMainHandler.postDelayed(mReapplyMetering, TAP_AUTO_CANCEL_MILLIS + 250);
+        }
         if (!camera.getCameraInfo().isFocusMeteringSupported(action)) {
             Log.d(TAG, "Focus/metering action is not supported by this camera");
             return;
@@ -1529,10 +1585,143 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }, mMainExecutor);
     }
 
+    /** Applies the holds to the bound camera, which binds them again after every bind. */
     @MainThread
-    @Override public void setExposureLocked(boolean locked) {
-        super.setExposureLocked(locked);
+    @Override protected void onLocksChanged() {
         applyExposureLockOnMainThread();
+        applyStandingActionOnMainThread();
+    }
+
+    @MainThread
+    @Override protected void onMeteringChanged() {
+        applyStandingActionOnMainThread();
+    }
+
+    /** What a camera that publishes no lock is asked for anyway, as for exposure. */
+    @MainThread
+    @Override
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public boolean canLockWhiteBalance() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            Log.w(TAG, "Could not tell whether the camera can hold its white balance", error);
+            return false;
+        }
+    }
+
+    /** Every metering but the whole frame needs a camera that takes an exposure point. */
+    @MainThread
+    @NonNull
+    @Override public Set<CameraView.Metering> getSupportedMetering() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return super.getSupportedMetering();
+        }
+        MeteringPoint middle = new SurfaceOrientedMeteringPointFactory(1f, 1f)
+                .createPoint(0.5f, 0.5f);
+        FocusMeteringAction action = new FocusMeteringAction.Builder(
+                middle, FocusMeteringAction.FLAG_AE).build();
+        try {
+            if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
+                return Collections.unmodifiableSet(EnumSet.allOf(CameraView.Metering.class));
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not tell whether the camera meters a point", error);
+        }
+        return super.getSupportedMetering();
+    }
+
+    /**
+     * Begins a bind's wait for auto-exposure and white balance to settle, holding neither until
+     * then, so that a hold keeps a settled exposure rather than a camera's first guess. CameraX
+     * says nothing of when they settle.
+     */
+    @MainThread
+    private void startSettling() {
+        mSettled = false;
+        mMainHandler.removeCallbacks(mSettleRunnable);
+        mMainHandler.removeCallbacks(mReapplyMetering);
+        mStandingAction = false;
+        mFocusHoldApplied = false;
+        if (holdsAutoExposure() || holdsAutoWhiteBalance()) {
+            applyExposureLockOnMainThread();
+        }
+        mMainHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
+        applyStandingActionOnMainThread();
+    }
+
+    /**
+     * Applies what stands between taps: the held focus, at the point last focused on or the
+     * middle, and exposure metered as the app chose. CameraX takes both as one focus-and-metering
+     * action that does not cancel itself; with neither, the camera goes back to its own.
+     */
+    @MainThread
+    private void applyStandingActionOnMainThread() {
+        Camera camera = mActiveCamera;
+        Preview preview = mPreview;
+        int width = getWidth();
+        int height = getHeight();
+        if (camera == null || preview == null || width <= 0 || height <= 0) {
+            return;
+        }
+        boolean focus = holdsFocus();
+        CameraView.Metering metering = getMetering();
+        List<MeteringAreas.Area> areas = metering == CameraView.Metering.MATRIX
+                ? Collections.emptyList()
+                : MeteringAreas.forMetering(metering, mFocusedArea, 1);
+        if (focus == mFocusHoldApplied && areas.equals(mAppliedAreas) && mStandingAction) {
+            return;
+        }
+        mFocusHoldApplied = focus;
+        mAppliedAreas = areas;
+        if (!focus && areas.isEmpty()) {
+            if (mStandingAction) {
+                mStandingAction = false;
+                camera.getCameraControl().cancelFocusAndMetering();
+            }
+            return;
+        }
+        SurfaceOrientedMeteringPointFactory factory =
+                new SurfaceOrientedMeteringPointFactory(width, height, preview);
+        FocusMeteringAction.Builder builder = null;
+        if (focus) {
+            Rect at = mFocusedFocusArea != null ? mFocusedFocusArea : new Rect(-50, -50, 50, 50);
+            builder = new FocusMeteringAction.Builder(
+                    meteringPoint(factory, at, width, height), FocusMeteringAction.FLAG_AF);
+        }
+        for (MeteringAreas.Area area : areas) {
+            MeteringPoint point = meteringPoint(factory, area.rect, width, height);
+            if (builder == null) {
+                builder = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE);
+            } else {
+                builder.addPoint(point, FocusMeteringAction.FLAG_AE);
+            }
+        }
+        FocusMeteringAction action = builder.disableAutoCancel().build();
+        if (!camera.getCameraInfo().isFocusMeteringSupported(action)) {
+            Log.d(TAG, "This camera cannot hold its focus or meter a point");
+            return;
+        }
+        mStandingAction = true;
+        camera.getCameraControl().startFocusAndMetering(action);
+    }
+
+    /** A point for an area in {@link CameraView#focus}'s coordinates. */
+    @NonNull
+    private static MeteringPoint meteringPoint(@NonNull SurfaceOrientedMeteringPointFactory factory,
+            @NonNull Rect area, int width, int height) {
+        return factory.createPoint(CameraXMath.toSurfaceCoordinate(area.centerX(), width),
+                CameraXMath.toSurfaceCoordinate(area.centerY(), height),
+                CameraXMath.toMeteringSize(area));
     }
 
     /**
@@ -1547,10 +1736,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (camera == null) {
             return;
         }
-        boolean locked = isExposureLocked();
+        boolean exposure = holdsAutoExposure() && mSettled;
+        boolean whiteBalance = holdsAutoWhiteBalance() && mSettled;
+        boolean locked = exposure || whiteBalance;
         CaptureRequestOptions options = new CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, exposure)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, whiteBalance)
                 .build();
         try {
             ListenableFuture<Void> result = Camera2CameraControl.from(camera.getCameraControl())
@@ -3093,7 +3284,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mRequestedExposureCompensation != 0) {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
-            if (isExposureLocked()) applyExposureLockOnMainThread();
+            startSettling();
             if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
             return true;
@@ -3278,7 +3469,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mRequestedExposureCompensation != 0) {
             setExposureCompensationOnMainThread(mRequestedExposureCompensation);
         }
-        if (isExposureLocked()) applyExposureLockOnMainThread();
+        startSettling();
         return true;
     }
 
