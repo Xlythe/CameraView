@@ -41,6 +41,9 @@ import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration
 
 private const val TAG = "Camera"
 
@@ -210,7 +213,17 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether this camera exposes at an ISO and for a time of the app's. */
+    val isManualExposureSupported: Boolean = false,
+    /** The lowest ISO this camera takes, or 0 where it takes none. */
+    val minIso: Int = 0,
+    /** The highest ISO this camera takes, or 0 where it takes none. */
+    val maxIso: Int = 0,
+    /** The shortest exposure time this camera takes, or zero where it takes none. */
+    val minExposureTime: Duration = Duration.ZERO,
+    /** The longest exposure time this camera takes for a picture, or zero where it takes none. */
+    val maxExposureTime: Duration = Duration.ZERO
 )
 
 interface CameraController {
@@ -829,7 +842,12 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isManualExposureSupported = isManualExposureSupported,
+        minIso = minIso,
+        maxIso = maxIso,
+        minExposureTime = getMinExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
+        maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds
     )
 }
 
