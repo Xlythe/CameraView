@@ -5,6 +5,7 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.WorkerThread;
 
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.io.IOException;
  * whose model Google Play services downloads on first use, with the selfie segmenter standing in
  * until it has.
  */
+@RequiresApi(21)
 final class FallbackSource implements ObjectSelector.MaskSource {
     /** Log tag shared with CameraView. */
     private static final String TAG = "CameraView";
