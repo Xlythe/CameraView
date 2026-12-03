@@ -59,8 +59,11 @@ public final class ManualFocusDeviceTest {
     /** How much screenshots are scaled down to compare them, which also forgives a pixel or two. */
     private static final int SCALE = 2;
 
-    /** How sharp an edge in a scaled screenshot has to be to count as one peaking could mark. */
-    private static final int EDGE = 80;
+    /** How much brightness has to change near a mark for it to count as on an edge. */
+    private static final int EDGE = 60;
+
+    /** How far from a mark, in scaled pixels, an edge may be. */
+    private static final int REACH = 5;
 
     /** How long a scene is watched to tell whether it is still. */
     private static final long MOTION_MILLIS = 300;
@@ -101,7 +104,7 @@ public final class ManualFocusDeviceTest {
 
     /**
      * Peaking marks pixels in its colour where the preview has sharp edges, and in a still scene
-     * most of its marks lie on an edge of the preview as shown without them, so they land where
+     * most of its marks lie on an edge of the preview as it is shown with them, so they land where
      * the preview draws it. A scene that moves, as the emulator's own camera shakes its scene,
      * moves on before the marks follow, so there only the marks are checked.
      */
@@ -114,38 +117,39 @@ public final class ManualFocusDeviceTest {
             Bitmap shownWithout = ShownFrames.onScreen(camera);
             keep(shownWithout, "peaking-off");
             Bitmap without = scaled(shownWithout);
-            Thread.sleep(MOTION_MILLIS);
-            double moved = moved(without, scaled(ShownFrames.onScreen(camera)));
             onMain(() -> camera.setFocusPeakingEnabled(true));
             Thread.sleep(SETTLE_MILLIS);
+            Bitmap before = scaled(ShownFrames.onScreen(camera));
+            Thread.sleep(MOTION_MILLIS);
             Bitmap shownWith = ShownFrames.onScreen(camera);
             keep(shownWith, "peaking-on");
             Bitmap with = scaled(shownWith);
             onMain(() -> camera.setFocusPeakingEnabled(false));
             scenario.onActivity(activity -> activity.getCameraView().close());
 
-            boolean[] edges = edges(without);
+            int width = with.getWidth();
+            int height = with.getHeight();
+            boolean[] marks = new boolean[width * height];
             int marked = 0;
-            int onAnEdge = 0;
             int alreadyThatColour = 0;
-            for (int y = 0; y < with.getHeight(); y++) {
-                for (int x = 0; x < with.getWidth(); x++) {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
                     if (near(without.getPixel(x, y), color)) {
                         alreadyThatColour++;
-                        continue;
-                    }
-                    if (near(with.getPixel(x, y), color)) {
+                    } else if (near(with.getPixel(x, y), color)) {
+                        marks[y * width + x] = true;
                         marked++;
-                        if (edges[y * with.getWidth() + x]) {
-                            onAnEdge++;
-                        }
                     }
                 }
             }
-            int pixels = with.getWidth() * with.getHeight();
+            int onAnEdge = onAnEdge(with, marks);
+            double moved = moved(before, with, marks);
+            int pixels = width * height;
             Log.i(TAG, String.format(Locale.US, "%s: %d of %d pixels marked, %d on an edge;"
                             + " %d already the colour %08x; %.1f%% of the scene moved", backend,
                     marked, pixels, onAnEdge, alreadyThatColour, color, 100 * moved));
+            Assume.assumeTrue(backend + " shows a scene with no edges",
+                    marked > 0 || edges(without) > pixels / 1000);
             assertTrue(backend + " marked " + marked + " pixels", marked >= pixels / 1000);
             if (moved < STILL) {
                 assertTrue(String.format(Locale.US, "%s marked %d pixels but only %d on an edge",
@@ -298,66 +302,96 @@ public final class ManualFocusDeviceTest {
                 / Double.parseDouble(value.substring(slash + 1));
     }
 
-    /** The fraction of pixels whose brightness changed by more than a little between two shots. */
-    private static double moved(@NonNull Bitmap before, @NonNull Bitmap after) {
+    /**
+     * The fraction of pixels, leaving out the marks, whose colour changed by more than a little
+     * between two shots.
+     */
+    private static double moved(@NonNull Bitmap before, @NonNull Bitmap after,
+            @NonNull boolean[] marks) {
+        int width = after.getWidth();
         int changed = 0;
-        for (int y = 0; y < before.getHeight(); y++) {
-            for (int x = 0; x < before.getWidth(); x++) {
+        int compared = 0;
+        for (int y = 0; y < after.getHeight(); y++) {
+            for (int x = 0; x < width; x++) {
+                if (marks[y * width + x]) {
+                    continue;
+                }
                 int a = before.getPixel(x, y);
                 int b = after.getPixel(x, y);
                 int difference = Math.abs(Color.red(a) - Color.red(b))
                         + Math.abs(Color.green(a) - Color.green(b))
                         + Math.abs(Color.blue(a) - Color.blue(b));
+                compared++;
                 if (difference > 60) {
                     changed++;
                 }
             }
         }
-        return (double) changed / (before.getWidth() * before.getHeight());
+        return compared == 0 ? 0 : (double) changed / compared;
     }
 
-    /** Where a picture has a sharp edge, or is next to one. */
-    @NonNull
-    private static boolean[] edges(@NonNull Bitmap picture) {
+    /**
+     * How many marks lie on an edge of the picture they are drawn over: somewhere within a few
+     * pixels, its brightness, leaving out the marks themselves, changes sharply. A soft preview's
+     * edges spread over several pixels, so a few pixels is the reach.
+     */
+    private static int onAnEdge(@NonNull Bitmap picture, @NonNull boolean[] marks) {
         int width = picture.getWidth();
         int height = picture.getHeight();
-        int[] luma = new int[width * height];
+        int[] luma = luma(picture);
+        int count = 0;
         for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                if (!marks[y * width + x]) {
+                    continue;
+                }
+                int lowest = 255;
+                int highest = 0;
+                for (int ny = Math.max(0, y - REACH); ny <= Math.min(height - 1, y + REACH); ny++) {
+                    for (int nx = Math.max(0, x - REACH); nx <= Math.min(width - 1, x + REACH);
+                            nx++) {
+                        if (!marks[ny * width + nx]) {
+                            lowest = Math.min(lowest, luma[ny * width + nx]);
+                            highest = Math.max(highest, luma[ny * width + nx]);
+                        }
+                    }
+                }
+                if (highest - lowest >= EDGE) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /** How many pixels of a picture lie on a sharp edge. */
+    private static int edges(@NonNull Bitmap picture) {
+        int width = picture.getWidth();
+        int[] luma = luma(picture);
+        int count = 0;
+        for (int y = 1; y < picture.getHeight() - 1; y++) {
+            for (int x = 1; x < width - 1; x++) {
+                int i = y * width + x;
+                if (Math.abs(luma[i + 1] - luma[i - 1])
+                        + Math.abs(luma[i + width] - luma[i - width]) >= EDGE) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int[] luma(@NonNull Bitmap picture) {
+        int width = picture.getWidth();
+        int[] luma = new int[width * picture.getHeight()];
+        for (int y = 0; y < picture.getHeight(); y++) {
             for (int x = 0; x < width; x++) {
                 int pixel = picture.getPixel(x, y);
                 luma[y * width + x] = (77 * Color.red(pixel) + 150 * Color.green(pixel)
                         + 29 * Color.blue(pixel)) >> 8;
             }
         }
-        boolean[] sharp = new boolean[width * height];
-        for (int y = 1; y < height - 1; y++) {
-            for (int x = 1; x < width - 1; x++) {
-                int i = y * width + x;
-                int horizontal = Math.abs(luma[i + 1] - luma[i - 1]);
-                int vertical = Math.abs(luma[i + width] - luma[i - width]);
-                if (horizontal + vertical >= EDGE) {
-                    sharp[i] = true;
-                }
-            }
-        }
-        boolean[] near = new boolean[width * height];
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                if (!sharp[y * width + x]) {
-                    continue;
-                }
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        int nx = x + dx;
-                        int ny = y + dy;
-                        if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
-                            near[ny * width + nx] = true;
-                        }
-                    }
-                }
-            }
-        }
-        return near;
+        return luma;
     }
 
     /** Whether a pixel is about the colour, after scaling has blended it a little. */

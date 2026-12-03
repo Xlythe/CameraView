@@ -25,7 +25,7 @@ import androidx.annotation.WorkerThread;
  * Focus peaking, which {@link CameraView} draws over its preview: the edges in focus, marked in a
  * colour, as pro cameras show them while focusing by hand.
  *
- * <p>A few times a second it takes what the preview shows at a reduced size, and marks the pixels
+ * <p>Many times a second it takes what the preview shows at a reduced size, and marks the pixels
  * where brightness changes sharply from one pixel to the next, which only an edge in focus does.
  * The marks are worked out off the main thread, and nothing is sampled while the view is hidden.
  * It reads the preview's own texture, so it is the same for every backend and never reaches a
@@ -34,8 +34,11 @@ import androidx.annotation.WorkerThread;
 final class FocusPeaking extends View {
     private static final String TAG = ICameraModule.TAG;
 
-    /** The shortest time between two samples of the preview: ten a second. */
-    private static final long SAMPLE_INTERVAL_MILLIS = 100;
+    /**
+     * The shortest time between two samples of the preview: twenty a second, so the marks keep up
+     * with a moving scene.
+     */
+    private static final long SAMPLE_INTERVAL_MILLIS = 50;
 
     /** The widest a sample is, so the work stays small on a large preview. */
     private static final int MAX_SAMPLE_WIDTH = 480;
