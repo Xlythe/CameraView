@@ -11,9 +11,12 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -38,6 +41,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Modifier
@@ -103,6 +107,10 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            zebraEnabled = true
+            zebraThreshold = 0.7f
+            zebraColor = Color(0xFF00FF00)
+            falseColorEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -138,6 +146,10 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(true, after.zebraEnabled)
+        assertEquals(0.7f, after.zebraThreshold)
+        assertEquals(Color(0xFF00FF00), after.zebraColor)
+        assertEquals(true, after.falseColorEnabled)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -154,6 +166,76 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertEquals("zebras use the theme's colour unless given one", Color.Unspecified,
+            settings!!.zebraColor)
+        assertEquals(CameraSettings.DEFAULT_ZEBRA_THRESHOLD, settings!!.zebraThreshold)
+    }
+
+    /**
+     * Zebras and false colour are off unless asked for and reach the camera when they change,
+     * with the zebras' threshold and colour; an unspecified colour hands it back to the view.
+     */
+    @Test
+    fun theExposureOverlaysReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertFalse(camera.isZebraEnabled)
+        assertFalse(camera.isFalseColorEnabled)
+
+        settings.zebraEnabled = true
+        settings.falseColorEnabled = true
+        settings.zebraThreshold = 0.7f
+        settings.zebraColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+
+        assertTrue(camera.isZebraEnabled)
+        assertTrue(camera.isFalseColorEnabled)
+        assertEquals(0.7f, ReflectionHelpers.getField<Float>(camera, "mZebraSettingsThreshold"))
+        assertEquals(0xFF00FF00.toInt(),
+            ReflectionHelpers.getField<Int>(camera, "mZebraSettingsColor"))
+
+        settings.zebraColor = Color.Unspecified
+        settings.falseColorEnabled = false
+        compose.waitForIdle()
+
+        assertTrue(camera.isZebraEnabled)
+        assertFalse(camera.isFalseColorEnabled)
+        assertEquals(ReflectionHelpers.getStaticField<Int>(CameraView::class.java, "UNSET_COLOR"),
+            ReflectionHelpers.getField<Int>(camera, "mZebraSettingsColor"))
+    }
+
+    /**
+     * A histogram or waveform callback installs the view's listener, which is what starts the
+     * counting, and the view has none while the callback is null.
+     */
+    @Test
+    fun theScopesListenOnlyWhileACallbackIsGiven() {
+        val listening = mutableStateOf(false)
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onHistogram = if (listening.value) ({ _: Histogram -> }) else null,
+                onWaveform = if (listening.value) ({ _: Waveform -> }) else null,
+            )
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+
+        listening.value = true
+        compose.waitForIdle()
+
+        assertNotNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNotNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+
+        listening.value = false
+        compose.waitForIdle()
+
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

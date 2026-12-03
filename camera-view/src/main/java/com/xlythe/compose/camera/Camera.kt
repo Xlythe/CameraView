@@ -28,6 +28,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,8 +40,10 @@ import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.ICameraModule
 import com.xlythe.view.camera.VideoStream
+import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -1020,6 +1025,11 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
  *  counting down and then once a second, with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param onHistogram Receives the preview's histogram, at most ten times a second: how many pixels
+ *  of what it shows sit at each level of luma, red, green and blue, for the app to draw. Null, the
+ *  default, counts none.
+ * @param onWaveform Receives the preview's waveform, at most ten times a second: for each column
+ *  of what it shows, how many pixels sit at each level of luma. Null, the default, counts none.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1043,6 +1053,8 @@ fun Camera(
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1100,6 +1112,12 @@ fun Camera(
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        zebraEnabled = settings.zebraEnabled,
+        zebraThreshold = settings.zebraThreshold,
+        zebraColor = settings.zebraColor,
+        falseColorEnabled = settings.falseColorEnabled,
+        onHistogram = onHistogram,
+        onWaveform = onWaveform,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1727,6 +1745,12 @@ private fun CameraImpl(
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    zebraEnabled: Boolean = false,
+    zebraThreshold: Float = CameraSettings.DEFAULT_ZEBRA_THRESHOLD,
+    zebraColor: Color = Color.Unspecified,
+    falseColorEnabled: Boolean = false,
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1766,7 +1790,16 @@ private fun CameraImpl(
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnHistogram by rememberUpdatedState(onHistogram)
+    val currentOnWaveform by rememberUpdatedState(onWaveform)
     val currentState by rememberUpdatedState(state)
+    // Installed only while a callback is given, since a listener is what starts the counting.
+    val histogramListener = remember {
+        CameraView.OnHistogramListener { histogram -> currentOnHistogram?.invoke(histogram) }
+    }
+    val waveformListener = remember {
+        CameraView.OnWaveformListener { waveform -> currentOnWaveform?.invoke(waveform) }
+    }
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
     // the view so that the listeners installed on the view can publish through it.
@@ -1952,6 +1985,8 @@ private fun CameraImpl(
             cameraView.setOnCameraStateChangedListener(null)
             cameraView.setOnZoomChangedListener(null)
             cameraView.setOnGestureListener(null)
+            cameraView.setOnHistogramListener(null)
+            cameraView.setOnWaveformListener(null)
         }
     }
 
@@ -2007,6 +2042,12 @@ private fun CameraImpl(
         view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        view.isZebraEnabled = zebraEnabled
+        view.applyZebraThreshold(zebraThreshold)
+        view.applyZebraColor(if (zebraColor.isSpecified) zebraColor.toArgb() else null)
+        view.isFalseColorEnabled = falseColorEnabled
+        view.setOnHistogramListener(if (onHistogram != null) histogramListener else null)
+        view.setOnWaveformListener(if (onWaveform != null) waveformListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

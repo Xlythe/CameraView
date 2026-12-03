@@ -73,6 +73,11 @@
         <!-- The colour of the pitch ladder's dash nearest the camera's pitch, while it isn't
              level; green when unset. -->
         <attr name="levelGuideColor" format="color" />
+        <!-- Where zebra stripes start, as a fraction of white such as 95% (the default) or 70%
+             for skin. -->
+        <attr name="zebraThreshold" format="fraction" />
+        <!-- The zebra stripes' colour; the theme's colorAccent when unset. -->
+        <attr name="zebraColor" format="color" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />

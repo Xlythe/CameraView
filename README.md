@@ -81,9 +81,11 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
-cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
-[FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
-every camera can do all of these, so CameraState below says which this one supports.
+cancels it], gridEnabled [boolean], levelEnabled [boolean], zebraEnabled [boolean], zebraThreshold
+[0 to 1, 0.95 by default], zebraColor [Color, or Unspecified for the theme's] and falseColorEnabled
+[boolean]. Camera also takes frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider], and onHistogram and onWaveform [see Exposure tools
+below]. Not every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -497,6 +499,37 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 });
 ```
 See FocusReticleView in the sample app for one of these drawn.
+
+Exposure tools
+-----------------
+setOnHistogramListener and setOnWaveformListener hand you the preview's histogram and waveform as
+numbers, at most ten times a second, so you draw them as you like. A Histogram counts the pixels at
+each of 256 levels of luma, red, green and blue. A Waveform counts, for each column of the preview
+left to right, the pixels at each level of luma. Both count what the preview shows, sampled at a
+reduced size so the preview keeps its frame rate, and only while a listener is set.
+```java
+mCameraView.setOnHistogramListener(histogram -> {
+  for (int level = 0; level < Histogram.LEVELS; level++) {
+    float height = (float) histogram.getLuma(level) / histogram.getPixelCount();
+  }
+});
+mCameraView.setOnWaveformListener(waveform -> scope.show(waveform));
+```
+setZebraEnabled draws stripes over everything at or above 95% of white, in the theme's
+colorAccent; the zebraThreshold and zebraColor attributes change them. setFalseColorEnabled shows
+the preview in grey with the usual false-colour scale over it: purple for crushed black, blue just
+above it, green for 18% grey, pink a stop over grey, yellow just below white and red for clipped.
+Neither reaches a picture or a recording.
+```xml
+<com.xlythe.view.camera.CameraView
+    camera:zebraThreshold="70%"
+    camera:zebraColor="#FFFFFF" />
+```
+```kotlin
+settings.zebraEnabled = true
+Camera(settings = settings, onHistogram = { histogram -> meter = histogram })
+```
+
 
 Faces
 -----------------
