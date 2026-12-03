@@ -30,4 +30,15 @@ public class HapticsTest {
         assertEquals(expected, Haptics.foundFeedback());
         assertEquals(expected, shadowOf(view).lastHapticFeedbackPerformed());
     }
+
+    @Test
+    public void aDetentTicksLightly() {
+        View view = new View(ApplicationProvider.getApplicationContext());
+
+        Haptics.detent(view);
+
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, Haptics.detentFeedback());
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK,
+                shadowOf(view).lastHapticFeedbackPerformed());
+    }
 }
