@@ -70,8 +70,9 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
             return;
         }
         int rotation = imageProxy.getImageInfo().getRotationDegrees();
-        Size upright = TransformMath.rotateSize(
-                new Size(imageProxy.getWidth(), imageProxy.getHeight()), rotation);
+        int width = imageProxy.getWidth();
+        int height = imageProxy.getHeight();
+        Size upright = TransformMath.rotateSize(new Size(width, height), rotation);
         boolean mirrored = mMirrored;
         InputImage image = InputImage.fromMediaImage(mediaImage, rotation);
         try {
@@ -83,7 +84,8 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
                         Matrix toView = TextRecognizer.uprightToView(upright.getWidth(),
                                 upright.getHeight(), 0, mirrored, mCameraView.getWidth(),
                                 mCameraView.getHeight());
-                        mListener.onTextRecognized(MlKitText.map(text, toView));
+                        mListener.onTextRecognized(
+                                MlKitText.map(text, rotation, width, height, toView));
                     })
                     .addOnFailureListener(mCallbackExecutor,
                             error -> Log.w(TAG, "CameraX text recognition failed", error))

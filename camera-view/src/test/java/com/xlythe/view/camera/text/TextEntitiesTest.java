@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.text;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -10,6 +11,7 @@ import androidx.annotation.NonNull;
 import com.google.mlkit.nl.entityextraction.DateTimeEntity;
 import com.google.mlkit.nl.entityextraction.Entity;
 import com.google.mlkit.nl.entityextraction.EntityAnnotation;
+import com.google.mlkit.nl.entityextraction.EntityExtractorOptions;
 
 import org.junit.After;
 import org.junit.Test;
@@ -94,6 +96,15 @@ public class TextEntitiesTest {
 
         assertEquals(Arrays.asList("Call me", "Rufen Sie an"), read);
         assertEquals(Arrays.asList(Locale.getDefault(), Locale.GERMANY), asked);
+    }
+
+    @Test
+    public void aLocaleWithARegionReadsWithItsLanguagesModel() {
+        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.US));
+        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.ENGLISH));
+        assertEquals(EntityExtractorOptions.FRENCH, MlKitEntities.model(Locale.CANADA_FRENCH));
+        assertEquals(EntityExtractorOptions.JAPANESE, MlKitEntities.model(Locale.JAPAN));
+        assertNull(MlKitEntities.model(new Locale("xx", "YY")));
     }
 
     @Test

@@ -25,6 +25,7 @@ import android.view.View;
 import android.view.animation.AnimationUtils;
 
 import androidx.annotation.ColorInt;
+import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -40,6 +41,8 @@ import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.ui.Palette;
 import com.xlythe.view.camera.ui.Scrim;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -162,7 +165,7 @@ public class TextSelectionView extends View {
     /** Reads the blocks out to accessibility services. */
     private final TextAccessibility mAccessibility;
     /** Which handle is being dragged: none, the start's or the end's. */
-    private int mDragging = DRAG_NONE;
+    @Drag private int mDragging = DRAG_NONE;
     /** The toolbar offering to copy, while it is showing. */
     @Nullable private ActionMode mActionMode;
     /** Told what is selected, or null. */
@@ -174,6 +177,11 @@ public class TextSelectionView extends View {
     private static final int DRAG_START = 1;
     /** The end handle is being dragged. */
     private static final int DRAG_END = 2;
+
+    /** Which handle, if either, a finger holds. */
+    @IntDef({DRAG_NONE, DRAG_START, DRAG_END})
+    @Retention(RetentionPolicy.SOURCE)
+    private @interface Drag {}
 
     /** Offers to copy the selection, and to select everything. */
     @VisibleForTesting
@@ -747,6 +755,7 @@ public class TextSelectionView extends View {
     }
 
     /** Which handle a point lands on, if either. */
+    @Drag
     private int handleAt(float x, float y) {
         TextSelection selection = mSelection;
         if (selection == null || !selection.hasSelection()) {

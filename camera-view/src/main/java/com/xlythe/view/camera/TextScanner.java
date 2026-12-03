@@ -119,8 +119,8 @@ final class TextScanner {
             Log.w(TAG, "Text recognition failed", e);
             return;
         }
-        Size upright = frame.getUprightSize();
-        deliver(text, upright.getWidth(), upright.getHeight(), frame.isMirrored());
+        deliver(text, frame.getRotationDegrees(), frame.getWidth(), frame.getHeight(),
+                frame.isMirrored());
     }
 
     /**
@@ -134,14 +134,11 @@ final class TextScanner {
             return;
         }
         mReadingPreviewFrame = true;
-        boolean transposed = rotationDegrees % 180 != 0;
-        int uprightWidth = transposed ? height : width;
-        int uprightHeight = transposed ? width : height;
         try {
             mClient.process(InputImage.fromByteArray(nv21, width, height, rotationDegrees,
                             InputImage.IMAGE_FORMAT_NV21))
-                    .addOnSuccessListener(mMainHandler::post,
-                            text -> deliver(text, uprightWidth, uprightHeight, frontFacing))
+                    .addOnSuccessListener(mMainHandler::post, text -> deliver(text,
+                            rotationDegrees, width, height, frontFacing))
                     .addOnFailureListener(mMainHandler::post,
                             error -> Log.w(TAG, "Text recognition failed", error))
                     .addOnCompleteListener(mMainHandler::post,
@@ -156,13 +153,18 @@ final class TextScanner {
      * Maps what the model read onto the view and hands it over on the main thread. The model
      * reads the frame stood upright for the device's natural orientation, which the preview
      * turns once more for the display's.
+     *
+     * @param rotationDegrees the clockwise turn the model was told stands the frame upright
+     * @param width the frame's width as the camera wrote it
+     * @param height the frame's height as the camera wrote it
      */
-    private void deliver(@NonNull Text text, int uprightWidth, int uprightHeight,
+    private void deliver(@NonNull Text text, int rotationDegrees, int width, int height,
             boolean mirrored) {
-        Matrix toView = TextRecognizer.uprightToView(uprightWidth, uprightHeight,
+        Size upright = TransformMath.rotateSize(new Size(width, height), rotationDegrees);
+        Matrix toView = TextRecognizer.uprightToView(upright.getWidth(), upright.getHeight(),
                 mCameraView.getDisplayRotation(), mirrored, mCameraView.getWidth(),
                 mCameraView.getHeight());
-        RecognizedText recognized = MlKitText.map(text, toView);
+        RecognizedText recognized = MlKitText.map(text, rotationDegrees, width, height, toView);
         mMainHandler.post(() -> {
             if (!mStopped.get()) {
                 mListener.onTextRecognized(recognized);

@@ -35,7 +35,7 @@ final class MlKitEntities {
     /** Reads text for {@link TextEntities#extract}, answering on the main thread. */
     static void extract(@NonNull String text, @NonNull Locale locale,
             @NonNull TextEntities.Callback callback, @NonNull Handler main) {
-        String model = EntityExtractorOptions.fromLanguageTag(locale.toLanguageTag());
+        String model = model(locale);
         if (model == null) {
             Log.w(TAG, "Entity extraction has no model for " + locale);
             main.post(callback::onFailure);
@@ -70,6 +70,17 @@ final class MlKitEntities {
             client.close();
             main.post(callback::onFailure);
         }
+    }
+
+    /**
+     * ML Kit's model for a locale, or null where it has none. ML Kit names its models by
+     * language alone ("en", not "en-US"), so a tag with a region falls back to its language.
+     */
+    @VisibleForTesting
+    @Nullable
+    static String model(@NonNull Locale locale) {
+        String model = EntityExtractorOptions.fromLanguageTag(locale.toLanguageTag());
+        return model != null ? model : EntityExtractorOptions.fromLanguageTag(locale.getLanguage());
     }
 
     /**
