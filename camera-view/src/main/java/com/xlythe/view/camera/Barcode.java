@@ -1,8 +1,16 @@
 package com.xlythe.view.camera;
 
+import android.content.Intent;
+import android.net.wifi.WifiNetworkSuggestion;
+import android.os.Build;
+import android.provider.Settings;
+import android.util.Log;
+
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -91,6 +99,8 @@ public class Barcode {
       int WEP = com.google.mlkit.vision.barcode.common.Barcode.WiFi.TYPE_WEP;
     }
 
+    private static final String TAG = "Barcode";
+
     private final com.google.mlkit.vision.barcode.common.Barcode.WiFi mWifi;
 
     private WiFi(com.google.mlkit.vision.barcode.common.Barcode.WiFi wifi) {
@@ -110,6 +120,60 @@ public class Barcode {
     @Nullable
     public String getSsid() {
       return mWifi.getSsid();
+    }
+
+    /**
+     * An intent that offers to join this network, for {@code startActivity}.
+     *
+     * <p>From API 30 it opens the system's own panel that asks to save the network, with its name
+     * and password filled in, and the device joins it once saved. Below that, and for a WEP
+     * network, which the panel can't save, it opens Wi-Fi settings, where the user picks the
+     * network and types its password.</p>
+     *
+     * @return the intent, or null for a network with no name
+     */
+    @Nullable
+    public Intent createJoinIntent() {
+      String ssid = getSsid();
+      if (ssid == null || ssid.isEmpty()) {
+        return null;
+      }
+      if (Build.VERSION.SDK_INT >= 30) {
+        WifiNetworkSuggestion suggestion = suggestion(ssid, getPassword(), getEncryptionType());
+        if (suggestion != null) {
+          ArrayList<WifiNetworkSuggestion> networks = new ArrayList<>();
+          networks.add(suggestion);
+          return new Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
+                  .putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, networks);
+        }
+      }
+      return new Intent(Settings.ACTION_WIFI_SETTINGS);
+    }
+
+    /**
+     * A network to offer the system, or null for one it can't save: WEP, or a password the
+     * system refuses, such as a WPA one shorter than 8 characters.
+     */
+    @RequiresApi(30)
+    @VisibleForTesting
+    @Nullable
+    static WifiNetworkSuggestion suggestion(@NonNull String ssid, @Nullable String password,
+            @EncryptionType int encryption) {
+      WifiNetworkSuggestion.Builder builder = new WifiNetworkSuggestion.Builder().setSsid(ssid);
+      try {
+        if (encryption == EncryptionType.WPA) {
+          if (password == null) {
+            return null;
+          }
+          builder.setWpa2Passphrase(password);
+        } else if (encryption != EncryptionType.OPEN) {
+          return null;
+        }
+        return builder.build();
+      } catch (IllegalArgumentException | IllegalStateException e) {
+        Log.w(TAG, "The system can't save the network " + ssid, e);
+        return null;
+      }
     }
   }
 
