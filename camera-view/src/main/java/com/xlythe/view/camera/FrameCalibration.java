@@ -175,7 +175,8 @@ public final class FrameCalibration {
     /**
      * Intrinsics worked out from the focal length and the sensor's size: as many pixels to the
      * millimetre as the pixel array has across the sensor, with the optical centre in the middle
-     * of the lens's pixels and no skew. Null where the camera does not say them.
+     * of the lens's pixels and no skew. A camera that does not say its pixel array is taken to be
+     * all lens. Null where the camera does not say its focal length or sensor size.
      */
     @Nullable
     private static float[] estimatedIntrinsics(@NonNull Characteristics characteristics,
@@ -185,6 +186,9 @@ public final class FrameCalibration {
         SizeF physical = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
         Size pixels = characteristics.get(
                 CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+        if (pixels == null) {
+            pixels = new Size(lensArea.width(), lensArea.height());
+        }
         if (focalLengths == null || focalLengths.length == 0 || !(focalLengths[0] > 0)
                 || physical == null || !(physical.getWidth() > 0) || !(physical.getHeight() > 0)
                 || pixels == null || pixels.getWidth() <= 0 || pixels.getHeight() <= 0) {

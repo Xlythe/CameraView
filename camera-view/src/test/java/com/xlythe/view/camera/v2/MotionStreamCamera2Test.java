@@ -22,7 +22,6 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.xlythe.view.camera.FrameCalibration;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.LensCalibration;
 import com.xlythe.view.camera.MotionAccess;
@@ -101,9 +100,8 @@ public class MotionStreamCamera2Test {
         assertNotNull(calibration);
         // The fake camera has no calibration, so its focal length and sensor size stand in:
         // a 16:9 frame 1920 across the 4000 by 3000 sensor, from row 375.
-        float focal = lens().focalX();
         float scale = 1920f / 4000;
-        assertArrayEquals(new float[] {focal * scale, lens().focalY() * scale, 960, 540, 0},
+        assertArrayEquals(new float[] {focalX() * scale, focalY() * scale, 960, 540, 0},
                 calibration.getIntrinsics(), 1e-2f);
         assertEquals(10, calibration.getExposureTime(TimeUnit.MILLISECONDS));
         assertEquals(20, calibration.getRollingShutterSkew(TimeUnit.MILLISECONDS));
@@ -136,7 +134,7 @@ public class MotionStreamCamera2Test {
         }
         assertNotNull(shift);
         assertEquals(5_000, shift.getTimestamp(TimeUnit.NANOSECONDS));
-        assertArrayEquals(new float[] {40 / lens().focalX(), -20 / lens().focalY()},
+        assertArrayEquals(new float[] {40 / focalX(), -20 / focalY()},
                 shift.getValues(), 1e-7f);
 
         MotionAccess.stopMotionStream(stream);
@@ -161,12 +159,27 @@ public class MotionStreamCamera2Test {
         MotionAccess.stopMotionStream(stream);
     }
 
-    /** What the back camera says of its lens. */
-    private FrameCalibration.Lens lens() {
+    /**
+     * The back camera's focal length across its sensor, in pixels, worked out as it has no
+     * calibration: its focal length times the 4000 by 3000 array's pixels to the millimetre.
+     */
+    private float focalX() {
+        CameraCharacteristics back = back();
+        return back.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)[0] * 4000
+                / back.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE).getWidth();
+    }
+
+    /** The back camera's focal length down its sensor, in pixels. */
+    private float focalY() {
+        CameraCharacteristics back = back();
+        return back.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)[0] * 3000
+                / back.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE).getHeight();
+    }
+
+    private CameraCharacteristics back() {
         try {
-            CameraCharacteristics characteristics = context.getSystemService(CameraManager.class)
+            return context.getSystemService(CameraManager.class)
                     .getCameraCharacteristics(FakeCamera2.BACK_ID);
-            return FrameCalibration.lens(characteristics::get);
         } catch (Exception e) {
             throw new AssertionError(e);
         }

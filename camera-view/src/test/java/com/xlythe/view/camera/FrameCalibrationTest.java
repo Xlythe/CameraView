@@ -91,6 +91,10 @@ public class FrameCalibrationTest {
         assertNull(lens.distortion);
         assertNull(lens.poseRotation);
 
+        // Without its pixel array, the lens is taken to be the whole of it.
+        values.remove(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+        assertArrayEquals(new float[] {3000, 3000, 2000, 1500, 0},
+                FrameCalibration.lens(of(values)).intrinsics, 1e-2f);
         values.remove(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         assertNull("nothing to place a ray by", FrameCalibration.lens(of(values)));
         assertNull(FrameCalibration.lens(of(new HashMap<>())));
