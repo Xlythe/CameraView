@@ -206,8 +206,15 @@ final class ExposureTools extends View {
     /** When the last sample was taken, in uptime milliseconds. Main thread. */
     private long mLastSampleMillis = Long.MIN_VALUE / 2;
 
-    /** When the listeners were last given numbers, in uptime milliseconds. Main thread. */
+    /** When the last sample for the listeners was taken, in uptime milliseconds. Main thread. */
     private long mLastReportMillis = Long.MIN_VALUE / 2;
+
+    /**
+     * When the listeners were last handed numbers, in uptime milliseconds. A sample can take
+     * longer to work out than the next, so numbers that arrive early wait until a report
+     * interval after these, keeping the reports evenly spaced. Main thread.
+     */
+    private long mLastDeliveredMillis = Long.MIN_VALUE / 2;
 
     /** Whether a sample is being worked on, so the next waits for it. Main thread. */
     private boolean mBusy;
@@ -524,11 +531,14 @@ final class ExposureTools extends View {
             return;
         }
         mBusy = false;
-        if (sampled.histogram != null && mHistogramListener != null) {
-            mHistogramListener.onHistogram(sampled.histogram);
-        }
-        if (sampled.waveform != null && mWaveformListener != null) {
-            mWaveformListener.onWaveform(sampled.waveform);
+        if (sampled.histogram != null || sampled.waveform != null) {
+            long due = mLastDeliveredMillis + REPORT_INTERVAL_MILLIS;
+            if (SystemClock.uptimeMillis() >= due) {
+                deliver(sampled);
+            } else {
+                mLastDeliveredMillis = due;
+                mMainHandler.postAtTime(() -> deliver(sampled), due);
+            }
         }
         if (generation != mGeneration) {
             return;
@@ -545,6 +555,18 @@ final class ExposureTools extends View {
         }
         if (sampled.zebraMask != null || sampled.falseColor != null) {
             invalidate();
+        }
+    }
+
+    /** Hands the listeners a sample's numbers, if they still listen. */
+    @MainThread
+    private void deliver(@NonNull Sampled sampled) {
+        mLastDeliveredMillis = Math.max(mLastDeliveredMillis, SystemClock.uptimeMillis());
+        if (sampled.histogram != null && mHistogramListener != null) {
+            mHistogramListener.onHistogram(sampled.histogram);
+        }
+        if (sampled.waveform != null && mWaveformListener != null) {
+            mWaveformListener.onWaveform(sampled.waveform);
         }
     }
 
