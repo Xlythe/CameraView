@@ -119,8 +119,12 @@ final class TextScanner {
             Log.w(TAG, "Text recognition failed", e);
             return;
         }
-        deliver(text, frame.getRotationDegrees(), frame.getWidth(), frame.getHeight(),
-                frame.isMirrored());
+        int rotation = frame.getRotationDegrees();
+        int width = frame.getWidth();
+        int height = frame.getHeight();
+        boolean mirrored = frame.isMirrored();
+        // Mapped on the main thread, where the view's size and the display's turn are read.
+        mMainHandler.post(() -> deliver(text, rotation, width, height, mirrored));
     }
 
     /**
@@ -150,25 +154,24 @@ final class TextScanner {
     }
 
     /**
-     * Maps what the model read onto the view and hands it over on the main thread. The model
-     * reads the frame stood upright for the device's natural orientation, which the preview
-     * turns once more for the display's.
+     * Maps what the model read onto the view and hands it over. The model reads the frame stood
+     * upright for the device's natural orientation, which the preview turns once more for the
+     * display's.
      *
      * @param rotationDegrees the clockwise turn the model was told stands the frame upright
      * @param width the frame's width as the camera wrote it
      * @param height the frame's height as the camera wrote it
      */
+    @UiThread
     private void deliver(@NonNull Text text, int rotationDegrees, int width, int height,
             boolean mirrored) {
+        if (mStopped.get()) {
+            return;
+        }
         Size upright = TransformMath.rotateSize(new Size(width, height), rotationDegrees);
         Matrix toView = TextRecognizer.uprightToView(upright.getWidth(), upright.getHeight(),
                 mCameraView.getDisplayRotation(), mirrored, mCameraView.getWidth(),
                 mCameraView.getHeight());
-        RecognizedText recognized = MlKitText.map(text, rotationDegrees, width, height, toView);
-        mMainHandler.post(() -> {
-            if (!mStopped.get()) {
-                mListener.onTextRecognized(recognized);
-            }
-        });
+        mListener.onTextRecognized(MlKitText.map(text, rotationDegrees, width, height, toView));
     }
 }
