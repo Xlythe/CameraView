@@ -99,6 +99,7 @@ class CameraSettingsTest {
             gridEnabled = true
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+            barcodeHighlightEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -133,6 +134,7 @@ class CameraSettingsTest {
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
+        assertEquals(true, after.barcodeHighlightEnabled)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -218,10 +220,12 @@ class CameraSettingsTest {
 
         settings.flash = Flash.OFF
         settings.lensFacing = LensFacing.FRONT
+        settings.barcodeHighlightEnabled = true
         compose.waitForIdle()
 
         assertEquals(CameraView.Flash.OFF, requireCameraView().flash)
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+        assertTrue(requireCameraView().isBarcodeHighlightEnabled)
     }
 
     /**
