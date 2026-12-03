@@ -948,6 +948,11 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     @Override
     public void onPreviewFrameShown() {
+        SurfaceTexture texture = getSurfaceTexture();
+        if (texture != null) {
+            // The camera draws straight into the preview, and its frames are the recording's.
+            onCameraFrameShown(texture.getTimestamp());
+        }
         Runnable action = mOnPreviewFrame;
         if (action == null) {
             return;
@@ -1085,6 +1090,8 @@ public class LegacyCameraModule extends ICameraModule {
 
         try {
             mVideoRecorder.prepare();
+            // MediaRecorder takes the frames captured from when start() is called.
+            onRecorderStarted();
             mVideoRecorder.start();
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();
@@ -1101,6 +1108,7 @@ public class LegacyCameraModule extends ICameraModule {
      * on MediaRecorder's own thread.</p>
      */
     private void finishLimitedRecording() {
+        onRecorderStoppedItself();
         new Handler(Looper.getMainLooper()).post(() -> {
             if (isRecording()) {
                 stopRecording();
@@ -1112,6 +1120,8 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
+                // MediaRecorder keeps the frames captured until stop() is called.
+                onRecorderStopping();
                 mVideoRecorder.stop();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
@@ -1780,7 +1790,8 @@ public class LegacyCameraModule extends ICameraModule {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), isUsingFrontFacingCamera(), isPreview);
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(getActiveCamera(), info);
         return info.orientation;

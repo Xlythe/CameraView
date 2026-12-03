@@ -1818,6 +1818,8 @@ public class CameraView extends FrameLayout {
         mAmbientSensors.stop();
         finishZoomAnimation();
         mCameraModule.close();
+        // A recording the close ends keeps what was read until it is written.
+        mCameraModule.stopRecordingMotion();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
@@ -2161,6 +2163,8 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        // The sensors start first, so a backend whose recorder starts at once can say when.
+        mCameraModule.startRecordingMotion();
         mCameraModule.startRecording(file);
     }
 
