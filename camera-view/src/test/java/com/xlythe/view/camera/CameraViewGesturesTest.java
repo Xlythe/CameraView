@@ -10,6 +10,7 @@ import android.os.Parcelable;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
+import android.widget.FrameLayout;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -308,6 +309,11 @@ public class CameraViewGesturesTest {
 
     /** A finger held still past the long-press timeout, with the main thread run meanwhile. */
     private void longPress(float x, float y) {
+        if (cameraView.getParent() == null) {
+            // A long click asks the parent for a context menu, as on a screen.
+            new FrameLayout(cameraView.getContext()).addView(cameraView);
+            cameraView.layout(0, 0, 1000, HEIGHT);
+        }
         long down = now;
         long held = ViewConfiguration.getLongPressTimeout() + 50;
         touch(down, down, MotionEvent.ACTION_DOWN, x, y);

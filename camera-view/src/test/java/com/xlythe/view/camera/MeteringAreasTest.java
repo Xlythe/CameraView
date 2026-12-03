@@ -72,7 +72,8 @@ public class MeteringAreasTest {
 
         Rect spot = MeteringAreas.forMetering(CameraView.Metering.SPOT, corner, 1).get(0).rect;
 
-        assertEquals(new Rect(920, 920, 1000, 1000), spot);
+        // Its centre, (950, 975), is held 40 in from the edges.
+        assertEquals(new Rect(910, 920, 990, 1000), spot);
     }
 
     /** A camera that takes no regions is left to meter as it does by itself. */

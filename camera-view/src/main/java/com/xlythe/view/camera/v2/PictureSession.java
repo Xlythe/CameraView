@@ -1350,12 +1350,8 @@ class PictureSession extends PreviewSession {
         }
     }
 
-    /**
-     * A metering region moved onto the unbinned sensor, or null when it cannot be: a request in
-     * maximum resolution mode reads its regions against the larger array.
-     */
+    /** Metering regions moved onto the unbinned sensor, leaving out any that cannot be. */
     @RequiresApi(31)
-    @Nullable
     @NonNull
     private MeteringRectangle[] toMaximumResolution(@NonNull MeteringRectangle[] regions) {
         List<MeteringRectangle> converted = new ArrayList<>();
@@ -1368,6 +1364,12 @@ class PictureSession extends PreviewSession {
         return converted.toArray(new MeteringRectangle[0]);
     }
 
+    /**
+     * A metering region moved onto the unbinned sensor, or null when it cannot be: a request in
+     * maximum resolution mode reads its regions against the larger array.
+     */
+    @RequiresApi(31)
+    @Nullable
     private MeteringRectangle toMaximumResolution(@Nullable MeteringRectangle metering) {
         if (metering == null) {
             return null;
