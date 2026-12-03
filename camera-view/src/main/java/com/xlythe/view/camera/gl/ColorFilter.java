@@ -18,8 +18,12 @@ import java.nio.FloatBuffer;
  * renderer of your own.
  *
  * <p>The matrix can be changed between frames without restarting anything.</p>
+ *
+ * <p>Where the camera streams HLG into the effect, for an output that is HDR, the matrix is
+ * applied to the frame's colours as sRGB carried on past white, so it does to them what it does
+ * to an SDR frame's.</p>
  */
-public final class ColorFilter implements FrameRenderer {
+public final class ColorFilter implements HdrFrameRenderer {
     /** The tag this logs under. */
     private static final String TAG = "ColorFilter";
 
@@ -61,10 +65,32 @@ public final class ColorFilter implements FrameRenderer {
             + "  gl_FragColor = clamp(uColorMatrix * vec4(colour.rgb, 1.0), 0.0, 1.0);\n"
             + "}\n";
 
+    /**
+     * Puts each pixel of an HLG frame, which is a 2D texture of HLG values, through the colour
+     * matrix, leaving it HLG. The matrix is applied to the pixel's sRGB values, as on an SDR
+     * frame, carried on past white for highlights: within SDR's range the result is what the SDR
+     * program gives, and a highlight stays brighter than white.
+     */
+    private static final String FRAGMENT_SHADER_HLG =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "uniform mat4 uColorMatrix;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + HdrToneMap.EXTENDED_SRGB
+            + "void main() {\n"
+            + "  vec3 colour = hlgToExtendedSrgb(texture2D(uTexture, vTextureCoordinate).rgb);\n"
+            + "  vec3 filtered = max((uColorMatrix * vec4(colour, 1.0)).rgb, 0.0);\n"
+            + "  gl_FragColor = vec4(extendedSrgbToHlg(filtered), 1.0);\n"
+            + "}\n";
+
     /** The colour matrix the next frame is drawn with, guarded by itself. */
     private final float[] mMatrix = ColorMatrix.identity();
 
-    /** The compiled program, or 0 before the renderer starts. */
+    /** The program for an SDR frame in the camera's external texture, or 0 before starting. */
     private int mProgram;
     /** The location of the vertex position attribute. */
     private int mPositionHandle;
@@ -74,6 +100,21 @@ public final class ColorFilter implements FrameRenderer {
     private int mTextureMatrixHandle;
     /** The location of the colour matrix. */
     private int mColorMatrixHandle;
+    /**
+     * The program for an HLG frame in a 2D texture, or 0 until the first HLG frame. Built then
+     * rather than on start, so a filter that is never handed HLG builds nothing more.
+     */
+    private int mHlgProgram;
+    /** Whether the HLG program failed to build, after which HLG frames go through unfiltered. */
+    private boolean mHlgFailed;
+    /** The HLG program's vertex position attribute. */
+    private int mHlgPositionHandle;
+    /** The HLG program's texture coordinate attribute. */
+    private int mHlgTextureCoordinateHandle;
+    /** The HLG program's texture transform. */
+    private int mHlgTextureMatrixHandle;
+    /** The HLG program's colour matrix. */
+    private int mHlgColorMatrixHandle;
     /** The quad's positions and texture coordinates, or null while the renderer is stopped. */
     @Nullable private FloatBuffer mVertices;
     /** Whether the program failed to build, after which frames go through unchanged. */
@@ -138,38 +179,88 @@ public final class ColorFilter implements FrameRenderer {
         }
     }
 
+    /**
+     * Builds the program for an HLG frame beside the SDR one, once. A driver that refuses it still
+     * filters SDR; an HLG frame then goes through unfiltered.
+     */
+    private void startHlgProgram() {
+        if (mHlgProgram != 0 || mHlgFailed) {
+            return;
+        }
+        try {
+            int vertexShader = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
+            int fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER_HLG);
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, vertexShader);
+            GLES20.glAttachShader(program, fragmentShader);
+            GLES20.glLinkProgram(program);
+            int[] linked = new int[1];
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
+            if (linked[0] == 0) {
+                String log = GLES20.glGetProgramInfoLog(program);
+                GLES20.glDeleteProgram(program);
+                throw new IllegalStateException("HLG filter program would not link: " + log);
+            }
+            GLES20.glDeleteShader(vertexShader);
+            GLES20.glDeleteShader(fragmentShader);
+            mHlgPositionHandle = GLES20.glGetAttribLocation(program, "aPosition");
+            mHlgTextureCoordinateHandle =
+                    GLES20.glGetAttribLocation(program, "aTextureCoordinate");
+            mHlgTextureMatrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix");
+            mHlgColorMatrixHandle = GLES20.glGetUniformLocation(program, "uColorMatrix");
+            mHlgProgram = program;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to build the HLG filter program; HDR frames go through unfiltered",
+                    error);
+            mHlgProgram = 0;
+            mHlgFailed = true;
+        }
+    }
+
     @Override
     public boolean onDrawFrame(@NonNull GlFrame frame) {
         if (mFailed || mVertices == null) {
             return false;
         }
+        boolean hlg = frame.getTextureTarget() == GLES20.GL_TEXTURE_2D;
+        if (hlg) {
+            startHlgProgram();
+            if (mHlgProgram == 0) {
+                return false;
+            }
+        }
         float[] colorMatrix = new float[ColorMatrix.SIZE];
         synchronized (mMatrix) {
             System.arraycopy(mMatrix, 0, colorMatrix, 0, ColorMatrix.SIZE);
         }
+        int target = hlg ? GLES20.GL_TEXTURE_2D : GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+        int positionHandle = hlg ? mHlgPositionHandle : mPositionHandle;
+        int textureCoordinateHandle = hlg ? mHlgTextureCoordinateHandle : mTextureCoordinateHandle;
 
         GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
-        GLES20.glUseProgram(mProgram);
+        GLES20.glUseProgram(hlg ? mHlgProgram : mProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, frame.getTextureName());
-        GLES20.glUniformMatrix4fv(mTextureMatrixHandle, 1, false, frame.getTextureMatrix(), 0);
-        GLES20.glUniformMatrix4fv(mColorMatrixHandle, 1, false, colorMatrix, 0);
+        GLES20.glBindTexture(target, frame.getTextureName());
+        GLES20.glUniformMatrix4fv(hlg ? mHlgTextureMatrixHandle : mTextureMatrixHandle, 1, false,
+                frame.getTextureMatrix(), 0);
+        GLES20.glUniformMatrix4fv(hlg ? mHlgColorMatrixHandle : mColorMatrixHandle, 1, false,
+                colorMatrix, 0);
 
         int stride = FLOATS_PER_VERTEX * BYTES_PER_FLOAT;
         mVertices.position(0);
-        GLES20.glVertexAttribPointer(mPositionHandle, COORDINATES_PER_ATTRIBUTE,
+        GLES20.glVertexAttribPointer(positionHandle, COORDINATES_PER_ATTRIBUTE,
                 GLES20.GL_FLOAT, false, stride, mVertices);
-        GLES20.glEnableVertexAttribArray(mPositionHandle);
+        GLES20.glEnableVertexAttribArray(positionHandle);
         mVertices.position(COORDINATES_PER_ATTRIBUTE);
-        GLES20.glVertexAttribPointer(mTextureCoordinateHandle, COORDINATES_PER_ATTRIBUTE,
+        GLES20.glVertexAttribPointer(textureCoordinateHandle, COORDINATES_PER_ATTRIBUTE,
                 GLES20.GL_FLOAT, false, stride, mVertices);
-        GLES20.glEnableVertexAttribArray(mTextureCoordinateHandle);
+        GLES20.glEnableVertexAttribArray(textureCoordinateHandle);
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, VERTEX_COUNT);
 
-        GLES20.glDisableVertexAttribArray(mPositionHandle);
-        GLES20.glDisableVertexAttribArray(mTextureCoordinateHandle);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
+        GLES20.glDisableVertexAttribArray(positionHandle);
+        GLES20.glDisableVertexAttribArray(textureCoordinateHandle);
+        GLES20.glBindTexture(target, 0);
         GLES20.glUseProgram(0);
         return true;
     }
@@ -180,6 +271,11 @@ public final class ColorFilter implements FrameRenderer {
             GLES20.glDeleteProgram(mProgram);
             mProgram = 0;
         }
+        if (mHlgProgram != 0) {
+            GLES20.glDeleteProgram(mHlgProgram);
+            mHlgProgram = 0;
+        }
+        mHlgFailed = false;
         mVertices = null;
     }
 

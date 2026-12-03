@@ -20,6 +20,7 @@ import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureDelivery;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 
@@ -34,6 +35,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -43,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -490,9 +493,13 @@ public class RawCaptureTest {
         FakeCamera2.idleMainLooper();
         runWrites();
         assertTrue("the JPEG is on disc", output.isFile());
-        // The camera closes before the RAW frame arrives, so the DNG is never written.
+        // The camera closes before the RAW frame arrives, and is kept for it, but it never comes,
+        // so the DNG is never written.
         module.close();
         FakeCamera2.idleMainLooper();
+        assertEquals("nothing is reported while the closed camera waits", 0, failures.get());
+        ShadowLooper.idleMainLooper(ReflectionHelpers.<Long>getStaticField(ICameraModule.class,
+                "FINISH_PICTURE_TIMEOUT_MILLIS"), TimeUnit.MILLISECONDS);
         runWrites();
 
         assertEquals(1, failures.get());

@@ -401,28 +401,37 @@ public class LegacyParityTest {
                 ShadowSlowPictureCamera.getRequestCount());
     }
 
-    /** A picture being taken when the camera closes does not hold up the next camera's. */
+    /**
+     * A picture past its shutter when the camera closes is finished, and the camera opened again
+     * meanwhile takes the next once it is in, rather than being held up by it.
+     */
     @Test
     @Config(shadows = {ShadowSlowPictureCamera.class})
-    public void closingTheCameraEndsThePictureBeingTaken() throws Exception {
+    public void closingTheCameraFinishesThePictureBeingTaken() throws Exception {
         AtomicReference<Boolean> failed = new AtomicReference<>(false);
+        List<String> captured = new ArrayList<>();
         cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
             @Override public void onImageConfirmation() {}
-            @Override public void onImageCaptured(File file) {}
+            @Override public void onImageCaptured(File file) { captured.add(file.getName()); }
             @Override public void onFailure() { failed.set(true); }
         });
+        ShadowPausedAsyncTask.overrideExecutor(Runnable::run);
         File directory = RuntimeEnvironment.getApplication().getCacheDir();
         module.open();
         idle();
-        module.takePicture(new File(directory, "abandoned.jpg"));
+        module.takePicture(new File(directory, "finished.jpg"));
         module.close();
         module.open();
+        idle();
+        ShadowSlowPictureCamera.deliverPicture(
+                new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9});
         idle();
 
         module.takePicture(new File(directory, "next.jpg"));
         idle();
 
         assertFalse(failed.get());
+        assertEquals(Arrays.asList("finished.jpg"), captured);
         assertEquals(2, ShadowSlowPictureCamera.getRequestCount());
     }
 

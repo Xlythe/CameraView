@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
@@ -24,6 +25,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
@@ -41,7 +43,11 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public abstract class ICameraModule {
     public static final String TAG = CameraView.TAG;
@@ -79,6 +85,11 @@ public abstract class ICameraModule {
     private boolean mTorchEnabled;
     /** Whether low-light boost is requested. */
     private boolean mLowLightBoostEnabled;
+    /**
+     * How many frames a second the next recording is taken at for slow motion, or 0 to record
+     * normally. Read once when a recording starts. See {@link CameraView#setSlowMotionFrameRate}.
+     */
+    private int mSlowMotionFrameRate;
     /** Whether the camera's sounds are wanted. Set from any thread, read on the camera's. */
     private volatile boolean mShutterSoundEnabled = true;
     /** The click and recording tones, for a backend the platform plays none for. */
@@ -110,8 +121,29 @@ public abstract class ICameraModule {
     @Nullable
     private MotionPhotos mMotionPhotos;
 
+    /**
+     * Carries the preview between the transforms of the sessions before and after a recording
+     * starts or stops. Touched on the main thread only.
+     */
+    private final PreviewTransition mPreviewTransition;
+
+    /**
+     * Writes captures' ambient conditions one at a time, in order, on a thread that ends when
+     * idle.
+     */
+    private final Executor mAmbientWriter = new ThreadPoolExecutor(
+            0, 1, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+
+    /** How many captures are waiting on {@link #mAmbientWriter} to be handed on. */
+    private final AtomicInteger mPendingAmbientWrites = new AtomicInteger();
+
+    /** Hands captures on once their conditions are written. */
+    private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
+
     public ICameraModule(CameraView view) {
         mView = view;
+        mPreviewTransition = new PreviewTransition(view::setTransform,
+                view.getResources().getInteger(android.R.integer.config_shortAnimTime));
     }
 
     public Context getContext() {
@@ -141,6 +173,19 @@ public abstract class ICameraModule {
     @Nullable
     public final Location getLocation() {
         return mView.getLocationTracker().getLocation();
+    }
+
+    /**
+     * The conditions to record with a capture, from whichever ambient sensors the device has,
+     * or null when it has none or none has reported.
+     *
+     * <p>Never waits for a reading, so a capture can ask from whichever thread it finishes on.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    public final AmbientConditions getAmbientConditions() {
+        return mView.getAmbientSensors().getConditions();
     }
 
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
@@ -435,6 +480,27 @@ public abstract class ICameraModule {
         return mView.getSurfaceTexture();
     }
 
+    /**
+     * Sizes the preview's buffers for the stream this backend writes into them, and keeps that
+     * size when the view is resized, which would otherwise reset it to the view's size.
+     *
+     * @param owner the stream writing at this size, which alone can let it go again with
+     *     {@link #clearPreviewBufferSize}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void setPreviewBufferSize(@NonNull Object owner,
+            @NonNull SurfaceTexture texture, int width, int height) {
+        mView.setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at {@code owner}'s size, once it no longer streams. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void clearPreviewBufferSize(@NonNull Object owner) {
+        mView.clearPreviewBufferSize(owner);
+    }
+
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
     }
@@ -453,7 +519,49 @@ public abstract class ICameraModule {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
         } else {
-            mView.setTransform(matrix);
+            mPreviewTransition.set(matrix);
+        }
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * <p>Like {@link #setTransform}, except that the transform of a session rebuilt to start or
+     * stop recording, announced with {@link #expectPreviewTransition}, is reached without the
+     * preview jumping. See {@link PreviewTransition}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, int bufferWidth, int bufferHeight) {
+        setPreviewTransform(matrix, null, bufferWidth, bufferHeight);
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * @param equivalent the transform that shows, on this buffer, what the preview shows now,
+     *     when this buffer is another size than the one before it; null when that is not known
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, @Nullable Matrix equivalent,
+            int bufferWidth, int bufferHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(() -> setPreviewTransform(matrix, equivalent, bufferWidth, bufferHeight));
+        } else {
+            mPreviewTransition.show(matrix, equivalent, bufferWidth, bufferHeight,
+                    mView.getWidth(), mView.getHeight());
+        }
+    }
+
+    /**
+     * Says that the next preview transform comes from a session rebuilt to start or stop
+     * recording, so that it is held or glided to rather than snapped to.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void expectPreviewTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(this::expectPreviewTransition);
+        } else {
+            mPreviewTransition.expect();
         }
     }
 
@@ -465,10 +573,40 @@ public abstract class ICameraModule {
      */
     public abstract void open();
 
-    /*
-     * Closes the camera.
+    /**
+     * Closes the camera, without losing a capture the camera has already started.
+     *
+     * <p>A close is not the user cancelling: it is an activity pausing, an app switch, or a lens
+     * toggle, any of which can land a moment after the shutter button. So every backend draws the
+     * same line, at the shutter:</p>
+     *
+     * <ul>
+     *   <li>A picture whose shutter has fired, which is the moment {@link #onShutter} reports, is
+     *       finished. The camera stays open, with its preview stopped, until the picture's frame
+     *       arrives, and is then released; the picture is saved and reported as usual. A camera
+     *       that never delivers the frame is given up on after
+     *       {@link #FINISH_PICTURE_TIMEOUT_MILLIS}, and the picture fails.</li>
+     *   <li>A picture whose shutter has not fired fails at once, through {@link #onImageFailed}.
+     *       It may still be metering for its flash, and finishing it would mean firing the flash
+     *       and holding the camera after the user has gone, for a frame the user never saw
+     *       exposed. An app that heard onShutter therefore always hears about the picture.</li>
+     *   <li>A recording is stopped and finalized before the camera goes, and reported as usual.
+     *   </li>
+     * </ul>
+     *
+     * <p>Opening again while a picture finishes takes effect once the picture is in, since the
+     * camera it would open may be the one still finishing.</p>
      */
     public abstract void close();
+
+    /**
+     * How long a closed camera keeps waiting for a picture it has already exposed.
+     *
+     * <p>A frame normally arrives within a second of its shutter, so this only bounds a camera
+     * that has stopped answering, which would otherwise hold the device open indefinitely.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected static final long FINISH_PICTURE_TIMEOUT_MILLIS = 10_000;
 
     /**
      * Takes a picture. Set a OnImageCapturedListener to be
@@ -491,12 +629,15 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
-        MotionPhotos motionPhotos = mMotionPhotos;
-        if (motionPhotos != null
-                && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
-            return;
-        }
-        mView.showImageConfirmation(file, files);
+        // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
+        attachAmbientConditions(files, () -> {
+            MotionPhotos motionPhotos = mMotionPhotos;
+            if (motionPhotos != null
+                    && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
+                return;
+            }
+            mView.showImageConfirmation(file, files);
+        });
     }
 
     public void onImageFailed() {
@@ -664,7 +805,8 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        mView.showVideoConfirmation(file);
+        attachAmbientConditions(Collections.singletonList(file),
+                () -> mView.showVideoConfirmation(file));
     }
 
     /**
@@ -694,6 +836,60 @@ public abstract class ICameraModule {
         VideoMetadata.write(file, metadata);
     }
 
+    /**
+     * Records the conditions a capture was taken in, from the ambient sensors, in each of its
+     * files that can keep them, then hands the capture on, on the main thread.
+     *
+     * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
+     * thread of its own rather than the main one, one capture at a time and in the order they
+     * arrived. A device with none of the sensors leaves the files as they are and hands the
+     * capture on at once, unless one before it is still being written, which it waits behind
+     * to keep the order.</p>
+     *
+     * <p>It runs on the thread the capture is handed over on, which is the main one, and has no
+     * thread annotation of its own. A video is handed over from inside the recorder's
+     * {@code stopRecording}, which lint takes for a worker thread, so a main-thread annotation
+     * here would fail every backend's video path. A picture's hand-off is held to the main
+     * thread by the view's own {@code showImageConfirmation}.</p>
+     */
+    private void attachAmbientConditions(@NonNull List<File> files, @NonNull Runnable then) {
+        AmbientConditions conditions = getAmbientConditions();
+        if (conditions == null && mPendingAmbientWrites.get() == 0) {
+            then.run();
+            return;
+        }
+        mPendingAmbientWrites.incrementAndGet();
+        mAmbientWriter.execute(() -> {
+            writeAmbientConditions(files, conditions);
+            mAmbientHandOff.post(() -> {
+                mPendingAmbientWrites.decrementAndGet();
+                then.run();
+            });
+        });
+    }
+
+    /** Writes the conditions into each file that can keep them, logging those that cannot. */
+    @WorkerThread
+    private static void writeAmbientConditions(@NonNull List<File> files,
+            @Nullable AmbientConditions conditions) {
+        if (conditions == null) {
+            return;
+        }
+        for (File file : files) {
+            if (file == null || !file.exists()) {
+                continue;
+            }
+            try {
+                MediaTags tags = MediaTags.open(file);
+                if (tags.setAmbientConditions(conditions)) {
+                    tags.save();
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Unable to record the conditions in " + file, e);
+            }
+        }
+    }
+
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
     private static String isoDate(long timestamp) {
         SimpleDateFormat format =
@@ -719,6 +915,16 @@ public abstract class ICameraModule {
     public abstract void toggleCamera();
 
     public abstract boolean hasFrontFacingCamera();
+
+    /**
+     * Whether a second view on the other lens can open beside this one, with both previewing and
+     * each able to record or stream at the same time. False here: the old camera API streams one
+     * camera at a time.
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
 
     public abstract boolean isUsingFrontFacingCamera();
 
@@ -1025,6 +1231,35 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** See {@link CameraView#setSlowMotionFrameRate}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            throw new IllegalArgumentException(
+                    "Slow-motion frame rate cannot be negative: " + framesPerSecond);
+        }
+        mSlowMotionFrameRate = framesPerSecond;
+    }
+
+    /** The frame rate the next recording is taken at for slow motion, or 0 to record normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 0)
+    public synchronized int getSlowMotionFrameRate() {
+        return mSlowMotionFrameRate;
+    }
+
+    /**
+     * The frame rates the active camera records slow motion at, slowest first; empty for a
+     * backend or a camera that cannot.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public List<Integer> getSupportedSlowMotionFrameRates() {
+        return Collections.emptyList();
+    }
+
     /**
      * Whether the camera is configured and can be used right now.
      *
@@ -1234,6 +1469,17 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onPreviewFrameShown() {}
+
+    /**
+     * Called by the view as it takes each new preview frame, before it draws it, so that a
+     * transform waiting for a new buffer's first frame is drawn with it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void dispatchPreviewFrameShown() {
+        mPreviewTransition.onFrameShown();
+        onPreviewFrameShown();
+    }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;

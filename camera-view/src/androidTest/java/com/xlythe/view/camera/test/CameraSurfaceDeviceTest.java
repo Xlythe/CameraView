@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -84,35 +85,37 @@ public final class CameraSurfaceDeviceTest {
         AtomicReference<File> saved = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setImageConfirmationEnabled(true);
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {
-                    pending.countDown();
-                }
+            onMain(() -> {
+                camera.setImageConfirmationEnabled(true);
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {
+                        pending.countDown();
+                    }
 
-                @Override public void onImageCaptured(File confirmed) {
-                    saved.set(confirmed);
-                    captured.countDown();
-                }
+                    @Override public void onImageCaptured(File confirmed) {
+                        saved.set(confirmed);
+                        captured.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    pending.countDown();
-                    captured.countDown();
-                }
+                    @Override public void onFailure() {
+                        pending.countDown();
+                        captured.countDown();
+                    }
+                });
+
+                camera.takePicture(file);
             });
-
-            camera.takePicture(file);
             assertTrue("the capture never asked for confirmation",
                     pending.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-            assertTrue("a pending picture should say so",
-                    camera.isImageConfirmationPending());
-            // On the main thread, because confirming swaps the preview back and that is a View
-            // operation - the same thread a button's click handler would call it from.
-            onMain(camera::confirmPicture);
+            onMain(() -> {
+                assertTrue("a pending picture should say so",
+                        camera.isImageConfirmationPending());
+                camera.confirmPicture();
+            });
             assertTrue("confirming never reported",
                     captured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             assertFalse("nothing is pending once it is confirmed",
-                    camera.isImageConfirmationPending());
+                    onMain(camera::isImageConfirmationPending));
         });
 
         assertNotNull("the confirmed picture was not reported", saved.get());
@@ -127,27 +130,29 @@ public final class CameraSurfaceDeviceTest {
         AtomicBoolean reported = new AtomicBoolean();
 
         withOpenCamera(camera -> {
-            camera.setImageConfirmationEnabled(true);
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {
-                    pending.countDown();
-                }
+            onMain(() -> {
+                camera.setImageConfirmationEnabled(true);
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {
+                        pending.countDown();
+                    }
 
-                @Override public void onImageCaptured(File confirmed) {
-                    reported.set(true);
-                }
+                    @Override public void onImageCaptured(File confirmed) {
+                        reported.set(true);
+                    }
 
-                @Override public void onFailure() {
-                    pending.countDown();
-                }
+                    @Override public void onFailure() {
+                        pending.countDown();
+                    }
+                });
+
+                camera.takePicture(file);
             });
-
-            camera.takePicture(file);
             assertTrue(pending.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             onMain(camera::rejectPicture);
             sleep(500);
             assertFalse("a rejected picture must not be reported as captured", reported.get());
-            assertFalse(camera.isImageConfirmationPending());
+            assertFalse(onMain(camera::isImageConfirmationPending));
         });
 
         assertFalse("a rejected picture should be gone", file.exists() && file.length() > 0);
@@ -168,8 +173,8 @@ public final class CameraSurfaceDeviceTest {
 
         withOpenCamera(camera -> {
             try {
-                camera.enterBarcodeScanner(barcodes -> results.incrementAndGet(),
-                        Barcode.Format.QR_CODE);
+                onMain(() -> camera.enterBarcodeScanner(barcodes -> results.incrementAndGet(),
+                        Barcode.Format.QR_CODE));
                 started.set(true);
             } catch (RuntimeException error) {
                 // ML Kit is delivered by Play services, which an image without them lacks.
@@ -177,7 +182,7 @@ public final class CameraSurfaceDeviceTest {
             }
             if (started.get()) {
                 sleep(5_000);
-                camera.exitBarcodeScanner();
+                onMain(camera::exitBarcodeScanner);
             }
         });
 
@@ -193,14 +198,14 @@ public final class CameraSurfaceDeviceTest {
         AtomicBoolean playing = new AtomicBoolean();
 
         withOpenCamera(camera -> {
-            VideoStream stream = camera.stream(new VideoStream.Params.Builder()
+            VideoStream stream = onMain(() -> camera.stream(new VideoStream.Params.Builder()
                     .setAudioEnabled(true)
                     .setVideoEnabled(true)
                     .setMaxSize(new Size(640, 480))
                     .setBitRate(1_000_000)
                     .setIFrameInterval(1)
                     .setIsLossy(true)
-                    .build());
+                    .build()));
             held.set(stream);
             assertTrue("an audio stream should carry audio", stream.hasAudio());
             assertTrue(stream.hasVideo());
@@ -233,21 +238,23 @@ public final class CameraSurfaceDeviceTest {
         AtomicReference<File> saved = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                @Override public void onVideoConfirmation() {}
+            onMain(() -> {
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
 
-                @Override public void onVideoCaptured(File captured) {
-                    saved.set(captured);
-                    recorded.countDown();
-                }
+                    @Override public void onVideoCaptured(File captured) {
+                        saved.set(captured);
+                        recorded.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    recorded.countDown();
-                }
+                    @Override public void onFailure() {
+                        recorded.countDown();
+                    }
+                });
+                camera.startRecording(file);
             });
-            camera.startRecording(file);
             sleep(5_000);
-            camera.stopRecording();
+            onMain(camera::stopRecording);
             assertTrue(recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
 
@@ -280,12 +287,14 @@ public final class CameraSurfaceDeviceTest {
         AtomicBoolean reopened = new AtomicBoolean();
 
         withOpenCamera(camera -> {
-            camera.close();
+            onMain(camera::close);
             sleep(1_500);
-            assertFalse("a closed camera is not open", camera.isOpen());
-            camera.open();
+            onMain(() -> {
+                assertFalse("a closed camera is not open", camera.isOpen());
+                camera.open();
+            });
             sleep(4_000);
-            reopened.set(camera.isOpen());
+            reopened.set(onMain(camera::isOpen));
         });
 
         assertTrue("the camera has to come back from a close", reopened.get());
@@ -299,29 +308,31 @@ public final class CameraSurfaceDeviceTest {
         DeviceState.assumeTheLampMayBeLit();
 
         withOpenCamera(camera -> {
-            camera.setTorchEnabled(true);
+            onMain(() -> camera.setTorchEnabled(true));
             sleep(300);
-            camera.setTorchEnabled(false);
+            onMain(() -> camera.setTorchEnabled(false));
 
-            if (camera.isExposureCompensationSupported()) {
-                camera.setExposureCompensation(1);
+            if (onMain(camera::isExposureCompensationSupported)) {
+                onMain(() -> camera.setExposureCompensation(1));
                 sleep(300);
             }
-            if (camera.isStabilizationSupported()) {
-                camera.setStabilizationEnabled(true);
+            if (onMain(camera::isStabilizationSupported)) {
+                onMain(() -> camera.setStabilizationEnabled(true));
                 sleep(1_000);
             }
-            if (camera.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3)) {
-                camera.setColorSpace(CameraView.ColorSpace.DISPLAY_P3);
+            if (onMain(() -> camera.isColorSpaceSupported(CameraView.ColorSpace.DISPLAY_P3))) {
+                onMain(() -> camera.setColorSpace(CameraView.ColorSpace.DISPLAY_P3));
                 sleep(2_000);
             }
-            camera.setPictureQuality(85);
-            camera.focus(new Rect(-50, -50, 50, 50), new Rect(-150, -150, 150, 150));
+            onMain(() -> {
+                camera.setPictureQuality(85);
+                camera.focus(new Rect(-50, -50, 50, 50), new Rect(-150, -150, 150, 150));
+            });
             sleep(500);
 
-            reported.set("flash=" + camera.getFlash()
+            onMain(() -> reported.set("flash=" + camera.getFlash()
                     + " quality=" + camera.getPictureQuality()
-                    + " colorSpace=" + camera.getColorSpace());
+                    + " colorSpace=" + camera.getColorSpace()));
         });
 
         assertNotNull(reported.get());
@@ -373,12 +384,6 @@ public final class CameraSurfaceDeviceTest {
 
     /** The activity hosting the camera for the test in progress. */
     private CameraTestActivity mActivity;
-
-    /** Runs on the main thread and waits, which is where every View operation belongs. */
-    private void onMain(Runnable runnable) {
-        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-                .runOnMainSync(runnable);
-    }
 
     private interface CameraAction {
         void run(CameraView camera) throws Exception;

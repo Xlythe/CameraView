@@ -12,5 +12,6 @@
 *.jar binary
 *.png binary
 *.webp binary
+*.jxl binary
 *.ttf binary
 *.keystore binary

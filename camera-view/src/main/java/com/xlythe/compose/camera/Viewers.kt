@@ -2,6 +2,7 @@ package com.xlythe.compose.camera
 
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.widget.ImageView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -129,6 +130,12 @@ fun Photosphere(
  * @param showProgress Whether a thin line shows how far playback has got.
  * @param showError Whether the library's icon shows in place of a file that cannot be shown;
  *     turn it off to show your own from [onFailed].
+ * @param scaleType Where a picture or video is placed, as [ImageView] places a picture for the same
+ *     scale type: [ImageView.ScaleType.FIT_CENTER] shows all of it, and
+ *     [ImageView.ScaleType.CENTER_CROP] fills the view, cropping evenly what overflows, as a
+ *     thumbnail does. See [MediaView.setScaleType].
+ * @param looping Whether a video starts again from the beginning when it ends.
+ * @param volume How loud a video or sound plays, from 0 to 1.
  * @param onLoaded Called once the file is showing, with what it shows as.
  * @param onFailed Called if it cannot be shown, including after it showed if it cannot play.
  */
@@ -143,6 +150,9 @@ fun Media(
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
     showError: Boolean = true,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    looping: Boolean = false,
+    volume: Float = 1f,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
@@ -202,6 +212,9 @@ fun Media(
             view.isTapToPlayEnabled = tapToPlay
             view.isHoldToPlayEnabled = holdToPlay
             view.isProgressVisible = showProgress
+            view.scaleType = scaleType
+            view.isLooping = looping
+            view.volume = volume
             if (file != null) view.setFile(file) else view.setUri(uri)
             // After the file, which forgets the text of the one before it.
             view.setRecognizedText(recognizedText)
@@ -215,8 +228,10 @@ fun Media(
  * HDR, so [hdr] is ignored.
  */
 @Deprecated("HDR is decided by the media and the display. Drop hdr.",
-    ReplaceWith("Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, " +
-        "showProgress, showError, onLoaded, onFailed)"))
+    ReplaceWith("Media(modifier = modifier, file = file, uri = uri, type = type, " +
+        "gyroscope = gyroscope, tapToPlay = tapToPlay, holdToPlay = holdToPlay, " +
+        "showProgress = showProgress, showError = showError, onLoaded = onLoaded, " +
+        "onFailed = onFailed)"))
 @Composable
 fun Media(
     modifier: Modifier = Modifier,
@@ -232,8 +247,9 @@ fun Media(
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
 ) {
-    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
-        onLoaded, onFailed)
+    Media(modifier = modifier, file = file, uri = uri, type = type, gyroscope = gyroscope,
+        tapToPlay = tapToPlay, holdToPlay = holdToPlay, showProgress = showProgress,
+        showError = showError, onLoaded = onLoaded, onFailed = onFailed)
 }
 
 /**

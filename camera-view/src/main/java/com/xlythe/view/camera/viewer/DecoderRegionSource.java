@@ -15,25 +15,45 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.util.ArrayDeque;
 
 /**
  * A picture decoded a piece at a time by the platform's region decoder, which reads JPEG, PNG and
  * WebP (and HEIF on newer releases) straight from the file without holding it in memory.
+ *
+ * <p>A region decoder decodes one piece at a time, so from Android 7.0 a second one is opened on
+ * the same file when two threads decode at once. Each maps the file rather than reading through
+ * the descriptor, so they share no position in it.</p>
  */
 final class DecoderRegionSource implements RegionSource {
-    /** Guards the decoder and descriptor, which close while a worker may be decoding. */
+    /** The most decoders open on one picture, each decoding a piece on a thread of its own. */
+    static final int MAX_DECODERS = 2;
+
+    /** Guards the decoders and descriptor, which close while a worker may be decoding. */
     private final Object mLock = new Object();
 
-    /** The decoder, or null once closed. */
+    /** Decoders not decoding right now. */
     @GuardedBy("mLock")
-    @Nullable
-    private BitmapRegionDecoder mDecoder;
+    private final ArrayDeque<BitmapRegionDecoder> mIdle = new ArrayDeque<>();
 
-    /** The file the decoder reads, held open for as long as it does. */
+    /** How many decoders are open, idle or decoding. */
+    @GuardedBy("mLock")
+    private int mOpen;
+
+    /** How many decoders may be open at once. */
+    @GuardedBy("mLock")
+    private int mMaxDecoders = Build.VERSION.SDK_INT >= 24 ? MAX_DECODERS : 1;
+
+    /** Whether the picture has been let go of. */
+    @GuardedBy("mLock")
+    private boolean mClosed;
+
+    /** The file the decoders read, held open for as long as one does; null once let go of. */
     @GuardedBy("mLock")
     @Nullable
     private ParcelFileDescriptor mDescriptor;
@@ -58,7 +78,8 @@ final class DecoderRegionSource implements RegionSource {
     private DecoderRegionSource(@NonNull BitmapRegionDecoder decoder,
             @NonNull ParcelFileDescriptor descriptor, @NonNull Bitmap.Config config,
             @Nullable ColorSpace colorSpace) {
-        mDecoder = decoder;
+        mIdle.add(decoder);
+        mOpen = 1;
         mDescriptor = descriptor;
         mWidth = decoder.getWidth();
         mHeight = decoder.getHeight();
@@ -129,30 +150,110 @@ final class DecoderRegionSource implements RegionSource {
         return mHeight;
     }
 
+    /** Lets at most a number of decoders be open at once, for tests that compare. */
+    @VisibleForTesting
+    void setMaxDecoders(int count) {
+        synchronized (mLock) {
+            mMaxDecoders = count;
+        }
+    }
+
     @WorkerThread
     @Nullable
     @Override
     public Bitmap decode(@NonNull Rect region, int sampleSize) {
+        BitmapRegionDecoder decoder = takeDecoder();
+        if (decoder == null) {
+            return null;
+        }
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = sampleSize;
         // The picture's own colour space is kept, which for an HDR one is what makes it HDR.
         options.inPreferredConfig = mConfig;
-        // Held for the decode, so a close in the middle waits rather than freeing what the
-        // decoder is reading from. The decoder serialises its own calls anyway.
+        try {
+            Bitmap bitmap = decoder.decodeRegion(region, options);
+            if (bitmap != null && mColorSpace != null && Build.VERSION.SDK_INT >= 34) {
+                HdrStills.applyColorSpace(bitmap, mColorSpace);
+            }
+            return bitmap;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "Unable to decode " + region + " at 1/" + sampleSize, e);
+            return null;
+        } finally {
+            giveBack(decoder);
+        }
+    }
+
+    /**
+     * A decoder for this thread alone: an idle one, a new one while fewer than the most are
+     * open, or else the next to come back. Null once the picture is let go of.
+     */
+    @WorkerThread
+    @Nullable
+    private BitmapRegionDecoder takeDecoder() {
+        ParcelFileDescriptor descriptor;
         synchronized (mLock) {
-            if (mDecoder == null) {
-                return null;
-            }
-            try {
-                Bitmap bitmap = mDecoder.decodeRegion(region, options);
-                if (bitmap != null && mColorSpace != null && Build.VERSION.SDK_INT >= 34) {
-                    HdrStills.applyColorSpace(bitmap, mColorSpace);
+            while (true) {
+                if (mClosed) {
+                    return null;
                 }
-                return bitmap;
-            } catch (RuntimeException | OutOfMemoryError e) {
-                Log.w(TAG, "Unable to decode " + region + " at 1/" + sampleSize, e);
-                return null;
+                BitmapRegionDecoder idle = mIdle.poll();
+                if (idle != null) {
+                    return idle;
+                }
+                if (mOpen < mMaxDecoders && mDescriptor != null) {
+                    // Counted now, so a close meanwhile keeps the file open for it.
+                    mOpen++;
+                    descriptor = mDescriptor;
+                    break;
+                }
+                try {
+                    mLock.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
             }
+        }
+        BitmapRegionDecoder opened = null;
+        try {
+            opened = newDecoder(descriptor);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "Unable to open another decoder", e);
+        }
+        if (opened == null) {
+            synchronized (mLock) {
+                // Not tried again: the decoders already open take the work.
+                mMaxDecoders = Math.max(1, mOpen - 1);
+                closeOne();
+                mLock.notifyAll();
+            }
+            return takeDecoder();
+        }
+        return opened;
+    }
+
+    /** Hands a decoder back for the next decode, or closes it once the picture is let go of. */
+    @WorkerThread
+    private void giveBack(@NonNull BitmapRegionDecoder decoder) {
+        synchronized (mLock) {
+            if (mClosed) {
+                decoder.recycle();
+                closeOne();
+            } else {
+                mIdle.add(decoder);
+            }
+            mLock.notifyAll();
+        }
+    }
+
+    /** Counts a decoder gone, and lets go of the file once the last is. */
+    @GuardedBy("mLock")
+    private void closeOne() {
+        mOpen--;
+        if (mOpen <= 0 && mClosed && mDescriptor != null) {
+            closeQuietly(mDescriptor);
+            mDescriptor = null;
         }
     }
 
@@ -160,14 +261,21 @@ final class DecoderRegionSource implements RegionSource {
     @Override
     public void close() {
         synchronized (mLock) {
-            if (mDecoder != null) {
-                mDecoder.recycle();
-                mDecoder = null;
+            if (mClosed) {
+                return;
             }
-            if (mDescriptor != null) {
+            mClosed = true;
+            // A decoder in the middle of a decode is closed as it comes back.
+            BitmapRegionDecoder idle;
+            while ((idle = mIdle.poll()) != null) {
+                idle.recycle();
+                closeOne();
+            }
+            if (mOpen <= 0 && mDescriptor != null) {
                 closeQuietly(mDescriptor);
                 mDescriptor = null;
             }
+            mLock.notifyAll();
         }
     }
 
