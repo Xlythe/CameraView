@@ -49,26 +49,34 @@ public class PanoramaView extends LargeImageView {
         return mGPano != null && mGPano.isFullCircle();
     }
 
+    /**
+     * Opens filling the view from top to bottom, looking where the metadata says to. A strip to
+     * pan along is not placed by a scale type, which would shrink a long panorama to a sliver.
+     */
     @MainThread
     @Override
-    float minimumScale(@NonNull Viewport viewport) {
-        return viewport.fillHeightScale();
+    void place(@NonNull Viewport viewport, int imageWidth, int imageHeight) {
+        viewport.setPlacement(1f, 1f, 0.5f, 0.5f, false);
+        float scale = viewport.fillHeightScale();
+        viewport.reset(scale, scale, initialCenterX(imageWidth), imageHeight / 2f);
     }
 
-    /** The column that looks the way the metadata says to open, if it says and the picture has it. */
+    /**
+     * The column that looks the way the metadata says to open, if it says and the picture has
+     * it, or else the middle.
+     */
     @MainThread
-    @Override
-    float initialCenterX(int imageWidth) {
+    private float initialCenterX(int imageWidth) {
         GPano gpano = mGPano;
         if (gpano == null || Float.isNaN(gpano.initialHeadingDegrees)) {
-            return super.initialCenterX(imageWidth);
+            return imageWidth / 2f;
         }
         // How far round from the full panorama's left edge the heading is, as a fraction.
         double around = (gpano.initialHeadingDegrees - gpano.poseHeadingDegrees + 180.0) / 360.0;
         around -= Math.floor(around);
         double x = (around - gpano.left) / gpano.width;
         if (x < 0 || x > 1) {
-            return super.initialCenterX(imageWidth);
+            return imageWidth / 2f;
         }
         return (float) (x * imageWidth);
     }
