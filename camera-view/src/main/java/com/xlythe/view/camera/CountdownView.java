@@ -37,10 +37,9 @@ import java.text.NumberFormat;
  * set by the preview rather than the appearance, with a soft shadow so it reads on any scene.</p>
  *
  * <p>It is drawn in the library's visual language: the number as light, with a glow in its own
- * colour that blooms as each second starts, and a ring of the same light round it that drains as
- * the second runs out. Each number settles in on the shared spring and lets go as the next is
- * due, and the last second ticks once. With the system's animations off, the number and its ring
- * simply show for their second.</p>
+ * colour that blooms as each second starts. Each number settles in on the shared spring and lets
+ * go as the next is due, and the last second ticks once. With the system's animations off, the
+ * number simply shows for its second.</p>
  */
 final class CountdownView extends View {
     /** How long one number takes to come and go. */
@@ -71,13 +70,7 @@ final class CountdownView extends View {
     /** How long a number takes to settle in: half the shared pull, as a second is short. */
     private static final float ENTER_MILLIS = Motion.MORPH_MILLIS / 2f;
 
-    /** The ring's radius, against the number's size. */
-    private static final float RING_FRACTION = 0.62f;
-
-    /** How wide the ring's stroke is, in dp. */
-    private static final float RING_DP = 2f;
-
-    /** How opaque the glow round the number and the ring is. */
+    /** How opaque the glow round the number is. */
     private static final float GLOW_ALPHA = 0.45f;
 
     /** How wide the bloom as a second starts is in time, after it starts, in ms. */
@@ -119,23 +112,14 @@ final class CountdownView extends View {
     /** A moment to draw at instead of now, for tests; -1 to follow the clock. */
     private long mFrozenTime = -1;
 
-    /** Draws the glow round the number and its ring. */
+    /** Draws the glow round the number. */
     private final LightLine mLight;
-
-    /** Draws the ring's stroke. */
-    private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     /** The number's outline, for its glow; reused. */
     private final Path mGlyphs = new Path();
 
-    /** The ring, for its glow; reused. */
-    private final Path mRing = new Path();
-
-    /** Where a glow's path reaches; reused. */
+    /** Where the number's outline reaches; reused. */
     private final RectF mBounds = new RectF();
-
-    /** The ring's bounds; reused. */
-    private final RectF mRingBounds = new RectF();
 
     /** The system's animator duration scale, as of the number showing. */
     private float mScale = 1f;
@@ -147,9 +131,6 @@ final class CountdownView extends View {
         mShadowRadius = SHADOW_RADIUS_DP * density;
         mShadowDrop = SHADOW_DROP_DP * density;
         mLight = new LightLine(context, new Palette(context));
-        mRingPaint.setStyle(Paint.Style.STROKE);
-        mRingPaint.setStrokeCap(Paint.Cap.ROUND);
-        mRingPaint.setStrokeWidth(RING_DP * density);
         TypedValue value = new TypedValue();
         if (context.getTheme().resolveAttribute(android.R.attr.textAppearanceLarge, value, true)
                 && value.resourceId != 0) {
@@ -255,23 +236,10 @@ final class CountdownView extends View {
         // Centred on its digits' height rather than its line's, so it sits in the middle.
         float baseline = top + height / 2f - (mPaint.ascent() + mPaint.descent()) / 2f;
         float centreX = left + width / 2f;
-        float centreY = top + height / 2f;
         mLight.beginFrame();
 
-        // The ring drains clockwise from the top as the second runs out.
-        float radius = mPaint.getTextSize() * RING_FRACTION;
-        mRingBounds.set(centreX - radius, centreY - radius, centreX + radius, centreY + radius);
-        float sweep = 360f * (still ? 1f : 1f - progress);
-        mRing.rewind();
-        mRing.addArc(mRingBounds, -90f, sweep);
-        float glow = GLOW_ALPHA * shown * (1f + BLOOM_GLOW * bloom);
-        mLight.drawPathGlow(canvas, mRing, mRingBounds, mColor,
-                dp(LightLine.EDGE_GLOW_DP), glow);
-        mRingPaint.setColor(Palette.mix(mColor | 0xFF000000, Color.WHITE, 0.85f * bloom));
-        mRingPaint.setAlpha(Math.round(shown * Color.alpha(mColor)));
-        canvas.drawArc(mRingBounds, -90f, sweep, false, mRingPaint);
-
         // The number as light: a glow round its outline, then the number over it.
+        float glow = GLOW_ALPHA * shown * (1f + BLOOM_GLOW * bloom);
         mPaint.getTextPath(text, 0, text.length(), centreX, baseline, mGlyphs);
         mGlyphs.computeBounds(mBounds, false);
         mLight.drawPathGlow(canvas, mGlyphs, mBounds, mColor, dp(LightLine.EDGE_GLOW_DP), glow);

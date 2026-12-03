@@ -24,8 +24,9 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 /**
- * How the count looks in the library's visual language: its ring draining as each second runs
- * out, the last second's tick, and the count standing still with animations off.
+ * How the count looks in the library's visual language: the number settling in from larger, with
+ * nothing drawn round it, the last second's tick, and the number standing still with animations
+ * off.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
@@ -47,14 +48,24 @@ public class CountdownLookTest {
     }
 
     @Test
-    public void theRingDrainsAsTheSecondRunsOut() {
+    public void aNumberSettlesInFromLarger() {
         countdown.show(8);
 
-        countdown.freezeAt(100);
-        assertTrue("the ring round the left, early in the second", litLeftOfTheNumber());
+        countdown.freezeAt(60);
+        int entering = inkedWidth();
+        countdown.freezeAt(450);
+        int settled = inkedWidth();
 
-        countdown.freezeAt(700);
-        assertFalse("drained from the left, late in it", litLeftOfTheNumber());
+        assertTrue("entering " + entering + " px, settled " + settled + " px",
+                entering > settled);
+    }
+
+    @Test
+    public void nothingIsDrawnRoundTheNumber() {
+        countdown.show(8);
+        countdown.freezeAt(300);
+
+        assertFalse("only the number and its glow, no ring", litLeftOfTheNumber());
     }
 
     @Test
@@ -70,14 +81,45 @@ public class CountdownLookTest {
     }
 
     @Test
-    public void withAnimationsOffTheRingStaysWholeForItsSecond() {
+    public void withAnimationsOffANumberShowsWholeAtOnce() {
         setDurationScale(0f);
         countdown.show(8);
 
-        assertTrue(litLeftOfTheNumber());
+        assertTrue("shown in full from the start of its second", inkedInTheMiddle());
     }
 
-    /** Whether anything bright is drawn well left of the number, where only the ring reaches. */
+    /** How wide what is drawn is, in pixels, across the middle of the view. */
+    private int inkedWidth() {
+        Bitmap drawn = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888);
+        countdown.draw(new Canvas(drawn));
+        int left = Integer.MAX_VALUE;
+        int right = -1;
+        for (int y = 0; y < 400; y++) {
+            for (int x = 0; x < 400; x++) {
+                if (Color.alpha(drawn.getPixel(x, y)) > 0) {
+                    left = Math.min(left, x);
+                    right = Math.max(right, x);
+                }
+            }
+        }
+        return right < 0 ? 0 : right - left;
+    }
+
+    /** Whether the number is drawn, mostly opaque, in the middle of the view. */
+    private boolean inkedInTheMiddle() {
+        Bitmap drawn = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888);
+        countdown.draw(new Canvas(drawn));
+        for (int y = 150; y < 250; y++) {
+            for (int x = 150; x < 250; x++) {
+                if (Color.alpha(drawn.getPixel(x, y)) > 128) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether anything bright is drawn well left of the number, where a ring round it would be. */
     private boolean litLeftOfTheNumber() {
         Bitmap drawn = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888);
         countdown.draw(new Canvas(drawn));
