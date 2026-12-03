@@ -3160,6 +3160,7 @@ public class CameraView extends FrameLayout {
      * while a camera is plugged in that the device offers to apps, which needs Android 6 and
      * firmware that supports it; the old camera API has none.
      */
+    @MainThread
     public boolean hasCamera(@NonNull LensFacing lensFacing) {
         return mCameraModule.hasCamera(lensFacing);
     }
@@ -4629,7 +4630,7 @@ public class CameraView extends FrameLayout {
          * A camera was plugged in or out, such as a USB webcam, while this one was open, so a
          * lens picker can offer what {@link CameraView#hasCamera} says is there now.
          */
-        @UiThread
+        @MainThread
         default void onCamerasChanged() {}
     }
 
