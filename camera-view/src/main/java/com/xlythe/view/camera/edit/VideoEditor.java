@@ -20,6 +20,7 @@ import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
@@ -431,17 +432,43 @@ public class VideoEditor {
             mediaItem.setClippingConfiguration(clipping.build());
         }
 
+        // media3 changes the speed before these, so the pitch and the voice work on the sound at
+        // its new pace, and a crossfade's fades, timed by the output, come last.
+        ImmutableList<AudioProcessor> sound = ImmutableList.<AudioProcessor>builder()
+                .addAll(toVoiceProcessors(edits))
+                .addAll(audioProcessors)
+                .build();
         // Only an explicit removal is expressed here; a replacement restricts the sequence to its
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(audioProcessors, toVideoEffects(input, startMs, edits)));
+                .setEffects(new Effects(sound, toVideoEffects(input, startMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
                     /* shouldMaintainPitch= */ true));
         }
         return item.build();
+    }
+
+    /**
+     * The changes to the recorded voice, in order: the pitch first, so a voice effect such as
+     * the robot's hum or the phone's band stays where it is rather than moving with the voice.
+     */
+    private static ImmutableList<AudioProcessor> toVoiceProcessors(VideoEdits edits) {
+        ImmutableList.Builder<AudioProcessor> processors = ImmutableList.builder();
+        if (edits.getPitch() != 1f) {
+            // Sonic shifts the pitch and stretches the sound back to its own length, so it keeps
+            // its pace and stays in step with the picture.
+            SonicAudioProcessor pitch = new SonicAudioProcessor();
+            pitch.setPitch(edits.getPitch());
+            processors.add(pitch);
+        }
+        AudioProcessor voice = VideoEditVoices.of(edits.getVoice());
+        if (voice != null) {
+            processors.add(voice);
+        }
+        return processors.build();
     }
 
     /**

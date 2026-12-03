@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import android.location.Location;
 import android.util.Base64;
 
 import androidx.annotation.NonNull;
@@ -15,12 +16,15 @@ import java.util.TimeZone;
 /**
  * Vorbis comments, the tags of FLAC, Ogg Vorbis and Opus: a vendor string, then any number of
  * "NAME=value" entries whose names ignore case. Shared by the formats that keep them, together
- * with the field mapping: TITLE, ARTIST, DESCRIPTION, COPYRIGHT, DATE and ENCODER, and the
- * cover as a FLAC picture.
+ * with the field mapping: TITLE, ARTIST, DESCRIPTION, COPYRIGHT, DATE and ENCODER, LOCATION in
+ * ISO 6709, and the cover as a FLAC picture.
  */
 final class VorbisComments {
     /** The picture type of a front cover, as FLAC and ID3 number them. */
     static final int FRONT_COVER = 3;
+
+    /** The entry the place of the recording is kept in. */
+    private static final String LOCATION = "LOCATION";
 
     /** The entry a cover picture is kept in, in Ogg. */
     static final String PICTURE = "METADATA_BLOCK_PICTURE";
@@ -176,6 +180,23 @@ final class VorbisComments {
     /** Sets the recording date in ISO 8601, with its offset, or removes it for -1. */
     void setDate(long millis) {
         set("DATE", millis < 0 ? null : MediaTags.formatIsoTime(millis, TimeZone.getDefault()));
+    }
+
+    /**
+     * Where the recording was made, when LOCATION holds ISO 6709 coordinates, or null. The
+     * entry is free text, and a place's name is not a location this can return.
+     */
+    @Nullable
+    Location location() {
+        return Mp4Container.parseIso6709(get(LOCATION));
+    }
+
+    /**
+     * Sets LOCATION to ISO 6709 coordinates, as ffmpeg carries a QuickTime location across to
+     * Vorbis comments, or removes it for null.
+     */
+    void setLocation(@Nullable Location location) {
+        set(LOCATION, location == null ? null : Mp4Container.formatIso6709(location));
     }
 
     /** The cover picture kept as an Ogg entry, or null. */

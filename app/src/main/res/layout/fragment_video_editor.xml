@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?android:attr/colorBackground"
+    android:orientation="vertical"
+    tools:context=".VideoEditorFragment">
+
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!--
+          The video with the stickers over it, held to the video's proportions so the stickers'
+          canvas lies exactly over the picture.
+        -->
+        <FrameLayout
+            android:id="@+id/video_editor_stage"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintDimensionRatio="16:9"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent">
+
+            <com.xlythe.view.camera.VideoView
+                android:id="@+id/video_editor_video"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/video_editor_video" />
+
+            <com.xlythe.view.camera.edit.OverlayView
+                android:id="@+id/video_editor_overlays"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+
+        <!-- Shown while a sticker is chosen; dragging it here removes it. -->
+        <ImageView
+            android:id="@+id/video_editor_delete_zone"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/editor_delete_zone"
+            android:contentDescription="@string/editor_delete_zone"
+            android:padding="16dp"
+            android:src="@drawable/ic_delete"
+            android:visibility="gone"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent" />
+
+        <ProgressBar
+            android:id="@+id/video_editor_progress"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- The timeline: play and pause, and the playhead to scrub with. -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingTop="8dp">
+
+        <ImageButton
+            android:id="@+id/video_editor_play"
+            style="@style/EditorTool"
+            android:contentDescription="@string/video_editor_play"
+            android:src="@drawable/ic_play" />
+
+        <FrameLayout
+            android:id="@+id/video_editor_timeline"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/video_editor_playhead"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/video_editor_playhead"
+                android:value="0"
+                android:valueFrom="0"
+                android:valueTo="1"
+                app:labelBehavior="gone" />
+
+            <!-- The chosen sticker's keyframes, as marks over the playhead's track. -->
+            <com.xlythe.sample.camera.KeyframeTrack
+                android:id="@+id/video_editor_keyframes"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- The tools: stickers and text to add over the video. -->
+    <LinearLayout
+        android:id="@+id/video_editor_tools"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="72dp"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp">
+
+        <ImageButton
+            android:id="@+id/video_editor_sticker_heart"
+            style="@style/EditorTool"
+            android:contentDescription="@string/editor_sticker_heart"
+            android:scaleType="fitCenter" />
+
+        <ImageButton
+            android:id="@+id/video_editor_sticker_star"
+            style="@style/EditorTool"
+            android:contentDescription="@string/editor_sticker_star"
+            android:scaleType="fitCenter" />
+
+        <ImageButton
+            android:id="@+id/video_editor_text"
+            style="@style/EditorTool"
+            android:contentDescription="@string/editor_text"
+            android:src="@drawable/ic_text_fields" />
+
+        <!-- How the chosen sticker arrives at the keyframe under the playhead. -->
+        <LinearLayout
+            android:id="@+id/video_editor_easings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_linear"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_linear"
+                android:src="@drawable/ic_ease_linear" />
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_in_out"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_in_out"
+                android:src="@drawable/ic_ease_in_out" />
+
+            <ImageButton
+                android:id="@+id/video_editor_ease_spring"
+                style="@style/EditorTool.Toggle"
+                android:contentDescription="@string/video_editor_ease_spring"
+                android:src="@drawable/ic_ease_spring" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

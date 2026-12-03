@@ -282,6 +282,44 @@ public class VideoEditsTest {
                 .setOverlays(Collections.singletonList(text), 0, 1080));
     }
 
+    @Test
+    public void theVoiceIsKeptAsRecordedUnlessChanged() {
+        VideoEdits plain = new VideoEdits.Builder().build();
+        assertEquals(VideoEdits.VOICE_NONE, plain.getVoice());
+        assertEquals(1f, plain.getPitch(), 0f);
+
+        VideoEdits changed = new VideoEdits.Builder()
+                .setVoice(VideoEdits.VOICE_ECHO)
+                .setPitch(0.75f)
+                .build();
+        assertEquals(VideoEdits.VOICE_ECHO, changed.getVoice());
+        assertEquals(0.75f, changed.getPitch(), 0f);
+    }
+
+    @Test
+    public void aPitchStaysWithinAnOctave() {
+        assertEquals(VideoEdits.MAX_PITCH,
+                new VideoEdits.Builder().setPitch(VideoEdits.MAX_PITCH).build().getPitch(), 0f);
+        assertRejected(new VideoEdits.Builder().setPitch(VideoEdits.MAX_PITCH * 1.5f));
+        assertRejected(new VideoEdits.Builder().setPitch(VideoEdits.MIN_PITCH / 2));
+        assertRejected(new VideoEdits.Builder().setPitch(Float.NaN));
+        assertRejected(new VideoEdits.Builder().setVoice(42));
+    }
+
+    @Test
+    public void aVoiceNeedsTheRecordedSound() {
+        for (VideoEdits.Builder builder : new VideoEdits.Builder[] {
+                new VideoEdits.Builder().setVoice(VideoEdits.VOICE_ROBOT).setAudioRemoved(true),
+                new VideoEdits.Builder().setPitch(2f).setAudioSource(new File("music.m4a"))}) {
+            try {
+                builder.build();
+                fail("Expected a voice over no recorded sound to be rejected");
+            } catch (IllegalStateException expected) {
+                // Expected.
+            }
+        }
+    }
+
     private static void assertRejected(VideoEdits.Builder builder) {
         try {
             builder.build();

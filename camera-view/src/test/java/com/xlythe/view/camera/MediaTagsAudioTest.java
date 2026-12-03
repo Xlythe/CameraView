@@ -73,7 +73,9 @@ public class MediaTagsAudioTest {
         assertTrue(tags.setDescription("Notes"));
         assertTrue(tags.setCopyright("2026"));
         assertTrue(tags.setSoftware("Encoder"));
-        assertTrue(tags.setCaptureTime(1_700_000_000_000L));
+        // TYER, TDAT and TIME hold the minute, so a time with seconds is refused.
+        assertFalse(tags.setCaptureTime(1_700_000_000_000L));
+        assertTrue(tags.setCaptureTime(1_700_000_000_000L / 60_000 * 60_000));
         assertTrue(tags.setCoverArt(MediaFixtures.png()));
         assertFalse(tags.setCoverArt(ascii("GIF89a")));
         assertFalse(tags.setOrientation(90, false));
@@ -92,7 +94,6 @@ public class MediaTagsAudioTest {
         assertEquals("Notes", read.getDescription());
         assertEquals("2026", read.getCopyright());
         assertEquals("Encoder", read.getSoftware());
-        // TYER, TDAT and TIME hold the minute.
         assertEquals(1_700_000_000_000L / 60_000 * 60_000, read.getCaptureTime());
         assertArrayEquals(MediaFixtures.png(), read.getCoverArt());
         assertEquals(51.5, read.getLocation().getLatitude(), 1e-6);
@@ -189,12 +190,13 @@ public class MediaTagsAudioTest {
         assertTrue(tags.setAuthor("Ada"));
         assertTrue(tags.setCaptureTime(1_700_000_000_000L));
         assertTrue(tags.setCoverArt(MediaFixtures.png()));
-        // FLAC keeps no XMP, and has no place for a location.
-        assertFalse(tags.setLocation(somewhere()));
+        // A location goes in LOCATION; FLAC keeps no XMP, and has no place for a maker.
+        assertTrue(tags.setLocation(somewhere()));
         assertFalse(tags.setMake("Maker"));
         tags.save();
         assertEquals(length, read(file).length);
         MediaTags read = MediaTags.open(file);
+        assertEquals(51.5, read.getLocation().getLatitude(), 1e-4);
         assertEquals("New", read.getTitle());
         assertEquals("Described", read.getDescription());
         assertEquals("Ada", read.getAuthor());
@@ -233,9 +235,11 @@ public class MediaTagsAudioTest {
         Arrays.fill(long_, 'x');
         assertTrue(tags.setDescription(new String(long_)));
         assertTrue(tags.setCoverArt(MediaFixtures.png()));
-        assertFalse(tags.setLocation(somewhere()));
+        assertTrue(tags.setLocation(somewhere()));
+        assertFalse(tags.setMake("Maker"));
         tags.save();
         assertValidOgg(read(file));
+        assertEquals(-0.12, MediaTags.open(file).getLocation().getLongitude(), 1e-4);
         MediaTags read = MediaTags.open(file);
         assertEquals("Old", read.getTitle());
         assertEquals(new String(long_), read.getDescription());
@@ -361,9 +365,9 @@ public class MediaTagsAudioTest {
         assertEquals("Ada", read.getAuthor());
         assertArrayEquals(MediaFixtures.png(), read.getCoverArt());
 
-        // A location has nowhere to go in a FLAC, so the copy is incomplete.
+        // A heading has nowhere to go in a FLAC, so the copy is incomplete.
         source = MediaTags.open(mp3);
-        source.setLocation(somewhere());
+        source.setHeading(90);
         source.save();
         assertFalse(MediaTags.open(mp3).copyTo(MediaTags.open(flac)));
 

@@ -205,24 +205,26 @@ public class MediaDeviceTest {
             assertTrue("the camera never opened",
                     opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             CameraView camera = held.get();
-            camera.setFlash(CameraView.Flash.OFF);
             try {
-                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override
-                    public void onImageConfirmation() {}
+                mInstrumentation.runOnMainSync(() -> {
+                    camera.setFlash(CameraView.Flash.OFF);
+                    camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                        @Override
+                        public void onImageConfirmation() {}
 
-                    @Override
-                    public void onImageSaved(@NonNull Uri uri) {
-                        filed.set(uri);
-                        saved.countDown();
-                    }
+                        @Override
+                        public void onImageSaved(@NonNull Uri uri) {
+                            filed.set(uri);
+                            saved.countDown();
+                        }
 
-                    @Override
-                    public void onFailure() {
-                        saved.countDown();
-                    }
+                        @Override
+                        public void onFailure() {
+                            saved.countDown();
+                        }
+                    });
+                    camera.takePicture();
                 });
-                camera.takePicture();
                 assertTrue("the picture was never filed",
                         saved.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             } finally {
@@ -695,45 +697,49 @@ public class MediaDeviceTest {
             assertTrue("the camera never opened",
                     opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             CameraView camera = held.get();
-            camera.setFlash(CameraView.Flash.OFF);
             try {
                 CountDownLatch pictured = new CountDownLatch(1);
-                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                    @Override
-                    public void onImageConfirmation() {}
+                mInstrumentation.runOnMainSync(() -> {
+                    camera.setFlash(CameraView.Flash.OFF);
+                    camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                        @Override
+                        public void onImageConfirmation() {}
 
-                    @Override
-                    public void onImageCaptured(File saved) {
-                        pictured.countDown();
-                    }
+                        @Override
+                        public void onImageCaptured(File saved) {
+                            pictured.countDown();
+                        }
 
-                    @Override
-                    public void onFailure() {
-                        pictured.countDown();
-                    }
+                        @Override
+                        public void onFailure() {
+                            pictured.countDown();
+                        }
+                    });
+                    camera.takePicture(picture);
                 });
-                camera.takePicture(picture);
                 assertTrue("the capture never reported",
                         pictured.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
 
                 CountDownLatch recorded = new CountDownLatch(1);
-                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                    @Override
-                    public void onVideoConfirmation() {}
+                mInstrumentation.runOnMainSync(() -> {
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override
+                        public void onVideoConfirmation() {}
 
-                    @Override
-                    public void onVideoCaptured(File saved) {
-                        recorded.countDown();
-                    }
+                        @Override
+                        public void onVideoCaptured(File saved) {
+                            recorded.countDown();
+                        }
 
-                    @Override
-                    public void onFailure() {
-                        recorded.countDown();
-                    }
+                        @Override
+                        public void onFailure() {
+                            recorded.countDown();
+                        }
+                    });
+                    camera.startRecording(video);
                 });
-                camera.startRecording(video);
                 SystemClock.sleep(4000);
-                camera.stopRecording();
+                mInstrumentation.runOnMainSync(camera::stopRecording);
                 assertTrue("the recording never reported",
                         recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             } finally {
