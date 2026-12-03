@@ -29,6 +29,7 @@
 #include <jxl/resizable_parallel_runner_cxx.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -299,6 +300,11 @@ struct Development {
   // The codestream's width and height.
   size_t sourceWidth;
   size_t sourceHeight;
+  // The LinearizationTable, or none, and the largest integer the codestream stores, which its
+  // samples are decoded as a fraction of.
+  const float* table;
+  size_t tableSize;
+  float tableScale;
   // At a sample size above 1, the sum of each developed pixel's linear values, three a pixel.
   // libjxl's threads may deliver one block's rows apart, so each row of sums has a lock.
   std::vector<double> sums;
@@ -333,7 +339,14 @@ void Render(const float* m, const float* tone, size_t toneSize, const float* lin
 void Linearize(const Development& d, const float* in, float* linear) {
   const float* r = d.recipe;
   for (int plane = 0; plane < 3; plane++) {
-    float x = Clamp01(in[plane] * r[kRecipeScale + plane] + r[kRecipeOffset + plane]);
+    float sample = in[plane];
+    if (d.tableSize > 0) {
+      // The stored integer, through the table.
+      float stored = std::min(std::max(sample * d.tableScale + 0.5f, 0.f),
+                              static_cast<float>(d.tableSize - 1));
+      sample = d.table[static_cast<size_t>(stored)];
+    }
+    float x = Clamp01(sample * r[kRecipeScale + plane] + r[kRecipeOffset + plane]);
     linear[plane] = Clamp01(Polynomial(r + kRecipePolynomials + plane * kPolynomialTerms, x));
   }
 }
@@ -772,9 +785,862 @@ long long MillisSince(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
-// Develops the part of a CFA raw its layout shows into the bitmap: see JxlCodec.developCfaRaw.
+// Demosaics the pixel at an active row and column from a band holding every row it reads, as
+// DevelopCfaRow does.
+void DemosaicAt(const CfaDevelopment& d, const Band& band, size_t y, size_t x, float* rgb) {
+  ptrdiff_t last = static_cast<ptrdiff_t>(d.activeHeight) - 1;
+  const uint16_t* around[5];
+  size_t at = x - d.bandLeft;
+  for (int k = 0; k < 5; k++) {
+    ptrdiff_t r = static_cast<ptrdiff_t>(y) + k - 2;
+    if (r < 0) r = -r;
+    if (r > last) r = 2 * last - r;
+    around[k] = band.samples.data() + (static_cast<size_t>(r) - band.top) * band.stride + 2 + at;
+  }
+  const int* sites = d.planes + ((y & 1) << 1);
+  Demosaic(around, sites[x & 1], sites[(x + 1) & 1], rgb);
+}
+
+// Averages each colour in the block at an active row and column, as AverageCfaRow does.
+void AverageAt(const CfaDevelopment& d, const Band& band, size_t y, size_t x, float* rgb) {
+  uint64_t sums[3] = {0, 0, 0};
+  uint64_t counts[3] = {0, 0, 0};
+  for (size_t r = y; r < y + d.blockRows; r++) {
+    const uint16_t* row = band.samples.data() + (r - band.top) * band.stride + 2 + (x - d.bandLeft);
+    const int* sites = d.planes + ((r & 1) << 1);
+    for (size_t c = 0; c < d.blockColumns; c++) {
+      int plane = sites[(x + c) & 1];
+      sums[plane] += row[c];
+      counts[plane]++;
+    }
+  }
+  for (int p = 0; p < 3; p++) {
+    rgb[p] = static_cast<float>(static_cast<double>(sums[p]) / static_cast<double>(counts[p]) /
+                                65535.0);
+  }
+}
+
+// What a CFA development's corrections hold, as JxlCodec lays them out: records, each its kind,
+// how many numbers follow, and those numbers. OpcodeList2's records are in its order.
+constexpr int kCorrectInterleave = 1;
+constexpr int kCorrectBadConstant = 2;
+constexpr int kCorrectBadList = 3;
+constexpr int kCorrectPolynomial = 4;
+constexpr int kCorrectGainMap = 5;
+constexpr int kCorrectWarp = 6;
+
+// The most bad points or rectangles a list may hold, against a corrections array that lies.
+constexpr size_t kMaxBadPixels = 1 << 20;
+
+// How far FixBadPixelsList reaches from a bad pixel for good ones: the SDK's clustered sets.
+constexpr int kBadReach = 4;
+
+// FixBadPixelsConstant's or FixBadPixelsList's pixels, for OpcodeList1 (stored samples, image
+// coordinates) or OpcodeList2 (linearized samples, active area coordinates).
+struct BadPixels {
+  int list;
+  bool constant;
+  uint32_t value;
+  int phase;
+  std::vector<std::pair<int64_t, int64_t>> points;
+  std::vector<std::array<int64_t, 4>> rects;
+};
+
+// A GainMap opcode: its area, pitch and planes, and the map, in OpcodeList2.
+struct GainMap {
+  int64_t top, left, bottom, right;
+  int64_t plane, planes, rowPitch, columnPitch;
+  int64_t pointsV, pointsH;
+  double spacingV, spacingH, originV, originH;
+  int64_t mapPlanes;
+  std::vector<float> gains;
+};
+
+// One step of OpcodeList2, in order.
+struct Stage2Step {
+  int kind;
+  float polynomial[kPolynomialTerms];
+  GainMap gain;
+  BadPixels bad;
+};
+
+// What a CFA development corrects beyond the recipe.
+struct Corrections {
+  size_t rowFactor = 1;
+  size_t columnFactor = 1;
+  std::vector<BadPixels> list1;
+  std::vector<Stage2Step> list2;
+  bool warp = false;
+  // Each plane's kr0, kr1, kr2, kr3, kt0 and kt1, then the centre across and down, 0 to 1.
+  double warpPlanes[3][6];
+  double warpCentreH = 0.5;
+  double warpCentreV = 0.5;
+};
+
+// Reads the corrections, or says they can't be read.
+bool ParseCorrections(const std::vector<float>& c, Corrections* out) {
+  size_t at = 0;
+  auto integer = [](float v) { return static_cast<int64_t>(std::llround(v)); };
+  while (at < c.size()) {
+    if (at + 2 > c.size()) return false;
+    int kind = static_cast<int>(integer(c[at]));
+    int64_t count = integer(c[at + 1]);
+    at += 2;
+    if (count < 0 || at + static_cast<size_t>(count) > c.size()) return false;
+    const float* v = c.data() + at;
+    size_t n = static_cast<size_t>(count);
+    switch (kind) {
+      case kCorrectInterleave:
+        if (n != 2 || v[0] < 1 || v[1] < 1) return false;
+        out->rowFactor = static_cast<size_t>(integer(v[0]));
+        out->columnFactor = static_cast<size_t>(integer(v[1]));
+        break;
+      case kCorrectBadConstant: {
+        if (n != 3) return false;
+        BadPixels bad{};
+        bad.list = static_cast<int>(integer(v[0]));
+        bad.constant = true;
+        bad.value = static_cast<uint32_t>(integer(v[1]));
+        bad.phase = static_cast<int>(integer(v[2])) & 3;
+        if (bad.list == 1) {
+          out->list1.push_back(bad);
+        } else {
+          Stage2Step step{};
+          step.kind = kind;
+          step.bad = bad;
+          out->list2.push_back(step);
+        }
+        break;
+      }
+      case kCorrectBadList: {
+        if (n < 4) return false;
+        BadPixels bad{};
+        bad.list = static_cast<int>(integer(v[0]));
+        bad.phase = static_cast<int>(integer(v[1])) & 3;
+        int64_t points = integer(v[2]);
+        int64_t rects = integer(v[3]);
+        if (points < 0 || rects < 0 || static_cast<size_t>(points + rects) > kMaxBadPixels ||
+            n != 4 + 2 * static_cast<size_t>(points) + 4 * static_cast<size_t>(rects)) {
+          return false;
+        }
+        for (int64_t i = 0; i < points; i++) {
+          bad.points.emplace_back(integer(v[4 + 2 * i]), integer(v[5 + 2 * i]));
+        }
+        const float* r = v + 4 + 2 * points;
+        for (int64_t i = 0; i < rects; i++) {
+          bad.rects.push_back({integer(r[4 * i]), integer(r[4 * i + 1]), integer(r[4 * i + 2]),
+                               integer(r[4 * i + 3])});
+        }
+        if (bad.list == 1) {
+          out->list1.push_back(bad);
+        } else {
+          Stage2Step step{};
+          step.kind = kind;
+          step.bad = bad;
+          out->list2.push_back(step);
+        }
+        break;
+      }
+      case kCorrectPolynomial: {
+        if (n != kPolynomialTerms) return false;
+        Stage2Step step{};
+        step.kind = kind;
+        for (size_t i = 0; i < kPolynomialTerms; i++) step.polynomial[i] = v[i];
+        out->list2.push_back(step);
+        break;
+      }
+      case kCorrectGainMap: {
+        if (n < 15) return false;
+        Stage2Step step{};
+        step.kind = kind;
+        GainMap& g = step.gain;
+        g.top = integer(v[0]);
+        g.left = integer(v[1]);
+        g.bottom = integer(v[2]);
+        g.right = integer(v[3]);
+        g.plane = integer(v[4]);
+        g.planes = integer(v[5]);
+        g.rowPitch = integer(v[6]);
+        g.columnPitch = integer(v[7]);
+        g.pointsV = integer(v[8]);
+        g.pointsH = integer(v[9]);
+        g.spacingV = v[10];
+        g.spacingH = v[11];
+        g.originV = v[12];
+        g.originH = v[13];
+        g.mapPlanes = integer(v[14]);
+        if (g.planes < 1 || g.rowPitch < 1 || g.columnPitch < 1 || g.pointsV < 1 ||
+            g.pointsH < 1 || g.mapPlanes < 1 || !(g.spacingV > 0) || !(g.spacingH > 0) ||
+            n != 15 + static_cast<size_t>(g.pointsV * g.pointsH * g.mapPlanes)) {
+          return false;
+        }
+        // As the DNG SDK reads a map of one point a side.
+        if (g.pointsV == 1) {
+          g.spacingV = 1;
+          g.originV = 0;
+        }
+        if (g.pointsH == 1) {
+          g.spacingH = 1;
+          g.originH = 0;
+        }
+        g.gains.assign(v + 15, v + n);
+        out->list2.push_back(step);
+        break;
+      }
+      case kCorrectWarp:
+        if (n != 20) return false;
+        out->warp = true;
+        for (int p = 0; p < 3; p++) {
+          for (int k = 0; k < 6; k++) out->warpPlanes[p][k] = v[p * 6 + k];
+        }
+        out->warpCentreH = v[18];
+        out->warpCentreV = v[19];
+        break;
+      default:
+        return false;
+    }
+    at += n;
+  }
+  return true;
+}
+
+// The stored index of image row (or column) i, with the image's rows stored interleaved in
+// fields of every factor-th row, over the whole stored image, as the DNG SDK lays them.
+size_t StoredIndex(size_t size, size_t factor, size_t i) {
+  if (factor <= 1 || factor >= size) return i;
+  size_t field = i % factor;
+  return field * (size / factor) + std::min(field, size % factor) + i / factor;
+}
+
+// A rectangle of rows top..bottom and columns left..right, half open.
+struct Area {
+  int64_t top, left, bottom, right;
+  bool Empty() const { return top >= bottom || left >= right; }
+  int64_t Height() const { return bottom - top; }
+  int64_t Width() const { return right - left; }
+};
+
+Area Grow(const Area& r, int64_t by) {
+  return {r.top - by, r.left - by, r.bottom + by, r.right + by};
+}
+
+Area Intersect(const Area& a, const Area& b) {
+  return {std::max(a.top, b.top), std::max(a.left, b.left), std::min(a.bottom, b.bottom),
+          std::min(a.right, b.right)};
+}
+
+Area Union(const Area& a, const Area& b) {
+  return {std::min(a.top, b.top), std::min(a.left, b.left), std::max(a.bottom, b.bottom),
+          std::max(a.right, b.right)};
+}
+
+// Grows a rectangle by the reach of its bad pixels: kBadReach around it, and every bad
+// rectangle near it whole, with kBadReach around that, since a rectangle is fixed in raster
+// order from pixels fixed before.
+Area GrowForBadPixels(Area r, const std::vector<const BadPixels*>& bad) {
+  if (bad.empty()) return r;
+  r = Grow(r, kBadReach);
+  for (const BadPixels* b : bad) {
+    for (const auto& q : b->rects) {
+      Area rect{q[0], q[1], q[2], q[3]};
+      if (!Intersect(Grow(rect, kBadReach), r).Empty()) r = Union(r, Grow(rect, kBadReach));
+    }
+  }
+  return r;
+}
+
+// A buffer of 16-bit samples over a rectangle.
+struct Plane16 {
+  Area rect;
+  std::vector<uint16_t> samples;
+  uint16_t& At(int64_t row, int64_t column) {
+    return samples[static_cast<size_t>((row - rect.top) * rect.Width() + column - rect.left)];
+  }
+  bool Holds(int64_t row, int64_t column) const {
+    return row >= rect.top && row < rect.bottom && column >= rect.left && column < rect.right;
+  }
+};
+
+bool IsGreenSite(int64_t row, int64_t column, int phase) {
+  return ((row + column + phase + (phase >> 1)) & 1) == 0;
+}
+
+// FixBadPixelsConstant, as the DNG SDK does it: a sample equal to the constant takes the
+// rounded mean of its good neighbours, the four diagonals for green and the four same-colour
+// samples two away along rows and columns for red and blue. Past the image's edges the image
+// repeats with a period of two, which keeps the CFA phase. The image is bounds.
+void FixBadConstant(Plane16* p, const BadPixels& bad, const Area& fix, const Area& bounds) {
+  static const int kGreen[4][2] = {{-1, -1}, {-1, 1}, {1, -1}, {1, 1}};
+  static const int kOther[4][2] = {{-2, 0}, {2, 0}, {0, -2}, {0, 2}};
+  std::vector<std::pair<int64_t, int64_t>> found;
+  for (int64_t row = fix.top; row < fix.bottom; row++) {
+    for (int64_t column = fix.left; column < fix.right; column++) {
+      if (p->At(row, column) == bad.value) found.emplace_back(row, column);
+    }
+  }
+  std::vector<uint16_t> fixed(found.size());
+  for (size_t i = 0; i < found.size(); i++) {
+    int64_t row = found[i].first, column = found[i].second;
+    const int(*offsets)[2] = IsGreenSite(row, column, bad.phase) ? kGreen : kOther;
+    uint32_t total = 0, count = 0;
+    for (int k = 0; k < 4; k++) {
+      int64_t r = row + offsets[k][0], c = column + offsets[k][1];
+      while (r < bounds.top) r += 2;
+      while (r >= bounds.bottom) r -= 2;
+      while (c < bounds.left) c += 2;
+      while (c >= bounds.right) c -= 2;
+      if (!p->Holds(r, c)) continue;
+      uint16_t value = p->At(r, c);
+      if (value != bad.value) {
+        total += value;
+        count++;
+      }
+    }
+    uint16_t original = p->At(row, column);
+    fixed[i] = count == 0 ? original
+               : count == 4 ? static_cast<uint16_t>((total + 2) >> 2)
+                            : static_cast<uint16_t>((total + count / 2) / count);
+  }
+  // Each from the samples as they were, as the SDK reads from its source buffer.
+  for (size_t i = 0; i < found.size(); i++) p->At(found[i].first, found[i].second) = fixed[i];
+}
+
+// FixBadPixelsList by the DNG SDK's clustered rule: each point, then each rectangle's pixels in
+// raster order, takes the rounded mean of the good neighbours in the first of the SDK's offset
+// sets that has any. A neighbour is good inside the image, not in a rectangle, and for a point,
+// not listed. Red and blue skip the sets that start on an odd row offset. Only pixels in fix
+// are fixed.
+void FixBadList(Plane16* p, const BadPixels& bad, const Area& fix, const Area& bounds) {
+  static const int kSets[8][8][2] = {
+      {{-1, -1}, {-1, 1}, {1, -1}, {1, 1}},
+      {{-2, 0}, {2, 0}, {0, -2}, {0, 2}},
+      {{-2, -2}, {-2, 2}, {2, -2}, {2, 2}},
+      {{-1, -3}, {-1, 3}, {1, -3}, {1, 3}, {-3, -1}, {-3, 1}, {3, -1}, {3, 1}},
+      {{-4, 0}, {4, 0}, {0, -4}, {0, 4}},
+      {{-3, -3}, {-3, 3}, {3, -3}, {3, 3}},
+      {{-2, -4}, {-2, 4}, {2, -4}, {2, 4}, {-4, -2}, {-4, 2}, {4, -2}, {4, 2}},
+      {{-4, -4}, {-4, 4}, {4, -4}, {4, 4}}};
+  static const int kSizes[8] = {4, 4, 4, 8, 4, 4, 8, 4};
+  auto inRect = [&bad](int64_t r, int64_t c) {
+    for (const auto& q : bad.rects) {
+      if (r >= q[0] && r < q[2] && c >= q[1] && c < q[3]) return true;
+    }
+    return false;
+  };
+  std::vector<std::pair<int64_t, int64_t>> listed(bad.points.begin(), bad.points.end());
+  std::sort(listed.begin(), listed.end());
+  auto isListed = [&listed](int64_t r, int64_t c) {
+    return std::binary_search(listed.begin(), listed.end(), std::make_pair(r, c));
+  };
+  auto fixOne = [&](int64_t row, int64_t column, int sets, bool rect) {
+    bool green = IsGreenSite(row, column, bad.phase);
+    for (int s = 0; s < sets; s++) {
+      if (!green && (kSets[s][0][0] & 1) != 0) continue;
+      uint32_t total = 0, count = 0;
+      for (int k = 0; k < kSizes[s]; k++) {
+        int64_t r = row + kSets[s][k][0], c = column + kSets[s][k][1];
+        if (r < bounds.top || r >= bounds.bottom || c < bounds.left || c >= bounds.right ||
+            !p->Holds(r, c) || inRect(r, c) || (!rect && isListed(r, c))) {
+          continue;
+        }
+        total += p->At(r, c);
+        count++;
+      }
+      if (count > 0) {
+        p->At(row, column) = static_cast<uint16_t>((total + count / 2) / count);
+        return;
+      }
+    }
+  };
+  for (const auto& point : bad.points) {
+    if (point.first >= fix.top && point.first < fix.bottom && point.second >= fix.left &&
+        point.second < fix.right) {
+      fixOne(point.first, point.second, 3, false);
+    }
+  }
+  for (const auto& q : bad.rects) {
+    for (int64_t r = std::max(q[0], fix.top); r < std::min(q[2], fix.bottom); r++) {
+      for (int64_t c = std::max(q[1], fix.left); c < std::min(q[3], fix.right); c++) {
+        fixOne(r, c, 8, true);
+      }
+    }
+  }
+}
+
+void FixBad(Plane16* p, const BadPixels& bad, const Area& fix, const Area& bounds) {
+  if (bad.constant) {
+    FixBadConstant(p, bad, fix, bounds);
+  } else {
+    FixBadList(p, bad, fix, bounds);
+  }
+}
+
+// The gain a GainMap gives at an active row and column: the map's points spaced across the
+// active area, interpolated bilinearly at the pixel's centre and clamped to the map, as the DNG
+// SDK's dng_gain_map_interpolator.
+float GainAt(const GainMap& g, size_t activeHeight, size_t activeWidth, int64_t row,
+             int64_t column, int64_t mapPlane) {
+  auto locate = [](double f, int64_t points, int64_t* i0, int64_t* i1, double* fraction) {
+    if (f <= 0) {
+      *i0 = *i1 = 0;
+      *fraction = 0;
+    } else if (f >= static_cast<double>(points - 1)) {
+      *i0 = *i1 = points - 1;
+      *fraction = 0;
+    } else {
+      *i0 = static_cast<int64_t>(f);
+      *i1 = *i0 + 1;
+      *fraction = f - static_cast<double>(*i0);
+    }
+  };
+  int64_t r0, r1, c0, c1;
+  double fr, fc;
+  locate(((row + 0.5) / static_cast<double>(activeHeight) - g.originV) / g.spacingV, g.pointsV,
+         &r0, &r1, &fr);
+  locate(((column + 0.5) / static_cast<double>(activeWidth) - g.originH) / g.spacingH,
+         g.pointsH, &c0, &c1, &fc);
+  auto at = [&g, mapPlane](int64_t r, int64_t c) {
+    return static_cast<double>(g.gains[static_cast<size_t>((r * g.pointsH + c) * g.mapPlanes +
+                                                           mapPlane)]);
+  };
+  double top = at(r0, c0) * (1 - fc) + at(r0, c1) * fc;
+  double bottom = at(r1, c0) * (1 - fc) + at(r1, c1) * fc;
+  return static_cast<float>(top * (1 - fr) + bottom * fr);
+}
+
+// Bicubic weights, Keys' kernel with a = -0.75, as the DNG SDK resamples a warp.
+double Cubic(double t) {
+  constexpr double a = -0.75;
+  t = std::fabs(t);
+  if (t <= 1) return ((a + 2) * t - (a + 3)) * t * t + 1;
+  if (t < 2) return ((a * t - 5 * a) * t + 8 * a) * t - 4 * a;
+  return 0;
+}
+
+// One stored tile being decoded into a gathered plane, for the callback libjxl calls from its
+// threads: each sample goes to its image row and column, if the plane holds them.
+struct GatherTile {
+  Plane16* plane;
+  // The image row of each stored row, and column of each stored column.
+  const std::vector<int64_t>* imageRows;
+  const std::vector<int64_t>* imageColumns;
+  // The stored column and row at the tile's top left.
+  size_t left;
+  size_t top;
+};
+
+void OnGatherSamples(void* opaque, size_t x, size_t y, size_t count, const void* pixels) {
+  const GatherTile& t = *static_cast<const GatherTile*>(opaque);
+  size_t storedRow = t.top + y;
+  if (storedRow >= t.imageRows->size()) return;
+  int64_t row = (*t.imageRows)[storedRow];
+  if (row < t.plane->rect.top || row >= t.plane->rect.bottom) return;
+  const uint16_t* in = static_cast<const uint16_t*>(pixels);
+  for (size_t i = 0; i < count; i++) {
+    size_t storedColumn = t.left + x + i;
+    if (storedColumn >= t.imageColumns->size()) break;
+    int64_t column = (*t.imageColumns)[storedColumn];
+    if (column >= t.plane->rect.left && column < t.plane->rect.right) {
+      t.plane->At(row, column) = in[i];
+    }
+  }
+}
+
+// Decodes one stored tile, as DecodeCfaTile checks it, into a gathered plane.
+bool DecodeGatherTile(const std::vector<uint8_t>& bytes, void* runner, const CfaDevelopment& d,
+                      GatherTile* tile) {
+  JxlDecoderPtr decoder = JxlDecoderMake(nullptr);
+  if (!decoder ||
+      (runner != nullptr &&
+       JxlDecoderSetParallelRunner(decoder.get(), JxlResizableParallelRunner, runner) !=
+           JXL_DEC_SUCCESS) ||
+      JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING |
+                                                    JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+      JxlDecoderSetKeepOrientation(decoder.get(), JXL_TRUE) != JXL_DEC_SUCCESS ||
+      JxlDecoderSetInput(decoder.get(), bytes.data(), bytes.size()) != JXL_DEC_SUCCESS) {
+    return false;
+  }
+  JxlDecoderCloseInput(decoder.get());
+  JxlBasicInfo info;
+  JxlPixelFormat format = {1, JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
+  JxlBitDepth depth = {JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+  for (;;) {
+    JxlDecoderStatus status = JxlDecoderProcessInput(decoder.get());
+    switch (status) {
+      case JXL_DEC_BASIC_INFO: {
+        size_t width = std::min(d.tileWidth, d.width - tile->left);
+        size_t height = std::min(d.tileHeight, d.height - tile->top);
+        if (JxlDecoderGetBasicInfo(decoder.get(), &info) != JXL_DEC_SUCCESS ||
+            info.num_color_channels != 1 || info.exponent_bits_per_sample != 0 ||
+            info.bits_per_sample > 16 || info.xsize < width || info.xsize > d.tileWidth ||
+            info.ysize < height || info.ysize > d.tileHeight) {
+          __android_log_print(ANDROID_LOG_WARN, kTag, "Not a CFA tile this develops");
+          return false;
+        }
+        break;
+      }
+      case JXL_DEC_COLOR_ENCODING:
+        if (!KeepOwnEncoding(decoder.get(), info)) return false;
+        break;
+      case JXL_DEC_NEED_IMAGE_OUT_BUFFER:
+        if (JxlDecoderSetImageOutCallback(decoder.get(), &format, OnGatherSamples, tile) !=
+                JXL_DEC_SUCCESS ||
+            JxlDecoderSetImageOutBitDepth(decoder.get(), &depth) != JXL_DEC_SUCCESS) {
+          return false;
+        }
+        break;
+      case JXL_DEC_FULL_IMAGE:
+        return true;
+      default:
+        __android_log_print(ANDROID_LOG_DEBUG, kTag, "Unable to decode a CFA tile: %d", status);
+        return false;
+    }
+  }
+}
+
+// Develops the part of a CFA raw its layout shows with corrections, gathering everything it
+// reads at once rather than a row of tiles at a time: the stored tiles under it, through the
+// interleave, with the margins OpcodeList1's and OpcodeList2's bad pixels, demosaicing and
+// OpcodeList3's warp reach. So the part developed is kept small: JxlCodec's caller develops a
+// large one a piece at a time. The development's tables are not used; the recipe's numbers are.
+bool DevelopCfaGathered(JNIEnv* env, jobject tiles, jmethodID get, jclass bytesClass,
+                        CfaDevelopment& d, const std::vector<jint>& layout,
+                        const std::vector<float>& recipe, const Corrections& fix, void* runner,
+                        std::chrono::steady_clock::time_point started) {
+  const int64_t aH = static_cast<int64_t>(d.activeHeight);
+  const int64_t aW = static_cast<int64_t>(d.activeWidth);
+  const int64_t s = static_cast<int64_t>(d.sample);
+  const Area active{0, 0, aH, aW};
+  const int64_t outH = static_cast<int64_t>(d.outHeight);
+  const int64_t outW = static_cast<int64_t>(d.outWidth);
+  const int64_t cropRow = static_cast<int64_t>(d.cropRow);
+  const int64_t cropColumn = static_cast<int64_t>(d.cropColumn);
+
+  // What demosaicing or averaging reads, in active coordinates: the stage-3 grid's cells, each
+  // a pixel at sample size 1 or a block from the crop's corner above it.
+  // Without a warp, the output pixels themselves.
+  Area grid{0, 0, outH, outW};
+  // The cells inside the active area, which a warp's samples are clamped to.
+  Area valid = s > 1 ? Area{(-cropRow + s - 1) / s, (-cropColumn + s - 1) / s,
+                            (aH - s - cropRow) / s + 1, (aW - s - cropColumn) / s + 1}
+                     : Area{-cropRow, -cropColumn, aH - cropRow, aW - cropColumn};
+  double cx = 0, cy = 0, radius = 1;
+  if (fix.warp) {
+    cx = static_cast<double>(aW) * fix.warpCentreH;
+    cy = static_cast<double>(aH) * fix.warpCentreV;
+    radius = 0;
+    for (double x : {0.0, static_cast<double>(aW)}) {
+      for (double y : {0.0, static_cast<double>(aH)}) {
+        radius = std::max(radius, std::hypot(x - cx, y - cy));
+      }
+    }
+  }
+  // Where each plane samples for an output pixel, in grid cells.
+  auto source = [&](int64_t i, int64_t j, int plane, double* u, double* v) {
+    double half = (static_cast<double>(s) - 1) / 2;
+    double row = static_cast<double>(cropRow + i * s) + half;
+    double column = static_cast<double>(cropColumn + j * s) + half;
+    double x = (column - cx) / radius, y = (row - cy) / radius;
+    double r2 = std::min(x * x + y * y, 1.0);
+    const double* k = fix.warpPlanes[plane];
+    double f = k[0] + r2 * (k[1] + r2 * (k[2] + r2 * k[3]));
+    double xs = cx + radius * (x * f + k[5] * (r2 + 2 * x * x) + 2 * k[4] * x * y);
+    double ys = cy + radius * (y * f + k[4] * (r2 + 2 * y * y) + 2 * k[5] * x * y);
+    if (s == 1) {
+      // As DNG SDK 1.7, a position past the image is held to its edge.
+      xs = std::min(std::max(xs, 0.0), static_cast<double>(aW - 1));
+      ys = std::min(std::max(ys, 0.0), static_cast<double>(aH - 1));
+    }
+    *u = (ys - static_cast<double>(cropRow) - half) / static_cast<double>(s);
+    *v = (xs - static_cast<double>(cropColumn) - half) / static_cast<double>(s);
+  };
+  if (fix.warp) {
+    // The warp is smooth, so the cells its edge samples reach hold all it samples inside: the
+    // edge every few pixels, each plane, and the four taps of each sample.
+    double minU = 1e300, maxU = -1e300, minV = 1e300, maxV = -1e300;
+    auto reach = [&](int64_t i, int64_t j) {
+      for (int p = 0; p < 3; p++) {
+        double u, v;
+        source(i, j, p, &u, &v);
+        minU = std::min(minU, u);
+        maxU = std::max(maxU, u);
+        minV = std::min(minV, v);
+        maxV = std::max(maxV, v);
+      }
+    };
+    constexpr int64_t kEdgeStep = 4;
+    for (int64_t j = 0; j < outW; j += kEdgeStep) {
+      reach(0, j);
+      reach(outH - 1, j);
+    }
+    for (int64_t i = 0; i < outH; i += kEdgeStep) {
+      reach(i, 0);
+      reach(i, outW - 1);
+    }
+    reach(0, outW - 1);
+    reach(outH - 1, 0);
+    reach(outH - 1, outW - 1);
+    grid = Intersect(Area{static_cast<int64_t>(std::floor(minU)) - 3,
+                          static_cast<int64_t>(std::floor(minV)) - 3,
+                          static_cast<int64_t>(std::floor(maxU)) + 4,
+                          static_cast<int64_t>(std::floor(maxV)) + 4},
+                     valid);
+    if (grid.Empty()) return false;
+  }
+  // The stage-2 samples the grid reads, white balanced: two around each pixel demosaiced, or
+  // each block's samples; for the output pixels at the crop's edge, blocks moved back inside.
+  Area quantized;
+  if (s == 1) {
+    quantized = Intersect(Grow(Area{cropRow + grid.top, cropColumn + grid.left,
+                                    cropRow + grid.bottom, cropColumn + grid.right}, 2),
+                          active);
+  } else if (fix.warp) {
+    quantized = Area{cropRow + grid.top * s, cropColumn + grid.left * s,
+                     cropRow + grid.bottom * s, cropColumn + grid.right * s};
+  } else {
+    quantized = Area{static_cast<int64_t>(RowOf(d, 0)), static_cast<int64_t>(ColumnOf(d, 0)),
+                     static_cast<int64_t>(RowOf(d, d.outHeight - 1) + d.blockRows),
+                     static_cast<int64_t>(ColumnOf(d, d.outWidth - 1) + d.blockColumns)};
+  }
+  // OpcodeList2's bad pixels read around the samples they fix.
+  std::vector<const BadPixels*> bad2;
+  for (const Stage2Step& step : fix.list2) {
+    if (step.kind == kCorrectBadConstant || step.kind == kCorrectBadList) bad2.push_back(&step.bad);
+  }
+  Area linear = Intersect(GrowForBadPixels(quantized, bad2), active);
+  // OpcodeList1's, in the image's coordinates, which the stored samples are in.
+  std::vector<const BadPixels*> bad1;
+  for (const BadPixels& b : fix.list1) bad1.push_back(&b);
+  const int64_t aTop = static_cast<int64_t>(d.activeTop);
+  const int64_t aLeft = static_cast<int64_t>(d.activeLeft);
+  const Area image{0, 0, static_cast<int64_t>(d.height), static_cast<int64_t>(d.width)};
+  Area stored = Intersect(GrowForBadPixels(Area{linear.top + aTop, linear.left + aLeft,
+                                                linear.bottom + aTop, linear.right + aLeft},
+                                           bad1),
+                          image);
+
+  // The stored samples, gathered from every tile under them through the interleave.
+  Plane16 raw{stored, std::vector<uint16_t>(static_cast<size_t>(stored.Height() * stored.Width()))};
+  std::vector<int64_t> imageRows(d.height), imageColumns(d.width);
+  for (size_t y = 0; y < d.height; y++) imageRows[StoredIndex(d.height, fix.rowFactor, y)] = y;
+  for (size_t x = 0; x < d.width; x++) {
+    imageColumns[StoredIndex(d.width, fix.columnFactor, x)] = x;
+  }
+  std::vector<char> rowTiles((d.height + d.tileHeight - 1) / d.tileHeight);
+  std::vector<char> columnTiles(d.across);
+  for (int64_t y = stored.top; y < stored.bottom; y++) {
+    rowTiles[StoredIndex(d.height, fix.rowFactor, static_cast<size_t>(y)) / d.tileHeight] = 1;
+  }
+  for (int64_t x = stored.left; x < stored.right; x++) {
+    columnTiles[StoredIndex(d.width, fix.columnFactor, static_cast<size_t>(x)) / d.tileWidth] =
+        1;
+  }
+  std::vector<std::vector<uint8_t>> bytes;
+  std::vector<GatherTile> targets;
+  for (size_t b = 0; b < rowTiles.size(); b++) {
+    if (!rowTiles[b]) continue;
+    for (size_t t = 0; t < d.across; t++) {
+      if (!columnTiles[t]) continue;
+      jobject element = env->CallObjectMethod(tiles, get, static_cast<jint>(b * d.across + t));
+      if (env->ExceptionCheck()) return false;
+      if (element == nullptr || !env->IsInstanceOf(element, bytesClass)) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "A CFA tile is missing");
+        return false;
+      }
+      jbyteArray array = static_cast<jbyteArray>(element);
+      jsize length = env->GetArrayLength(array);
+      bytes.emplace_back(static_cast<size_t>(length));
+      env->GetByteArrayRegion(array, 0, length, reinterpret_cast<jbyte*>(bytes.back().data()));
+      env->DeleteLocalRef(element);
+      targets.push_back(GatherTile{&raw, &imageRows, &imageColumns, t * d.tileWidth,
+                                   b * d.tileHeight});
+    }
+  }
+  std::atomic<bool> failed(false);
+  if (targets.size() == 1) {
+    failed = !DecodeGatherTile(bytes[0], runner, d, &targets[0]);
+  } else {
+    auto decode = [&](uint32_t i) {
+      if (!failed && !DecodeGatherTile(bytes[i], nullptr, d, &targets[i])) failed = true;
+    };
+    RunInParallel(runner, static_cast<uint32_t>(targets.size()), &decode);
+  }
+  if (failed) return false;
+  auto decoded = std::chrono::steady_clock::now();
+
+  // OpcodeList1, on the stored samples.
+  Area fixedRaw = Area{linear.top + aTop, linear.left + aLeft, linear.bottom + aTop,
+                       linear.right + aLeft};
+  for (const BadPixels& b : fix.list1) FixBad(&raw, b, fixedRaw, image);
+
+  // Stage 2: linearized, black-subtracted and scaled, then OpcodeList2 in its order.
+  const float* black = recipe.data() + kCfaBlack;
+  const float* gains = recipe.data() + kCfaGains;
+  const float* polynomial = recipe.data() + kCfaPolynomial;
+  const float scale = recipe[kCfaScale];
+  const size_t tableSize = layout.size() - kLayoutTable;
+  const jint* table = layout.data() + kLayoutTable;
+  const int64_t lw = linear.Width();
+  std::vector<float> values(static_cast<size_t>(linear.Height() * lw));
+  auto rows = [&](int64_t count, auto task) {
+    auto run = [&](uint32_t k) {
+      int64_t from = static_cast<int64_t>(k) * kRowsPerTask;
+      for (int64_t r = from; r < std::min(count, from + static_cast<int64_t>(kRowsPerTask)); r++) {
+        task(r);
+      }
+    };
+    RunInParallel(runner, static_cast<uint32_t>((count + kRowsPerTask - 1) / kRowsPerTask), &run);
+  };
+  rows(linear.Height(), [&](int64_t r) {
+    int64_t row = linear.top + r;
+    for (int64_t c = 0; c < lw; c++) {
+      int64_t column = linear.left + c;
+      size_t x = raw.At(row + aTop, column + aLeft);
+      float v = static_cast<float>(tableSize == 0 ? x : table[std::min(x, tableSize - 1)]);
+      size_t site = static_cast<size_t>(((row & 1) << 1) | (column & 1));
+      values[static_cast<size_t>(r * lw + c)] = Clamp01((v - black[site]) * scale);
+    }
+  });
+  for (const Stage2Step& step : fix.list2) {
+    if (step.kind == kCorrectPolynomial) {
+      rows(linear.Height(), [&](int64_t r) {
+        float* row = values.data() + r * lw;
+        for (int64_t c = 0; c < lw; c++) row[c] = Clamp01(Polynomial(step.polynomial, row[c]));
+      });
+    } else if (step.kind == kCorrectGainMap) {
+      const GainMap& g = step.gain;
+      // One plane, a CFA's; a map of more planes gives it its first.
+      if (g.plane != 0) continue;
+      int64_t top = std::max(g.top, linear.top);
+      int64_t left = std::max(g.left, linear.left);
+      // The area's rows and columns at its pitch, from its own top left.
+      top = g.top + ((top - g.top + g.rowPitch - 1) / g.rowPitch) * g.rowPitch;
+      left = g.left + ((left - g.left + g.columnPitch - 1) / g.columnPitch) * g.columnPitch;
+      int64_t bottom = std::min(g.bottom, linear.bottom);
+      int64_t right = std::min(g.right, linear.right);
+      if (top >= bottom || left >= right) continue;
+      int64_t count = (bottom - top + g.rowPitch - 1) / g.rowPitch;
+      rows(count, [&](int64_t k) {
+        int64_t row = top + k * g.rowPitch;
+        float* out = values.data() + (row - linear.top) * lw;
+        for (int64_t column = left; column < right; column += g.columnPitch) {
+          float gain = GainAt(g, d.activeHeight, d.activeWidth, row, column, 0);
+          float& v = out[column - linear.left];
+          v = std::min(v * gain, 1.f);
+        }
+      });
+    } else {
+      // Bad pixels at this stage are fixed in 16 bits, as the DNG SDK holds stage 2.
+      Plane16 q{linear, std::vector<uint16_t>(values.size())};
+      for (size_t i = 0; i < values.size(); i++) {
+        q.samples[i] = static_cast<uint16_t>(values[i] * 65535.f + 0.5f);
+      }
+      FixBad(&q, step.bad, quantized, active);
+      for (size_t i = 0; i < values.size(); i++) values[i] = q.samples[i] / 65535.f;
+    }
+  }
+
+  // White balanced, clipped at the camera's white, in 16 bits, as the band holds them, with
+  // two columns reflected where the active area's edge is reached.
+  Band band{};
+  d.bandLeft = static_cast<size_t>(quantized.left);
+  d.bandRight = static_cast<size_t>(quantized.right);
+  band.stride = d.bandRight - d.bandLeft + 4;
+  band.top = static_cast<size_t>(quantized.top);
+  band.rows = static_cast<size_t>(quantized.Height());
+  band.samples.assign(band.rows * band.stride, 0);
+  rows(quantized.Height(), [&](int64_t r) {
+    int64_t row = quantized.top + r;
+    uint16_t* out = band.samples.data() + r * band.stride + 2;
+    const float* in = values.data() + (row - linear.top) * lw + (quantized.left - linear.left);
+    for (int64_t c = 0; c < quantized.Width(); c++) {
+      int64_t column = quantized.left + c;
+      size_t site = static_cast<size_t>(((row & 1) << 1) | (column & 1));
+      float v = std::min(Clamp01(Polynomial(polynomial, in[c])) * gains[site], 1.f);
+      out[c] = static_cast<uint16_t>(v * 65535.f + 0.5f);
+    }
+    if (s == 1) {
+      size_t w = d.bandRight - d.bandLeft;
+      if (d.bandLeft == 0) {
+        out[-2] = out[2];
+        out[-1] = out[1];
+      }
+      if (d.bandRight == d.activeWidth) {
+        out[w] = out[w - 2];
+        out[w + 1] = out[w - 3];
+      }
+    }
+  });
+  values = std::vector<float>();
+
+  // The grid's cells, demosaiced or averaged; without a warp, the output itself.
+  auto cell = [&](int64_t row, int64_t column, float* rgb) {
+    if (s == 1) {
+      DemosaicAt(d, band, static_cast<size_t>(row), static_cast<size_t>(column), rgb);
+    } else {
+      AverageAt(d, band, static_cast<size_t>(row), static_cast<size_t>(column), rgb);
+    }
+  };
+  if (!fix.warp) {
+    rows(outH, [&](int64_t i) {
+      uint8_t* out = d.pixels + i * d.stride;
+      float rgb[3];
+      for (int64_t j = 0; j < outW; j++) {
+        cell(static_cast<int64_t>(RowOf(d, i)), static_cast<int64_t>(ColumnOf(d, j)), rgb);
+        Render(d.matrix, d.tone, d.toneSize, rgb, out + j * 4);
+      }
+    });
+  } else {
+    const int64_t gw = grid.Width();
+    std::vector<float> stage3(static_cast<size_t>(grid.Height() * gw * 3));
+    rows(grid.Height(), [&](int64_t r) {
+      float* out = stage3.data() + r * gw * 3;
+      for (int64_t c = 0; c < gw; c++) {
+        cell(cropRow + (grid.top + r) * s, cropColumn + (grid.left + c) * s, out + c * 3);
+      }
+    });
+    rows(outH, [&](int64_t i) {
+      uint8_t* out = d.pixels + i * d.stride;
+      float rgb[3];
+      for (int64_t j = 0; j < outW; j++) {
+        for (int p = 0; p < 3; p++) {
+          double u, v;
+          source(i, j, p, &u, &v);
+          int64_t u0 = static_cast<int64_t>(std::floor(u));
+          int64_t v0 = static_cast<int64_t>(std::floor(v));
+          double total = 0;
+          for (int a = -1; a <= 2; a++) {
+            double wu = Cubic(u - static_cast<double>(u0 + a));
+            int64_t gu = std::min(std::max(u0 + a, valid.top), valid.bottom - 1);
+            gu = std::min(std::max(gu, grid.top), grid.bottom - 1);
+            for (int b = -1; b <= 2; b++) {
+              double wv = Cubic(v - static_cast<double>(v0 + b));
+              int64_t gv = std::min(std::max(v0 + b, valid.left), valid.right - 1);
+              gv = std::min(std::max(gv, grid.left), grid.right - 1);
+              total += wu * wv * stage3[static_cast<size_t>(((gu - grid.top) * gw +
+                                                             (gv - grid.left)) * 3 + p)];
+            }
+          }
+          rgb[p] = Clamp01(static_cast<float>(total));
+        }
+        Render(d.matrix, d.tone, d.toneSize, rgb, out + j * 4);
+      }
+    });
+  }
+  __android_log_print(ANDROID_LOG_DEBUG, kTag,
+                      "Developed a %zux%zu CFA raw at 1/%zu with corrections from %zu tiles: "
+                      "%lld ms decoding, %lld ms in all",
+                      d.outWidth, d.outHeight, d.sample, targets.size(),
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                          decoded - started).count()),
+                      MillisSince(started));
+  return true;
+}
+
+// Develops the part of a CFA raw its layout shows into the bitmap, with corrections if there
+// are any: see JxlCodec.developCfaRaw.
 bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray recipeArray,
-                jobject bitmap, jint sampleSize) {
+                jfloatArray correctionsArray, jobject bitmap, jint sampleSize) {
   auto started = std::chrono::steady_clock::now();
   jsize layoutSize = env->GetArrayLength(layoutArray);
   jsize recipeSize = env->GetArrayLength(recipeArray);
@@ -790,6 +1656,18 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
   env->GetFloatArrayRegion(recipeArray, 0, recipeSize, recipe.data());
   for (jint value : layout) {
     if (value < 0) return false;
+  }
+  Corrections corrections;
+  bool corrected = false;
+  if (correctionsArray != nullptr) {
+    std::vector<float> numbers(static_cast<size_t>(env->GetArrayLength(correctionsArray)));
+    env->GetFloatArrayRegion(correctionsArray, 0, static_cast<jsize>(numbers.size()),
+                             numbers.data());
+    if (!ParseCorrections(numbers, &corrections)) {
+      __android_log_print(ANDROID_LOG_WARN, kTag, "The corrections do not suit a CFA raw");
+      return false;
+    }
+    corrected = !numbers.empty();
   }
   CfaDevelopment d{};
   d.width = static_cast<size_t>(layout[kLayoutWidth]);
@@ -856,6 +1734,15 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
   d.matrix = recipe.data() + kCfaMatrix;
   d.tone = recipe.data() + kCfaTone;
   d.toneSize = recipe.size() - kCfaTone;
+
+  if (corrected) {
+    JxlResizableParallelRunnerPtr runner = JxlResizableParallelRunnerMake(nullptr);
+    if (!runner) return false;
+    unsigned threads = std::min(kMaxThreads, std::max(1u, std::thread::hardware_concurrency()));
+    JxlResizableParallelRunnerSetThreads(runner.get(), threads);
+    return DevelopCfaGathered(env, tiles, get, bytesClass, d, layout, recipe, corrections,
+                              runner.get(), started);
+  }
 
   // Each site's table: the linearization table, the black and white levels, MapPolynomial and
   // white balance, clipped at 1 as the camera's white, as a 16-bit sample.
@@ -1118,7 +2005,8 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDecode
 }
 
 JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelopLinear(
-    JNIEnv* env, jclass, jbyteArray tile, jfloatArray recipe, jobject bitmap, jint sampleSize) {
+    JNIEnv* env, jclass, jbyteArray tile, jfloatArray recipe, jfloatArray linearization,
+    jobject bitmap, jint sampleSize) {
   if (sampleSize < 1) return JNI_FALSE;
   ByteArray bytes(env, tile);
   LockedBitmap locked(env, bitmap);
@@ -1133,6 +2021,16 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
   Development development{locked.pixels(), locked.info().stride, locked.info().width,
                           locked.info().height, static_cast<size_t>(sampleSize), numbers.data(),
                           numbers.size() - kRecipeTone};
+  std::vector<float> table;
+  if (linearization != nullptr) {
+    jsize size = env->GetArrayLength(linearization);
+    if (size < 2 || size > static_cast<jsize>(kSampleValues + 1)) return JNI_FALSE;
+    table.resize(static_cast<size_t>(size));
+    env->GetFloatArrayRegion(linearization, 0, size, table.data());
+    development.tableScale = table[0];
+    development.table = table.data() + 1;
+    development.tableSize = table.size() - 1;
+  }
   auto fits = [&development](size_t width, size_t height) {
     if ((width + development.sample - 1) / development.sample != development.width ||
         (height + development.sample - 1) / development.sample != development.height) {
@@ -1180,9 +2078,25 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
     JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe, jobject bitmap,
     jint sampleSize) {
   try {
-    return DevelopCfa(env, tiles, layout, recipe, bitmap, sampleSize) ? JNI_TRUE : JNI_FALSE;
+    return DevelopCfa(env, tiles, layout, recipe, nullptr, bitmap, sampleSize) ? JNI_TRUE
+                                                                                : JNI_FALSE;
   } catch (const std::bad_alloc&) {
     // As Java's own, so the library tries again at a smaller size.
+    if (!env->ExceptionCheck()) {
+      jclass error = env->FindClass("java/lang/OutOfMemoryError");
+      if (error != nullptr) env->ThrowNew(error, "Out of memory developing a CFA raw");
+    }
+    return JNI_FALSE;
+  }
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelopCorrectedCfa(
+    JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe,
+    jfloatArray corrections, jobject bitmap, jint sampleSize) {
+  try {
+    return DevelopCfa(env, tiles, layout, recipe, corrections, bitmap, sampleSize) ? JNI_TRUE
+                                                                                    : JNI_FALSE;
+  } catch (const std::bad_alloc&) {
     if (!env->ExceptionCheck()) {
       jclass error = env->FindClass("java/lang/OutOfMemoryError");
       if (error != nullptr) env->ThrowNew(error, "Out of memory developing a CFA raw");

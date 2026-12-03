@@ -127,6 +127,20 @@ public final class FakeJxlCodec {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
+    /** The corrections the last corrected CFA development was given, or null. */
+    public static float[] lastCorrections;
+
+    /** How many corrected CFA developments there have been since this was set to 0. */
+    public static int correctedDevelopments;
+
+    /** Develops a CFA raw as the uncorrected development does, noting the corrections. */
+    public static Bitmap developCfaRaw(List<byte[]> tiles, int[] layout, float[] recipe,
+            float[] corrections, int sampleSize) {
+        lastCorrections = corrections;
+        correctedDevelopments++;
+        return developCfaRaw(tiles, layout, recipe, sampleSize);
+    }
+
     public static byte[] decompress(byte[] brotli) {
         // One stored meta-block of up to 64 KB after a 16-bit window, then an empty last one.
         if (brotli.length < 4 || (brotli[0] & 0x0F) != 0 || ((brotli[2] >> 4) & 1) != 1) {

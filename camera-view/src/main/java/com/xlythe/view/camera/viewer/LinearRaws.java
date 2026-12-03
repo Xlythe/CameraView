@@ -5,6 +5,8 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.JpegXl;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -17,14 +19,19 @@ import java.util.Map;
  * developLinearRaw reads, worked out from the raw's IFD and IFD0's camera profile by the DNG
  * specification's maths.
  *
- * <p>Each plane is mapped from its black level to its white level, and then through OpcodeList2's
- * MapPolynomial, without which Lightroom's lossy JPEG XL raws come out wrong. One matrix takes the
+ * <p>Each plane goes through the LinearizationTable, where the raw has one and the add-on follows
+ * it (see {@link #linearization}), is mapped from its black level to its white level, and then
+ * through OpcodeList2's MapPolynomial, without which Lightroom's lossy JPEG XL raws come out
+ * wrong. One matrix takes the
  * camera's colours to linear sRGB: AsShotNeutral's white balance (or AsShotWhiteXY's), the camera
  * to XYZ D50 by ForwardMatrix or the inverse of ColorMatrix, Bradford's adaptation to D65, and
  * BaselineExposure. A filmic tone curve and sRGB's encoding follow, as one table.</p>
  *
- * <p>Of a profile's two calibrations, the D65 one is used where there is one, rather than one
- * interpolated by the white balance's colour temperature. The profile's hue and saturation map,
+ * <p>A profile's two calibrations are interpolated by the white balance's colour temperature, as
+ * the DNG SDK does: the white found from AsShotNeutral by iterating, its temperature by
+ * Robertson's method, and each matrix weighted by inverse temperature between the two
+ * illuminants'. With one calibration, or an illuminant of no known temperature, the D65 one is
+ * used where there is one. The profile's hue and saturation map,
  * look table and tone curve aren't applied, so colour and contrast differ a little from the
  * camera's own rendering.</p>
  *
@@ -140,6 +147,35 @@ final class LinearRaws {
     /** The Exif light source of CIE illuminant D65. */
     private static final int ILLUMINANT_D65 = 21;
 
+    /** The DNG tag of the second calibration's illuminant. */
+    private static final int TAG_CALIBRATION_ILLUMINANT_2 = 50779;
+
+    /** How many times the white is refined from the neutral, as the DNG SDK's NeutralToXY. */
+    private static final int WHITE_PASSES = 30;
+
+    /**
+     * Robertson's isotemperature lines (Wyszecki and Stiles), as the DNG SDK finds a white's
+     * colour temperature: each line's reciprocal megakelvin, its point on the Planckian locus in
+     * CIE 1960 u and v, and its slope.
+     */
+    private static final double[][] ISOTHERMS = {
+            {0, 0.18006, 0.26352, -0.24341}, {10, 0.18066, 0.26589, -0.25479},
+            {20, 0.18133, 0.26846, -0.26876}, {30, 0.18208, 0.27119, -0.28539},
+            {40, 0.18293, 0.27407, -0.30470}, {50, 0.18388, 0.27709, -0.32675},
+            {60, 0.18494, 0.28021, -0.35156}, {70, 0.18611, 0.28342, -0.37915},
+            {80, 0.18740, 0.28668, -0.40955}, {90, 0.18880, 0.28997, -0.44278},
+            {100, 0.19032, 0.29326, -0.47888}, {125, 0.19462, 0.30141, -0.58204},
+            {150, 0.19962, 0.30921, -0.70471}, {175, 0.20525, 0.31647, -0.84901},
+            {200, 0.21142, 0.32312, -1.0182}, {225, 0.21807, 0.32909, -1.2168},
+            {250, 0.22511, 0.33439, -1.4512}, {275, 0.23247, 0.33904, -1.7298},
+            {300, 0.24010, 0.34308, -2.0637}, {325, 0.24792, 0.34655, -2.4681},
+            {350, 0.25591, 0.34951, -2.9641}, {375, 0.26400, 0.35200, -3.5814},
+            {400, 0.27218, 0.35407, -4.3633}, {425, 0.28039, 0.35577, -5.3762},
+            {450, 0.28863, 0.35714, -6.7262}, {475, 0.29685, 0.35823, -8.5955},
+            {500, 0.30505, 0.35907, -11.324}, {525, 0.31320, 0.35968, -15.628},
+            {550, 0.32129, 0.36011, -23.325}, {575, 0.32931, 0.36038, -40.770},
+            {600, 0.33724, 0.36051, -116.45}};
+
     /** The DNG opcode that maps a plane through a polynomial. */
     private static final int OPCODE_MAP_POLYNOMIAL = 8;
 
@@ -148,6 +184,9 @@ final class LinearRaws {
 
     /** An opcode's flag: it may be skipped for a preview, as this development is. */
     private static final int OPCODE_PREVIEW_SKIPPABLE = 2;
+
+    /** The most entries a LinearizationTable can usefully have: one per 16-bit value. */
+    private static final int MAX_LINEARIZATION_ENTRIES = 65536;
 
     /** The most bytes a tag's values are read from, against a file that lies. */
     private static final int MAX_TAG_BYTES = 4 * 1024 * 1024;
@@ -176,17 +215,29 @@ final class LinearRaws {
      * The recipe that develops a JPEG XL linear raw.
      *
      * @throws IOException if its tags cannot be read, or it needs something this doesn't do: a
-     *     linearization table, a varying black level, a missing colour matrix, or an opcode that
-     *     may not be skipped
+     *     linearization table the add-on doesn't follow, a varying black level, a missing colour
+     *     matrix, or an opcode that may not be skipped
      */
     @WorkerThread
     @NonNull
     static float[] recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
+        return recipe(channel, raw, JpegXl.canLinearizeLinearRaws());
+    }
+
+    /**
+     * The recipe that develops a JPEG XL linear raw, where the add-on does or doesn't follow a
+     * LinearizationTable: with one, the levels map the table's values.
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static float[] recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean tables) throws IOException {
         Ifd[] ifds = ifds(channel, raw.ifd);
         Ifd image = ifds[1];
         float[] recipe = new float[RECIPE_TONE + TONE_SIZE];
-        levels(image, recipe);
+        levels(image, recipe, tables);
         long[] active = activeSize(image, raw);
         polynomials(image, 3, active[0], active[1], recipe, RECIPE_POLYNOMIALS);
         double[] matrix = colourMatrix(ifds[0], null);
@@ -195,6 +246,39 @@ final class LinearRaws {
         }
         toneTable(recipe, RECIPE_TONE);
         return recipe;
+    }
+
+    /**
+     * A JPEG XL linear raw's LinearizationTable, as the add-on follows it: the largest integer
+     * its codestream stores, which the add-on decodes its samples as a fraction of, and then each
+     * stored integer's linear value. Null without one.
+     *
+     * @throws IOException if its tags cannot be read, or the table can't be followed
+     */
+    @WorkerThread
+    @Nullable
+    static float[] linearization(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
+            throws IOException {
+        Ifd image = ifds(channel, raw.ifd)[1];
+        double[] table = image.numbers(TAG_LINEARIZATION_TABLE);
+        if (table == null) {
+            return null;
+        }
+        double[] bits = image.numbers(TAG_BITS_PER_SAMPLE);
+        double[] format = image.numbers(TAG_SAMPLE_FORMAT);
+        if ((format != null && format.length > 0 && format[0] == SAMPLE_FORMAT_FLOAT)
+                || bits == null || bits.length == 0 || bits[0] < 1 || bits[0] > 16) {
+            throw new IOException("A linearization table on other than integers of 16 bits");
+        }
+        if (table.length == 0 || table.length > MAX_LINEARIZATION_ENTRIES) {
+            throw new IOException("A linearization table of " + table.length + " entries");
+        }
+        float[] linearization = new float[1 + table.length];
+        linearization[0] = (float) (Math.pow(2, bits[0]) - 1);
+        for (int i = 0; i < table.length; i++) {
+            linearization[1 + i] = (float) table[i];
+        }
+        return linearization;
     }
 
     /** A DNG's IFD0, which holds the camera's profile, and the IFD at an offset. */
@@ -232,9 +316,14 @@ final class LinearRaws {
         }
     }
 
-    /** Fills in the scales and offsets that map each plane from black to white. */
-    private static void levels(@NonNull Ifd image, @NonNull float[] recipe) throws IOException {
-        if (image.has(TAG_LINEARIZATION_TABLE) || image.has(TAG_BLACK_LEVEL_DELTA_H)
+    /**
+     * Fills in the scales and offsets that map each plane from black to white: from the decoded
+     * samples, or with a LinearizationTable the add-on follows, from the table's values.
+     */
+    private static void levels(@NonNull Ifd image, @NonNull float[] recipe, boolean tables)
+            throws IOException {
+        boolean table = image.has(TAG_LINEARIZATION_TABLE);
+        if ((table && !tables) || image.has(TAG_BLACK_LEVEL_DELTA_H)
                 || image.has(TAG_BLACK_LEVEL_DELTA_V)) {
             throw new IOException("A linearization table or varying black level isn't developed");
         }
@@ -250,8 +339,9 @@ final class LinearRaws {
             throw new IOException("A linear raw without its bits per sample");
         }
         // The add-on decodes an integer codestream's largest value as 1, and a float one's
-        // samples as they are.
+        // samples as they are; through a table, it hands over the table's values.
         double maximum = floating ? 1 : Math.pow(2, bits[0]) - 1;
+        double unit = table ? 1 : maximum;
         double[] black = perPlane(image.numbers(TAG_BLACK_LEVEL), 0);
         double[] white = perPlane(image.numbers(TAG_WHITE_LEVEL), maximum);
         for (int plane = 0; plane < 3; plane++) {
@@ -259,7 +349,7 @@ final class LinearRaws {
             if (!(range > 0)) {
                 throw new IOException("A white level at or below the black level");
             }
-            recipe[RECIPE_SCALE + plane] = (float) (maximum / range);
+            recipe[RECIPE_SCALE + plane] = (float) (unit / range);
             recipe[RECIPE_OFFSET + plane] = (float) (-black[plane] / range);
         }
     }
@@ -384,33 +474,34 @@ final class LinearRaws {
     @NonNull
     static double[] colourMatrix(@NonNull Ifd ifd0, @Nullable double[] neutralOut)
             throws IOException {
-        double[] illuminant1 = ifd0.numbers(TAG_CALIBRATION_ILLUMINANT_1);
-        boolean second = ifd0.has(TAG_COLOR_MATRIX_2)
-                && (illuminant1 == null || illuminant1.length == 0
-                || illuminant1[0] != ILLUMINANT_D65);
-        double[] colorMatrix = matrix(ifd0, second ? TAG_COLOR_MATRIX_2 : TAG_COLOR_MATRIX_1);
-        double[] forwardMatrix = matrix(ifd0,
-                second ? TAG_FORWARD_MATRIX_2 : TAG_FORWARD_MATRIX_1);
-        double[] calibration = matrix(ifd0,
-                second ? TAG_CAMERA_CALIBRATION_2 : TAG_CAMERA_CALIBRATION_1);
-        if (colorMatrix == null) {
-            throw new IOException("A DNG without a colour matrix for three colours");
-        }
-        if (calibration == null) {
-            calibration = diagonal(1, 1, 1);
-        }
         double[] balance = ifd0.numbers(TAG_ANALOG_BALANCE);
         double[] analog = balance != null && balance.length == 3
                 ? diagonal(balance[0], balance[1], balance[2]) : diagonal(1, 1, 1);
-        double[] toReference = invert(multiply(analog, calibration));
+        Calibrations calibrations = new Calibrations(ifd0, analog);
         double[] neutral = ifd0.numbers(TAG_AS_SHOT_NEUTRAL);
+        double[] whiteXy;
         if (neutral == null) {
-            double[] white = ifd0.numbers(TAG_AS_SHOT_WHITE_XY);
-            if (white == null || white.length != 2 || !(white[1] > 0)) {
+            whiteXy = ifd0.numbers(TAG_AS_SHOT_WHITE_XY);
+            if (whiteXy == null || whiteXy.length != 2 || !(whiteXy[1] > 0)) {
                 throw new IOException("A DNG without its white balance");
             }
-            neutral = apply(multiply(multiply(analog, calibration), colorMatrix),
-                    xyz(white[0], white[1]));
+        } else {
+            if (neutral.length != 3 || !(neutral[0] > 0 && neutral[1] > 0 && neutral[2] > 0)) {
+                throw new IOException("A white balance for other than three colours, or zero");
+            }
+            whiteXy = calibrations.whiteOf(neutral);
+        }
+        double g = calibrations.weight(whiteXy);
+        // As the DNG SDK, the colour matrices are weighed with AnalogBalance and the
+        // calibrations in them.
+        double[] xyzToCamera = calibrations.xyzToCamera(whiteXy);
+        double[] forwardMatrix = calibrations.blend(calibrations.forwardMatrix1,
+                calibrations.forwardMatrix2, g);
+        double[] calibration = calibrations.blend(calibrations.calibration1,
+                calibrations.calibration2, g);
+        double[] toReference = invert(multiply(analog, calibration));
+        if (neutral == null) {
+            neutral = apply(xyzToCamera, xyz(whiteXy[0], whiteXy[1]));
         }
         if (neutral.length != 3) {
             throw new IOException("A white balance for other than three colours");
@@ -431,7 +522,7 @@ final class LinearRaws {
                     diagonal(1 / reference[0], 1 / reference[1], 1 / reference[2])),
                     toReference);
         } else {
-            cameraToXyz = invert(multiply(multiply(analog, calibration), colorMatrix));
+            cameraToXyz = invert(xyzToCamera);
             double[] white = apply(cameraToXyz, neutral);
             double sum = white[0] + white[1] + white[2];
             cameraToXyz = multiply(bradford(xyz(white[0] / sum, white[1] / sum),
@@ -466,6 +557,225 @@ final class LinearRaws {
     private static double first(@NonNull Ifd ifd, int tag) throws IOException {
         double[] values = ifd.numbers(tag);
         return values == null || values.length == 0 ? 0 : values[0];
+    }
+
+    /**
+     * A profile's one or two calibrations, and how the DNG SDK weighs them by the colour
+     * temperature of the white: each ColorMatrix, ForwardMatrix and CameraCalibration with the
+     * temperature of its illuminant. With one, or an illuminant of no known temperature, only
+     * the D65 calibration, or else the first, is used.
+     */
+    private static final class Calibrations {
+        /** The first calibration's ColorMatrix: XYZ to the camera's colours. */
+        @NonNull
+        final double[] colorMatrix1;
+
+        /** The second's, or the first's where only one is used. */
+        @NonNull
+        final double[] colorMatrix2;
+
+        /** The first calibration's ForwardMatrix, or null. */
+        @Nullable
+        final double[] forwardMatrix1;
+
+        /** The second's, or null. */
+        @Nullable
+        final double[] forwardMatrix2;
+
+        /** The first calibration's CameraCalibration, or the identity. */
+        @NonNull
+        final double[] calibration1;
+
+        /** The second's. */
+        @NonNull
+        final double[] calibration2;
+
+        /** The first's illuminant's colour temperature, the lower of the two. */
+        final double temperature1;
+
+        /** The second's, or the first's where only one is used. */
+        final double temperature2;
+
+        /** AnalogBalance, as a matrix. */
+        @NonNull
+        final double[] analog;
+
+        Calibrations(@NonNull Ifd ifd0, @NonNull double[] analog) throws IOException {
+            this.analog = analog;
+            double[] m1 = matrix(ifd0, TAG_COLOR_MATRIX_1);
+            double[] m2 = matrix(ifd0, TAG_COLOR_MATRIX_2);
+            double t1 = temperature(first(ifd0, TAG_CALIBRATION_ILLUMINANT_1));
+            double t2 = temperature(first(ifd0, TAG_CALIBRATION_ILLUMINANT_2));
+            int[] tags1 = {TAG_COLOR_MATRIX_1, TAG_FORWARD_MATRIX_1, TAG_CAMERA_CALIBRATION_1};
+            int[] tags2 = {TAG_COLOR_MATRIX_2, TAG_FORWARD_MATRIX_2, TAG_CAMERA_CALIBRATION_2};
+            if (m1 == null) {
+                throw new IOException("A DNG without a colour matrix for three colours");
+            }
+            if (m2 == null || t1 <= 0 || t2 <= 0 || t1 == t2) {
+                // One calibration: the D65 one where there is one.
+                double[] illuminant1 = ifd0.numbers(TAG_CALIBRATION_ILLUMINANT_1);
+                boolean second = m2 != null && (illuminant1 == null || illuminant1.length == 0
+                        || illuminant1[0] != ILLUMINANT_D65);
+                tags2 = second ? tags2 : tags1;
+                tags1 = tags2;
+                t1 = 5000;
+                t2 = 5000;
+            } else if (t1 > t2) {
+                int[] swap = tags1;
+                tags1 = tags2;
+                tags2 = swap;
+                double t = t1;
+                t1 = t2;
+                t2 = t;
+            }
+            colorMatrix1 = matrix(ifd0, tags1[0]);
+            colorMatrix2 = matrix(ifd0, tags2[0]);
+            double[] f1 = matrix(ifd0, tags1[1]);
+            double[] f2 = matrix(ifd0, tags2[1]);
+            // A forward matrix for one calibration alone stands for both.
+            forwardMatrix1 = f1 != null ? f1 : f2;
+            forwardMatrix2 = f2 != null ? f2 : f1;
+            double[] c1 = matrix(ifd0, tags1[2]);
+            double[] c2 = matrix(ifd0, tags2[2]);
+            calibration1 = c1 != null ? c1 : diagonal(1, 1, 1);
+            calibration2 = c2 != null ? c2 : diagonal(1, 1, 1);
+            temperature1 = t1;
+            temperature2 = t2;
+        }
+
+        /** The weight of the first calibration for a white, by inverse temperature. */
+        double weight(@NonNull double[] whiteXy) {
+            if (temperature1 == temperature2) {
+                return 1;
+            }
+            double t = temperatureOf(whiteXy);
+            if (t <= temperature1) {
+                return 1;
+            }
+            if (t >= temperature2) {
+                return 0;
+            }
+            return (1 / t - 1 / temperature2) / (1 / temperature1 - 1 / temperature2);
+        }
+
+        /** Two matrices weighted, either null standing for the other. */
+        @Nullable
+        double[] blend(@Nullable double[] first, @Nullable double[] second, double g) {
+            if (first == null || second == null) {
+                return first != null ? first : second;
+            }
+            double[] out = new double[9];
+            for (int i = 0; i < 9; i++) {
+                out[i] = g * first[i] + (1 - g) * second[i];
+            }
+            return out;
+        }
+
+        /** XYZ to the camera's colours for a white: AnalogBalance, calibration and ColorMatrix. */
+        @NonNull
+        double[] xyzToCamera(@NonNull double[] whiteXy) {
+            double g = weight(whiteXy);
+            return blend(multiply(multiply(analog, calibration1), colorMatrix1),
+                    multiply(multiply(analog, calibration2), colorMatrix2), g);
+        }
+
+        /**
+         * The white a neutral stands for, as the DNG SDK's NeutralToXY finds it: from D50, each
+         * pass maps the neutral to XYZ by the matrices that pass's white weighs, until it holds
+         * still; or, oscillating at the last pass, the mean of the last two.
+         */
+        @NonNull
+        double[] whiteOf(@NonNull double[] neutral) throws IOException {
+            double[] last = D50.clone();
+            for (int pass = 0; pass < WHITE_PASSES; pass++) {
+                double[] xyz = apply(invert(xyzToCamera(last)), neutral);
+                double sum = xyz[0] + xyz[1] + xyz[2];
+                if (!(sum > 0)) {
+                    throw new IOException("A white balance that is no colour");
+                }
+                double[] next = {xyz[0] / sum, xyz[1] / sum};
+                if (Math.abs(next[0] - last[0]) + Math.abs(next[1] - last[1]) < 1e-7) {
+                    return next;
+                }
+                if (pass == WHITE_PASSES - 1) {
+                    next = new double[] {(last[0] + next[0]) / 2, (last[1] + next[1]) / 2};
+                }
+                last = next;
+            }
+            return last;
+        }
+    }
+
+    /**
+     * The colour temperature of a white, by Robertson's method as the DNG SDK has it: between
+     * the two isotemperature lines it falls between, interpolated in reciprocal temperature.
+     */
+    @VisibleForTesting
+    static double temperatureOf(@NonNull double[] xy) {
+        double denominator = 1.5 - xy[0] + 6 * xy[1];
+        double u = 2 * xy[0] / denominator;
+        double v = 3 * xy[1] / denominator;
+        double lastDt = 0;
+        for (int i = 1; i < ISOTHERMS.length; i++) {
+            double du = 1;
+            double dv = ISOTHERMS[i][3];
+            double length = Math.sqrt(1 + dv * dv);
+            du /= length;
+            dv /= length;
+            double uu = u - ISOTHERMS[i][1];
+            double vv = v - ISOTHERMS[i][2];
+            double dt = -uu * dv + vv * du;
+            if (dt <= 0 || i == ISOTHERMS.length - 1) {
+                dt = Math.max(0, -dt);
+                double f = i == 1 ? 0 : dt / (lastDt + dt);
+                return 1e6 / (ISOTHERMS[i - 1][0] * f + ISOTHERMS[i][0] * (1 - f));
+            }
+            lastDt = dt;
+        }
+        return 0;
+    }
+
+    /**
+     * An Exif light source's colour temperature, as the DNG SDK's IlluminantToTemperature has
+     * it, or 0 for one it doesn't know.
+     */
+    @VisibleForTesting
+    static double temperature(double illuminant) {
+        switch ((int) illuminant) {
+            case 17: // Standard light A
+            case 3: // Tungsten
+                return 2850;
+            case 16: // Warm white fluorescent
+                return 2925;
+            case 24: // ISO studio tungsten
+                return 3200;
+            case 15: // White fluorescent
+                return 3525;
+            case 14: // Cool white fluorescent
+            case 2: // Fluorescent
+                return 4150;
+            case 23: // D50
+                return 5000;
+            case 13: // Day white fluorescent
+                return 5050;
+            case 20: // D55
+            case 1: // Daylight
+            case 9: // Fine weather
+            case 4: // Flash
+            case 18: // Standard light B
+                return 5500;
+            case 12: // Daylight fluorescent
+                return 6400;
+            case 21: // D65
+            case 19: // Standard light C
+            case 10: // Cloudy
+                return 6500;
+            case 22: // D75
+            case 11: // Shade
+                return 7500;
+            default:
+                return 0;
+        }
     }
 
     /** A 3x3 matrix tag, or null if it is missing or another size. */

@@ -215,7 +215,39 @@ public final class JxlCodec {
             return null;
         }
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        if (!nativeDevelopLinear(tile, recipe, bitmap, sampleSize)) {
+        if (!nativeDevelopLinear(tile, recipe, null, bitmap, sampleSize)) {
+            bitmap.recycle();
+            return null;
+        }
+        return bitmap;
+    }
+
+    /**
+     * Develops one strip or tile of a DNG's JPEG XL linear raw as
+     * {@link #developLinearRaw(byte[], float[], int)} does, its samples first through the raw's
+     * LinearizationTable.
+     *
+     * @param linearization the largest integer the codestream stores, which its samples are
+     *     decoded as a fraction of, then the table: each stored integer's linear value. The
+     *     recipe's scales and offsets map those values
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull byte[] tile, @NonNull float[] recipe,
+            @NonNull float[] linearization, int sampleSize) {
+        int[] info = getInfo(tile);
+        if (info == null || sampleSize < 1 || recipe.length < RECIPE_TONE + 2
+                || linearization.length < 2) {
+            return null;
+        }
+        int width = (info[0] + sampleSize - 1) / sampleSize;
+        int height = (info[1] + sampleSize - 1) / sampleSize;
+        if ((long) width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        if (!nativeDevelopLinear(tile, recipe, linearization, bitmap, sampleSize)) {
             bitmap.recycle();
             return null;
         }
@@ -269,6 +301,67 @@ public final class JxlCodec {
         boolean developed = false;
         try {
             developed = nativeDevelopCfa(tiles, layout, recipe, bitmap, sampleSize);
+        } finally {
+            if (!developed) {
+                bitmap.recycle();
+            }
+        }
+        return developed ? bitmap : null;
+    }
+
+    /**
+     * Develops a DNG's JPEG XL CFA raw as {@link #developCfaRaw(List, int[], float[], int)}
+     * does, with corrections: its stored rows and columns interleaved, and the opcodes the DNG
+     * specification applies to its stored samples, to its linear ones and after demosaicing.
+     *
+     * <p>Everything under the part shown is gathered at once, with the margins the corrections
+     * read around it, rather than a row of tiles at a time, so a large part takes more memory:
+     * the caller develops one a piece at a time. A piece develops exactly as it does in the
+     * whole.</p>
+     *
+     * @param corrections records, each its kind, how many numbers follow, and those numbers:
+     *     <ul>
+     *       <li>1, interleaving: the row and column factors, over the whole stored image;</li>
+     *       <li>2, FixBadPixelsConstant: its list (1 or 2), the constant and the Bayer
+     *           phase;</li>
+     *       <li>3, FixBadPixelsList: its list, the Bayer phase, the number of points and of
+     *           rectangles, then each point's row and column and each rectangle's top, left,
+     *           bottom and right, in the list's coordinates;</li>
+     *       <li>4, MapPolynomial: OpcodeList2's, of the one plane, nine coefficients the constant
+     *           first;</li>
+     *       <li>5, GainMap: its top, left, bottom and right, plane, planes, row and column
+     *           pitch, points down and across, spacing down and across, origin down and across
+     *           and map planes, then the gains;</li>
+     *       <li>6, WarpRectilinear: each of three planes' kr0 to kr3, kt0 and kt1, then the
+     *           optical centre across and down.</li>
+     *     </ul>
+     *     OpcodeList2's records are in its order, and the recipe's polynomial is the identity.
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     * @throws OutOfMemoryError if there is not the memory to develop it
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developCfaRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @NonNull float[] corrections, int sampleSize) {
+        if (!isAvailable() || sampleSize < 1 || layout.length < LAYOUT_TABLE
+                || recipe.length < CFA_RECIPE_TONE + 2) {
+            return null;
+        }
+        long shownHeight = (long) layout[LAYOUT_CROP + 2] - layout[LAYOUT_CROP];
+        long shownWidth = (long) layout[LAYOUT_CROP + 3] - layout[LAYOUT_CROP + 1];
+        if (shownWidth <= 0 || shownHeight <= 0) {
+            return null;
+        }
+        long width = (shownWidth + sampleSize - 1) / sampleSize;
+        long height = (shownHeight + sampleSize - 1) / sampleSize;
+        if (width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap((int) width, (int) height, Bitmap.Config.ARGB_8888);
+        boolean developed = false;
+        try {
+            developed = nativeDevelopCorrectedCfa(tiles, layout, recipe, corrections, bitmap,
+                    sampleSize);
         } finally {
             if (!developed) {
                 bitmap.recycle();
@@ -348,7 +441,8 @@ public final class JxlCodec {
             @Target int target, int sampleSize);
 
     private static native boolean nativeDevelopLinear(@NonNull byte[] tile,
-            @NonNull float[] recipe, @NonNull Bitmap bitmap, int sampleSize);
+            @NonNull float[] recipe, @Nullable float[] linearization, @NonNull Bitmap bitmap,
+            int sampleSize);
 
     @Nullable
     private static native float[] nativeDecodeLinear(@NonNull byte[] tile);
@@ -356,6 +450,10 @@ public final class JxlCodec {
     private static native boolean nativeDevelopCfa(@NonNull List<byte[]> tiles,
             @NonNull int[] layout, @NonNull float[] recipe, @NonNull Bitmap bitmap,
             int sampleSize);
+
+    private static native boolean nativeDevelopCorrectedCfa(@NonNull List<byte[]> tiles,
+            @NonNull int[] layout, @NonNull float[] recipe, @NonNull float[] corrections,
+            @NonNull Bitmap bitmap, int sampleSize);
 
     @Nullable
     private static native byte[] nativeDecompress(@NonNull byte[] brotli, int maxBytes);
