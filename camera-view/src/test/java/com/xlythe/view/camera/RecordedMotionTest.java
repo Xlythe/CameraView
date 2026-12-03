@@ -206,6 +206,43 @@ public class RecordedMotionTest {
         assertNull(RecordedMotion.read(resource("chromium_bear_rotate_90.mp4")));
     }
 
+    /**
+     * A recording says how long its sensor took to read each frame out, in Apple's key, and how
+     * far its picture is stored turned from the sensor's, which says which way the readout runs.
+     */
+    @Test
+    public void aRecordingSaysHowItsSensorReadEachFrameOut() throws IOException {
+        File video = resource("androidx_h265_bframes.mp4");
+        long start = 5_000_000_000L;
+        List<MotionRecorder.Reading> readings = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            readings.add(new MotionRecorder.Reading(MediaTags.MotionSample.TYPE_GYROSCOPE,
+                    start + i * 5_000_000L, new double[] {0, 0.1, 0}));
+        }
+        // A 90 degree sensor stood upright by the recorder: stored a quarter turn from it.
+        MotionRecorder.Anchors anchors = new MotionRecorder.Anchors(start, -1, -1, false, start,
+                1, 90, false, new long[0], 16_400_000L);
+        assertTrue(MotionRecorder.writeQuietly(video, readings, anchors));
+        MediaTags tags = MediaTags.open(video);
+        assertEquals("16400", tags.getVideoTag(VideoMetadata.Tag.CAMERA_FRAME_READOUT_TIME));
+        RecordedMotion motion = RecordedMotion.read(video);
+        assertNotNull(motion);
+        assertEquals(16_400, motion.getReadoutUs());
+        assertEquals(90, motion.getPictureTurn());
+
+        // A camera that says nothing of its readout leaves it out.
+        File quiet = resource("chromium_bear_rotate_90.mp4");
+        assertTrue(MotionRecorder.writeQuietly(quiet, readings, new MotionRecorder.Anchors(start,
+                -1, -1, false, start, 1, 90, false, new long[0])));
+        assertNull(MediaTags.open(quiet).getVideoTag(VideoMetadata.Tag.CAMERA_FRAME_READOUT_TIME));
+        motion = RecordedMotion.read(quiet);
+        assertNotNull(motion);
+        assertEquals(0, motion.getReadoutUs());
+        assertEquals(0, motion.getPictureTurn());
+        assertEquals(0, RecordedMotion.wholeNumber("not a number"));
+        assertEquals(0, RecordedMotion.wholeNumber("-5"));
+    }
+
     @Test
     public void aSlowMotionRecordingSaysHowMuchItIsStretched() {
         long[] frames = new long[31];

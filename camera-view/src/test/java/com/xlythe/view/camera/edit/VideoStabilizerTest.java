@@ -275,6 +275,57 @@ public class VideoStabilizerTest {
         assertTrue(shift > 1);
     }
 
+    @Test
+    public void eachRowIsTurnedAsTheSensorReadItOut() {
+        // A steady turn to the right at half a radian a second, with 30 ms to read a frame out.
+        long[] gyroTimes = new long[400];
+        double[][] gyro = new double[400][];
+        for (int i = 0; i < gyroTimes.length; i++) {
+            gyroTimes[i] = i * 5_000L;
+            gyro[i] = new double[] {0, 0.5, 0};
+        }
+        long[] frameTimes = new long[30];
+        for (int i = 0; i < frameTimes.length; i++) {
+            frameTimes[i] = 500_000L + i * 33_333L;
+        }
+        RecordedMotion motion = RecordedMotion.of(gyroTimes, gyro, frameTimes, 1, 1920, 1080, 0,
+                27, false, false, 30_000, 0);
+        double[][][] rows = VideoStabilizer.rowHomographies(motion, 0, 1920, 1080, 0, 1);
+        assertEquals(30, rows.length);
+        for (double[][] frame : rows) {
+            assertTrue(VideoStabilizer.covers(frame[0], 1920, 1080));
+            assertTrue(VideoStabilizer.covers(frame[1], 1920, 1080));
+            // Read 30 ms later, the last row saw the camera turned further right, so the scene
+            // it shows sits further left: f tan(0.015) to the left of where the first row has it.
+            double first = VideoStabilizer.apply(frame[0], 960, 540)[0];
+            double last = VideoStabilizer.apply(frame[1], 960, 540)[0];
+            assertEquals(-FOCAL * Math.tan(0.015), last - first, 0.05);
+        }
+        // Without a readout, every row is the frame's.
+        RecordedMotion global = RecordedMotion.of(gyroTimes, gyro, frameTimes, 1, 1920, 1080, 0,
+                27, false, false);
+        for (double[][] frame : VideoStabilizer.rowHomographies(global, 0, 1920, 1080, 0, 1)) {
+            assertArrayEquals(frame[0], frame[1], 0);
+        }
+    }
+
+    @Test
+    public void theReadoutRunsDownTheSensorsOwnPicture() {
+        // Stored as the sensor gives it and arriving so: down the picture, against texture v.
+        assertArrayEquals(new float[] {0, -1, 1}, VideoStabilizer.readoutAxis(0, false, 0), 0);
+        // Stored turned a half turn: up it.
+        assertArrayEquals(new float[] {0, 1, 0}, VideoStabilizer.readoutAxis(180, false, 0), 0);
+        // Stored as the sensor gives it, a quarter turn from upright, which media3 stands
+        // upright on the way in: the sensor's top is now on the right, so right to left.
+        assertArrayEquals(new float[] {-1, 0, 1}, VideoStabilizer.readoutAxis(0, false, 90), 0);
+        // Stored upright by the recorder, a quarter turn from the sensor's: the same.
+        assertArrayEquals(new float[] {-1, 0, 1}, VideoStabilizer.readoutAxis(90, false, 0), 0);
+        // Mirrored across its width, a picture turned that way reads left to right.
+        assertArrayEquals(new float[] {1, 0, 0}, VideoStabilizer.readoutAxis(90, true, 0), 0);
+        // Mirroring leaves a readout down the picture as it is.
+        assertArrayEquals(new float[] {0, -1, 1}, VideoStabilizer.readoutAxis(0, true, 0), 0);
+    }
+
     /** The mean turn from each orientation to the next, in radians. */
     private static double meanStep(double[][] path, int from, int to) {
         double sum = 0;
