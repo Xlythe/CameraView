@@ -19,6 +19,7 @@ import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.BackgroundReplacer
+import com.xlythe.view.camera.gl.FaceMask
 import java.io.File
 
 private const val TAG = "CameraController"
@@ -87,6 +88,10 @@ internal class HoistedCameraController : CameraController {
         target("stopBurst")?.stopBurst()
     }
 
+    override fun cancelCapture() {
+        target("cancelCapture")?.cancelCapture()
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     override fun startRecording() {
         target("startRecording")?.startRecording()
@@ -124,6 +129,10 @@ internal class HoistedCameraController : CameraController {
         current.lensFacing =
             if (current.lensFacing == LensFacing.BACK) LensFacing.FRONT else LensFacing.BACK
     }
+
+    /** Knows of no camera while no camera shows this controller. */
+    override fun hasCamera(lensFacing: LensFacing): Boolean =
+        bound.value?.hasCamera(lensFacing) ?: false
 
     /** Promises no second camera while no camera shows this controller. */
     override fun canStreamWith(other: LensFacing): Boolean =
@@ -224,6 +233,10 @@ internal class HoistedCameraController : CameraController {
     override fun exitBackgroundReplacement() {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
     }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean =
+        target("applyFaceMask")?.applyFaceMask(mask) ?: false
 
     /** A key while no camera shows this controller is not taken, and goes elsewhere. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =

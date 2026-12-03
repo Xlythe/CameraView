@@ -572,6 +572,42 @@ public class VideoEditorTranslationTest {
         assertEquals(durationUs, item.durationUs);
     }
 
+    /**
+     * Steadying runs first on each recording, joined clips too, with the clip's own file, start
+     * and speed, so the crop and the turn after it work on the steadied frame.
+     */
+    @Test
+    public void steadyingRunsFirstOnEachRecording() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 500, 1_500)
+                .setCrop(new RectF(0f, 0f, 0.5f, 0.25f))
+                .setSpeed(2f)
+                .setStabilized(true)
+                .build());
+
+        ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
+        assertEquals(2, items.size());
+        File[] files = {INPUT, SECOND};
+        long[] startsUs = {1_000_000, 500_000};
+        for (int i = 0; i < items.size(); i++) {
+            ImmutableList<Effect> effects = items.get(i).effects.videoEffects;
+            assertEquals(2, effects.size());
+            StabilizeEffect steadying = (StabilizeEffect) effects.get(0);
+            assertEquals(files[i], steadying.getFile());
+            assertEquals(startsUs[i], steadying.getStartUs());
+            assertEquals(2f, steadying.getSpeed(), 0f);
+            assertTrue(effects.get(1) instanceof Crop);
+        }
+
+        // Without it, nothing is steadied.
+        for (Effect effect : onlyItem(VideoEditor.toComposition(INPUT,
+                new VideoEdits.Builder().setRotationDegrees(90).build()), 0)
+                .effects.videoEffects) {
+            assertFalse(effect instanceof StabilizeEffect);
+        }
+    }
+
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
         ImmutableList<EditedMediaItem> items = composition.sequences.get(sequence).editedMediaItems;
         assertEquals(1, items.size());
