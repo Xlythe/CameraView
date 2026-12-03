@@ -79,8 +79,9 @@ shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean] and
-levelEnabled [boolean]. Camera also takes frameRenderer
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean],
+levelEnabled [boolean], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked
+[boolean] and metering [matrix, centerWeighted, spot]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
 every camera can do all of these, so CameraState below says which this one supports.
 

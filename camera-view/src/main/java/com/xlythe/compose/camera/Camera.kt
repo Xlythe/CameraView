@@ -1057,6 +1057,10 @@ fun Camera(
         shutterSound = settings.shutterSound,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        exposureLocked = settings.exposureLocked,
+        whiteBalanceLocked = settings.whiteBalanceLocked,
+        focusLocked = settings.focusLocked,
+        metering = settings.metering,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1675,6 +1679,10 @@ private fun CameraImpl(
     @RawRes shutterSound: Int,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    exposureLocked: Boolean = false,
+    whiteBalanceLocked: Boolean = false,
+    focusLocked: Boolean = false,
+    metering: Metering = Metering.MATRIX,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1932,6 +1940,18 @@ private fun CameraImpl(
         view.shutterSound = shutterSound
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        if (view.isExposureLocked != exposureLocked) {
+            view.isExposureLocked = exposureLocked
+        }
+        if (view.isWhiteBalanceLocked != whiteBalanceLocked) {
+            view.isWhiteBalanceLocked = whiteBalanceLocked
+        }
+        if (view.isFocusLocked != focusLocked) {
+            view.isFocusLocked = focusLocked
+        }
+        if (view.metering != metering.toCameraView()) {
+            view.metering = metering.toCameraView()
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

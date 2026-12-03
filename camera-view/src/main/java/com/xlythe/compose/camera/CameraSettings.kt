@@ -131,6 +131,24 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * Whether auto-exposure holds where it has settled, on a camera with
+     * [CameraState.isExposureLockSupported]. Exposure compensation still shifts a held exposure.
+     */
+    var exposureLocked by mutableStateOf(false)
+
+    /**
+     * Whether auto white balance holds where it has settled, on a camera with
+     * [CameraState.isWhiteBalanceLockSupported].
+     */
+    var whiteBalanceLocked by mutableStateOf(false)
+
+    /** Whether focus holds where it is, or on the last place focused on. */
+    var focusLocked by mutableStateOf(false)
+
+    /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
+    var metering by mutableStateOf(Metering.MATRIX)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -148,6 +166,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
                 )
             },
             restore = { saved ->
@@ -180,6 +199,10 @@ class CameraSettings {
                     levelEnabled = saved[25] as Boolean
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
+                    exposureLocked = saved[27] as Boolean
+                    whiteBalanceLocked = saved[28] as Boolean
+                    focusLocked = saved[29] as Boolean
+                    metering = Metering.valueOf(saved[30] as String)
                 }
             },
         )
