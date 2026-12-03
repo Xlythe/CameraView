@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -131,6 +132,7 @@ import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -445,6 +447,90 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     }
                 }
             };
+
+    /**
+     * The burst pictures asked for whose capture result has not come back yet, in the order they
+     * were asked for, which is the order the camera answers them in. Guarded by itself.
+     */
+    private final ArrayDeque<File> mBurstPicturesAwaitingResults = new ArrayDeque<>();
+
+    /**
+     * Hears each still the camera captures: tells the module how a burst picture was exposed,
+     * so its motion can be picked out, and hands a RAW still's metadata to its DNG.
+     */
+    private final class StillCaptureCallback extends CameraCaptureSession.CaptureCallback {
+        /** Whether the stills are RAW, whose metadata their DNG waits for. */
+        private final boolean mRaw;
+
+        StillCaptureCallback(boolean raw) {
+            mRaw = raw;
+        }
+
+        @WorkerThread
+        @Override public void onCaptureCompleted(@NonNull CameraCaptureSession session,
+                @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+            onStillCaptured(request, result);
+            if (mRaw) {
+                mRawCaptureCallback.onCaptureCompleted(session, request, result);
+            }
+        }
+
+        @WorkerThread
+        @Override public void onCaptureFailed(@NonNull CameraCaptureSession session,
+                @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
+            onStillFailed(request);
+        }
+    }
+
+    /** Notes that a burst picture was asked for, whose capture result comes back in turn. */
+    @AnyThread
+    void awaitBurstPictureResult(@NonNull File file) {
+        synchronized (mBurstPicturesAwaitingResults) {
+            mBurstPicturesAwaitingResults.add(file);
+        }
+    }
+
+    /**
+     * Hears a capture result: a still's tells the module how the oldest burst picture waiting on
+     * one was exposed.
+     */
+    @AnyThread
+    void onStillCaptured(@NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+        if (!isStill(request)) {
+            return;
+        }
+        File burstPicture = nextBurstPictureAwaitingResult();
+        Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (burstPicture != null && timestamp != null && exposure != null) {
+            Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+            onPictureExposed(burstPicture, timestamp, exposure, skew == null ? 0 : skew);
+        }
+    }
+
+    /** Hears a failed capture: a still's picture fails too, and no result will come for it. */
+    @AnyThread
+    void onStillFailed(@NonNull CaptureRequest request) {
+        if (isStill(request)) {
+            nextBurstPictureAwaitingResult();
+        }
+    }
+
+    /** Whether a request is for a still, taken fresh or from the frames the camera kept. */
+    private static boolean isStill(@NonNull CaptureRequest request) {
+        Integer intent = request.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
+        return intent != null && (intent == CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+                || intent == CaptureRequest.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG);
+    }
+
+    /** The oldest burst picture still waiting on its capture result, taken off the queue. */
+    @AnyThread
+    @Nullable
+    private File nextBurstPictureAwaitingResult() {
+        synchronized (mBurstPicturesAwaitingResults) {
+            return mBurstPicturesAwaitingResults.poll();
+        }
+    }
 
     /** Whether the caller asked for faces, which the bound request has to carry.
      *
@@ -1921,6 +2007,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         burst.whenFinished(() -> {
             if (mBurst != burst) return;
             mBurst = null;
+            // A picture abandoned without a result would otherwise be matched to a later one's.
+            synchronized (mBurstPicturesAwaitingResults) {
+                mBurstPicturesAwaitingResults.clear();
+            }
             imageCapture.setFlashMode(getFlashMode());
             // Posted, because the burst finishes from inside a CameraX callback.
             mMainHandler.post(this::rebindForSettledSize);
@@ -1938,6 +2028,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void requestBurstPicture(@NonNull Burst burst, @NonNull ImageCapture imageCapture) {
         File file = burst.nextFile();
         if (file == null) return;
+        awaitBurstPictureResult(file);
         ExifCaptureParameters exifParameters =
                 exifCaptureParameters().setFlash(CameraView.Flash.OFF, hasFlash());
         FrameEffect effect = mFrameEffect;
@@ -3880,7 +3971,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setResolutionFilter((sizes, rotation) -> sizes.contains(sensorSize)
                             ? Collections.singletonList(sensorSize) : sizes)
                     .build());
-            applyRawCaptureCallback(builder);
+            applyStillCaptureCallback(builder, true);
+        } else {
+            applyStillCaptureCallback(builder, false);
         }
         return builder.build();
     }
@@ -3921,9 +4014,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .build();
     }
 
+    /**
+     * Hears each still's capture result: how a burst picture was exposed, and, for a RAW still,
+     * the metadata its DNG is written with.
+     */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
-    private void applyRawCaptureCallback(@NonNull ImageCapture.Builder builder) {
-        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(mRawCaptureCallback);
+    private void applyStillCaptureCallback(@NonNull ImageCapture.Builder builder, boolean raw) {
+        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(
+                new StillCaptureCallback(raw));
     }
 
     /** Whether a format writes a DNG, with or without a JPEG beside it. */
