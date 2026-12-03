@@ -12,6 +12,7 @@ import android.graphics.ColorSpace;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.media.FakeImage;
 import android.media.ImageReader;
@@ -36,6 +37,7 @@ import org.robolectric.shadows.ShadowPausedAsyncTask;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -66,6 +68,8 @@ public class StreamSessionTest {
     private Stream stream;
     private final AtomicReference<File> captured = new AtomicReference<>();
     private final AtomicBoolean failed = new AtomicBoolean();
+    /** How many recordings were reported failed. */
+    private final AtomicInteger videoFailures = new AtomicInteger();
 
     @Before
     public void setUp() {
@@ -79,6 +83,10 @@ public class StreamSessionTest {
             @Override public void onImageConfirmation() {}
             @Override public void onImageCaptured(File file) { captured.set(file); }
             @Override public void onFailure() { failed.set(true); }
+        });
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+            @Override public void onFailure() { videoFailures.incrementAndGet(); }
         });
         // The picture is saved on AsyncTask's pool. Run it inline, so a capture finishes within
         // the test rather than on a thread nothing waits for.
@@ -138,6 +146,98 @@ public class StreamSessionTest {
         module.stopRecording();
         FakeCamera2.idleMainLooper();
         assertTrue("the stream joins the session after the recording", carriesTheStream());
+    }
+
+    /**
+     * A recording started with a stream attached carries it, as CameraX does. Frame analysis and
+     * a replaced background read their frames from a stream, and froze for as long as a recording
+     * ran.
+     */
+    @Test
+    public void aRecordingCarriesTheStream() {
+        openWithStream();
+
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+
+        Camera2Module.Session recording = activeSession();
+        assertTrue(recording instanceof VideoSession);
+        assertTrue("the stream is in the recording's session",
+                recording.getSurfaces().contains(stream.surface));
+        assertTrue("and every frame of the recording fills it",
+                targets(ShadowCallbackCameraCaptureSession.getLastRepeatingRequest(),
+                        stream.surface));
+        assertEquals("the recording is under way", 0, videoFailures.get());
+    }
+
+    /**
+     * A stream detached during a recording leaves the recording's requests rather than the
+     * recording, and is let go once a frame is captured without it, which is when its owner may
+     * close it.
+     */
+    @Test
+    public void aStreamDetachedWhileRecordingLeavesTheRequestsNotTheRecording() {
+        openWithStream();
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+        Camera2Module.Session recording = activeSession();
+
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
+        AtomicBoolean released = new AtomicBoolean();
+        module.detachSurface(stream, () -> released.set(true));
+        FakeCamera2.idleMainLooper();
+
+        assertSame("the recording goes on in its session", recording, activeSession());
+        assertTrue(module.isRecording());
+        assertFalse("the stream's frames are no longer asked for",
+                targets(ShadowCallbackCameraCaptureSession.getLastRepeatingRequest(),
+                        stream.surface));
+        assertFalse("nor is it let go before a frame is captured without it", released.get());
+
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(true);
+        ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+        FakeCamera2.idleMainLooper();
+        assertTrue("let go once one is", released.get());
+
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+        assertFalse("and the session after the recording leaves it out",
+                activeSession() instanceof StreamSession);
+        assertEquals(0, videoFailures.get());
+    }
+
+    /**
+     * A camera that will not configure a stream beside a recording records without it, as it did
+     * before a recording could carry one, and is not asked again. The stream picks up once the
+     * recording ends.
+     */
+    @Test
+    public void aCameraThatRefusesAStreamBesideARecordingRecordsWithoutIt() {
+        // The preview, the stream and a still, but not a recording as well.
+        ShadowRefusingCameraDevice.setMaxOutputs(3);
+        openWithStream();
+        assertTrue(carriesTheStream());
+        assertEquals(0, ShadowRefusingCameraDevice.getRefusals());
+
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(1, ShadowRefusingCameraDevice.getRefusals());
+        Camera2Module.Session recording = activeSession();
+        assertTrue("the recording goes ahead", recording instanceof VideoSession);
+        assertFalse("without the stream", recording.getSurfaces().contains(stream.surface));
+        assertTrue(module.isRecording());
+        assertEquals("and nothing is reported failed", 0, videoFailures.get());
+
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+        assertTrue("the stream picks up after the recording", carriesTheStream());
+
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+        assertEquals("a camera that refused is not asked again",
+                1, ShadowRefusingCameraDevice.getRefusals());
+        assertTrue(module.isRecording());
     }
 
     /** A recording does not drop a stream: the session after it carries the stream again. */
@@ -301,6 +401,16 @@ public class StreamSessionTest {
         assertTrue("expected a stream session, found " + session,
                 session instanceof StreamSession);
         return (StreamSession) session;
+    }
+
+    /** Whether a request fills the surface, which CaptureRequest knows but does not publish. */
+    private static boolean targets(@NonNull CaptureRequest request, @NonNull Surface surface) {
+        try {
+            Method containsTarget = CaptureRequest.class.getMethod("containsTarget", Surface.class);
+            return (Boolean) containsTarget.invoke(request, surface);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
     }
 
     /** Whether the module still has the camera open, which a failed session takes away. */

@@ -276,9 +276,10 @@ public final class HdrEglSurface {
         return red == 10 && green == 10 && blue == 10 && alpha == 2;
     }
 
+    /** An RGBA_1010102 config for an OpenGL ES 3.0 window, or null where EGL has none. */
     @RequiresApi(17)
     @Nullable
-    private static EGLConfig chooseTenBitConfig(@NonNull EGLDisplay display) {
+    static EGLConfig chooseTenBitConfig(@NonNull EGLDisplay display) {
         EGLConfig[] configs = new EGLConfig[MAX_CONFIGS];
         int[] count = new int[1];
         if (!EGL14.eglChooseConfig(display, configAttributes(), 0, configs, 0, configs.length,

@@ -28,6 +28,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MediaTestFiles;
 import com.xlythe.view.camera.gl.ColorMatrix;
+import com.xlythe.view.camera.gl.Look;
 
 import org.junit.After;
 import org.junit.Before;
@@ -234,6 +235,55 @@ public class PictureEditorTest {
                 .build());
         int mark = seen(output).getPixel(5, 5);
         assertEquals(Color.red(mark), Color.green(mark), 1);
+    }
+
+    /**
+     * A look is applied as the live filter applies it: the same picture through the look by
+     * hand comes out the same, and its vignette is centred on what the crop keeps.
+     */
+    @Test
+    public void aLookFinishesThePictureAsTheLiveFilterWould() throws IOException {
+        Look look = new Look.Builder().setColorMatrix(ColorMatrix.sepia())
+                .setVignette(0.6f, 0.2f).build();
+        Bitmap picture = Bitmap.createBitmap(90, 60, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(Color.rgb(160, 160, 160));
+        Bitmap expected = picture.copy(Bitmap.Config.ARGB_8888, true);
+        look.apply(expected);
+
+        edit(png(picture), new PictureEdits.Builder().setLook(look).build());
+
+        Bitmap seen = seen(output);
+        assertColor(expected.getPixel(45, 30), seen.getPixel(45, 30));
+        assertColor(expected.getPixel(0, 0), seen.getPixel(0, 0));
+        assertTrue("the corners are darkened",
+                Color.red(seen.getPixel(0, 0)) < Color.red(seen.getPixel(45, 30)) - 40);
+
+        // Cropped to the left half, the vignette is centred on that half.
+        edit(png(picture), new PictureEdits.Builder().setLook(look)
+                .setCrop(new RectF(0, 0, 0.5f, 1)).build());
+        Bitmap cropped = seen(output);
+        assertEquals(45, cropped.getWidth());
+        assertColor(expected.getPixel(45, 30), cropped.getPixel(22, 30));
+    }
+
+    @Test
+    public void aLookLeavesAnUnfilteredOverlayAlone() throws IOException {
+        Bitmap overlay = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888);
+        new Canvas(overlay).drawRect(0, 0, 20, 10, paint(Color.MAGENTA));
+        Look grey = new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build();
+
+        edit(png(quarters(80, 40)), new PictureEdits.Builder().setLook(grey)
+                .setOverlay(overlay).build());
+        Bitmap seen = seen(output);
+        int picture = seen.getPixel(60, 10);
+        assertEquals(Color.red(picture), Color.green(picture), 2);
+        assertEquals(Color.green(picture), Color.blue(picture), 2);
+        assertColor(Color.MAGENTA, seen.getPixel(5, 5));
+
+        edit(png(quarters(80, 40)), new PictureEdits.Builder().setLook(grey)
+                .setOverlay(overlay).setOverlayFiltered(true).build());
+        int mark = seen(output).getPixel(5, 5);
+        assertEquals("filtered with the picture", Color.red(mark), Color.green(mark), 2);
     }
 
     @Test

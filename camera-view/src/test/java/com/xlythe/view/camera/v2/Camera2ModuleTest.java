@@ -82,7 +82,8 @@ public class Camera2ModuleTest {
 
         switchingModule.toggleCamera();
 
-        Mockito.verify(backDevice).close();
+        // Closed on a thread of its own, which a device that blocks cannot hold the caller on.
+        Mockito.verify(backDevice, Mockito.timeout(5_000)).close();
         Mockito.verify(cameraManager, Mockito.never()).openCamera(eq("front"),
                 any(CameraDevice.StateCallback.class), any(Handler.class));
         callback.getValue().onClosed(backDevice);
@@ -95,6 +96,32 @@ public class Camera2ModuleTest {
     @Test
     public void testLensFacing() {
         assertFalse(module.hasFrontFacingCamera());
+    }
+
+    /** Asked for a lens the device lacks, Camera2 keeps the one it has and reports it. */
+    @Test
+    public void aMissingFrontLensLeavesTheBackOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.LENS_FACING_BACK, 90);
+        Camera2Module backOnly = new Camera2Module(new CameraView(context));
+
+        backOnly.setLensFacing(CameraView.LensFacing.FRONT);
+
+        assertEquals(FakeCamera2.BACK_ID, backOnly.getActiveCamera());
+        assertFalse(backOnly.isUsingFrontFacingCamera());
+    }
+
+    /** And with only a front lens, that is the one it opens, whatever was asked for. */
+    @Test
+    public void aMissingBackLensOpensTheFrontOne() throws Exception {
+        FakeCamera2.addCamera(context, FakeCamera2.FRONT_ID,
+                CameraCharacteristics.LENS_FACING_FRONT, 270);
+        Camera2Module frontOnly = new Camera2Module(new CameraView(context));
+
+        frontOnly.setLensFacing(CameraView.LensFacing.BACK);
+
+        assertEquals(FakeCamera2.FRONT_ID, frontOnly.getActiveCamera());
+        assertTrue(frontOnly.isUsingFrontFacingCamera());
     }
 
     @Test
@@ -217,5 +244,15 @@ public class Camera2ModuleTest {
                 new Size(1920, 1080), new Size(3840, 2160), new Size(3000, 2000)}));
         assertNull(Camera2Module.largestOf(new Size[0]));
         assertNull(Camera2Module.largestOf(null));
+    }
+
+    /** The platform lists no cameras as streaming together before API 30. */
+    @Test
+    @Config(sdk = 29)
+    public void belowAndroid11NoOtherLensIsPromised() {
+        FakeCamera2.addBackAndFrontCameras(context);
+
+        assertFalse(module.canStreamWith(CameraView.LensFacing.FRONT));
+        module.close();
     }
 }

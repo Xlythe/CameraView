@@ -57,9 +57,20 @@ final class Texture2dProgram {
      * @throws IllegalStateException if either shader will not compile or the two will not link
      */
     Texture2dProgram() {
+        this(FRAGMENT_SHADER);
+    }
+
+    /**
+     * A program that draws the texture through a fragment shader of its own, which samples
+     * {@code uTexture} at {@code vTextureCoordinate}: one that tone-maps as it draws, say.
+     *
+     * @throws IllegalStateException if either shader will not compile or the two will not link
+     */
+    Texture2dProgram(@NonNull String fragmentShaderSource) {
         int vertexShader = OesTextureProgram.compile(
                 GLES20.GL_VERTEX_SHADER, OesTextureProgram.VERTEX_SHADER);
-        int fragmentShader = OesTextureProgram.compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+        int fragmentShader =
+                OesTextureProgram.compile(GLES20.GL_FRAGMENT_SHADER, fragmentShaderSource);
         mProgram = GLES20.glCreateProgram();
         if (mProgram == 0) {
             throw new IllegalStateException("GL would not create a program");

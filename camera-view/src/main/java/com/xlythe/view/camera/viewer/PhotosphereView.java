@@ -18,6 +18,7 @@ import android.opengl.Matrix;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.Display;
@@ -47,8 +48,6 @@ import com.xlythe.view.camera.gl.HdrYuv;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -94,6 +93,12 @@ public class PhotosphereView extends FrameLayout {
     /** The widest. */
     @VisibleForTesting
     static final float MAX_FOV = 100f;
+
+    /** How long after its last turn the view still counts as turning. */
+    private static final long TURNING_MILLIS = 100;
+
+    /** The farthest ahead of where the view looks that tiles are fetched, in degrees. */
+    private static final double MAX_AHEAD_DEGREES = 90;
 
     /** Posts the worker's results back to the main thread. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -220,6 +225,21 @@ public class PhotosphereView extends FrameLayout {
 
     /** The pitch it looks at, likewise. */
     private volatile double mLookPitch;
+
+    /**
+     * The heading the view will look at in {@link TilePlan#LOOK_AHEAD_MILLIS} if it keeps
+     * turning as it last turned, for the worker to upload the tiles it is turning towards next.
+     */
+    private volatile double mAheadHeading;
+
+    /** The pitch it will look at, likewise. */
+    private volatile double mAheadPitch;
+
+    /** When the view last turned, in uptime ms, or 0 before it has. */
+    private volatile long mLookTime;
+
+    /** Half the angle the view's diagonal spans, in degrees: how far off a tile still shows. */
+    private volatile double mViewHalfAngle = 90;
 
     /** Hears the surface a video decodes into, while one is shown instead of a picture. */
     @Nullable
@@ -741,8 +761,7 @@ public class PhotosphereView extends FrameLayout {
             return;
         }
         float[] rotation = rotation();
-        mLookHeading = SphereMath.headingOf(rotation);
-        mLookPitch = SphereMath.pitchOf(rotation);
+        noteLook(SphereMath.headingOf(rotation), SphereMath.pitchOf(rotation), width, height);
         float[] projection = new float[16];
         float[] view = new float[16];
         float[] pose = new float[16];
@@ -755,6 +774,97 @@ public class PhotosphereView extends FrameLayout {
         Matrix.multiplyMM(mvp, 0, projection, 0, viewPose, 0);
         mRenderer.setMatrix(mvp);
         mSurface.requestRender();
+    }
+
+    /**
+     * Notes where the view looks, and where it will look a moment on if it keeps turning as it
+     * turned since the last frame, so the worker uploads what is in view and then what is coming
+     * into it.
+     */
+    @MainThread
+    private void noteLook(double heading, double pitch, int width, int height) {
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - mLookTime;
+        if (mLookTime != 0 && elapsed > 0 && elapsed < TURNING_MILLIS) {
+            double ahead = (double) TilePlan.LOOK_AHEAD_MILLIS / elapsed;
+            double turnHeading = SphereMath.wrapDegrees(heading - mLookHeading) * ahead;
+            double turnPitch = (pitch - mLookPitch) * ahead;
+            mAheadHeading = SphereMath.wrapDegrees(heading
+                    + Math.max(-MAX_AHEAD_DEGREES, Math.min(MAX_AHEAD_DEGREES, turnHeading)));
+            mAheadPitch = clampPitch(pitch
+                    + Math.max(-MAX_AHEAD_DEGREES, Math.min(MAX_AHEAD_DEGREES, turnPitch)));
+        } else {
+            mAheadHeading = heading;
+            mAheadPitch = pitch;
+        }
+        mLookHeading = heading;
+        mLookPitch = pitch;
+        mLookTime = now;
+        double shortSide = Math.min(width, height);
+        double diagonal = Math.hypot(width, height);
+        mViewHalfAngle = Math.toDegrees(Math.atan(
+                Math.tan(Math.toRadians(mFov / 2)) * diagonal / Math.max(1, shortSide)));
+    }
+
+    /**
+     * Which of the tiles left to upload comes next: of those in view, the one nearest where the
+     * view looks; once none is in view, the one nearest where a turning view will look next.
+     *
+     * @param pose the picture's pose on the sphere
+     * @param look where the view looks, as a unit direction
+     * @param ahead where it will look a moment on, as a unit direction
+     * @param halfAngle how far from where it looks, in degrees, a tile still shows
+     * @return the tile's index in {@code remaining}
+     */
+    @VisibleForTesting
+    @AnyThread
+    static int nextTile(@NonNull List<SphereTiling.Tile> remaining, @NonNull SphereTiling plan,
+            @NonNull GPano gpano, @NonNull float[] pose, @NonNull float[] look,
+            @NonNull float[] ahead, double halfAngle) {
+        int best = 0;
+        double bestCloseness = Double.NEGATIVE_INFINITY;
+        boolean bestInView = false;
+        for (int i = 0; i < remaining.size(); i++) {
+            SphereTiling.Tile tile = remaining.get(i);
+            Rect inside = tile.inside;
+            float[] middle = tileDirection(plan, gpano, pose, inside.exactCenterX(),
+                    inside.exactCenterY());
+            // How far the tile reaches from its middle: to its farthest corner.
+            double reach = 0;
+            for (int corner = 0; corner < 4; corner++) {
+                float[] edge = tileDirection(plan, gpano, pose,
+                        corner % 2 == 0 ? inside.left : inside.right,
+                        corner < 2 ? inside.top : inside.bottom);
+                reach = Math.max(reach, angle(middle, edge));
+            }
+            boolean inView = angle(middle, look) <= halfAngle + reach;
+            double closeness = dot(middle, inView ? look : ahead);
+            if ((inView && !bestInView) || (inView == bestInView && closeness > bestCloseness)) {
+                best = i;
+                bestCloseness = closeness;
+                bestInView = inView;
+            }
+        }
+        return best;
+    }
+
+    /** The direction a texel of the picture lies in on the posed sphere. */
+    @NonNull
+    private static float[] tileDirection(@NonNull SphereTiling plan, @NonNull GPano gpano,
+            @NonNull float[] pose, double x, double y) {
+        float[] direction = new float[3];
+        SphereMath.direction(gpano.headingAt(x / plan.textureWidth),
+                gpano.pitchAt(y / plan.textureHeight), direction, 0);
+        return transform(pose, direction);
+    }
+
+    private static double dot(@NonNull float[] a, @NonNull float[] b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    /** The angle between two unit directions, in degrees. */
+    private static double angle(@NonNull float[] a, @NonNull float[] b) {
+        return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, dot(a, b)))));
     }
 
     /** Points the view where the picture says to open, once it is open. */
@@ -1035,10 +1145,14 @@ public class PhotosphereView extends FrameLayout {
                 }
             });
 
-            for (SphereTiling.Tile tile : nearestFirst(plan, gpano)) {
+            // Chosen one at a time as the view turns, rather than in an order fixed at the start.
+            List<SphereTiling.Tile> remaining = new ArrayList<>(plan.tiles);
+            float[] pose = SphereMath.pose(gpano);
+            while (!remaining.isEmpty()) {
                 if (!awaitTurn()) {
                     return;
                 }
+                SphereTiling.Tile tile = remaining.remove(next(remaining, plan, gpano, pose));
                 Bitmap texture = decode(source, plan, tile);
                 if (texture == null) {
                     turn.release();
@@ -1105,33 +1219,17 @@ public class PhotosphereView extends FrameLayout {
             });
         }
 
-        /** The tiles, those nearest where the view looks first. */
+        /** The next tile to upload, for where the view looks and is turning now. */
         @WorkerThread
-        @NonNull
-        private List<SphereTiling.Tile> nearestFirst(@NonNull final SphereTiling plan,
-                @NonNull final GPano gpano) {
-            final float[] pose = SphereMath.pose(gpano);
-            final float[] look = new float[3];
+        private int next(@NonNull List<SphereTiling.Tile> remaining, @NonNull SphereTiling plan,
+                @NonNull GPano gpano, @NonNull float[] pose) {
+            float[] look = new float[3];
             SphereMath.direction(mLookHeading, mLookPitch, look, 0);
-            List<SphereTiling.Tile> tiles = new ArrayList<>(plan.tiles);
-            Collections.sort(tiles, new Comparator<SphereTiling.Tile>() {
-                @Override
-                public int compare(SphereTiling.Tile a, SphereTiling.Tile b) {
-                    // Nearest has the largest dot product with where the view looks.
-                    return Double.compare(closeness(b), closeness(a));
-                }
-
-                private double closeness(@NonNull SphereTiling.Tile tile) {
-                    float[] middle = new float[3];
-                    SphereMath.direction(
-                            gpano.headingAt(tile.inside.exactCenterX() / plan.textureWidth),
-                            gpano.pitchAt(tile.inside.exactCenterY() / plan.textureHeight),
-                            middle, 0);
-                    float[] world = transform(pose, middle);
-                    return world[0] * look[0] + world[1] * look[1] + world[2] * look[2];
-                }
-            });
-            return tiles;
+            float[] ahead = new float[3];
+            boolean turning = SystemClock.uptimeMillis() - mLookTime < TURNING_MILLIS;
+            SphereMath.direction(turning ? mAheadHeading : mLookHeading,
+                    turning ? mAheadPitch : mLookPitch, ahead, 0);
+            return nextTile(remaining, plan, gpano, pose, look, ahead, mViewHalfAngle);
         }
 
         /**
