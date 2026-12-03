@@ -9,6 +9,13 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!--
+      Below API 29 a capture with no file of its own is filed in shared storage, which needs this,
+      so the tests that file one there can be granted it.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!--
       For the stream tests that run one end on each of two devices, joined by a socket the host
       forwards between them.
     -->
@@ -23,6 +30,9 @@
             android:name="com.xlythe.view.camera.test.CameraTestActivity"
             android:exported="false"
             android:screenOrientation="fullSensor" />
+        <activity
+            android:name="com.xlythe.view.camera.test.ComposeCameraTestActivity"
+            android:exported="false" />
         <activity
             android:name="com.xlythe.view.camera.viewer.ViewerTestActivity"
             android:exported="false" />

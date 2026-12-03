@@ -15,6 +15,7 @@ import androidx.annotation.WorkerThread;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.List;
 
 /**
  * Decodes JPEG XL with libjxl, for CameraView's viewers and editor.
@@ -73,6 +74,52 @@ public final class JxlCodec {
 
     /** The most pixels a bitmap is made with: 4 GB of RGBA_F16 is beyond any device. */
     private static final long MAX_PIXELS = 1L << 28;
+
+    /**
+     * Where a development recipe's per-plane scales start: three numbers that, with the offsets,
+     * map a decoded sample (1 at the codestream's largest value) to 0 at the black level and 1 at
+     * the white level.
+     */
+    private static final int RECIPE_SCALE = 0;
+
+    /** Where a recipe's three per-plane offsets start. */
+    private static final int RECIPE_OFFSET = 3;
+
+    /**
+     * Where a recipe's polynomials start: one per plane, as OpcodeList2's MapPolynomial gives
+     * them, of {@code POLYNOMIAL_TERMS} coefficients each, the constant first.
+     */
+    private static final int RECIPE_POLYNOMIALS = 6;
+
+    /** How many coefficients each polynomial has: MapPolynomial's highest degree is 8. */
+    private static final int POLYNOMIAL_TERMS = 9;
+
+    /** Where a recipe's 3x3 matrix from the camera's colours to linear sRGB starts, by rows. */
+    private static final int RECIPE_MATRIX = RECIPE_POLYNOMIALS + 3 * POLYNOMIAL_TERMS;
+
+    /**
+     * Where a recipe's tone table starts. It fills the rest of the recipe: evenly spaced values
+     * from linear 0 to 1, each the tone curve's output in sRGB's encoding.
+     */
+    private static final int RECIPE_TONE = RECIPE_MATRIX + 9;
+
+    /**
+     * Where a CFA layout's crop starts: the part of the image shown, as top, left, bottom and
+     * right, after its width, height, tile width and height, and the ActiveArea's four sides.
+     */
+    private static final int LAYOUT_CROP = 8;
+
+    /**
+     * Where a CFA layout's linearization table starts, as long as it is, after the colour plane
+     * at each of the 2x2 pattern's four sites.
+     */
+    private static final int LAYOUT_TABLE = 16;
+
+    /**
+     * Where a CFA recipe's tone table starts: after four black levels, a scale, four white
+     * balance gains, one polynomial and the matrix.
+     */
+    private static final int CFA_RECIPE_TONE = 9 + POLYNOMIAL_TERMS + 9;
 
     /** Whether the native library loaded, or null before it is first asked for. */
     @Nullable
@@ -140,6 +187,106 @@ public final class JxlCodec {
     }
 
     /**
+     * Develops one strip or tile of a DNG's JPEG XL linear raw into an sRGB picture.
+     *
+     * <p>Its samples are decoded as they were stored, without colour management, since a raw's
+     * codestream labels camera data with a colour space it is not in. Each pixel's planes then go
+     * through the black and white levels and the polynomials, the three together through the
+     * matrix, and each colour through the tone table.</p>
+     *
+     * @param tile one strip or tile: a JPEG XL codestream of three colour channels
+     * @param recipe the numbers to develop it with: per-plane scales and offsets, three
+     *     polynomials, a matrix and a tone table, in that order
+     * @param sampleSize how many pixels across and down each developed one stands for
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull byte[] tile, @NonNull float[] recipe,
+            int sampleSize) {
+        int[] info = getInfo(tile);
+        if (info == null || sampleSize < 1 || recipe.length < RECIPE_TONE + 2) {
+            return null;
+        }
+        int width = (info[0] + sampleSize - 1) / sampleSize;
+        int height = (info[1] + sampleSize - 1) / sampleSize;
+        if ((long) width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        if (!nativeDevelopLinear(tile, recipe, bitmap, sampleSize)) {
+            bitmap.recycle();
+            return null;
+        }
+        return bitmap;
+    }
+
+    /**
+     * Develops a DNG's JPEG XL CFA raw, a Bayer mosaic, into an sRGB picture of the part its
+     * layout shows.
+     *
+     * <p>Each tile is decoded as the integers it stores. Each sample goes through its CFA site's
+     * linearization table, black and white levels, polynomial and white balance gain; then
+     * Malvar-He-Cutler demosaicing, which reads across tile edges; then the matrix and the tone
+     * table. A row of tiles is decoded at a time, and only the rows demosaicing still needs are
+     * held.</p>
+     *
+     * @param tiles each strip or tile, left to right and then top to bottom: a JPEG XL
+     *     codestream of one channel. Each is asked for once, when its row is reached
+     * @param layout the image's width and height, its tiles' width and height, the ActiveArea,
+     *     the part shown, the colour plane at each site of the 2x2 pattern, and the linearization
+     *     table, in that order
+     * @param recipe the black level at each site, a scale, the white balance gain at each site,
+     *     a polynomial, a matrix and a tone table, in that order
+     * @param sampleSize how many pixels across and down each developed one stands for, counted
+     *     from the shown part's top left
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     * @throws OutOfMemoryError if there is not the memory to develop it
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developCfaRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, int sampleSize) {
+        if (!isAvailable() || sampleSize < 1 || layout.length < LAYOUT_TABLE
+                || recipe.length < CFA_RECIPE_TONE + 2) {
+            return null;
+        }
+        long shownHeight = (long) layout[LAYOUT_CROP + 2] - layout[LAYOUT_CROP];
+        long shownWidth = (long) layout[LAYOUT_CROP + 3] - layout[LAYOUT_CROP + 1];
+        if (shownWidth <= 0 || shownHeight <= 0) {
+            return null;
+        }
+        long width = (shownWidth + sampleSize - 1) / sampleSize;
+        long height = (shownHeight + sampleSize - 1) / sampleSize;
+        if (width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap((int) width, (int) height, Bitmap.Config.ARGB_8888);
+        boolean developed = false;
+        try {
+            developed = nativeDevelopCfa(tiles, layout, recipe, bitmap, sampleSize);
+        } finally {
+            if (!developed) {
+                bitmap.recycle();
+            }
+        }
+        return developed ? bitmap : null;
+    }
+
+    /**
+     * The samples of one strip or tile of a linear raw, decoded as {@link #developLinearRaw}
+     * decodes them, for the device tests to check its development against a reference.
+     *
+     * @return three floats a pixel, row by row, or null if it cannot be decoded
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @Nullable
+    static float[] decodeLinearSamples(@NonNull byte[] tile) {
+        return isAvailable() ? nativeDecodeLinear(tile) : null;
+    }
+
+    /**
      * Decompresses a Brotli stream, as a JPEG XL brob box holds the box it stands for.
      *
      * @return the contents, or null if they are not Brotli or would be too large
@@ -195,6 +342,16 @@ public final class JxlCodec {
 
     private static native boolean nativeDecode(@NonNull byte[] file, @NonNull Bitmap bitmap,
             @Target int target, int sampleSize);
+
+    private static native boolean nativeDevelopLinear(@NonNull byte[] tile,
+            @NonNull float[] recipe, @NonNull Bitmap bitmap, int sampleSize);
+
+    @Nullable
+    private static native float[] nativeDecodeLinear(@NonNull byte[] tile);
+
+    private static native boolean nativeDevelopCfa(@NonNull List<byte[]> tiles,
+            @NonNull int[] layout, @NonNull float[] recipe, @NonNull Bitmap bitmap,
+            int sampleSize);
 
     @Nullable
     private static native byte[] nativeDecompress(@NonNull byte[] brotli, int maxBytes);
