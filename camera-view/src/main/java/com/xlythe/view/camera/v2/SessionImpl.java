@@ -340,6 +340,18 @@ abstract class SessionImpl implements Camera2Module.Session {
         }
     }
 
+    /**
+     * Asks for how far optical stabilisation moves the picture, with each frame, where the camera
+     * can say: a recording keeps it beside the gyroscope.
+     */
+    void applyOisData(@NonNull CaptureRequest.Builder builder) {
+        if (Build.VERSION.SDK_INT >= 28
+                && Camera2Module.offersOisData(mCamera2Module.getCameraCharacteristics())) {
+            builder.set(CaptureRequest.STATISTICS_OIS_DATA_MODE,
+                    CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
+        }
+    }
+
     /** Whether this session sends frames to an encoder, which video stabilization steadies. */
     boolean feedsAnEncoder() {
         return false;

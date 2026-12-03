@@ -2341,6 +2341,18 @@ public class Camera2Module extends ICameraModule {
                 CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON);
     }
 
+    /**
+     * Whether a camera can say, with each frame, how far its optical stabilisation moved the
+     * picture.
+     */
+    @RequiresApi(28)
+    static boolean offersOisData(@Nullable CameraCharacteristics characteristics) {
+        return characteristics != null && contains(
+                characteristics.get(
+                        CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES),
+                CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON);
+    }
+
     /** Whether a camera has a lens it can steady optically. */
     static boolean offersOpticalStabilization(@Nullable CameraCharacteristics characteristics) {
         return characteristics != null && contains(

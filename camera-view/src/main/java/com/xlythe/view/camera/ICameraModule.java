@@ -876,6 +876,22 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes how far optical stabilisation moved the picture while the camera captured a frame,
+     * as a camera that reports it says with each frame while recording: each shift in pixels of
+     * the sensor's active array, along its rows and down its columns, at the moment it was
+     * measured, on the camera's clock.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onLensShifts(timestampsNs, xShifts, yShifts);
+        }
+    }
+
+    /**
      * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
      * backend that hears of frames only that way. The preview shows frames late and skips some,
      * so the frames it never showed before the recorder's stop are counted along the frame rate.

@@ -119,6 +119,7 @@ import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
@@ -2307,6 +2308,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
                     videoBuilder.setVideoStabilizationEnabled(true);
                 }
+                applyOisData(videoBuilder, cameraInfo);
             }
             applyFrameTimes(videoBuilder);
             mVideoCapture = videoBuilder.build();
@@ -3534,8 +3536,36 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         if (skew != null) {
                             onFrameReadout(skew);
                         }
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            LensShifts.report(CameraXModule.this, result);
+                        }
                     }
                 });
+    }
+
+    /**
+     * Asks for how far optical stabilisation moves the picture, with each frame of a recording,
+     * where the camera can say: the recording keeps it beside the gyroscope.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyOisData(@NonNull VideoCapture.Builder<Recorder> builder,
+            @NonNull CameraInfo cameraInfo) {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        int[] modes = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
+        if (modes == null) {
+            return;
+        }
+        for (int mode : modes) {
+            if (mode == CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON) {
+                new Camera2Interop.Extender<>(builder).setCaptureRequestOption(
+                        CaptureRequest.STATISTICS_OIS_DATA_MODE,
+                        CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
+                return;
+            }
+        }
     }
 
     @OptIn(markerClass = ExperimentalCamera2Interop.class)

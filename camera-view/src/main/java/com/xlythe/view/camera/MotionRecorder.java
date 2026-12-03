@@ -221,6 +221,33 @@ final class MotionRecorder implements SensorEventListener {
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
 
+    /**
+     * The most lens shifts kept: an hour of a camera that measures its lens a thousand times a
+     * second, which is more than any reports.
+     */
+    private static final int MAX_LENS_SHIFTS = 3600 * 1000;
+
+    /** How far optical stabilisation moved the picture at one moment. */
+    static final class LensShift {
+        /** When it was measured, on the elapsed-realtime clock, in nanoseconds. */
+        final long timeNs;
+
+        /** How far, in pixels of the sensor's active array, along its rows. */
+        final float x;
+
+        /** How far, in pixels of the sensor's active array, down its columns. */
+        final float y;
+
+        LensShift(long timeNs, float x, float y) {
+            this.timeNs = timeNs;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
+    /** The lens shifts so far, in the order the camera reported them, guarded by itself. */
+    private final List<LensShift> mLensShifts = new ArrayList<>();
+
     /** Where a recording's motion is timed from, as it stood when the recording ended. */
     static final class Anchors {
         /**
@@ -319,6 +346,9 @@ final class MotionRecorder implements SensorEventListener {
         synchronized (mReadings) {
             mReadings.clear();
         }
+        synchronized (mLensShifts) {
+            mLensShifts.clear();
+        }
         mAxes = axes(sensorOrientation, front);
         mTimeScale = timeScale > 0 ? timeScale : 1;
         mUprightTurn = uprightTurn;
@@ -381,6 +411,46 @@ final class MotionRecorder implements SensorEventListener {
         stop();
         synchronized (mReadings) {
             mReadings.clear();
+        }
+        synchronized (mLensShifts) {
+            mLensShifts.clear();
+        }
+    }
+
+    /**
+     * Notes how far optical stabilisation moved the picture during a frame, as the camera
+     * measured it while recording, each shift at its moment on the camera's clock.
+     */
+    @AnyThread
+    void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts) {
+        onLensShifts(timestampsNs, xShifts, yShifts, monotonicNow(), now());
+    }
+
+    /** Notes lens shifts, with both clocks read as they arrived. */
+    @VisibleForTesting
+    void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts, long monotonicNowNs, long elapsedNowNs) {
+        if (!isRecording()) {
+            return;
+        }
+        int count = Math.min(timestampsNs.length, Math.min(xShifts.length, yShifts.length));
+        synchronized (mLensShifts) {
+            for (int i = 0; i < count && mLensShifts.size() < MAX_LENS_SHIFTS; i++) {
+                mLensShifts.add(new LensShift(toElapsedRealtime(timestampsNs[i], monotonicNowNs,
+                        elapsedNowNs), xShifts[i], yShifts[i]));
+            }
+        }
+    }
+
+    /** Hands over the lens shifts measured, and forgets them. */
+    @AnyThread
+    @NonNull
+    List<LensShift> takeLensShifts() {
+        synchronized (mLensShifts) {
+            List<LensShift> shifts = new ArrayList<>(mLensShifts);
+            mLensShifts.clear();
+            return shifts;
         }
     }
 
