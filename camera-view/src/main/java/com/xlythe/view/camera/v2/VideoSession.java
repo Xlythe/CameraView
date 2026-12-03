@@ -1,6 +1,8 @@
 package com.xlythe.view.camera.v2;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -26,6 +28,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
@@ -37,6 +40,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
 import androidx.annotation.VisibleForTesting;
 
 import static com.xlythe.view.camera.ICameraModule.DEBUG;
@@ -274,6 +278,7 @@ class VideoSession extends PictureSession {
 
     @Override
     @SuppressLint({"WrongThread", "ThreadConstraint"})
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map)
             throws CameraAccessException {
         mVideoSurface.initialize(map);
@@ -608,11 +613,13 @@ class VideoSession extends PictureSession {
             return;
         }
         int orientation = mVideoSurface.mOrientationHint;
+        // An HDR recording through the effect is drawn the camera's HLG as it is.
+        boolean hlg = mPath == RecordingPath.EFFECT && mVideoSurface.mHdr;
         renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(), size,
                 (surfaceTextureMatrix, into) -> System.arraycopy(
                         GlMath.recordingMatrix(surfaceTextureMatrix, orientation, frontFacing),
                         0, into, 0, into.length),
-                orientation, frontFacing);
+                orientation, frontFacing, hlg ? HdrEglSurface.HLG : HdrEglSurface.NONE);
         module.setRecordingMirrored(frontFacing);
     }
 
@@ -645,6 +652,12 @@ class VideoSession extends PictureSession {
 
     boolean isRecording() {
         return mVideoSurface.isRecording();
+    }
+
+    /** Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder. */
+    @VisibleForTesting
+    boolean recordsThroughHlgRecorder() {
+        return mVideoSurface.mHlgRecorder != null;
     }
 
     static final class VideoSurface extends CameraSurface {
@@ -818,6 +831,12 @@ class VideoSession extends PictureSession {
         private int mOrientationHint;
 
         private MediaRecorder mMediaRecorder;
+        /**
+         * Writes an HDR recording drawn through an effect, in {@link #mMediaRecorder}'s place, or
+         * null for every other recording.
+         */
+        @Nullable
+        private HlgRecorder mHlgRecorder;
 
         @NonNull
         private final File mFile;
@@ -836,11 +855,19 @@ class VideoSession extends PictureSession {
         }
 
         @Override
+        @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void initialize(StreamConfigurationMap map) {
             if (DEBUG) Log.d(TAG, "Initializing VideoSession");
             super.initialize(mHighSpeed != null ? mHighSpeed.mSize
                     : chooseSize(getSizes(map), mPreviewSurface.mSize));
 
+            // A constrained high-speed session names no dynamic range, so slow motion is SDR.
+            mHdr = mHighSpeed == null && mCameraView.recordsHdr();
+            if (mHdr && Build.VERSION.SDK_INT >= 34 && mCameraView.getEffect() != null) {
+                // Drawn through GL, which MediaRecorder would write as BT.601: see HlgRecorder.
+                initializeHlgRecorder();
+                return;
+            }
             try {
                 mRecorderSurface = null;
                 mMediaRecorder = new MediaRecorder();
@@ -855,8 +882,6 @@ class VideoSession extends PictureSession {
                 mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 int intCameraId = getIntCameraId();
                 CamcorderProfile profile = chooseProfile(intCameraId, getQuality());
-                // A constrained high-speed session names no dynamic range, so slow motion is SDR.
-                mHdr = mHighSpeed == null && mCameraView.recordsHdr();
                 if (mHighSpeed != null) {
                     setUpSlowMotion(profile, mHighSpeed);
                 } else if (mHdr) {
@@ -928,6 +953,56 @@ class VideoSession extends PictureSession {
         }
 
         /**
+         * Sets up an {@link HlgRecorder} in MediaRecorder's place, with everything MediaRecorder
+         * would have been given: the profile's frame rate, the bit rates rescaled to the size, the
+         * profile's audio, the orientation, the location and the limits.
+         */
+        @RequiresApi(34)
+        @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+        private void initializeHlgRecorder() {
+            int intCameraId = getIntCameraId();
+            CamcorderProfile profile = chooseProfile(intCameraId, getQuality());
+            int audioBitRate = audioBitRateFor(
+                    profile, highestProfile(intCameraId), getWidth(), getHeight());
+            mOrientationHint = mCameraView.getRelativeCameraOrientation();
+            HlgRecorder.Settings settings = new HlgRecorder.Settings(
+                    new Size(getWidth(), getHeight()), profile.videoFrameRate,
+                    scaleBitRate(profile.videoBitRate, profile.videoFrameWidth,
+                            profile.videoFrameHeight, getWidth(), getHeight()),
+                    Camera2Module.main10Level(), profile.audioSampleRate, profile.audioChannels,
+                    audioBitRate > 0 ? audioBitRate : profile.audioBitRate, mOrientationHint,
+                    getLocation(), mCameraView.getMaxVideoDuration(),
+                    mCameraView.getMaxVideoSize());
+            HlgRecorder recorder = new HlgRecorder(mFile, settings, new HlgRecorder.Listener() {
+                @Override
+                public void onLimitReached() {
+                    Log.w(TAG, "A limit for the recording was reached");
+                    finishLimitedRecording();
+                }
+
+                @Override
+                public void onError() {
+                    // Stopped now rather than at the caller's stop, which then reports it.
+                    finishLimitedRecording();
+                }
+            });
+            if (getContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                // MediaRecorder fails to start without it, and so does this.
+                Log.e(TAG, "Recording needs the RECORD_AUDIO permission");
+                return;
+            }
+            try {
+                recorder.prepare();
+                mHlgRecorder = recorder;
+                mRecorderSurface = recorder.getSurface();
+                mIsInitialized = true;
+            } catch (IOException e) {
+                Log.e(TAG, "Failed to initialize an HLG recording", e);
+            }
+        }
+
+        /**
          * Sets up a recorder the way {@link MediaRecorder#setProfile} would, except that the
          * video is HEVC Main 10. The camera's 10-bit HLG frames then reach the file as HLG; a
          * profile's own encoder is 8-bit, and setProfile allows no other encoder after it.
@@ -952,7 +1027,7 @@ class VideoSession extends PictureSession {
 
         @Override
         Surface getSurface() {
-            if (mRecorderSurface == null) {
+            if (mRecorderSurface == null && mMediaRecorder != null) {
                 mRecorderSurface = mMediaRecorder.getSurface();
             }
             return mRecorderSurface;
@@ -963,7 +1038,7 @@ class VideoSession extends PictureSession {
         }
 
         void startRecording() {
-            if (mMediaRecorder == null) {
+            if (mMediaRecorder == null && mHlgRecorder == null) {
                 Log.w(TAG, "Cannot record. Failed to initialize.");
                 return;
             }
@@ -988,9 +1063,13 @@ class VideoSession extends PictureSession {
          * the first frame the recorder keeps.
          */
         private void startRecorder() {
-            // MediaRecorder takes the frames captured from when start() is called.
+            // Either recorder takes the frames captured from when start() is called.
             mCameraView.onRecorderStarted();
-            mMediaRecorder.start();
+            if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
+                mHlgRecorder.start();
+            } else {
+                mMediaRecorder.start();
+            }
         }
 
         /**
@@ -999,9 +1078,13 @@ class VideoSession extends PictureSession {
          * from the last frame the recorder keeps.
          */
         private void stopRecorder() {
-            // MediaRecorder keeps the frames captured until stop() is called.
+            // Either recorder keeps the frames captured until stop() is called.
             mCameraView.onRecorderStopping();
-            mMediaRecorder.stop();
+            if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
+                mHlgRecorder.stop();
+            } else {
+                mMediaRecorder.stop();
+            }
         }
 
         /**
@@ -1037,7 +1120,9 @@ class VideoSession extends PictureSession {
                     stopRecorder();
                     stopped = true;
                     mCameraView.onRecordingStopped();
-                    mMediaRecorder.reset();
+                    if (mHlgRecorder == null || Build.VERSION.SDK_INT < 34) {
+                        mMediaRecorder.reset();
+                    }
                     showVideoConfirmation(mFile);
                 } catch (RuntimeException e) {
                     // MediaRecorder can crash with 'stop failed.'
@@ -1060,6 +1145,10 @@ class VideoSession extends PictureSession {
                 mMediaRecorder.release();
                 mMediaRecorder = null;
             }
+            if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
+                mHlgRecorder.release();
+            }
+            mHlgRecorder = null;
         }
     }
 }

@@ -523,57 +523,70 @@ public class Camera2Module extends ICameraModule {
      * caller's, is drawn from SDR frames as it always has been.
      */
     private boolean allowsHdrEffect() {
-        return Build.VERSION.SDK_INT >= 34 && getDynamicRange() == CameraView.DynamicRange.HDR
-                && getFrameRenderer() instanceof HdrFrameRenderer
-                && getCameraTextureProvider() == null && drawsHdrOutput();
+        return getDynamicRange() == CameraView.DynamicRange.HDR && effectCouldDrawHdr()
+                && drawsHdrOutput();
     }
 
     /**
-     * Whether an effect draws into an output that is HDR, which is the only reason for the camera
-     * to stream HLG into it: the preview, on Android 14 and up, where the display shows HDR and
-     * EGL makes HLG windows. Recordings and streams an effect draws are 8-bit. Without an HDR
-     * output the camera streams SDR into the effect and nothing is tone-mapped, exactly as before
-     * an effect could draw HLG, since the tone map is measured on one camera.
+     * Whether an effect can draw into an output that is HDR, which is the only reason for the
+     * camera to stream HLG into it: the preview, where the display shows HDR, or a recording in
+     * HEVC Main 10, on Android 14 and up where EGL makes HLG windows. The camera streams HLG
+     * into the effect only while one is in use ({@link #effectInputProfile}); otherwise it
+     * streams SDR and nothing is tone-mapped, exactly as before an effect could draw HLG, since
+     * the tone map is measured on one camera.
      */
     @MainThread
     @VisibleForTesting
     boolean drawsHdrOutput() {
-        return Build.VERSION.SDK_INT >= 34 && showsHdrPreview()
-                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+        return Build.VERSION.SDK_INT >= 34 && HdrEglSurface.isSupported(HdrEglSurface.HLG)
+                && (showsHdrPreview() || main10Level() > 0);
     }
 
     /**
-     * Whether the renderer set could show the preview in HDR, as far as can be known before its
-     * effect is made: one of the library's own, on Android 14 and up, where EGL makes HLG windows.
+     * Whether the renderer set could draw HDR, as far as can be known before its effect is made:
+     * one of the library's own, on Android 14 and up, where EGL makes HLG windows.
      */
-    private boolean effectCouldShowHdr() {
+    private boolean effectCouldDrawHdr() {
         return Build.VERSION.SDK_INT >= 34 && getFrameRenderer() instanceof HdrFrameRenderer
                 && getCameraTextureProvider() == null
                 && HdrEglSurface.isSupported(HdrEglSurface.HLG);
     }
 
     /**
-     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
-     * to draw it and this camera streams it, and otherwise 8-bit, as before.
-     *
-     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
-     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     * Whether this camera streams HLG10 beside an 8-bit output in one request, which an effect
+     * needs: its still input stays 8-bit.
      */
     @RequiresApi(33)
-    long effectInputProfile() {
-        FrameRenderThread effect = mEffect;
-        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
-                || !allowsHdrEffect()) {
-            return STANDARD_PROFILE;
-        }
-        CameraCharacteristics characteristics = getCameraCharacteristics();
-        if (hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
-            return STANDARD_PROFILE;
+    private boolean streamsHlgBesideSdr(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null
+                || hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return false;
         }
         DynamicRangeProfiles profiles = characteristics.get(
                 CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
         return profiles != null && streamsBeside(
-                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10));
+    }
+
+    /**
+     * The profile the camera streams into the effect's input: HLG10 where the effect came up able
+     * to draw it, this camera streams it, and an HDR output is in use - the preview on a display
+     * that shows HDR, or this session's recording - and otherwise 8-bit, as before.
+     *
+     * <p>The still input and anything else beside it stay 8-bit, so a camera has to take an HLG10
+     * output and an 8-bit one in the same request; one that says it cannot streams 8-bit.</p>
+     *
+     * @param recordsHdr whether the session records in HEVC Main 10
+     */
+    @MainThread
+    @RequiresApi(33)
+    long effectInputProfile(boolean recordsHdr) {
+        FrameRenderThread effect = mEffect;
+        if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
+                || !allowsHdrEffect() || !(recordsHdr || showsHdrPreview())) {
+            return STANDARD_PROFILE;
+        }
+        return streamsHlgBesideSdr(getCameraCharacteristics())
                 ? DynamicRangeProfiles.HLG10 : STANDARD_PROFILE;
     }
 
@@ -1521,8 +1534,11 @@ public class Camera2Module extends ICameraModule {
         if (dynamicRange != CameraView.DynamicRange.HDR) {
             return super.isDynamicRangeSupported(dynamicRange);
         }
-        // A recording drawn through the renderer is 8-bit by the time it reaches the encoder.
-        return Build.VERSION.SDK_INT >= 33 && !isDrawingFrames()
+        // A recording drawn through a caller's renderer is 8-bit by the time it reaches the
+        // encoder; one drawn through the library's own is HLG, where the effect can draw it.
+        return Build.VERSION.SDK_INT >= 33
+                && (!isDrawingFrames() || (effectCouldDrawHdr()
+                        && streamsHlgBesideSdr(getCameraCharacteristics())))
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && main10Level() > 0;
     }
@@ -1547,13 +1563,18 @@ public class Camera2Module extends ICameraModule {
 
     /** Whether an HDR recording is wanted, and this camera can make one. */
     boolean recordsHdr() {
-        return getDynamicRange() == CameraView.DynamicRange.HDR
-                && isDynamicRangeSupported(CameraView.DynamicRange.HDR);
+        if (getDynamicRange() != CameraView.DynamicRange.HDR
+                || !isDynamicRangeSupported(CameraView.DynamicRange.HDR)) {
+            return false;
+        }
+        // Through an effect, only where it came up able to draw HLG into the encoder.
+        FrameRenderThread effect = mEffect;
+        return effect == null || (effect.isHdrInputReady() && effect.canDrawHlgOutput());
     }
 
     @Override
     public boolean isHdrPreviewSupported() {
-        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldShowHdr())
+        return Build.VERSION.SDK_INT >= 33 && (!isDrawingFrames() || effectCouldDrawHdr())
                 && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
                 && getHdrStreams().isAvailable();
     }
