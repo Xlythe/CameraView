@@ -3796,7 +3796,7 @@ public class CameraView extends FrameLayout {
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;
         if (mLevel != null) {
-            mLevel.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            mLevel.setShown(enabled);
         }
     }
 
