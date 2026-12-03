@@ -259,6 +259,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_EXTENSION = "extension";
     /** Saved-state key for stabilization. */
     private static final String EXTRA_STABILIZATION = "stabilization";
+    /** Saved-state key for the time-lapse speed. */
+    private static final String EXTRA_TIME_LAPSE_SPEED = "time_lapse_speed";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
     /** Saved-state key for torch state. */
@@ -1032,6 +1034,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_DYNAMIC_RANGE, getDynamicRange().id);
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
+        state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
@@ -1081,6 +1084,7 @@ public class CameraView extends FrameLayout {
             setDynamicRange(DynamicRange.fromId(state.getInt(EXTRA_DYNAMIC_RANGE, DynamicRange.SDR.id)));
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
+            setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
@@ -3303,8 +3307,9 @@ public class CameraView extends FrameLayout {
      * <p>Read when a recording starts, so a change waits for the next one. A recording started at
      * a rate the active camera does not take, while a {@link FrameRenderer} or a
      * {@link CameraTextureProvider} is set, or while another CameraView streams beside this one,
-     * reports a failure. While a slow-motion recording
-     * runs, {@link #takePicture} reports a failure and the recording continues.</p>
+     * reports a failure, and so does one asked to be a time-lapse as well, with
+     * {@link #setTimeLapseSpeed}. While a slow-motion recording runs, {@link #takePicture}
+     * reports a failure and the recording continues.</p>
      */
     @MainThread
     public void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
@@ -3970,6 +3975,39 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isStabilizationSupported() {
         return mCameraModule.isStabilizationSupported();
+    }
+
+    /**
+     * Records time-lapses: how many times faster than real time a recording plays back, where 1,
+     * the default, records normally.
+     *
+     * <p>Above 1, a recording keeps one frame in every {@code speed} and plays them back at the
+     * normal frame rate, so a minute recorded at 30 plays for two seconds. It has no sound, since
+     * sound sped up that far is noise. A maximum duration is the length of the video, not the time
+     * it took to record.</p>
+     *
+     * <p>Read when a recording starts, so a change waits for the next one. A camera that cannot
+     * keep one frame in many reports the recording as a failure rather than recording it at the
+     * normal speed, and so does a recording asked to be slow motion as well, with
+     * {@link #setSlowMotionFrameRate}.</p>
+     */
+    @MainThread
+    public void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            // Checked before posting, so the caller hears of the mistake.
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        if (postedToMainThread("setTimeLapseSpeed", () -> setTimeLapseSpeed(speed))) {
+            return;
+        }
+        mCameraModule.setTimeLapseSpeed(speed);
+    }
+
+    /** Returns how many times faster than real time the next recording plays back. */
+    @MainThread
+    @IntRange(from = 1)
+    public int getTimeLapseSpeed() {
+        return mCameraModule.getTimeLapseSpeed();
     }
 
     /**

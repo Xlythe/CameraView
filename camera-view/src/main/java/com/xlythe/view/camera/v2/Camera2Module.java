@@ -3560,6 +3560,13 @@ public class Camera2Module extends ICameraModule {
 
         VideoSession.HighSpeed highSpeed = null;
         int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0 && getTimeLapseSpeed() > 1) {
+            // A recording cannot play both faster and slower than it happened, and recording it at
+            // either speed alone is a speed nobody asked for.
+            Log.w(TAG, "A recording cannot be both a time-lapse and slow motion");
+            onVideoFailed();
+            return;
+        }
         if (slowMotionFrameRate > 0) {
             // Refused rather than recorded at the normal rate, which would be a file that plays
             // at a speed nobody asked for. A renderer would have to draw every frame at the

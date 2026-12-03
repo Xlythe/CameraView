@@ -118,6 +118,7 @@ import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
@@ -180,6 +181,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long RECORDING_FINALIZE_TIMEOUT_MILLIS = 10_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
+    /** The frame rate a time-lapse plays back at, which CameraX records at unless told otherwise. */
+    private static final int TIME_LAPSE_FRAME_RATE = 30;
 
     /** Internal CameraX lifecycle states, serialized on the main thread. */
     private enum State { CLOSED, SUSPENDED, WAITING_FOR_PROVIDER, BINDING, OPEN, RECORDING, STOPPING, ERROR }
@@ -397,6 +400,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * so they are not asked again while this module lives.
      */
     private final Set<Boolean> mMotionPhotoRefusals = new HashSet<>();
+
+    /**
+     * Which frames the recording being made keeps, while it is a time-lapse; null otherwise.
+     *
+     * <p>A time-lapse is drawn through GL, because CameraX records every frame it is given at the
+     * moment it was taken. A renderer of the recording's own keeps one frame in many and stamps
+     * them a frame interval apart; see {@link #reconcileEffects}.</p>
+     */
+    @Nullable private TimeLapse mTimeLapse;
+
+    /**
+     * The pipeline a time-lapse is drawn through when no caller has asked for one: a render thread
+     * with no renderer, up for as long as the recording. Null otherwise, including while
+     * {@link #mFrameEffect} draws the time-lapse itself.
+     */
+    @Nullable private FrameEffect mTimeLapseHost;
 
     /**
      * Set once GL has failed here, after which this backend reports no effects and stops trying.
@@ -779,6 +798,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mHostLifecycleOwner = null;
         }
         getView().removeOnAttachStateChangeListener(mAttachStateListener);
+        releaseTimeLapseEffect();
         releaseFrameEffect();
         mLifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
         mState = State.CLOSED;
@@ -2612,8 +2632,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             onVideoFailed();
             return;
         }
-        CameraXSlowMotion.Choice slowMotion = null;
         int slowMotionFrameRate = getSlowMotionFrameRate();
+        int timeLapseSpeed = getTimeLapseSpeed();
+        if (slowMotionFrameRate > 0 && timeLapseSpeed > 1) {
+            // A recording cannot play both faster and slower than it happened, and recording it at
+            // either speed alone is a speed nobody asked for.
+            Log.w(TAG, "A recording cannot be both a time-lapse and slow motion");
+            onVideoFailed();
+            return;
+        }
+        CameraXSlowMotion.Choice slowMotion = null;
         if (slowMotionFrameRate > 0) {
             // Refused rather than recorded at the normal rate, as on Camera2. A slow-motion
             // session carries no effect, so frames being drawn refuse it too.
@@ -2630,6 +2658,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
+        mTimeLapse = timeLapseSpeed > 1
+                ? new TimeLapse(timeLapseSpeed, TIME_LAPSE_FRAME_RATE) : null;
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
         Recorder recorder;
         if (slowMotion != null) {
@@ -2654,7 +2684,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
             if (cameraInfo != null) {
-                videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
+                // A time-lapse is drawn through GL, which draws eight bits a channel.
+                videoBuilder.setDynamicRange(mTimeLapse == null
+                        ? selectedDynamicRange(cameraInfo) : DynamicRange.SDR);
                 if (isStabilizationEnabled()
                         && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
                     videoBuilder.setVideoStabilizationEnabled(true);
@@ -2666,11 +2698,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
         // narrows, so the preview is carried to the new crop rather than snapped to it.
         expectPreviewTransition();
-        if (!reconcileUseCases(false)) {
+        boolean bound = reconcileUseCases(false);
+        // GL has to run for a time-lapse, and a device that will not give us a context is found
+        // out while binding. A recording at the wrong speed is not what was asked for.
+        boolean timeLapseRefused = bound && mTimeLapse != null && mGlUnavailable;
+        if (!bound || timeLapseRefused) {
             mVideoCapture = null;
+            mTimeLapse = null;
             mSlowMotion = null;
             reconcileUseCases(false);
-            Log.w(TAG, slowMotion != null
+            Log.w(TAG, timeLapseRefused
+                    ? "CameraX cannot record a time-lapse without GL"
+                    : slowMotion != null
                     ? "CameraX could not bind a slow-motion session"
                     : "CameraX could not bind Preview and VideoCapture together");
             onVideoFailed();
@@ -2684,8 +2723,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 output.setLocation(where);
             }
             PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
-            // A slow-motion recording has no sound, since sound slowed that far is noise.
-            if (slowMotion == null && PermissionChecker.hasPermissions(
+            // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
+            // that far is noise.
+            if (mTimeLapse == null && slowMotion == null && PermissionChecker.hasPermissions(
                     getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
@@ -2699,6 +2739,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to start CameraX recording", error);
             mVideoCapture = null;
+            mTimeLapse = null;
             mSlowMotion = null;
             mVideoFile = null;
             mVideoRecording = null;
@@ -2719,6 +2760,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
+            if (mTimeLapse != null) {
+                // Only now, because the encoder drops every frame stamped before it started.
+                mTimeLapse.start();
+            }
             mState = State.RECORDING;
             publishSnapshot();
             return;
@@ -2754,6 +2799,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoOperationId++;
         mVideoRecording = null;
         mVideoCapture = null;
+        mTimeLapse = null;
         mSlowMotion = null;
         mVideoFile = null;
         boolean sameLens = keepsLensAfterRecording();
@@ -2804,6 +2850,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // The recorder keeps the frames captured until it is told to stop.
             onRecorderStopping();
             recording.stop();
+            if (mTimeLapse != null) {
+                // After stop, so the frame stamped now is after the moment the encoder stops at.
+                mTimeLapse.finish();
+            }
             scheduleRecordingFinalizeTimeout(mVideoOperationId);
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to stop CameraX recording", error);
@@ -2811,6 +2861,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoOperationId++;
             mVideoRecording = null;
             mVideoCapture = null;
+            mTimeLapse = null;
             mSlowMotion = null;
             mVideoFile = null;
             cancelRecordingTimeouts();
@@ -2855,6 +2906,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoOperationId++;
             mVideoRecording = null;
             mVideoCapture = null;
+            mTimeLapse = null;
             mSlowMotion = null;
             mVideoFile = null;
             cancelDurationStop();
@@ -3164,11 +3216,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 analyzer.setMirrored(mFrontFacing);
             }
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
-            // still drawing into, and before binding, because the group carries the effect.
-            CameraEffect effect = reconcileFrameEffect(drawing);
+            // still drawing into, and before binding, because the group carries the effects.
+            List<CameraEffect> effects = reconcileEffects(drawing);
             Camera camera;
             try {
-                camera = bindAtomically(selector, requested, effect, colorSpace);
+                camera = bindAtomically(selector, requested, effects, colorSpace);
             } catch (IllegalArgumentException | IllegalStateException refused) {
                 if (mVideoCapture != null && imageAnalysis != null) {
                     // The preflight can pass a set the bind then refuses, and a refused bind loses
@@ -3193,7 +3245,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 } else {
                     throw refused;
                 }
-                camera = bindAtomically(selector, requested, effect, colorSpace);
+                camera = bindAtomically(selector, requested, effects, colorSpace);
             }
             if (generation != mGeneration || !mOpenRequested || mPaused) {
                 if (mBoundSessionConfig != null) {
@@ -3470,11 +3522,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @NonNull private Camera bindAtomically(@NonNull CameraSelector selector,
-            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @NonNull List<UseCase> useCases, @NonNull List<CameraEffect> effects,
             @Nullable CameraView.ColorSpace colorSpace) {
         mBoundSessionConfig = null;
         if (colorSpace != null && Build.VERSION.SDK_INT >= 34) {
-            return bindWithColorSpace(selector, useCases, effect, colorSpace);
+            return bindWithColorSpace(selector, useCases, effects, colorSpace);
         }
         int width = getWidth();
         int height = getHeight();
@@ -3482,12 +3534,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         UseCaseGroup.Builder group = new UseCaseGroup.Builder();
         if (hasViewPort) group.setViewPort(createViewPort(width, height));
         for (UseCase useCase : useCases) group.addUseCase(useCase);
-        if (effect != null) group.addEffect(effect);
+        for (CameraEffect effect : effects) group.addEffect(effect);
         UseCaseGroup built = group.build();
         if (mBesideOthers) {
             return ConcurrentBinding.bind(mCameraProvider, mMember, selector, built);
         }
-        if (!hasViewPort && effect == null) {
+        if (!hasViewPort && effects.isEmpty()) {
             return mCameraProvider.bindToLifecycle(this, selector, useCases.toArray(new UseCase[0]));
         }
         // An effect only reaches the camera through a UseCaseGroup, so a bind that carries one
@@ -3502,7 +3554,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @RequiresApi(34)
     @MainThread
     @NonNull private Camera bindWithColorSpace(@NonNull CameraSelector selector,
-            @NonNull List<UseCase> useCases, @Nullable CameraEffect effect,
+            @NonNull List<UseCase> useCases, @NonNull List<CameraEffect> effects,
             @NonNull CameraView.ColorSpace colorSpace) {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
@@ -3510,7 +3562,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
             builder.setViewPort(createViewPort(width, height));
         }
-        if (effect != null) builder.addEffect(effect);
+        for (CameraEffect effect : effects) builder.addEffect(effect);
         builder.setInterop(new SessionConfigCamera2Configurator(interop -> {
             interop.setColorSpace(Camera2Module.namedColorSpace(colorSpace));
             return Unit.INSTANCE;
@@ -3592,6 +3644,74 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     static boolean canBindFrameEffect(boolean hasCustomStream) {
         return !hasCustomStream;
+    }
+
+    /** Whether the use cases being bound are for a time-lapse recording. */
+    private boolean recordsTimeLapse() {
+        return mVideoCapture != null && mTimeLapse != null;
+    }
+
+    /**
+     * The effects to bind with, bringing them up or letting them go so that they match.
+     *
+     * <p>Outside a time-lapse that is the caller's effect, if any. A time-lapse needs an effect on
+     * the recording alone, so that the preview keeps every frame while the recording keeps one in
+     * many. With the caller's effect running, the recording is drawn on its thread and through its
+     * renderer, and the caller's effect covers the preview alone; without it, the recording gets a
+     * render thread of its own with nothing to draw but the camera frame.</p>
+     */
+    @NonNull private List<CameraEffect> reconcileEffects(boolean drawing) {
+        CameraEffect pipeline = reconcileFrameEffect(drawing);
+        TimeLapse timeLapse = mTimeLapse;
+        if (!recordsTimeLapse() || timeLapse == null) {
+            releaseTimeLapseEffect();
+            return pipeline == null
+                    ? Collections.emptyList() : Collections.singletonList(pipeline);
+        }
+        FrameEffect pipelineEffect = mFrameEffect;
+        if (pipelineEffect != null) {
+            releaseTimeLapseHost();
+            return Arrays.asList(pipelineEffect.forPreview(),
+                    pipelineEffect.startTimeLapse(timeLapse));
+        }
+        FrameEffect host = ensureTimeLapseHost();
+        if (host == null) {
+            return Collections.emptyList();
+        }
+        return Collections.singletonList(host.startTimeLapse(timeLapse));
+    }
+
+    /**
+     * Brings up the render thread a time-lapse is drawn by when no caller has asked for one, or
+     * returns null where GL will not run.
+     */
+    @Nullable private FrameEffect ensureTimeLapseHost() {
+        if (mTimeLapseHost == null && !mGlUnavailable) {
+            // Never bound itself: only the time-lapse effect made from it is.
+            mTimeLapseHost = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, null,
+                    null, this::onFrameEffectFailed);
+            if (mTimeLapseHost == null) {
+                mGlUnavailable = true;
+            }
+        }
+        return mTimeLapseHost;
+    }
+
+    /** Lets go of whatever is drawing a time-lapse, once the recording no longer needs it. */
+    private void releaseTimeLapseEffect() {
+        FrameEffect effect = mFrameEffect;
+        if (effect != null) {
+            effect.stopTimeLapse();
+        }
+        releaseTimeLapseHost();
+    }
+
+    private void releaseTimeLapseHost() {
+        FrameEffect host = mTimeLapseHost;
+        mTimeLapseHost = null;
+        if (host != null) {
+            host.release();
+        }
     }
 
     /**
@@ -4514,6 +4634,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // After unbinding, because the renderer is drawing into surfaces those use cases own. The
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
+        mTimeLapse = null;
+        releaseTimeLapseEffect();
         releaseFrameEffect();
         mShownPreviewResolution = null;
         mShownTransformationInfo = null;

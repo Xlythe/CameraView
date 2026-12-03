@@ -78,6 +78,11 @@ public abstract class ICameraModule {
     private CameraView.Extension mExtension = CameraView.Extension.NONE;
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
+    /**
+     * How many times faster than it happened the next recording plays, where 1 records normally.
+     * Read once when a recording starts. See {@link CameraView#setTimeLapseSpeed}.
+     */
+    private int mTimeLapseSpeed = 1;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /** Whether auto-exposure and auto white balance are held where they settled. */
@@ -921,14 +926,14 @@ public abstract class ICameraModule {
 
     /**
      * How much longer the next recording shows a moment than it took: a slow-motion recording's
-     * capture rate over the rate it plays at, and 1 for any other.
+     * capture rate over the rate it plays at, one over a time-lapse's speed, and 1 for any other.
      */
     private double recordingTimeScale() {
         int frameRate = getSlowMotionFrameRate();
-        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
-            return 1;
+        if (frameRate > 0 && Build.VERSION.SDK_INT >= 21) {
+            return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
         }
-        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+        return 1d / getTimeLapseSpeed();
     }
 
     /**
@@ -1357,6 +1362,24 @@ public abstract class ICameraModule {
      */
     public boolean isFrontVideoMirrored() {
         return false;
+    }
+
+    /** See {@link CameraView#setTimeLapseSpeed}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        mTimeLapseSpeed = speed;
+    }
+
+    /** How many times faster than it happened the next recording plays; 1 records normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 1)
+    public synchronized int getTimeLapseSpeed() {
+        return mTimeLapseSpeed;
     }
 
     public synchronized void setStabilizationEnabled(boolean enabled) {
