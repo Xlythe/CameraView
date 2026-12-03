@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * What a recording says about how its camera moved, as the video editor steadies it: the
@@ -125,7 +126,7 @@ public final class RecordedMotion {
         List<double[]> rates = new ArrayList<>();
         for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
             if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
-                times.add(new long[] {sample.getTimeUs()});
+                times.add(new long[] {sample.getTime(TimeUnit.MICROSECONDS)});
                 rates.add(sample.getValues());
             }
         }

@@ -9,6 +9,7 @@ import org.robolectric.RobolectricTestRunner;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The motion over one picture's exposure: the exposure first, then the readings from a little
@@ -26,7 +27,7 @@ public class FrameMotionTest {
 
         assertEquals(1, samples.size());
         assertEquals(MediaTags.MotionSample.TYPE_EXPOSURE, samples.get(0).getType());
-        assertEquals(0, samples.get(0).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
         assertArrayEquals(new double[] {33_000_000, 16_000_000}, samples.get(0).getValues(), 0);
     }
 
@@ -47,8 +48,8 @@ public class FrameMotionTest {
         // From 10 ms before the first row to 10 ms after the last row's exposure ends: -10 to
         // +40 ms, every 5 ms.
         assertEquals(1 + 11, samples.size());
-        assertEquals(-10_000, samples.get(1).getTimeUs());
-        assertEquals(40_000, samples.get(samples.size() - 1).getTimeUs());
+        assertEquals(-10_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(40_000, samples.get(samples.size() - 1).getTime(TimeUnit.MICROSECONDS));
     }
 
     @Test
@@ -61,7 +62,7 @@ public class FrameMotionTest {
         List<MediaTags.MotionSample> samples = FrameMotion.over(readings, start, 1_000_000L, 0,
                 BACK_90, 0);
 
-        assertEquals(-1, samples.get(1).getTimeUs());
+        assertEquals(-1, samples.get(1).getTime(TimeUnit.MICROSECONDS));
     }
 
     @Test

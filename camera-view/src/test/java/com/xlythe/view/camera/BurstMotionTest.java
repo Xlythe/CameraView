@@ -25,6 +25,7 @@ import org.robolectric.shadows.ShadowCamera;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A burst picture's motion over its own exposure: noted as the camera reports how it was exposed,
@@ -68,15 +69,15 @@ public class BurstMotionTest {
 
         module.onPictureExposed(file, start, 20_000_000L, 10_000_000L);
         // Stored as the sensor read it, with the file saying to turn it a quarter.
-        List<MediaTags.MotionSample> samples = module.pictureMotion(file, 90);
+        List<MediaTags.MotionSample> samples = module.pictureMotion(file, 90, 0);
 
         assertNotNull(samples);
         assertEquals(MediaTags.MotionSample.TYPE_EXPOSURE, samples.get(0).getType());
         assertArrayEquals(new double[] {20_000_000, 10_000_000}, samples.get(0).getValues(), 0);
         // From 10 ms before the first row to 10 ms after the last row's exposure: -10 to +40 ms.
         assertEquals(1 + 11, samples.size());
-        assertEquals(-10_000, samples.get(1).getTimeUs());
-        assertEquals(40_000, samples.get(samples.size() - 1).getTimeUs());
+        assertEquals(-10_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(40_000, samples.get(samples.size() - 1).getTime(TimeUnit.MICROSECONDS));
         // In the sensor's picture, a quarter turn from upright: the device's x is down it.
         assertArrayEquals(new double[] {0, -0.5, 0}, samples.get(1).getValues(), 1e-9);
     }
@@ -87,7 +88,7 @@ public class BurstMotionTest {
         File file = folder.newFile();
 
         module.onPictureExposed(file, start, 1_000_000L, 0);
-        List<MediaTags.MotionSample> samples = module.pictureMotion(file, 0);
+        List<MediaTags.MotionSample> samples = module.pictureMotion(file, 0, 0);
 
         assertArrayEquals(new double[] {0.5, 0, 0}, samples.get(1).getValues(), 1e-9);
     }
@@ -95,11 +96,11 @@ public class BurstMotionTest {
     @Test
     public void aPictureWhoseExposureOrReadingsAreUnknownHasNone() throws IOException {
         File unknown = folder.newFile();
-        assertNull(module.pictureMotion(unknown, 0));
+        assertNull(module.pictureMotion(unknown, 0, 0));
 
         File unread = folder.newFile();
         module.onPictureExposed(unread, start, 1_000_000L, 0);
-        assertNull("nothing was read around it", module.pictureMotion(unread, 0));
+        assertNull("nothing was read around it", module.pictureMotion(unread, 0, 0));
     }
 
     @Test
@@ -108,8 +109,8 @@ public class BurstMotionTest {
         File file = folder.newFile();
         module.onPictureExposed(file, start, 1_000_000L, 0);
 
-        assertNotNull(module.pictureMotion(file, 0));
-        assertNull(module.pictureMotion(file, 0));
+        assertNotNull(module.pictureMotion(file, 0, 0));
+        assertNull(module.pictureMotion(file, 0, 0));
     }
 
     @Test
@@ -122,6 +123,6 @@ public class BurstMotionTest {
             module.onPictureExposed(folder.newFile(), start, 1_000_000L, 0);
         }
 
-        assertNull(module.pictureMotion(first, 0));
+        assertNull(module.pictureMotion(first, 0, 0));
     }
 }
