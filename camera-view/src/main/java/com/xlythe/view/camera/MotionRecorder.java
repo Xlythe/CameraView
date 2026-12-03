@@ -227,7 +227,7 @@ final class MotionRecorder implements SensorEventListener {
      */
     private static final int MAX_LENS_SHIFTS = 3600 * 1000;
 
-    /** How far optical stabilisation moved the picture at one moment. */
+    /** How far optical stabilisation moved the lens's optical centre at one moment. */
     static final class LensShift {
         /** When it was measured, on the elapsed-realtime clock, in nanoseconds. */
         final long timeNs;
@@ -238,10 +238,21 @@ final class MotionRecorder implements SensorEventListener {
         /** How far, in pixels of the sensor's active array, down its columns. */
         final float y;
 
-        LensShift(long timeNs, float x, float y) {
+        /**
+         * The width of the part of the active array the frame's picture was cut from, in its
+         * pixels, which says how many of them each of the video's pixels spans.
+         */
+        final float regionWidth;
+
+        /** The height of the part of the active array the frame's picture was cut from. */
+        final float regionHeight;
+
+        LensShift(long timeNs, float x, float y, float regionWidth, float regionHeight) {
             this.timeNs = timeNs;
             this.x = x;
             this.y = y;
+            this.regionWidth = regionWidth;
+            this.regionHeight = regionHeight;
         }
     }
 
@@ -437,27 +448,33 @@ final class MotionRecorder implements SensorEventListener {
     }
 
     /**
-     * Notes how far optical stabilisation moved the picture during a frame, as the camera
-     * measured it while recording, each shift at its moment on the camera's clock.
+     * Notes how far optical stabilisation moved the lens's optical centre during a frame, as
+     * the camera measured it while recording, each shift at its moment on the camera's clock.
+     *
+     * @param regionWidth the width of the part of the active array the frame's picture was cut
+     *     from
+     * @param regionHeight that part's height
      */
     @AnyThread
     void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
-            @NonNull float[] yShifts) {
-        onLensShifts(timestampsNs, xShifts, yShifts, monotonicNow(), now());
+            @NonNull float[] yShifts, float regionWidth, float regionHeight) {
+        onLensShifts(timestampsNs, xShifts, yShifts, regionWidth, regionHeight, monotonicNow(),
+                now());
     }
 
     /** Notes lens shifts, with both clocks read as they arrived. */
     @VisibleForTesting
     void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
-            @NonNull float[] yShifts, long monotonicNowNs, long elapsedNowNs) {
-        if (!isRecording()) {
+            @NonNull float[] yShifts, float regionWidth, float regionHeight,
+            long monotonicNowNs, long elapsedNowNs) {
+        if (!isRecording() || !(regionWidth > 0) || !(regionHeight > 0)) {
             return;
         }
         int count = Math.min(timestampsNs.length, Math.min(xShifts.length, yShifts.length));
         synchronized (mLensShifts) {
             for (int i = 0; i < count && mLensShifts.size() < MAX_LENS_SHIFTS; i++) {
                 mLensShifts.add(new LensShift(toElapsedRealtime(timestampsNs[i], monotonicNowNs,
-                        elapsedNowNs), xShifts[i], yShifts[i]));
+                        elapsedNowNs), xShifts[i], yShifts[i], regionWidth, regionHeight));
             }
         }
     }
@@ -665,6 +682,19 @@ final class MotionRecorder implements SensorEventListener {
     @WorkerThread
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             @NonNull Anchors anchors) {
+        return writeQuietly(video, readings, Collections.<LensShift>emptyList(), anchors);
+    }
+
+    /**
+     * Writes readings into a recording as its motion track, and the lens shifts measured with it
+     * as its lens-shift track, both timed from its first frame as {@link #firstFrameNs} finds it,
+     * with a failure logged: the recording is still whole without them.
+     *
+     * @return whether a motion track was written
+     */
+    @WorkerThread
+    static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
+            @NonNull List<LensShift> shifts, @NonNull Anchors anchors) {
         try {
             long[] frameTimesUs = Mp4Container.videoFrameTimesUs(video);
             long spanUs = spanUs(frameTimesUs);
@@ -684,16 +714,108 @@ final class MotionRecorder implements SensorEventListener {
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
                     + anchors.timeScale + "x, or the first frame after the recorder started, "
                     + anchors.firstFrameNs + " ns");
-            boolean written = write(video, readings, firstFrameNs, anchors.timeScale,
-                    pictureTurn);
+            boolean written = !readings.isEmpty()
+                    && write(video, readings, firstFrameNs, anchors.timeScale, pictureTurn);
             if (written) {
                 describeReadout(video, anchors.readoutNs, pictureTurn);
+            }
+            if (!shifts.isEmpty() && !writeLensShifts(video, shifts, firstFrameNs,
+                    anchors.timeScale, pictureTurn, anchors.mirrored)) {
+                Log.d(TAG, "Wrote none of the " + shifts.size() + " lens shifts into " + video);
             }
             return written;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
         }
+    }
+
+    /**
+     * Writes lens shifts into a video as its lens-shift track, each at its time on the movie's
+     * clock, as {@link #write} times readings, and in pixels of the picture as the video stores
+     * it, along its x and y.
+     *
+     * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
+     *     clock
+     * @param timeScale how much longer the movie shows a moment than it took
+     * @param pictureTurn how far the stored picture, flipped back if it is mirrored, is turned
+     *     clockwise from the sensor's
+     * @param mirrored whether the video stores the picture mirrored
+     */
+    @WorkerThread
+    @VisibleForTesting
+    static boolean writeLensShifts(@NonNull File video, @NonNull List<LensShift> shifts,
+            long firstFrameNs, double timeScale, int pictureTurn, boolean mirrored)
+            throws IOException {
+        MediaTags tags = MediaTags.open(video);
+        int[] upright = tags.getVideoSize();
+        if (upright == null) {
+            return false;
+        }
+        boolean sideways = tags.getRotation() % 180 != 0;
+        int storedWidth = sideways ? upright[1] : upright[0];
+        int storedHeight = sideways ? upright[0] : upright[1];
+        List<LensShift> sorted = new ArrayList<>(shifts);
+        Collections.sort(sorted, new Comparator<LensShift>() {
+            @Override
+            public int compare(LensShift a, LensShift b) {
+                return Long.compare(a.timeNs, b.timeNs);
+            }
+        });
+        long[] timesNs = new long[sorted.size()];
+        for (int i = 0; i < timesNs.length; i++) {
+            timesNs[i] = sorted.get(i).timeNs;
+        }
+        long[] timesUs = timesUs(timesNs, firstFrameNs, Mp4Container.firstVideoFrameUs(video),
+                timeScale);
+        List<byte[]> samples = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        for (int i = 0; i < sorted.size(); i++) {
+            if (timesUs[i] >= 0) {
+                double[] stored = storedShift(sorted.get(i), storedWidth, storedHeight,
+                        pictureTurn, mirrored);
+                samples.add(LensShiftTrack.encode((float) stored[0], (float) stored[1]));
+                times.add(timesUs[i]);
+            }
+        }
+        if (samples.isEmpty()) {
+            return false;
+        }
+        long[] kept = new long[times.size()];
+        for (int i = 0; i < kept.length; i++) {
+            kept[i] = times.get(i);
+        }
+        return Mp4Container.addLensShifts(video, samples, kept);
+    }
+
+    /**
+     * A lens shift in pixels of the picture as the video stores it, along its x and y. The
+     * stored picture is taken as the frame's region of the sensor, cropped about its centre to
+     * the picture's shape and scaled to its size, so one of the picture's pixels spans as many
+     * of the sensor's as the dimension that fills it says. Turned with the picture, and for a
+     * mirrored picture, mirrored with it.
+     *
+     * @param storedWidth the width of the picture as the video stores it
+     * @param storedHeight its height
+     * @param pictureTurn how far the stored picture, flipped back if it is mirrored, is turned
+     *     clockwise from the sensor's
+     * @param mirrored whether the video stores the picture mirrored
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[] storedShift(@NonNull LensShift shift, int storedWidth, int storedHeight,
+            int pictureTurn, boolean mirrored) {
+        boolean sideways = (Math.round(pictureTurn / 90f) % 2) != 0;
+        double sensorWidth = sideways ? storedHeight : storedWidth;
+        double sensorHeight = sideways ? storedWidth : storedHeight;
+        double scale = Math.max(sensorWidth / shift.regionWidth,
+                sensorHeight / shift.regionHeight);
+        double[] stored = turned(new double[] {shift.x * scale, shift.y * scale},
+                ((Math.round(pictureTurn / 90f) % 4) + 4) % 4 * 90);
+        if (mirrored) {
+            stored[0] = -stored[0];
+        }
+        return stored;
     }
 
     /**
@@ -1032,10 +1154,26 @@ final class MotionRecorder implements SensorEventListener {
     @NonNull
     static long[] timesUs(@NonNull List<Reading> sorted, long firstFrameNs, long firstFrameUs,
             double timeScale) {
-        long[] times = new long[sorted.size()];
+        long[] timesNs = new long[sorted.size()];
+        for (int i = 0; i < timesNs.length; i++) {
+            timesNs[i] = sorted.get(i).timeNs;
+        }
+        return timesUs(timesNs, firstFrameNs, firstFrameUs, timeScale);
+    }
+
+    /**
+     * Each moment's time on the movie's clock, in microseconds, as {@link #timesUs(List, long,
+     * long, double)} gives a reading's.
+     *
+     * @param sortedNs the moments, rising, on the elapsed-realtime clock
+     */
+    @NonNull
+    static long[] timesUs(@NonNull long[] sortedNs, long firstFrameNs, long firstFrameUs,
+            double timeScale) {
+        long[] times = new long[sortedNs.length];
         long previous = -1;
         for (int i = 0; i < times.length; i++) {
-            long sinceNs = sorted.get(i).timeNs - firstFrameNs;
+            long sinceNs = sortedNs[i] - firstFrameNs;
             if (timeScale != 1) {
                 sinceNs = Math.round(sinceNs * timeScale);
             }
