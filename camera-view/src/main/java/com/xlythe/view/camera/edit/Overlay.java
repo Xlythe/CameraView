@@ -15,7 +15,10 @@ import androidx.annotation.Nullable;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -23,8 +26,9 @@ import java.util.UUID;
  * middle, scaled, turned and flipped. Positions and sizes are in the units of the picture it is
  * over, such as its pixels. Overlays are immutable; {@link Builder} makes a changed copy.
  *
- * <p>An item in a video can show for part of it: see {@link #getStartMillis()}. Items are
- * {@link Parcelable}, so an app can keep them across a configuration change, as
+ * <p>An item in a video can show for part of it: see {@link #getStartMillis()}. It can also move
+ * while it shows, by {@link Keyframe}s: {@link #at(long)} is where it stands at a moment. Items
+ * are {@link Parcelable}, so an app can keep them across a configuration change, as
  * {@link OverlayView} keeps its own.</p>
  */
 public final class Overlay implements Parcelable {
@@ -52,6 +56,9 @@ public final class Overlay implements Parcelable {
 
     /** The time an item shows until when it shows to the end. */
     public static final long UNSET_TIME = -1;
+
+    /** The least scale a pose keeps when a spring carries it past a keyframe near nothing. */
+    private static final float MIN_POSE_SCALE = 1e-3f;
 
     /** What the item is called across edits. */
     @NonNull private final String mId;
@@ -81,6 +88,10 @@ public final class Overlay implements Parcelable {
     private final long mStartMillis;
     /** When it stops, or {@link #UNSET_TIME}. */
     private final long mEndMillis;
+    /** How opaque the item is, from 0 for invisible to 1. */
+    private final float mOpacity;
+    /** How the item moves while it shows, in time order, which cannot be changed. */
+    @NonNull private final List<Keyframe> mKeyframes;
 
     private Overlay(@NonNull Builder builder) {
         mId = builder.mId;
@@ -101,6 +112,9 @@ public final class Overlay implements Parcelable {
         mFlippedVertically = builder.mFlippedVertically;
         mStartMillis = builder.mStartMillis;
         mEndMillis = builder.mEndMillis;
+        mOpacity = builder.mOpacity;
+        mKeyframes = builder.mKeyframes.isEmpty() ? Collections.<Keyframe>emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(builder.mKeyframes));
     }
 
     @AnyThread
@@ -214,6 +228,70 @@ public final class Overlay implements Parcelable {
         return timeMillis >= mStartMillis && (mEndMillis == UNSET_TIME || timeMillis < mEndMillis);
     }
 
+    /** Whether the item shows at a moment of a video, in microseconds, such as a frame's. */
+    @AnyThread
+    boolean isShownAtMicros(long timeUs) {
+        return timeUs >= mStartMillis * 1000
+                && (mEndMillis == UNSET_TIME || timeUs < mEndMillis * 1000);
+    }
+
+    /** How opaque the item is where no keyframe says otherwise, from 0 for invisible to 1. */
+    @AnyThread
+    public float getOpacity() {
+        return mOpacity;
+    }
+
+    /** How the item moves while it shows, in time order; empty for an item that stays put. */
+    @AnyThread
+    @NonNull
+    public List<Keyframe> getKeyframes() {
+        return mKeyframes;
+    }
+
+    /**
+     * The item as it stands at a moment of a video, in milliseconds from the video's start: its
+     * middle, scale, turn and opacity moved by its keyframes, with no keyframes of its own.
+     *
+     * <p>Each of the four is moved only by the keyframes that set it. Before the first of them
+     * it holds that keyframe's value, and after the last it holds the last one's; between two it
+     * goes from one to the next along the later one's {@link Keyframe#getEasing() easing}. A
+     * turn is not wrapped, so keyframes at 0 and 720 degrees spin the item twice. Where no
+     * keyframe sets one, the item keeps its own.</p>
+     */
+    @AnyThread
+    @NonNull
+    public Overlay at(long timeMillis) {
+        return atMicros(timeMillis * 1000);
+    }
+
+    /**
+     * The item as it stands at a moment of a video in microseconds, as {@link #at(long)} says:
+     * the unit of a frame's presentation time, so an export draws each frame at its own moment
+     * rather than at the millisecond before it.
+     */
+    @AnyThread
+    @NonNull
+    Overlay atMicros(long timeUs) {
+        if (mKeyframes.isEmpty()) {
+            return this;
+        }
+        long sinceStartUs = timeUs - mStartMillis * 1000;
+        Builder builder = new Builder(this)
+                .setCenter(
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_X, sinceStartUs, mCenterX),
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, sinceStartUs, mCenterY))
+                .setRotationDegrees(Keyframe.valueAt(
+                        mKeyframes, Keyframe.ROTATION, sinceStartUs, mRotationDegrees));
+        // A spring carries a value a little past its keyframe, which for a scale near nothing or
+        // an opacity near its ends would leave the range; there it stops at the end instead.
+        builder.mScale = Math.max(MIN_POSE_SCALE,
+                Keyframe.valueAt(mKeyframes, Keyframe.SCALE, sinceStartUs, mScale));
+        builder.mOpacity = Math.max(0f, Math.min(1f,
+                Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, sinceStartUs, mOpacity)));
+        builder.mKeyframes = Collections.emptyList();
+        return builder.build();
+    }
+
     /**
      * Maps the item's own units, with (0, 0) at its top left and its width and height at its
      * bottom right, to the picture's.
@@ -246,11 +324,13 @@ public final class Overlay implements Parcelable {
                 && Arrays.equals(numbers(), that.numbers())
                 && mFlippedHorizontally == that.mFlippedHorizontally
                 && mFlippedVertically == that.mFlippedVertically
-                && mStartMillis == that.mStartMillis && mEndMillis == that.mEndMillis;
+                && mStartMillis == that.mStartMillis && mEndMillis == that.mEndMillis
+                && mKeyframes.equals(that.mKeyframes);
     }
 
     private float[] numbers() {
-        return new float[] {mCenterX, mCenterY, mWidth, mHeight, mScale, mRotationDegrees};
+        return new float[] {mCenterX, mCenterY, mWidth, mHeight, mScale, mRotationDegrees,
+                mOpacity};
     }
 
     @Override
@@ -280,6 +360,10 @@ public final class Overlay implements Parcelable {
         out.writeInt((mFlippedHorizontally ? 1 : 0) | (mFlippedVertically ? 2 : 0));
         out.writeLong(mStartMillis);
         out.writeLong(mEndMillis);
+        out.writeInt(mKeyframes.size());
+        for (Keyframe keyframe : mKeyframes) {
+            keyframe.writeToParcel(out);
+        }
     }
 
     public static final Creator<Overlay> CREATOR = new Creator<Overlay>() {
@@ -297,19 +381,26 @@ public final class Overlay implements Parcelable {
             builder.mBackground = in.readInt();
             builder.mBackgroundColor = in.readInt();
             float[] numbers = in.createFloatArray();
-            if (numbers != null && numbers.length == 6) {
+            if (numbers != null && numbers.length >= 7) {
                 builder.mCenterX = numbers[0];
                 builder.mCenterY = numbers[1];
                 builder.mWidth = numbers[2];
                 builder.mHeight = numbers[3];
                 builder.mScale = numbers[4];
                 builder.mRotationDegrees = numbers[5];
+                builder.mOpacity = numbers[6];
             }
             int flips = in.readInt();
             builder.mFlippedHorizontally = (flips & 1) != 0;
             builder.mFlippedVertically = (flips & 2) != 0;
             builder.mStartMillis = in.readLong();
             builder.mEndMillis = in.readLong();
+            int keyframes = in.readInt();
+            List<Keyframe> read = new ArrayList<>(keyframes);
+            for (int i = 0; i < keyframes; i++) {
+                read.add(Keyframe.readFromParcel(in));
+            }
+            builder.mKeyframes = read;
             return builder.build();
         }
 
@@ -346,6 +437,8 @@ public final class Overlay implements Parcelable {
         private boolean mFlippedVertically;
         private long mStartMillis;
         private long mEndMillis = UNSET_TIME;
+        private float mOpacity = 1f;
+        @NonNull private List<Keyframe> mKeyframes = Collections.emptyList();
 
         /** An image item of a picture, its MIME type told from its bytes if null. */
         public static Builder image(@NonNull Uri uri, @Nullable String mimeType) {
@@ -386,6 +479,8 @@ public final class Overlay implements Parcelable {
             mFlippedVertically = overlay.mFlippedVertically;
             mStartMillis = overlay.mStartMillis;
             mEndMillis = overlay.mEndMillis;
+            mOpacity = overlay.mOpacity;
+            mKeyframes = overlay.mKeyframes;
         }
 
         @NonNull
@@ -467,6 +562,39 @@ public final class Overlay implements Parcelable {
             }
             mStartMillis = startMillis;
             mEndMillis = endMillis;
+            return this;
+        }
+
+        /** How opaque the item is where no keyframe says otherwise, from 0 to 1: 1 by default. */
+        @NonNull
+        public Builder setOpacity(float opacity) {
+            if (!(opacity >= 0f && opacity <= 1f)) {
+                throw new IllegalArgumentException("An opacity is 0 to 1: " + opacity);
+            }
+            mOpacity = opacity;
+            return this;
+        }
+
+        /**
+         * How the item moves while it shows, in any order, or none to keep it still. Their times
+         * are counted from when the item starts showing, so the motion moves with its time
+         * range; see {@link Overlay#at(long)}.
+         *
+         * @throws IllegalArgumentException if two keyframes are at the same time
+         */
+        @NonNull
+        public Builder setKeyframes(@NonNull List<Keyframe> keyframes) {
+            List<Keyframe> sorted = new ArrayList<>(keyframes);
+            // Not Long.compare, which needs Android 4.4.
+            Collections.sort(sorted, (a, b) -> a.getTimeMillis() < b.getTimeMillis() ? -1
+                    : a.getTimeMillis() == b.getTimeMillis() ? 0 : 1);
+            for (int i = 1; i < sorted.size(); i++) {
+                if (sorted.get(i).getTimeMillis() == sorted.get(i - 1).getTimeMillis()) {
+                    throw new IllegalArgumentException("Two keyframes at "
+                            + sorted.get(i).getTimeMillis() + " ms");
+                }
+            }
+            mKeyframes = sorted;
             return this;
         }
 

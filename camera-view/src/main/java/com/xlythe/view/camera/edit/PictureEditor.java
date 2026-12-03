@@ -30,7 +30,9 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
+import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.Look;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -48,7 +50,8 @@ import java.util.Map;
 /**
  * Applies a {@link PictureEdits} to a picture, writing the result to a second file and leaving
  * the original alone. It also converts between formats: a picture with no edits is written in
- * the format asked for, and a DNG becomes a picture any app can open.
+ * the format asked for, and a DNG becomes a picture any app can open. It also edits a still
+ * taken from a video, at a moment, with the video's metadata.
  *
  * <p>A fire-once class, like {@link VideoEditor}: construct one per picture, {@link #start()}
  * it, and the result arrives on the main thread through an {@link OnPictureEditedListener}.
@@ -155,12 +158,19 @@ public class PictureEditor {
 
     /** The app's context. */
     @NonNull private final Context mContext;
-    /** The picture to read, which is never written to. */
+    /** The picture to read, or the video to take a frame of, which is never written to. */
     @NonNull private final Uri mSource;
     /** Where the edited picture goes. */
     @NonNull private final File mOutput;
     /** What to change. */
     @NonNull private final PictureEdits mEdits;
+    /** The moment of the video to take a frame of, in milliseconds, or -1 for a picture. */
+    private final long mFrameTimeMillis;
+    /**
+     * The frame taken from the video, written as a picture, which is what is edited; null for a
+     * picture. Set and read on the worker alone.
+     */
+    @Nullable private Uri mFrame;
 
     /** Told how the edit went. */
     @Nullable private OnPictureEditedListener mListener;
@@ -191,6 +201,34 @@ public class PictureEditor {
         mSource = source;
         mOutput = output;
         mEdits = edits;
+        mFrameTimeMillis = -1;
+    }
+
+    /**
+     * Edits a still from a video: the frame on screen at a moment, at the video's full
+     * resolution. It is the frame a player shows then, the last to start at or before the
+     * moment, counted from the video's first frame.
+     *
+     * <p>The still carries the video's metadata, such as where it was taken and on what, with
+     * the moment of the frame as when it was captured. It is upright, and written as a JPEG
+     * unless {@link #setOutputFormat} says otherwise.</p>
+     *
+     * @param video the video to read, a file or content Uri, which is never written to
+     * @param frameTimeMillis the moment, in milliseconds from the start of the video
+     * @param output where to write the edited still, overwritten if it already exists
+     * @param edits what to change
+     */
+    public PictureEditor(@NonNull Context context, @NonNull Uri video,
+            @IntRange(from = 0) long frameTimeMillis, @NonNull File output,
+            @NonNull PictureEdits edits) {
+        if (frameTimeMillis < 0) {
+            throw new IllegalArgumentException("A video starts at 0: " + frameTimeMillis);
+        }
+        mContext = context.getApplicationContext();
+        mSource = video;
+        mOutput = output;
+        mEdits = edits;
+        mFrameTimeMillis = frameTimeMillis;
     }
 
     /** Says how the edit went, on the main thread. */
@@ -361,18 +399,47 @@ public class PictureEditor {
         report(edited);
     }
 
-    /** Writes the edited picture into a file. */
+    /** Writes the edited picture, or the edited still of the video, into a file. */
     @VisibleForTesting
     @WorkerThread
     void edit(@NonNull File destination) throws IOException {
+        if (mFrameTimeMillis < 0) {
+            editPicture(destination);
+            return;
+        }
+        File frame = VideoStills.write(mContext, mSource, mFrameTimeMillis,
+                destination.getAbsoluteFile().getParentFile());
+        try {
+            mFrame = Uri.fromFile(frame);
+            checkCancelled();
+            editPicture(destination);
+        } finally {
+            mFrame = null;
+            delete(frame);
+        }
+    }
+
+    /** The picture to edit: the source, or the frame taken from the video. */
+    @WorkerThread
+    @NonNull
+    private Uri picture() {
+        return mFrame != null ? mFrame : mSource;
+    }
+
+    /** Writes the edited picture into a file. */
+    @WorkerThread
+    private void editPicture(@NonNull File destination) throws IOException {
         MediaTags tags = null;
         try {
-            tags = MediaTags.open(mContext, mSource);
+            tags = MediaTags.open(mContext, picture());
         } catch (IOException e) {
             Log.w(TAG, "Unable to read the metadata of " + mSource, e);
         }
         int sourceFormat = tags == null ? MediaTags.FORMAT_UNKNOWN : tags.getFormat();
-        int format = resolveFormat(mFormat, sourceFormat);
+        // A still's lossless picture is only a step along the way, so the format it is written
+        // in by default is the one a camera's picture would be.
+        int format = resolveFormat(mFormat, mFrame != null ? MediaTags.FORMAT_UNKNOWN
+                : sourceFormat);
         checkCancelled();
         if (format == sourceFormat && tags != null && mEdits.changesOnlyOrientation()
                 && mMaxOutputPixels == 0 && editOrientation(tags, destination)) {
@@ -438,14 +505,19 @@ public class PictureEditor {
             throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream input = openSource()) {
-            BitmapFactory.decodeStream(input, null, bounds);
+        // No release of Android decodes JPEG XL; the add-on decodes it, upright, where it is.
+        byte[] jpegXl = tags != null && tags.getFormat() == MediaTags.FORMAT_JXL
+                ? readJpegXl(bounds) : null;
+        if (jpegXl == null) {
+            try (InputStream input = openSource()) {
+                BitmapFactory.decodeStream(input, null, bounds);
+            }
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw new IOException(mSource + " is not a picture this device can decode");
         }
-        int rotation = tags == null ? 0 : tags.getRotation();
-        boolean mirrored = tags != null && tags.isMirrored();
+        int rotation = tags == null || jpegXl != null ? 0 : tags.getRotation();
+        boolean mirrored = tags != null && jpegXl == null && tags.isMirrored();
         PictureGeometry geometry = new PictureGeometry(bounds.outWidth, bounds.outHeight,
                 rotation, mirrored, mEdits);
         long fullPixels = (long) geometry.getOutputWidth() * geometry.getOutputHeight();
@@ -474,8 +546,9 @@ public class PictureEditor {
                 && !mEdits.isDocumentCleanup()
                 && tags != null && (tags.getGainMap() == MediaTags.GAIN_MAP_ULTRA_HDR
                         || tags.getGainMap() == MediaTags.GAIN_MAP_ISO_21496_1);
-        Decoded decoded = decode(region, sample, bounds, wantsGainmap, budget,
-                4L * width * height);
+        Decoded decoded = jpegXl != null
+                ? decodeJpegXl(jpegXl, sample, bounds, budget, 4L * width * height)
+                : decode(region, sample, bounds, wantsGainmap, budget, 4L * width * height);
         checkCancelled();
 
         Matrix decodedToOutput = new Matrix();
@@ -496,6 +569,11 @@ public class PictureEditor {
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         paint.setColorFilter(filter);
         canvas.drawBitmap(decoded.bitmap, decodedToOutput, paint);
+        Look look = mEdits.getLook();
+        if (look != null && !mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
+        }
 
         Bitmap overlay = mEdits.getOverlay();
         Matrix overlayToOutput = null;
@@ -509,6 +587,10 @@ public class PictureEditor {
             Paint overlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
             overlayPaint.setColorFilter(mEdits.isOverlayFiltered() ? filter : null);
             canvas.drawBitmap(overlay, overlayToOutput, overlayPaint);
+        }
+        if (look != null && mEdits.isOverlayFiltered()) {
+            look.apply(output);
+            checkCancelled();
         }
         if (mEdits.isDocumentCleanup()) {
             DocumentCleanup.apply(output);
@@ -601,6 +683,49 @@ public class PictureEditor {
         try (InputStream input = openSource()) {
             bitmap = BitmapFactory.decodeStream(input, null, options);
         }
+        if (bitmap == null) {
+            throw new IOException(mSource + " could not be decoded");
+        }
+        return new Decoded(bitmap, new Rect(0, 0, bounds.outWidth, bounds.outHeight));
+    }
+
+    /**
+     * Reads a JPEG XL whole, for the add-on to decode, and gives the bounds its upright size.
+     *
+     * @throws IOException if the add-on is not here or cannot read it
+     */
+    @WorkerThread
+    @NonNull
+    private byte[] readJpegXl(@NonNull BitmapFactory.Options bounds) throws IOException {
+        if (!JpegXl.isAvailable()) {
+            throw new IOException(mSource + " is JPEG XL, which needs the JPEG XL add-on");
+        }
+        byte[] file;
+        try (InputStream input = openSource()) {
+            file = JpegXl.readAll(input);
+        }
+        int[] info = JpegXl.getInfo(file);
+        if (info == null) {
+            throw new IOException(mSource + " is not a JPEG XL this device can decode");
+        }
+        bounds.outWidth = info[0];
+        bounds.outHeight = info[1];
+        return file;
+    }
+
+    /** Decodes all of a JPEG XL, upright, in SDR, as the add-on does. */
+    @WorkerThread
+    @NonNull
+    private Decoded decodeJpegXl(@NonNull byte[] file, int sample,
+            @NonNull BitmapFactory.Options bounds, long budget, long outputBytes)
+            throws IOException {
+        long needed = 4L * pixels(bounds.outWidth, bounds.outHeight, sample) + outputBytes
+                + file.length;
+        if (needed > budget) {
+            throw new IOException("Decoding all of " + mSource + " needs " + needed
+                    + " bytes, but only " + budget + " are free; set a maximum number of pixels");
+        }
+        Bitmap bitmap = JpegXl.decode(file, sample, false);
         if (bitmap == null) {
             throw new IOException(mSource + " could not be decoded");
         }
@@ -860,12 +985,13 @@ public class PictureEditor {
     @WorkerThread
     @NonNull
     private InputStream openSource() throws IOException {
-        if (ContentResolver.SCHEME_FILE.equals(mSource.getScheme()) && mSource.getPath() != null) {
-            return new FileInputStream(mSource.getPath());
+        Uri picture = picture();
+        if (ContentResolver.SCHEME_FILE.equals(picture.getScheme()) && picture.getPath() != null) {
+            return new FileInputStream(picture.getPath());
         }
-        InputStream input = mContext.getContentResolver().openInputStream(mSource);
+        InputStream input = mContext.getContentResolver().openInputStream(picture);
         if (input == null) {
-            throw new FileNotFoundException("Nothing to read at " + mSource);
+            throw new FileNotFoundException("Nothing to read at " + picture);
         }
         return input;
     }

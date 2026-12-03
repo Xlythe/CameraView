@@ -10,6 +10,7 @@ import androidx.annotation.OptIn;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.ExportException;
 import androidx.media3.transformer.ExportResult;
 import androidx.media3.transformer.Transformer;
@@ -36,6 +37,10 @@ final class TransformerExporter implements VideoEditor.Exporter, Transformer.Lis
         // building thread's, so the main one is named for an editor built anywhere else.
         mTransformer = new Transformer.Builder(context)
                 .setLooper(Looper.getMainLooper())
+                // Transformer's own encoders, with the old platform AAC encoder's priming said,
+                // so re-encoded sound stays with the picture.
+                .setEncoderFactory(new PrimingEncoderFactory(
+                        new DefaultEncoderFactory.Builder(context).build()))
                 .addListener(this)
                 .build();
     }

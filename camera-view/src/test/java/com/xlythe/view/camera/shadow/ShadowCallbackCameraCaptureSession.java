@@ -2,6 +2,7 @@ package com.xlythe.view.camera.shadow;
 
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -9,6 +10,7 @@ import android.os.Handler;
 
 import androidx.annotation.Nullable;
 
+import org.mockito.Mockito;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
@@ -70,6 +72,8 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
     private static boolean sHoldCaptures;
     /** The one-off captures held back, in the order they were sent. */
     private static final List<Runnable> sHeldCaptures = new ArrayList<>();
+    /** Whether the next still capture fails, after its shutter, without pushing its frame. */
+    private static boolean sFailNextCapture;
 
     /** A one-off request the session accepted, with the callback it was given. */
     public static final class Capture {
@@ -157,7 +161,16 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
     }
 
     @Resetter
+    /**
+     * Makes the next {@code capture()} report its shutter and then fail, without pushing its
+     * frame, as a camera that loses a capture does.
+     */
+    public static void failNextCapture() {
+        sFailNextCapture = true;
+    }
+
     public static void reset() {
+        sFailNextCapture = false;
         sDeliverCallbacks = true;
         sCompletedCaptures.set(0);
         sFrameNumber.set(0);
@@ -190,6 +203,24 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
         int sequenceId = super.capture(request, callback, handler);
         sCaptures.add(request);
         sCapturesWithCallbacks.add(new Capture(request, callback));
+        if (sFailNextCapture && callback != null) {
+            sFailNextCapture = false;
+            Runnable failure = () -> {
+                long frameNumber = sFrameNumber.incrementAndGet();
+                callback.onCaptureStarted(realSession, request, System.nanoTime(), frameNumber);
+                CaptureFailure lost = Mockito.mock(CaptureFailure.class);
+                Mockito.when(lost.wasImageCaptured()).thenReturn(false);
+                Mockito.when(lost.getReason()).thenReturn(CaptureFailure.REASON_ERROR);
+                Mockito.when(lost.getRequest()).thenReturn(request);
+                callback.onCaptureFailed(realSession, request, lost);
+            };
+            if (handler != null) {
+                handler.post(failure);
+            } else {
+                failure.run();
+            }
+            return sequenceId;
+        }
         if (sHoldCaptures) {
             sHeldCaptures.add(() -> deliver(request, callback, handler));
         } else {

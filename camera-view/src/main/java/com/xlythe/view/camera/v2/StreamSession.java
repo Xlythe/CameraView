@@ -13,10 +13,12 @@ import android.util.Size;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import com.xlythe.view.camera.stream.VideoRecorder;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -67,7 +69,8 @@ class StreamSession extends PictureSession {
 
     @Override
     protected boolean hasStillCapture() {
-        return mWithStill;
+        // Beside another camera the stream is the one output there is room for.
+        return mWithStill && !getModule().isBesideOtherCameras();
     }
 
     @Override
@@ -88,6 +91,12 @@ class StreamSession extends PictureSession {
     /** The stream's encoder holds the slot a motion photo's would take. */
     @Override
     protected boolean allowsMotionPhoto() {
+        return false;
+    }
+
+    /** The camera writes the stream straight into its 8-bit encoder, so it streams SDR. */
+    @Override
+    protected boolean allowsHlgIntoEffect() {
         return false;
     }
 
@@ -147,8 +156,14 @@ class StreamSession extends PictureSession {
         mStreamSurface.close();
     }
 
-    private static final class StreamSurface extends CameraSurface {
-        private final VideoRecorder.SurfaceProvider mSurfaceProvider;
+    /**
+     * A caller's stream as a camera output, sized from the preview or within the cap the stream
+     * asks for. A recording carries one too, for a stream attached before it started.
+     */
+    static final class StreamSurface extends CameraSurface {
+        /** Whose stream it is, asked for the surface to fill. */
+        final VideoRecorder.SurfaceProvider mSurfaceProvider;
+        /** The preview, whose size the stream takes when it sets no cap. */
         private final CameraSurface mPreviewSurface;
 
         StreamSurface(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider, CameraSurface previewSurface) {
@@ -173,7 +188,12 @@ class StreamSession extends PictureSession {
             Size[] supported = map.getOutputSizes(MediaCodec.class);
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
-                super.initialize(Collections.max(candidates, new CompareSizesByArea()));
+                // The preview's shape where the camera offers it, as CameraX picks: a camera crops
+                // each stream to its own shape, so a frame of another shape shows another view.
+                List<Size> previewShaped = sameShape(candidates, mPreviewSurface.mSize);
+                super.initialize(Collections.max(
+                        previewShaped.isEmpty() ? candidates : previewShaped,
+                        new CompareSizesByArea()));
                 return;
             }
 
@@ -187,6 +207,23 @@ class StreamSession extends PictureSession {
             }
             Log.w(TAG, "Camera reports no MediaCodec sizes, falling back to the preview");
             super.initialize(mPreviewSurface.mSize);
+        }
+
+        /** The sizes the shape of the given one, to within a percent, or none if it is null. */
+        @NonNull
+        private static List<Size> sameShape(@NonNull List<Size> sizes, @Nullable Size shape) {
+            List<Size> same = new ArrayList<>();
+            if (shape == null) {
+                return same;
+            }
+            for (Size size : sizes) {
+                long across = (long) size.getWidth() * shape.getHeight();
+                long down = (long) shape.getWidth() * size.getHeight();
+                if (Math.abs(across - down) * 100 <= down) {
+                    same.add(size);
+                }
+            }
+            return same;
         }
 
         @Override
