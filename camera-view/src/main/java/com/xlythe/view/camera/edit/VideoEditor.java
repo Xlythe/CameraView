@@ -20,6 +20,7 @@ import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
@@ -278,11 +279,13 @@ public class VideoEditor {
 
     /**
      * Whether the edited frames show the whole recorded frame the same way up, as a 360° video's
-     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame.
+     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame, and a
+     * steadied frame is turned and cropped.
      */
     @VisibleForTesting
     static boolean keepsGeometry(VideoEdits edits) {
-        return edits.getCrop() == null && edits.getRotationDegrees() == 0;
+        return edits.getCrop() == null && edits.getRotationDegrees() == 0
+                && !edits.isStabilized();
     }
 
     /**
@@ -429,11 +432,17 @@ public class VideoEditor {
             mediaItem.setClippingConfiguration(clipping.build());
         }
 
+        // media3 changes the speed before these, so the pitch and the voice work on the sound at
+        // its new pace, and a crossfade's fades, timed by the output, come last.
+        ImmutableList<AudioProcessor> sound = ImmutableList.<AudioProcessor>builder()
+                .addAll(toVoiceProcessors(edits))
+                .addAll(audioProcessors)
+                .build();
         // Only an explicit removal is expressed here; a replacement restricts the sequence to its
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(audioProcessors, toVideoEffects(edits)));
+                .setEffects(new Effects(sound, toVideoEffects(input, startMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
@@ -443,12 +452,41 @@ public class VideoEditor {
     }
 
     /**
-     * The frame transforms, in the order media3 applies them: the crop names a region of the
-     * recorded frame, so it has to run before a rotation moves those coordinates, and the output
-     * height is measured on the frame that comes out of the rotation.
+     * The changes to the recorded voice, in order: the pitch first, so a voice effect such as
+     * the robot's hum or the phone's band stays where it is rather than moving with the voice.
      */
-    private static ImmutableList<Effect> toVideoEffects(VideoEdits edits) {
+    private static ImmutableList<AudioProcessor> toVoiceProcessors(VideoEdits edits) {
+        ImmutableList.Builder<AudioProcessor> processors = ImmutableList.builder();
+        if (edits.getPitch() != 1f) {
+            // Sonic shifts the pitch and stretches the sound back to its own length, so it keeps
+            // its pace and stays in step with the picture.
+            SonicAudioProcessor pitch = new SonicAudioProcessor();
+            pitch.setPitch(edits.getPitch());
+            processors.add(pitch);
+        }
+        AudioProcessor voice = VideoEditVoices.of(edits.getVoice());
+        if (voice != null) {
+            processors.add(voice);
+        }
+        return processors.build();
+    }
+
+    /**
+     * The frame transforms, in the order media3 applies them: steadying first, since it works on
+     * the frame as recorded; then the crop, which names a region of the recorded frame, so it has
+     * to run before a rotation moves those coordinates; and the output height is measured on the
+     * frame that comes out of the rotation.
+     *
+     * @param input the recording these frames are from
+     * @param startMs where the clip of it starts
+     */
+    private static ImmutableList<Effect> toVideoEffects(File input, long startMs,
+            VideoEdits edits) {
         ImmutableList.Builder<Effect> effects = ImmutableList.builder();
+
+        if (edits.isStabilized()) {
+            effects.add(new StabilizeEffect(input, startMs * 1000, edits.getSpeed()));
+        }
 
         RectF crop = edits.getCrop();
         if (crop != null) {
