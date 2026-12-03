@@ -22,8 +22,10 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Entity extraction: ML Kit's annotations as the library's own entities, and the way into it.
@@ -98,13 +100,26 @@ public class TextEntitiesTest {
         assertEquals(Arrays.asList(Locale.getDefault(), Locale.GERMANY), asked);
     }
 
+    /**
+     * ML Kit names its models by language alone, as its own lookup does here: a locale with a
+     * region falls back to its language, and one ML Kit names in full keeps its own model.
+     */
     @Test
     public void aLocaleWithARegionReadsWithItsLanguagesModel() {
-        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.US));
-        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.ENGLISH));
-        assertEquals(EntityExtractorOptions.FRENCH, MlKitEntities.model(Locale.CANADA_FRENCH));
-        assertEquals(EntityExtractorOptions.JAPANESE, MlKitEntities.model(Locale.JAPAN));
-        assertNull(MlKitEntities.model(new Locale("xx", "YY")));
+        Map<String, String> models = new HashMap<>();
+        models.put("en", EntityExtractorOptions.ENGLISH);
+        models.put("fr", EntityExtractorOptions.FRENCH);
+        models.put("ja", EntityExtractorOptions.JAPANESE);
+        models.put("pt-BR", "brazilian");
+        MlKitEntities.ModelLookup lookup = models::get;
+
+        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.US, lookup));
+        assertEquals(EntityExtractorOptions.ENGLISH, MlKitEntities.model(Locale.ENGLISH, lookup));
+        assertEquals(EntityExtractorOptions.FRENCH,
+                MlKitEntities.model(Locale.CANADA_FRENCH, lookup));
+        assertEquals(EntityExtractorOptions.JAPANESE, MlKitEntities.model(Locale.JAPAN, lookup));
+        assertEquals("brazilian", MlKitEntities.model(new Locale("pt", "BR"), lookup));
+        assertNull(MlKitEntities.model(new Locale("xx", "YY"), lookup));
     }
 
     @Test
