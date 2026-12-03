@@ -265,6 +265,12 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Cancels a picture or recording counting down to [Camera]'s captureDelayMillis, which then
+     * calls onCountdownCancelled. Does nothing when nothing is counting down.
+     */
+    fun cancelCapture() {}
+
+    /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
      * onVideoSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onVideoCaptureFailed is called instead.
@@ -534,6 +540,15 @@ private class CameraControllerImpl(
         }
         view.stopRecording()
         onCameraStateChanged()
+    }
+
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
     }
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
@@ -1111,6 +1126,13 @@ fun Camera(
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
+ * @param captureDelayMillis Delays every picture and recording by this long, counting down on
+ *  screen as a self-timer does: a large number each second for the last ten, and every five
+ *  seconds before that. 0 takes them at once. A tap on the preview,
+ *  [CameraController.cancelCapture], or the camera closing cancels the count.
+ * @param onCountdown Called as a delayed capture starts counting down and then once a second,
+ *  with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  * @param gridEnabled Draws a grid over the preview, two lines each way dividing what the user sees
  *  of it into thirds, in the theme's colorControlNormal.
  * @param levelEnabled Shows a level over the preview: a ring with a line along the horizon and a
@@ -1173,6 +1195,9 @@ fun Camera(
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
+    captureDelayMillis: Long = 0,
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
     gridEnabled: Boolean = false,
     levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
@@ -1222,6 +1247,9 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1277,6 +1305,9 @@ fun Camera(
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
+    captureDelayMillis: Long = 0,
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
     gridEnabled: Boolean = false,
     levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
@@ -1323,6 +1354,9 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         frameRenderer = frameRenderer,
         cameraTextureProvider = cameraTextureProvider,
         gridEnabled = gridEnabled,
@@ -1346,7 +1380,8 @@ fun Camera(
 }
 
 @Deprecated(
-    "Kept for binary compatibility. The overload with gridEnabled and levelEnabled replaces it.",
+    "Kept for binary compatibility. The overload with captureDelayMillis, gridEnabled and " +
+        "levelEnabled replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
 @RequiresPermission(Manifest.permission.CAMERA)
@@ -1512,6 +1547,9 @@ fun Camera(
         slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = false,
         levelEnabled = false,
         controller = controller,
@@ -1635,6 +1673,9 @@ private fun CameraImpl(
     slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
+    captureDelayMillis: Long,
+    onCountdown: (remainingMillis: Long) -> Unit,
+    onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     controller: MutableState<CameraController?>,
@@ -1673,6 +1714,8 @@ private fun CameraImpl(
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnCountdown by rememberUpdatedState(onCountdown)
+    val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
     val currentState by rememberUpdatedState(state)
 
@@ -1711,6 +1754,16 @@ private fun CameraImpl(
 
                 override fun onFailure() {
                     currentOnImageCaptureFailed()
+                }
+            })
+
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
+                override fun onCountdown(remainingMillis: Long) {
+                    currentOnCountdown(remainingMillis)
+                }
+
+                override fun onCountdownCancelled() {
+                    currentOnCountdownCancelled()
                 }
             })
 
@@ -1892,6 +1945,7 @@ private fun CameraImpl(
         view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
+        view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
