@@ -208,14 +208,13 @@ public final class WhiteBalanceDeviceTest {
     }
 
     /**
-     * Skips on an emulator whose frames didn't change colour at all: its camera reports the white
-     * balance it was asked for but draws its scene the same whatever it is. A real camera that
-     * doesn't change colour fails.
+     * Skips on an emulator, once the colours are logged: its camera reports the white balance it
+     * was asked for but draws its scene the same whatever it is, and the scene's own colour
+     * drifts by more than the test could tell apart.
      */
     private void assumeTheCameraRendersWhiteBalance(double change) {
         Assume.assumeFalse(String.format(Locale.US, "the emulator's camera draws no white"
-                        + " balance (%.3f)", change),
-                DeviceState.isEmulator() && Math.abs(change - 1) < 0.03);
+                + " balance (%.3f)", change), DeviceState.isEmulator());
     }
 
     /** Opens the camera, and waits for it to say it has. */
