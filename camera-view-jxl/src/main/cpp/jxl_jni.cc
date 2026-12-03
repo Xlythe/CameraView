@@ -1321,8 +1321,10 @@ bool DevelopCfaGathered(JNIEnv* env, jobject tiles, jmethodID get, jclass bytesC
   // Without a warp, the output pixels themselves.
   Area grid{0, 0, outH, outW};
   // The cells inside the active area, which a warp's samples are clamped to.
-  Area valid = s > 1 ? Area{(-cropRow + s - 1) / s, (-cropColumn + s - 1) / s,
-                            (aH - s - cropRow) / s + 1, (aW - s - cropColumn) / s + 1}
+  auto floorDivide = [](int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+  Area valid = s > 1 ? Area{-(cropRow / s), -(cropColumn / s),
+                            floorDivide(aH - s - cropRow, s) + 1,
+                            floorDivide(aW - s - cropColumn, s) + 1}
                      : Area{-cropRow, -cropColumn, aH - cropRow, aW - cropColumn};
   double cx = 0, cy = 0, radius = 1;
   if (fix.warp) {
