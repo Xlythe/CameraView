@@ -411,7 +411,9 @@ Reports when the camera opens and closes. CameraFragment already implements this
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
 With confirmation enabled, a capture is shown in CameraView's own preview and onImageConfirmation()
-or onVideoConfirmation() fires before it is reported. Accept or discard it to continue; rejecting
+or onVideoConfirmation() fires before it is reported. It opens cropped to the view just as the preview
+was. A picture can be pinched to zoom, and pinched out to all of it; a motion photo plays its clip
+while held, and a recording plays on a loop. Accept or discard it to continue; rejecting
 also deletes every file it wrote, and files nothing in the gallery. Enable matchPreviewAspectRatio alongside
 this so the capture and the preview are framed the same.
 ```java
@@ -507,6 +509,75 @@ mCameraView.setFaceDetectionListener((faces, faceToView) -> {
   }
 });
 mCameraView.setFaceDetectionListener(null);
+```
+
+Gestures
+-----------------
+CameraView reports the gestures people know from other camera apps once you turn them on: a swipe
+up or down across the preview (Samsung's camera switches lenses on it) and a double tap (Instagram
+and Snapchat do). Each is off by default, and one left off leaves tap-to-focus, clicks and
+pinch-to-zoom exactly as they were. The view does nothing with a gesture itself.
+```java
+mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
+mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
+```
+In Compose, pass the gestures and onGesture to Camera.
+```kotlin
+Camera(
+    controller = cameraController,
+    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
+    onGesture = { cameraController.value?.toggleCamera() },
+)
+```
+
+SmileDetector reports when everyone in frame has smiled for a moment, for a smile shutter. It is a
+frame analyzer, and it needs ML Kit's face detection in your own dependencies:
+`com.google.mlkit:face-detection`, or `com.google.android.gms:play-services-mlkit-face-detection`.
+```java
+if (SmileDetector.isAvailable()) {
+  mSmiles = new SmileDetector(() -> mCameraView.takePicture());
+  mCameraView.startFrameAnalysis(mSmiles, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+}
+// Later
+mCameraView.stopFrameAnalysis();
+mSmiles.close();
+```
+
+PalmDetector reports an open palm held up for a moment, for a palm timer: start your countdown in
+onPalm. It is a frame analyzer too, and reports once per raised hand. It needs MediaPipe's gesture
+recognizer in your own dependencies, `com.google.mediapipe:tasks-vision`, and Google's
+`gesture_recognizer.task` model, in your assets or a file you downloaded.
+```java
+if (PalmDetector.isAvailable()) {
+  mPalms = new PalmDetector(context, () -> startCountdown());
+  mCameraView.startFrameAnalysis(mPalms, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+}
+// Later
+mCameraView.stopFrameAnalysis();
+mPalms.close();
+```
+
+VoiceCommands listens for phrases you choose, in your user's language, and reports each one it
+hears. It needs RECORD_AUDIO, and a manifest that can see the speech recognizer. A recording needs
+the microphone too, so stop listening before one starts.
+```xml
+<queries>
+  <intent>
+    <action android:name="android.speech.RecognitionService" />
+  </intent>
+</queries>
+```
+```java
+mVoice = new VoiceCommands(context, List.of("cheese", "record video"), phrase -> {
+  if (phrase.equals("cheese")) {
+    mCameraView.takePicture();
+  } else {
+    mVoice.stop();
+    mCameraView.startRecording();
+  }
+});
+mVoice.start();
 ```
 
 Zoom
@@ -749,6 +820,7 @@ from a file or from a uri such as the one onVideoSaved(Uri) reports.
 mVideoView.setFile(file); // or setUri(uri)
 mVideoView.play();
 mVideoView.pause();
+mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
 ```
 ```java
 mVideoView.setStream(new VideoStream.Builder().withAudioStream(...).withVideoStream(...).build());
@@ -803,12 +875,18 @@ mMediaView.setMediaListener(new MediaListener() {
   @Override public void onMediaFailed() { ... }
 });
 mMediaView.setMediaType(MediaView.PANORAMA);  // to show it as something else
+mMediaView.setScaleType(ImageView.ScaleType.CENTER_CROP);  // fill the view, as a thumbnail does
+mMediaView.setLooping(true);
+mMediaView.setVolume(0.5f);
 ```
 ```kotlin
 Media(uri = uri, onLoaded = { type -> ... })
 ```
-The line and the tap and hold can each be turned off, and the line restyled, with the MediaView
-attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
+It places what it shows as an ImageView places a picture, by `android:scaleType` or
+`setScaleType`: `fitCenter`, the default, shows all of it, and `centerCrop` fills the view. A
+picture can still be pinched out to all of it. `mediaLooping` and `mediaVolume` set looping and
+volume from a layout. The line and the tap and hold can each be
+turned off, and the line restyled, with the MediaView attributes or setters; it draws no text. A file it can't show calls `onMediaFailed` and shows a
 small struck-out picture in its place: `errorPlaceholder` or `setErrorPlaceholder` swaps it for a
 drawable of your own, `@null` removes it, and in Compose `Media` takes `showError = false`.
 
@@ -986,6 +1064,13 @@ new VideoEdits.Builder()
     .setBackgroundMusic(music, 0.3f)
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
+```
+Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each
+item where it stands then, and lets the user set keyframes: the chosen item's diamond keys it
+where it is, and once it has a keyframe, moving it keys it at that moment. Easings are linear,
+cubic in, out or in-out, or a spring.
+```java
+mOverlayView.setTime(player.getCurrentPosition(), TimeUnit.MILLISECONDS);
 ```
 A still from a video is the frame on screen at a moment, at full resolution, with the video's
 metadata, edited as a picture.
