@@ -7,8 +7,8 @@ import androidx.annotation.Nullable;
 import java.util.Arrays;
 
 /**
- * The conditions a picture was taken in, as {@link Exif} records them. Every reading is
- * optional, and one that wasn't recorded is NaN.
+ * The conditions a picture or video was taken in: what {@link Exif} records, and the light. Every
+ * reading is optional, and one that was not recorded is NaN.
  */
 @AnyThread
 public final class AmbientConditions {
@@ -24,6 +24,8 @@ public final class AmbientConditions {
     private final double mAcceleration;
     /** How far above the horizontal the camera pointed, in degrees, or NaN. */
     private final double mCameraElevationAngle;
+    /** How bright the light falling on the device was, in lux, or NaN. */
+    private final double mIlluminance;
 
     private AmbientConditions(@NonNull Builder builder) {
         mTemperature = builder.mTemperature;
@@ -32,6 +34,7 @@ public final class AmbientConditions {
         mWaterDepth = builder.mWaterDepth;
         mAcceleration = builder.mAcceleration;
         mCameraElevationAngle = builder.mCameraElevationAngle;
+        mIlluminance = builder.mIlluminance;
     }
 
     /** The ambient temperature in degrees Celsius, or NaN. */
@@ -64,6 +67,14 @@ public final class AmbientConditions {
         return mCameraElevationAngle;
     }
 
+    /**
+     * How bright the light falling on the device was, in lux, or NaN. Exif has no field for it,
+     * so it is kept in this library's own XMP namespace.
+     */
+    public double getIlluminance() {
+        return mIlluminance;
+    }
+
     /** Whether nothing was recorded. */
     boolean isEmpty() {
         for (double reading : readings()) {
@@ -77,7 +88,7 @@ public final class AmbientConditions {
     @NonNull
     private double[] readings() {
         return new double[] {mTemperature, mHumidity, mPressure, mWaterDepth, mAcceleration,
-                mCameraElevationAngle};
+                mCameraElevationAngle, mIlluminance};
     }
 
     @Override
@@ -111,7 +122,7 @@ public final class AmbientConditions {
         StringBuilder text = new StringBuilder("AmbientConditions{");
         String separator = "";
         String[] names = {"temperature", "humidity", "pressure", "waterDepth", "acceleration",
-                "cameraElevationAngle"};
+                "cameraElevationAngle", "illuminance"};
         double[] readings = readings();
         for (int i = 0; i < readings.length; i++) {
             if (!Double.isNaN(readings[i])) {
@@ -136,6 +147,8 @@ public final class AmbientConditions {
         private double mAcceleration = Double.NaN;
         /** How far above the horizontal the camera pointed, in degrees, or NaN. */
         private double mCameraElevationAngle = Double.NaN;
+        /** How bright the light falling on the device was, in lux, or NaN. */
+        private double mIlluminance = Double.NaN;
 
         /** Sets the ambient temperature in degrees Celsius, or NaN for none. */
         @NonNull
@@ -182,6 +195,13 @@ public final class AmbientConditions {
         @NonNull
         public Builder setCameraElevationAngle(double degrees) {
             mCameraElevationAngle = degrees;
+            return this;
+        }
+
+        /** Sets how bright the light falling on the device was, in lux, or NaN for none. */
+        @NonNull
+        public Builder setIlluminance(double lux) {
+            mIlluminance = lux;
             return this;
         }
 

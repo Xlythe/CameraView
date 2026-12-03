@@ -14,8 +14,10 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 
 import androidx.annotation.NonNull;
@@ -254,10 +256,83 @@ public class SelectionViewTest {
 
         assertNull(view.getSelection());
         assertEquals(SelectionView.SHOWING_CLEARING, view.getShowingState());
-        idle(250);
+        idle(400);
         assertEquals(SelectionView.SHOWING_NOTHING, view.getShowingState());
         assertEquals(0, view.getOutlines().length);
         assertEquals("nothing left on the picture", 0, Color.alpha(drawn().getPixel(160, 100)));
+    }
+
+    @Test
+    public void clearingLetsTheOutlineGoBackTowardsItsLoop() {
+        drawSquare();
+        view.setSelection(leftHalfSelected());
+        idle(1400);
+        assertEquals("settled on the object", 1f, view.getMorph(), 1e-3f);
+
+        view.setSelection(null);
+        idle(200);
+
+        float morph = view.getMorph();
+        assertEquals(SelectionView.SHOWING_CLEARING, view.getShowingState());
+        assertTrue("part way back: " + morph, morph < 0.9f && morph > 0.4f);
+        idle(200);
+        assertEquals(SelectionView.SHOWING_NOTHING, view.getShowingState());
+    }
+
+    @Test
+    public void aTapsRingGrowsOutOntoTheObject() {
+        touch(MotionEvent.ACTION_DOWN, 40, 100);
+        touch(MotionEvent.ACTION_UP, 40, 100);
+
+        view.setSelection(leftHalfSelected());
+
+        assertEquals("starting from the ring", 0f, view.getMorph(), 0.05f);
+        idle(400);
+        float growing = view.getMorph();
+        assertTrue("on its way: " + growing, growing > 0.3f && growing < 1.1f);
+        idle(500);
+        assertEquals("landed", 1f, view.getMorph(), 0.05f);
+    }
+
+    @Test
+    public void aSelectionLandingGivesOneTick() {
+        drawSquare();
+        view.setSelection(leftHalfSelected());
+        assertTrue("not before it lands",
+                shadowOf(view).lastHapticFeedbackPerformed() != landing());
+
+        idle(600);
+
+        assertEquals(landing(), shadowOf(view).lastHapticFeedbackPerformed());
+    }
+
+    @Test
+    public void withAnimationsOffTheTickComesAtOnce() {
+        setDurationScale(0f);
+        drawSquare();
+
+        view.setSelection(leftHalfSelected());
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals(landing(), shadowOf(view).lastHapticFeedbackPerformed());
+    }
+
+    @Test
+    public void aSelectionClearedBeforeItLandsGivesNoTick() {
+        drawSquare();
+        view.setSelection(leftHalfSelected());
+        idle(200);
+
+        view.setSelection(null);
+        idle(800);
+
+        assertTrue(shadowOf(view).lastHapticFeedbackPerformed() != landing());
+    }
+
+    /** The feedback a selection landing gives on this release. */
+    private static int landing() {
+        return Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.CONFIRM
+                : HapticFeedbackConstants.CONTEXT_CLICK;
     }
 
     @Test
