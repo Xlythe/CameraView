@@ -27,6 +27,7 @@
         <attr name="lensFacing" format="enum">
             <enum name="back" value="0"/>
             <enum name="front" value="1"/>
+            <enum name="external" value="2"/>
         </attr>
         <attr name="dynamicRange" format="enum">
             <enum name="sdr" value="0"/>
@@ -50,6 +51,28 @@
         <attr name="focusReticleEnabled" format="boolean" />
         <attr name="focusReticleColor" format="color" />
         <attr name="focusReticleLockedColor" format="color" />
+        <!-- How long a picture or recording counts down on screen before it is taken, in ms. -->
+        <attr name="captureDelay" format="integer" />
+        <!-- The count's typeface and colour; the theme's textAppearanceLarge when unset. -->
+        <attr name="countdownTextAppearance" format="reference" />
+        <!-- Draws a rule-of-thirds grid over the preview. -->
+        <attr name="gridEnabled" format="boolean" />
+        <!-- The grid's colour; the theme's colorControlNormal when unset. -->
+        <attr name="gridColor" format="color" />
+        <attr name="gridLineWidth" format="dimension" />
+        <!-- Shows a level while the phone is held nearly upright, or points at the floor or the
+             ceiling. -->
+        <attr name="levelEnabled" format="boolean" />
+        <!-- The level's colour; white when unset. -->
+        <attr name="levelColor" format="color" />
+        <!-- The level's colour once aligned: its horizon line once level, and the middle of its
+             pitch ladder once the camera points level. Amber when unset, not the theme's accent:
+             aligned is a status, and an accent can clash with the green guide or read as an
+             error or as information. -->
+        <attr name="levelActivatedColor" format="color" />
+        <!-- The colour of the pitch ladder's dash nearest the camera's pitch, while it isn't
+             level; green when unset. -->
+        <attr name="levelGuideColor" format="color" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />
@@ -80,5 +103,11 @@
         <!-- Ignored: HDR shows wherever the media and the display are HDR. -->
         <attr name="hdrEnabled" format="boolean" />
         <attr name="gyroscopeEnabled" format="boolean" />
+        <!-- Where media is placed, as ImageView places a picture; fitCenter by default. -->
+        <attr name="android:scaleType" />
+        <!-- Whether videos start again from the beginning when they end. -->
+        <attr name="mediaLooping" format="boolean" />
+        <!-- How loud videos and sound play, from 0 to 1. -->
+        <attr name="mediaVolume" format="float" />
     </declare-styleable>
 </resources>

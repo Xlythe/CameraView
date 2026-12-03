@@ -58,10 +58,14 @@ import java.util.regex.Pattern;
  * }</pre>
  *
  * <p>The format is told from the file's first bytes, never its name. Pictures can be JPEG, PNG,
- * WebP, HEIF, AVIF or JPEG XL, and DNG, TIFF or a camera's other raw formats to read; video can
- * be MP4, QuickTime or 3GP, and Matroska or WebM to read; sound can be M4A, MP3, WAV, FLAC, Ogg
- * Vorbis or Opus. A GIF says only whether it is animated. Any other file opens with no
- * fields.</p>
+ * WebP, HEIF, AVIF, JPEG XL, GIF, DNG, TIFF or a camera's other raw formats; video can be MP4,
+ * QuickTime, 3GP, Matroska or WebM; sound can be M4A, MP3, AAC, WAV, FLAC, Ogg Vorbis, Opus or
+ * AMR. Any other file opens with no fields.</p>
+ *
+ * <p>A camera's own raw format, and AMR, which has no place for metadata, are never written
+ * into. Opened from a file, their changes go in an XMP sidecar beside it, named as Lightroom
+ * names one, and what the sidecar says is read ahead of what the file says. Opened from a Uri,
+ * they are read only.</p>
  *
  * <p>A file opened from a content Uri is written where the app may write that Uri: a document it
  * was granted write access to, or, from Android 10, a MediaStore item it inserted itself. Every
@@ -103,11 +107,14 @@ public final class MediaTags {
     /** A HEIF picture, such as a HEIC. */
     public static final int FORMAT_HEIF = 4;
     public static final int FORMAT_AVIF = 5;
-    /** A DNG raw picture, which is read but not written. */
+    /** A DNG raw picture. */
     public static final int FORMAT_DNG = 6;
-    /** A TIFF, or a raw picture built on TIFF, which is read but not written. */
+    /**
+     * A TIFF, written in place, or a camera's own raw picture built on TIFF, whose changes go
+     * in a sidecar.
+     */
     public static final int FORMAT_TIFF = 7;
-    /** A GIF, which has no fields. */
+    /** A GIF, which keeps a description in its comment and every other field in XMP. */
     public static final int FORMAT_GIF = 8;
     public static final int FORMAT_MP4 = 9;
     /** A QuickTime movie, such as a MOV. */
@@ -115,7 +122,7 @@ public final class MediaTags {
     public static final int FORMAT_3GP = 11;
     /** An MP4 of sound alone, such as an M4A. */
     public static final int FORMAT_M4A = 12;
-    /** A Matroska or WebM file, which has no fields. */
+    /** A Matroska or WebM file. */
     public static final int FORMAT_MATROSKA = 13;
     public static final int FORMAT_MP3 = 14;
     public static final int FORMAT_WAV = 15;
@@ -124,9 +131,9 @@ public final class MediaTags {
     public static final int FORMAT_OGG = 17;
     /** An Ogg file of Opus. */
     public static final int FORMAT_OPUS = 18;
-    /** Bare AAC, which has no fields beyond an ID3 tag. */
+    /** Bare AAC in ADTS frames, whose fields are an ID3 tag in front of them. */
     public static final int FORMAT_AAC = 19;
-    /** AMR speech, which has no fields. */
+    /** AMR speech, which keeps nothing itself, so its fields go in a sidecar. */
     public static final int FORMAT_AMR = 20;
     /**
      * A JPEG XL picture, a bare codestream or in its container. A bare codestream has no place
@@ -228,9 +235,10 @@ public final class MediaTags {
 
     /** The formats this writes, for answering whether a Uri not yet edited is read only. */
     private static final Set<Integer> WRITTEN_FORMATS = new HashSet<>(Arrays.asList(
-            FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF, FORMAT_MP4,
-            FORMAT_QUICKTIME, FORMAT_3GP, FORMAT_M4A, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC,
-            FORMAT_OGG, FORMAT_OPUS, FORMAT_JXL));
+            FORMAT_JPEG, FORMAT_PNG, FORMAT_WEBP, FORMAT_HEIF, FORMAT_AVIF, FORMAT_DNG,
+            FORMAT_TIFF, FORMAT_GIF, FORMAT_MP4, FORMAT_QUICKTIME, FORMAT_3GP, FORMAT_M4A,
+            FORMAT_MATROSKA, FORMAT_MP3, FORMAT_WAV, FORMAT_FLAC, FORMAT_OGG, FORMAT_OPUS,
+            FORMAT_AAC, FORMAT_JXL));
 
     /**
      * The file edits are made in: the file itself, a copy of a Uri's content once an edit
@@ -284,7 +292,7 @@ public final class MediaTags {
         StreamOpener opener = () -> new FileInputStream(file);
         // Everything is read while opening, so nothing holds the file open afterwards.
         try (ByteSource source = ByteSource.of(file)) {
-            return new MediaTags(file, opener, read(source, file, opener));
+            return new MediaTags(file, opener, read(source, file, opener, true));
         } catch (RuntimeException e) {
             throw new IOException("Unable to read the metadata of " + file, e);
         }
@@ -314,7 +322,7 @@ public final class MediaTags {
         };
         try (ByteSource source = ByteSource.of(opener.open())) {
             return new MediaTags(null, opener, context.getApplicationContext(), uri,
-                    read(source, null, opener));
+                    read(source, null, opener, false));
         } catch (RuntimeException e) {
             throw new IOException("Unable to read the metadata of " + uri, e);
         }
@@ -326,20 +334,26 @@ public final class MediaTags {
     @NonNull
     static MediaTags read(@NonNull byte[] bytes) throws IOException {
         StreamOpener opener = () -> new ByteArrayInputStream(bytes);
-        return new MediaTags(null, opener, read(ByteSource.of(bytes), null, opener));
+        return new MediaTags(null, opener, read(ByteSource.of(bytes), null, opener, false));
     }
 
     /**
      * The container for a file, chosen by its first bytes, told where the file is for the
      * temporary copies its writes may need.
+     *
+     * @param beside whether the file is the one the app opened, so a format that keeps its
+     *     metadata in a sidecar finds it beside the file, rather than a copy being edited
      */
     @WorkerThread
     @NonNull
     private static MediaContainer read(@NonNull ByteSource source, @Nullable File file,
-            @Nullable StreamOpener opener) throws IOException {
+            @Nullable StreamOpener opener, boolean beside) throws IOException {
         MediaContainer container = container(source, file, opener);
         if (file != null) {
             container.setFolder(file.getAbsoluteFile().getParentFile());
+            if (beside && container.needsSidecar()) {
+                return SidecarContainer.of(container, file);
+            }
         }
         return container;
     }
@@ -360,7 +374,7 @@ public final class MediaTags {
             case FORMAT_WEBP:
                 return WebpContainer.read(source, writable);
             case FORMAT_TIFF:
-                return TiffContainer.read(source, file, opener);
+                return TiffContainer.read(source, file, opener, writable);
             case FORMAT_HEIF:
                 if (Bytes.startsWith(head, 8, "mif3")) {
                     // The compact form of HEIF, with no meta box to read.
@@ -380,8 +394,8 @@ public final class MediaTags {
                 if (tag > 0 && Bytes.startsWith(source.bytesUpTo(tag, 4), 0, "fLaC")) {
                     return FlacContainer.read(source, writable);
                 }
-                return tag > 0 || format == FORMAT_MP3 ? Id3Container.read(source, writable)
-                        : new PlainContainer(format);
+                // Bare AAC with no tag gains one in front of its frames, as MP3 does.
+                return Id3Container.read(source, writable);
             }
             case FORMAT_WAV:
                 return WavContainer.read(source, writable);
@@ -390,9 +404,9 @@ public final class MediaTags {
             case FORMAT_OGG:
                 return OggContainer.read(source, writable);
             case FORMAT_MATROSKA:
-                return MatroskaContainer.read(source);
+                return MatroskaContainer.read(source, writable);
             case FORMAT_GIF:
-                return GifContainer.read(source);
+                return GifContainer.read(source, writable);
             case FORMAT_JXL:
                 return JxlContainer.read(source, writable);
             default:
@@ -508,7 +522,9 @@ public final class MediaTags {
     @WorkerThread
     public boolean isReadOnly() {
         if (mFile == null) {
-            return mUri == null || !WRITTEN_FORMATS.contains(getFormat()) || !uriWritable();
+            // A sidecar cannot be found beside a Uri.
+            return mUri == null || !WRITTEN_FORMATS.contains(getFormat())
+                    || mContainer.needsSidecar() || !uriWritable();
         }
         return !(mContainer.maxXmpBytes() > 0 || mContainer.canWriteExif() || anyNative());
     }
@@ -523,7 +539,7 @@ public final class MediaTags {
             return true;
         }
         if (mUri == null || mContext == null || !WRITTEN_FORMATS.contains(getFormat())
-                || !uriWritable()) {
+                || mContainer.needsSidecar() || !uriWritable()) {
             return false;
         }
         File copy = null;
@@ -544,7 +560,7 @@ public final class MediaTags {
             }
             MediaContainer container;
             try (ByteSource source = ByteSource.of(copy)) {
-                container = read(source, copy, mOpener);
+                container = read(source, copy, mOpener, false);
             }
             mContainer.release();
             mContainer = container;
@@ -770,8 +786,19 @@ public final class MediaTags {
     @Nullable
     private String text(@MediaContainer.Field int field, @NonNull String namespace,
             @NonNull String name) {
-        String value = mContainer.text(field);
+        String value = mContainer.xmpFirst() ? xmpValue(namespace, name) : null;
+        if (value == null) {
+            value = mContainer.text(field);
+        }
         return value != null ? value : xmpValue(namespace, name);
+    }
+
+    /**
+     * Whether a change removes a field the file itself holds while its changes go in a sidecar,
+     * which cannot take anything out of the file.
+     */
+    private boolean removesFromSidecarFile(boolean removing, boolean fileHasIt) {
+        return removing && fileHasIt && mContainer.xmpFirst();
     }
 
     private boolean setText(@MediaContainer.Field int field, @NonNull String namespace,
@@ -780,6 +807,9 @@ public final class MediaTags {
             return false;
         }
         String text = value == null || value.trim().isEmpty() ? null : value;
+        if (removesFromSidecarFile(text == null, mContainer.text(field) != null)) {
+            return false;
+        }
         try {
             if (mContainer.keeps(field)) {
                 if (mContainer.setText(field, text)) {
@@ -912,13 +942,18 @@ public final class MediaTags {
     /** When the file was captured, in milliseconds since the epoch, or -1 if it does not say. */
     @AnyThread
     public long getCaptureTime() {
-        long time = mContainer.captureTime();
-        if (time != -1) {
-            return time;
+        long time = mContainer.xmpFirst() ? xmpCaptureTime() : -1;
+        if (time == -1) {
+            time = mContainer.captureTime();
         }
+        return time != -1 ? time : xmpCaptureTime();
+    }
+
+    /** The capture time the packet says, or -1. */
+    private long xmpCaptureTime() {
         for (String[] property : new String[][] {{Xmp.NS_EXIF, "DateTimeOriginal"},
                 {Xmp.NS_PHOTOSHOP, "DateCreated"}, {Xmp.NS_XMP, "CreateDate"}}) {
-            time = parseIsoTime(xmpValue(property[0], property[1]));
+            long time = parseIsoTime(xmpValue(property[0], property[1]));
             if (time != -1) {
                 return time;
             }
@@ -931,7 +966,9 @@ public final class MediaTags {
      * It is written in the device's time zone, with the offset where the format keeps one. A
      * format that keeps only the day, as a WAV does, keeps only the day.
      *
-     * @return false, with nothing changed, if the file cannot keep a capture time
+     * @return false, with nothing changed, if the file cannot keep a capture time, or cannot
+     *     keep this one to the second, as an MP3 or AAC whose ID3 tag is version 2.3 or 2.2
+     *     cannot: its time is only an hour and a minute
      */
     @WorkerThread
     public boolean setCaptureTime(long millis) {
@@ -939,8 +976,14 @@ public final class MediaTags {
             return false;
         }
         final String iso = millis < 0 ? null : formatIsoTime(millis, TimeZone.getDefault());
+        if (removesFromSidecarFile(millis < 0, mContainer.captureTime() != -1)) {
+            return false;
+        }
         try {
             if (mContainer.keeps(MediaContainer.CAPTURE_TIME)) {
+                if (millis >= 0 && !mContainer.keepsCaptureTime(millis)) {
+                    return false;
+                }
                 mContainer.setCaptureTime(millis < 0 ? -1 : millis);
                 for (String[] property : new String[][] {{Xmp.NS_EXIF, "DateTimeOriginal"},
                         {Xmp.NS_PHOTOSHOP, "DateCreated"}, {Xmp.NS_XMP, "CreateDate"}}) {
@@ -962,7 +1005,10 @@ public final class MediaTags {
     @AnyThread
     @Nullable
     public Location getLocation() {
-        Location location = mContainer.location();
+        Location location = mContainer.xmpFirst() ? xmpLocation() : null;
+        if (location == null) {
+            location = mContainer.location();
+        }
         return location != null ? location : xmpLocation();
     }
 
@@ -977,7 +1023,8 @@ public final class MediaTags {
      */
     @WorkerThread
     public boolean setLocation(@Nullable Location location) {
-        if (!editable() || (location != null && !Exif.canHold(location))) {
+        if (!editable() || (location != null && !Exif.canHold(location))
+                || removesFromSidecarFile(location == null, mContainer.location() != null)) {
             return false;
         }
         try {
@@ -1070,10 +1117,15 @@ public final class MediaTags {
      */
     @AnyThread
     public float getHeading() {
-        float heading = mContainer.heading();
-        if (!Float.isNaN(heading)) {
-            return heading;
+        float heading = mContainer.xmpFirst() ? xmpHeading() : Float.NaN;
+        if (Float.isNaN(heading)) {
+            heading = mContainer.heading();
         }
+        return Float.isNaN(heading) ? xmpHeading() : heading;
+    }
+
+    /** The heading the packet says, or NaN. */
+    private float xmpHeading() {
         double xmp = ExifCaptureParameters.number(xmpValue(Xmp.NS_EXIF, "GPSImgDirection"));
         return Double.isNaN(xmp) ? Float.NaN : (float) xmp;
     }
@@ -1087,7 +1139,8 @@ public final class MediaTags {
      */
     @WorkerThread
     public boolean setHeading(float degrees) {
-        if (!editable() || Float.isInfinite(degrees)) {
+        if (!editable() || Float.isInfinite(degrees) || removesFromSidecarFile(
+                Float.isNaN(degrees), !Float.isNaN(mContainer.heading()))) {
             return false;
         }
         try {
@@ -1136,17 +1189,25 @@ public final class MediaTags {
 
     /** The orientation, as Exif numbers them, or 1 for upright when nothing says. */
     private int orientation() {
-        int orientation = mContainer.orientation();
-        if (orientation >= 1 && orientation <= 8) {
-            return orientation;
+        int orientation = mContainer.xmpFirst() ? xmpOrientation() : 0;
+        if (orientation == 0) {
+            orientation = mContainer.orientation();
         }
+        if (orientation < 1 || orientation > 8) {
+            orientation = xmpOrientation();
+        }
+        return orientation == 0 ? 1 : orientation;
+    }
+
+    /** The orientation the packet says, or 0. */
+    private int xmpOrientation() {
         String xmp = xmpValue(Xmp.NS_TIFF, "Orientation");
         try {
-            orientation = xmp == null ? 1 : Integer.parseInt(xmp.trim());
+            int orientation = xmp == null ? 0 : Integer.parseInt(xmp.trim());
+            return orientation >= 1 && orientation <= 8 ? orientation : 0;
         } catch (NumberFormatException malformed) {
-            orientation = 1;
+            return 0;
         }
-        return orientation >= 1 && orientation <= 8 ? orientation : 1;
     }
 
     /**
@@ -1228,32 +1289,44 @@ public final class MediaTags {
     @AnyThread
     @Nullable
     public AmbientConditions getAmbientConditions() {
-        AmbientConditions conditions = mContainer.ambient();
+        AmbientConditions conditions = mContainer.xmpFirst() ? xmpAmbient() : null;
         if (conditions == null) {
-            conditions = new AmbientConditions.Builder()
-                    .setTemperature(xmpNumber("Temperature"))
-                    .setHumidity(xmpNumber("Humidity"))
-                    .setPressure(xmpNumber("Pressure"))
-                    .setWaterDepth(xmpNumber("WaterDepth"))
-                    .setAcceleration(xmpNumber("Acceleration"))
-                    .setCameraElevationAngle(xmpNumber("CameraElevationAngle"))
-                    .build();
+            conditions = mContainer.ambient();
+        }
+        if (conditions == null) {
+            conditions = xmpAmbient();
         }
         // The light has no home but this library's own namespace, wherever the rest came from.
         double illuminance = ExifCaptureParameters.number(
                 xmpValue(Xmp.NS_CAMERA_VIEW, ILLUMINANCE));
         if (!Double.isNaN(illuminance)) {
+            AmbientConditions rest =
+                    conditions != null ? conditions : new AmbientConditions.Builder().build();
             conditions = new AmbientConditions.Builder()
-                    .setTemperature(conditions.getTemperature())
-                    .setHumidity(conditions.getHumidity())
-                    .setPressure(conditions.getPressure())
-                    .setWaterDepth(conditions.getWaterDepth())
-                    .setAcceleration(conditions.getAcceleration())
-                    .setCameraElevationAngle(conditions.getCameraElevationAngle())
+                    .setTemperature(rest.getTemperature())
+                    .setHumidity(rest.getHumidity())
+                    .setPressure(rest.getPressure())
+                    .setWaterDepth(rest.getWaterDepth())
+                    .setAcceleration(rest.getAcceleration())
+                    .setCameraElevationAngle(rest.getCameraElevationAngle())
                     .setIlluminance(illuminance)
                     .build();
         }
-        return conditions.isEmpty() ? null : conditions;
+        return conditions == null || conditions.isEmpty() ? null : conditions;
+    }
+
+    /** The conditions the packet says, or null. */
+    @Nullable
+    private AmbientConditions xmpAmbient() {
+        AmbientConditions xmp = new AmbientConditions.Builder()
+                .setTemperature(xmpNumber("Temperature"))
+                .setHumidity(xmpNumber("Humidity"))
+                .setPressure(xmpNumber("Pressure"))
+                .setWaterDepth(xmpNumber("WaterDepth"))
+                .setAcceleration(xmpNumber("Acceleration"))
+                .setCameraElevationAngle(xmpNumber("CameraElevationAngle"))
+                .build();
+        return xmp.isEmpty() ? null : xmp;
     }
 
     private double xmpNumber(@NonNull String name) {
@@ -1271,7 +1344,8 @@ public final class MediaTags {
      */
     @WorkerThread
     public boolean setAmbientConditions(@Nullable AmbientConditions conditions) {
-        if (!editable() || (conditions != null && !canHold(conditions))) {
+        if (!editable() || (conditions != null && !canHold(conditions))
+                || removesFromSidecarFile(conditions == null, mContainer.ambient() != null)) {
             return false;
         }
         double illuminance = conditions == null ? Double.NaN : conditions.getIlluminance();
@@ -1821,7 +1895,7 @@ public final class MediaTags {
                 mContainer.release();
                 // What was read before is out of date; read it all again.
                 try (ByteSource source = ByteSource.of(file)) {
-                    mContainer = read(source, file, mOpener);
+                    mContainer = read(source, file, mOpener, true);
                 }
             }
             return;
@@ -1834,7 +1908,7 @@ public final class MediaTags {
             mContainer.release();
             mFile = null;
             try (ByteSource source = ByteSource.of(file)) {
-                mContainer = read(source, null, mOpener);
+                mContainer = read(source, null, mOpener, false);
             } finally {
                 if (!file.delete()) {
                     Log.w(TAG, "Unable to delete " + file);

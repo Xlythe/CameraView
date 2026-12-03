@@ -374,12 +374,31 @@ final class MotionRecorder implements SensorEventListener {
         mThread.start();
         Handler handler = new Handler(mThread.getLooper());
         if (gyroscope != null) {
-            mSensorManager.registerListener(this, gyroscope, GYROSCOPE_PERIOD_US, handler);
+            int periodUs = periodUs(gyroscope, GYROSCOPE_PERIOD_US);
+            mSensorManager.registerListener(this, gyroscope, periodUs, handler);
+            if (periodUs != GYROSCOPE_PERIOD_US) {
+                Log.d(TAG, "Reading the gyroscope every " + periodUs + " us");
+            }
         }
         if (accelerometer != null) {
-            mSensorManager.registerListener(this, accelerometer, ACCELEROMETER_PERIOD_US,
-                    handler);
+            int periodUs = periodUs(accelerometer, ACCELEROMETER_PERIOD_US);
+            mSensorManager.registerListener(this, accelerometer, periodUs, handler);
+            if (periodUs != ACCELEROMETER_PERIOD_US) {
+                Log.d(TAG, "Reading the accelerometer every " + periodUs + " us");
+            }
         }
+    }
+
+    /**
+     * How often to read a sensor, in microseconds: as often as asked, but never faster than the
+     * sensor says it goes. A Galaxy Tab S11's gyroscope, which goes no faster than every 8 ms,
+     * gives no readings at all when asked for one every 5, rather than its fastest. A sensor that
+     * does not say how fast it goes is read as often as asked.
+     */
+    @AnyThread
+    static int periodUs(@NonNull Sensor sensor, int askedUs) {
+        int fastestUs = sensor.getMinDelay();
+        return fastestUs > 0 ? Math.max(askedUs, fastestUs) : askedUs;
     }
 
     /** Stops reading the sensors, keeping what was read. */

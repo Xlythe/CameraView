@@ -143,6 +143,40 @@ final class SelectionMath {
     }
 
     /**
+     * The middle of a loop: the centre of the area it encloses, which for a loop drawn around an
+     * object is on the object. A loop that encloses no area gives the mean of its points.
+     *
+     * @param loop the loop's points, x then y; it closes from the last back to the first
+     * @return the middle, x then y
+     */
+    @NonNull
+    static float[] centroid(@NonNull float[] loop) {
+        int points = loop.length / 2;
+        double area = 0;
+        double x = 0;
+        double y = 0;
+        for (int i = 0; i < points; i++) {
+            int j = (i + 1) % points;
+            double cross = (double) loop[i * 2] * loop[j * 2 + 1]
+                    - (double) loop[j * 2] * loop[i * 2 + 1];
+            area += cross;
+            x += (loop[i * 2] + loop[j * 2]) * cross;
+            y += (loop[i * 2 + 1] + loop[j * 2 + 1]) * cross;
+        }
+        if (Math.abs(area) < 1e-6) {
+            double meanX = 0;
+            double meanY = 0;
+            for (int i = 0; i < points; i++) {
+                meanX += loop[i * 2];
+                meanY += loop[i * 2 + 1];
+            }
+            return points == 0 ? new float[] {0f, 0f}
+                    : new float[] {(float) (meanX / points), (float) (meanY / points)};
+        }
+        return new float[] {(float) (x / (3 * area)), (float) (y / (3 * area))};
+    }
+
+    /**
      * Which pixels of a grid a closed loop encloses, by the even-odd rule, testing each pixel's
      * centre. One scanline at a time, so a picture's worth of pixels costs one pass and not one
      * test against the loop each.

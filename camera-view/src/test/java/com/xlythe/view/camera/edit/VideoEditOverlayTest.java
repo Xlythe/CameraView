@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.edit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
@@ -75,6 +76,79 @@ public class VideoEditOverlayTest {
         Bitmap eased = frameAt(overlay, 1500);
         assertEquals(0, Color.alpha(eased.getPixel(40, 20)));
         assertEquals(32, Color.alpha(eased.getPixel(55, 20)), 2);
+    }
+
+    /**
+     * A frame at time t is drawn with the item exactly as it stands at t: pixel for pixel the
+     * same as the item's pose at t drawn still. The item moves 15 pixels, grows, turns and fades
+     * a little every millisecond, so a frame drawn at the millisecond before its own shows.
+     */
+    @Test
+    public void eachFrameIsDrawnAtThePoseOfItsOwnMicrosecond() throws IOException {
+        Overlay moving = sticker(Color.RED)
+                .setTimeRangeMillis(500, Overlay.UNSET_TIME)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(100, 120).setScale(0.5f)
+                                .setRotationDegrees(0).setOpacity(1).build(),
+                        new Keyframe.Builder(20).setCenter(400, 200).setScale(1)
+                                .setRotationDegrees(60).setOpacity(0.6f).build(),
+                        new Keyframe.Builder(40).setCenter(700, 280).setScale(1.5f)
+                                .setRotationDegrees(150).setOpacity(0.3f)
+                                .setEasing(Keyframe.EASING_IN_OUT).build()))
+                .build();
+        VideoEditOverlay export = exportOf(800, 400, moving);
+
+        // Keyframe times, 30 fps and 29.97 fps frame times, and the microseconds either side.
+        long[] times = {500_000, 500_001, 513_333, 516_667, 519_999, 520_000, 520_001,
+                526_693, 533_333, 533_367, 536_700, 539_999, 540_000};
+        for (long timeUs : times) {
+            Bitmap frame = frameAtMicros(export, timeUs);
+            Bitmap expected = frameAtMicros(exportOf(800, 400, moving.atMicros(timeUs)), timeUs);
+            assertTrue("the frame at " + timeUs + " µs is the pose at " + timeUs + " µs",
+                    frame.sameAs(expected));
+            if (timeUs % 1000 >= 300 && timeUs % 1000 <= 700) {
+                Bitmap truncated = frameAtMicros(
+                        exportOf(800, 400, moving.atMicros(timeUs / 1000 * 1000)), timeUs);
+                assertFalse("the millisecond before " + timeUs + " µs is another pose",
+                        frame.sameAs(truncated));
+            }
+        }
+    }
+
+    /**
+     * At each keyframe's moment of the output (from when the item starts showing), the sticker's
+     * middle, measured from the frame's pixels, is the keyframe's, along eased and turned
+     * segments and at 30 fps frame times.
+     */
+    @Test
+    public void framesAtKeyframeTimesShowTheKeyframes() throws IOException {
+        List<Keyframe> keyframes = Arrays.asList(
+                new Keyframe.Builder(0).setCenter(150, 150).build(),
+                new Keyframe.Builder(1000).setCenter(650, 250).setRotationDegrees(45)
+                        .setEasing(Keyframe.EASING_OUT).build(),
+                new Keyframe.Builder(2000).setCenter(400, 100).setRotationDegrees(90)
+                        .setEasing(Keyframe.EASING_IN_OUT).build());
+        Overlay moving = sticker(Color.BLUE).setTimeRangeMillis(1000, Overlay.UNSET_TIME)
+                .setKeyframes(keyframes).build();
+        VideoEditOverlay export = exportOf(800, 400, moving);
+
+        for (Keyframe keyframe : keyframes) {
+            // A 30 fps frame falls on every whole second, which is where these keyframes are.
+            long timeUs = (moving.getStartMillis() + keyframe.getTimeMillis()) * 1000;
+            long frameNumber = Math.round(timeUs * 30 / 1_000_000.0);
+            assertEquals(timeUs, Math.round(frameNumber * 1_000_000 / 30.0));
+            float[] middle = middleOf(frameAtMicros(export, timeUs));
+            assertEquals("across at " + keyframe.getTimeMillis() + " ms",
+                    keyframe.getCenterX(), middle[0], 0.5f);
+            assertEquals("down at " + keyframe.getTimeMillis() + " ms",
+                    keyframe.getCenterY(), middle[1], 0.5f);
+        }
+        // Between keyframes, an eased frame's middle is where the ease puts it at its own time.
+        long between = 1_000_000 + Math.round(40 * 1_000_000 / 30.0);
+        float[] middle = middleOf(frameAtMicros(export, between));
+        Overlay pose = moving.atMicros(between);
+        assertEquals(pose.getCenterX(), middle[0], 0.5f);
+        assertEquals(pose.getCenterY(), middle[1], 0.5f);
     }
 
     @Test
@@ -193,16 +267,42 @@ public class VideoEditOverlayTest {
     }
 
     private VideoEditOverlay overlayOf(Overlay... overlays) {
+        return exportOf(80, 40, overlays);
+    }
+
+    /** The items on an 800x400 canvas over frames of a size. */
+    private VideoEditOverlay exportOf(int frameWidth, int frameHeight, Overlay... overlays) {
         List<Overlay> items = Arrays.asList(overlays);
         VideoEditOverlay overlay = new VideoEditOverlay(RuntimeEnvironment.getApplication(),
                 items.isEmpty() ? Collections.<Overlay>emptyList() : items, 800, 400);
-        overlay.configure(new Size(80, 40));
+        overlay.configure(new Size(frameWidth, frameHeight));
         return overlay;
     }
 
     private static Bitmap frameAt(VideoEditOverlay overlay, long timeMillis) {
+        return frameAtMicros(overlay, timeMillis * 1000);
+    }
+
+    private static Bitmap frameAtMicros(VideoEditOverlay overlay, long timeUs) {
         // The overlay draws every frame into one bitmap, so each is copied as it comes.
-        return overlay.getBitmap(timeMillis * 1000).copy(Bitmap.Config.ARGB_8888, false);
+        return overlay.getBitmap(timeUs).copy(Bitmap.Config.ARGB_8888, false);
+    }
+
+    /** Where a frame's drawn pixels are centred, weighted by their alpha, in its pixels. */
+    private static float[] middleOf(Bitmap frame) {
+        double sumX = 0;
+        double sumY = 0;
+        double total = 0;
+        for (int y = 0; y < frame.getHeight(); y++) {
+            for (int x = 0; x < frame.getWidth(); x++) {
+                int alpha = Color.alpha(frame.getPixel(x, y));
+                sumX += (x + 0.5) * alpha;
+                sumY += (y + 0.5) * alpha;
+                total += alpha;
+            }
+        }
+        assertTrue("something is drawn", total > 0);
+        return new float[] {(float) (sumX / total), (float) (sumY / total)};
     }
 
     private Overlay.Builder sticker(int color) throws IOException {

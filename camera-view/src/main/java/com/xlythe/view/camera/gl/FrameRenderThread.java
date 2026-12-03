@@ -124,7 +124,8 @@ public final class FrameRenderThread {
         private final TextureTransform mTransform;
         /**
          * Whether this surface feeds an encoder, which takes its presentation times on the
-         * monotonic clock. See {@link GlMath#isOnRealtimeClock}.
+         * monotonic clock (see {@link GlMath#isOnRealtimeClock}) and loses a frame it is too
+         * busy to take rather than holding up the thread.
          */
         private final boolean mEncoder;
         /**
@@ -591,8 +592,7 @@ public final class FrameRenderThread {
     private void drawWhenMasked(@NonNull MaskedStill waiting, boolean now) {
         Handler handler = mHandler;
         FrameRenderer renderer = mRenderer;
-        if (!now && handler != null && renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (!now && handler != null && awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline) {
             mMaskedStill = waiting;
             handler.postDelayed(waiting, STILL_MASK_POLL_MILLIS);
@@ -615,12 +615,25 @@ public final class FrameRenderThread {
     private void drawMaskedStillIfReady() {
         MaskedStill waiting = mMaskedStill;
         FrameRenderer renderer = mRenderer;
-        if (waiting == null || (renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (waiting == null || (awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline)) {
             return;
         }
         drawMaskedStillNow();
+    }
+
+    /**
+     * Whether a renderer is still waiting on the model's answer for a still taken at a time: a
+     * background replacer's mask, or a face mask's faces.
+     */
+    private static boolean awaitsAnalysis(@Nullable FrameRenderer renderer, long timestampNanos) {
+        if (renderer instanceof BackgroundReplacer) {
+            return !((BackgroundReplacer) renderer).hasMaskFor(timestampNanos);
+        }
+        if (renderer instanceof FaceMask) {
+            return !((FaceMask) renderer).hasFacesFor(timestampNanos);
+        }
+        return false;
     }
 
     /** Draws the still waiting on its mask, if one is, with whatever mask is nearest now. */
@@ -804,8 +817,28 @@ public final class FrameRenderThread {
     public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored) {
+        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored,
+                HdrEglSurface.NONE);
+    }
+
+    /**
+     * {@link #addEncoderOutput}, in a colour space: {@link HdrEglSurface#HLG} for an encoder
+     * writing HLG, which is drawn the HLG frames as they are where {@link #canDrawHlgOutput}
+     * says it can be, and the frames tone-mapped otherwise, as an SDR encoder is. Like an HLG
+     * window it is drawn only HLG frames.
+     *
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
+     */
+    public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
+            @NonNull Size size, @NonNull TextureTransform transform,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored,
+            @HdrEglSurface.ColorSpace int colorSpace) {
+        if (colorSpace == HdrEglSurface.PQ) {
+            throw new IllegalArgumentException("An output is SDR or HLG");
+        }
         putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
-                true, new Shown(rotationDegrees, mirrored), false));
+                true, new Shown(rotationDegrees, mirrored),
+                colorSpace == HdrEglSurface.HLG && mHlgOutputReady));
     }
 
     private void putOutput(@NonNull Object key, @NonNull Output output) {
@@ -1016,8 +1049,24 @@ public final class FrameRenderThread {
             return;
         }
         try {
+            boolean created = false;
             if (output.mEglSurface == null) {
                 output.mEglSurface = createSurface(egl, output);
+                created = true;
+            }
+            // An encoder that falls behind loses frames rather than stalling this thread, which
+            // would stop the preview and leave the camera waiting on its buffers. The frames it
+            // does get keep their own times, so a lost frame is a gap in the recording. Set with
+            // the window current in the context that draws into it: the HLG one for an HLG window.
+            if (created && output.mEncoder) {
+                if (output.mHlg) {
+                    egl.makeCurrentHlg(output.mEglSurface);
+                } else {
+                    egl.makeCurrent(output.mEglSurface);
+                }
+                if (!egl.dropFramesTheReaderHasNotTaken()) {
+                    Log.w(TAG, "An encoder that falls behind will hold up the renderer");
+                }
             }
             FrameRenderer renderer = mRenderer;
             if (output.mHlg) {
@@ -1030,7 +1079,8 @@ public final class FrameRenderThread {
                 egl.makeCurrent();
                 output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
                 drawHlg(output, renderer, frame, timestampNanos);
-                egl.setPresentationTime(output.mEglSurface, timestampNanos);
+                egl.setPresentationTime(output.mEglSurface,
+                        presentationTime(output, timestampNanos));
                 egl.swapBuffers(output.mEglSurface);
                 return;
             }

@@ -123,6 +123,12 @@ public abstract class ICameraModule {
     private MotionPhotos mMotionPhotos;
 
     /**
+     * Carries the preview between the transforms of the sessions before and after a recording
+     * starts or stops. Touched on the main thread only.
+     */
+    private final PreviewTransition mPreviewTransition;
+
+    /**
      * Writes captures' ambient conditions one at a time, in order, on a thread that ends when
      * idle.
      */
@@ -137,6 +143,8 @@ public abstract class ICameraModule {
 
     public ICameraModule(CameraView view) {
         mView = view;
+        mPreviewTransition = new PreviewTransition(view::setTransform,
+                view.getResources().getInteger(android.R.integer.config_shortAnimTime));
     }
 
     public Context getContext() {
@@ -380,6 +388,20 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
+
+    /**
+     * Starts handing frames to a face tracker until {@link #stopFaceTracking}, starting again
+     * whenever the camera reopens or switches lens. The tracker stays the caller's to close.
+     *
+     * @return whether it started. False where this camera cannot hand out frames.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        return false;
+    }
+
+    /** Stops handing frames to the face tracker. */
+    protected void stopFaceTracking() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return new VideoRecorder.Canvas() {
@@ -459,6 +481,27 @@ public abstract class ICameraModule {
         return mView.getSurfaceTexture();
     }
 
+    /**
+     * Sizes the preview's buffers for the stream this backend writes into them, and keeps that
+     * size when the view is resized, which would otherwise reset it to the view's size.
+     *
+     * @param owner the stream writing at this size, which alone can let it go again with
+     *     {@link #clearPreviewBufferSize}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void setPreviewBufferSize(@NonNull Object owner,
+            @NonNull SurfaceTexture texture, int width, int height) {
+        mView.setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at {@code owner}'s size, once it no longer streams. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void clearPreviewBufferSize(@NonNull Object owner) {
+        mView.clearPreviewBufferSize(owner);
+    }
+
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
     }
@@ -477,7 +520,49 @@ public abstract class ICameraModule {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
         } else {
-            mView.setTransform(matrix);
+            mPreviewTransition.set(matrix);
+        }
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * <p>Like {@link #setTransform}, except that the transform of a session rebuilt to start or
+     * stop recording, announced with {@link #expectPreviewTransition}, is reached without the
+     * preview jumping. See {@link PreviewTransition}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, int bufferWidth, int bufferHeight) {
+        setPreviewTransform(matrix, null, bufferWidth, bufferHeight);
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * @param equivalent the transform that shows, on this buffer, what the preview shows now,
+     *     when this buffer is another size than the one before it; null when that is not known
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, @Nullable Matrix equivalent,
+            int bufferWidth, int bufferHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(() -> setPreviewTransform(matrix, equivalent, bufferWidth, bufferHeight));
+        } else {
+            mPreviewTransition.show(matrix, equivalent, bufferWidth, bufferHeight,
+                    mView.getWidth(), mView.getHeight());
+        }
+    }
+
+    /**
+     * Says that the next preview transform comes from a session rebuilt to start or stop
+     * recording, so that it is held or glided to rather than snapped to.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void expectPreviewTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(this::expectPreviewTransition);
+        } else {
+            mPreviewTransition.expect();
         }
     }
 
@@ -489,10 +574,40 @@ public abstract class ICameraModule {
      */
     public abstract void open();
 
-    /*
-     * Closes the camera.
+    /**
+     * Closes the camera, without losing a capture the camera has already started.
+     *
+     * <p>A close is not the user cancelling: it is an activity pausing, an app switch, or a lens
+     * toggle, any of which can land a moment after the shutter button. So every backend draws the
+     * same line, at the shutter:</p>
+     *
+     * <ul>
+     *   <li>A picture whose shutter has fired, which is the moment {@link #onShutter} reports, is
+     *       finished. The camera stays open, with its preview stopped, until the picture's frame
+     *       arrives, and is then released; the picture is saved and reported as usual. A camera
+     *       that never delivers the frame is given up on after
+     *       {@link #FINISH_PICTURE_TIMEOUT_MILLIS}, and the picture fails.</li>
+     *   <li>A picture whose shutter has not fired fails at once, through {@link #onImageFailed}.
+     *       It may still be metering for its flash, and finishing it would mean firing the flash
+     *       and holding the camera after the user has gone, for a frame the user never saw
+     *       exposed. An app that heard onShutter therefore always hears about the picture.</li>
+     *   <li>A recording is stopped and finalized before the camera goes, and reported as usual.
+     *   </li>
+     * </ul>
+     *
+     * <p>Opening again while a picture finishes takes effect once the picture is in, since the
+     * camera it would open may be the one still finishing.</p>
      */
     public abstract void close();
+
+    /**
+     * How long a closed camera keeps waiting for a picture it has already exposed.
+     *
+     * <p>A frame normally arrives within a second of its shutter, so this only bounds a camera
+     * that has stopped answering, which would otherwise hold the device open indefinitely.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected static final long FINISH_PICTURE_TIMEOUT_MILLIS = 10_000;
 
     /**
      * Takes a picture. Set a OnImageCapturedListener to be
@@ -605,6 +720,14 @@ public abstract class ICameraModule {
             mSounds.play(getContext(), MediaActionSound.START_VIDEO_RECORDING,
                     mShutterSoundEnabled);
         }
+    }
+
+    /**
+     * Called each second a delayed capture counts down: a tick, where the caller wants the
+     * camera's sounds. A tick is never required, so it is silent otherwise.
+     */
+    public void onCountdownTick() {
+        mSounds.playTick(getContext(), mShutterSoundEnabled);
     }
 
     /** Called once the recorder has stopped, so the tone is not in the recording. */
@@ -1057,7 +1180,42 @@ public abstract class ICameraModule {
 
     public abstract boolean hasFrontFacingCamera();
 
+    /**
+     * Whether a second view on the other lens can open beside this one, with both previewing and
+     * each able to record or stream at the same time. False here: the old camera API streams one
+     * camera at a time.
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
+
     public abstract boolean isUsingFrontFacingCamera();
+
+    /**
+     * Which way the camera in use faces. A backend that can open a camera plugged into the device
+     * overrides this to report {@link CameraView.LensFacing#EXTERNAL} for one.
+     */
+    @NonNull
+    public CameraView.LensFacing getLensFacing() {
+        return isUsingFrontFacingCamera() ? CameraView.LensFacing.FRONT : CameraView.LensFacing.BACK;
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. A backend that can open a camera
+     * plugged into the device overrides this; otherwise there is never an external one.
+     */
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return hasFrontFacingCamera();
+            case BACK:
+                return true;
+            case EXTERNAL:
+            default:
+                return false;
+        }
+    }
 
     public abstract void focus(Rect focus, Rect metering);
 
@@ -1111,6 +1269,16 @@ public abstract class ICameraModule {
     }
 
     protected abstract int getRelativeCameraOrientation();
+
+    /**
+     * Degrees the camera's own coordinates, which focus and metering areas are in, are turned
+     * from the view, so that a tap lands under the finger and an area is shown where the camera
+     * looks. The relative orientation, for a backend that reports it without taking off a front
+     * camera's mirroring.
+     */
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation();
+    }
 
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
@@ -1522,7 +1690,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getRelativeCameraOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
@@ -1600,6 +1768,17 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onPreviewFrameShown() {}
+
+    /**
+     * Called by the view as it takes each new preview frame, before it draws it, so that a
+     * transform waiting for a new buffer's first frame is drawn with it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void dispatchPreviewFrameShown() {
+        mPreviewTransition.onFrameShown();
+        onPreviewFrameShown();
+    }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;
