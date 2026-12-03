@@ -24,6 +24,7 @@ import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
@@ -58,6 +59,10 @@ public class MainFragment extends CameraFragment {
     /** The exposure compensation row, shown only where the camera can compensate. */
     @Nullable
     private View mExposureControl;
+    /** Steps through the camera's ways of metering. */
+    private Button mMetering;
+    /** Holds exposure, white balance and focus. */
+    private CompoundButton mLock;
 
     /** Picks the exposure compensation index; its progress is the index less the minimum. */
     @Nullable
@@ -121,6 +126,8 @@ public class MainFragment extends CameraFragment {
         mCameraView.requestFocus();
         mZoomPresets = view.findViewById(R.id.zoom_presets);
         mExposureControl = view.findViewById(R.id.exposure_control);
+        mMetering = view.findViewById(R.id.metering);
+        mLock = view.findViewById(R.id.lock);
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
@@ -198,6 +205,8 @@ public class MainFragment extends CameraFragment {
         CompoundButton toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
         mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
         mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+        // A long press holds exposure and focus where the finger is, until the next tap.
+        mCameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
         mCameraView.setOnGestureListener(gesture -> {
             if (toggle != null && toggle.getVisibility() == View.VISIBLE) {
                 toggle.toggle();
@@ -220,6 +229,22 @@ public class MainFragment extends CameraFragment {
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        mMetering.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setMetering(nextMetering(cameraView.getSupportedMetering(),
+                        cameraView.getMetering()));
+                showMetering();
+            }
+        });
+        mLock.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setExposureLocked(checked);
+                cameraView.setWhiteBalanceLocked(checked);
+                cameraView.setFocusLocked(checked);
+            }
         });
         Button burst = view.findViewById(R.id.burst);
         burst.setOnTouchListener((button, event) -> onBurstTouched(burst, event));
@@ -278,6 +303,8 @@ public class MainFragment extends CameraFragment {
         mCameraView = null;
         mZoomPresets = null;
         mExposureControl = null;
+        mMetering = null;
+        mLock = null;
         mExposureSlider = null;
         mExposureValue = null;
         mRaw = null;
@@ -453,6 +480,48 @@ public class MainFragment extends CameraFragment {
         mExposureSlider.setProgress(index - min);
         showExposureValue(index, cameraView.getExposureCompensationStep());
         mExposureControl.setVisibility(View.VISIBLE);
+        showMetering();
+        if (mLock != null) {
+            mLock.setVisibility(cameraView.isExposureLockSupported() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Shows how the camera meters, where it can be told. */
+    @MainThread
+    private void showMetering() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mMetering == null) {
+            return;
+        }
+        boolean choosable = cameraView.getSupportedMetering().size() > 1;
+        mMetering.setVisibility(choosable ? View.VISIBLE : View.GONE);
+        switch (cameraView.getMetering()) {
+            case CENTER_WEIGHTED:
+                mMetering.setText(R.string.metering_center_weighted);
+                break;
+            case SPOT:
+                mMetering.setText(R.string.metering_spot);
+                break;
+            case MATRIX:
+            default:
+                mMetering.setText(R.string.metering_matrix);
+                break;
+        }
+    }
+
+    /** The metering after this one that the camera offers, round to the first. */
+    @AnyThread
+    @VisibleForTesting
+    static CameraView.Metering nextMetering(Set<CameraView.Metering> supported,
+            CameraView.Metering current) {
+        CameraView.Metering[] all = CameraView.Metering.values();
+        for (int step = 1; step <= all.length; step++) {
+            CameraView.Metering next = all[(current.ordinal() + step) % all.length];
+            if (supported.contains(next)) {
+                return next;
+            }
+        }
+        return current;
     }
 
     @MainThread

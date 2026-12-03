@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.view.MotionEvent;
@@ -15,9 +16,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.util.ReflectionHelpers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -250,6 +254,68 @@ public class CameraViewGesturesTest {
     }
 
     /** A quick touch that lifts where it landed. */
+    /**
+     * A finger held still past the long-press timeout holds exposure and focus, is reported once
+     * held, and the next tap lets go; neither touch clicks as a tap would, but the tap does.
+     * Without a camera to focus, the hold comes at once.
+     */
+    @Test
+    public void aLongPressHoldsAndTheNextTapLetsGo() {
+        cameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
+        ICameraModule module = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+        longPress(500, 1000);
+
+        assertEquals(List.of(CameraView.Gesture.LONG_PRESS_LOCK), heard);
+        assertTrue(module.isLongPressLocked());
+        assertTrue(module.holdsAutoExposure());
+        assertTrue(module.holdsFocus());
+        assertFalse("the long press holds; the app's own lock is untouched",
+                cameraView.isExposureLocked());
+        assertFalse(cameraView.isFocusLocked());
+        assertEquals("a long press is not a click", 0, clicks.get());
+
+        tap(500, 1000);
+
+        assertFalse(module.isLongPressLocked());
+        assertFalse(module.holdsAutoExposure());
+        assertEquals(1, clicks.get());
+    }
+
+    /** Off, a long press holds nothing and reports nothing, as it always did. */
+    @Test
+    public void aLongPressHoldsNothingWhileItIsOff() {
+        ICameraModule module = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+        longPress(500, 1000);
+
+        assertTrue(heard.isEmpty());
+        assertFalse(module.isLongPressLocked());
+    }
+
+    /** The app's own lock is not let go by a tap. */
+    @Test
+    public void aTapLeavesTheAppsLockAlone() {
+        cameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
+        cameraView.setExposureLocked(true);
+        cameraView.setFocusLocked(true);
+
+        tap(500, 1000);
+
+        assertTrue(cameraView.isExposureLocked());
+        assertTrue(cameraView.isFocusLocked());
+    }
+
+    /** A finger held still past the long-press timeout, with the main thread run meanwhile. */
+    private void longPress(float x, float y) {
+        long down = now;
+        long held = ViewConfiguration.getLongPressTimeout() + 50;
+        touch(down, down, MotionEvent.ACTION_DOWN, x, y);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(held));
+        touch(down, down + held, MotionEvent.ACTION_UP, x, y);
+        now = down + held + ViewConfiguration.getDoubleTapTimeout() + 100;
+    }
+
     private void tap(float x, float y) {
         long down = now;
         touch(down, down, MotionEvent.ACTION_DOWN, x, y);

@@ -813,6 +813,13 @@ public class Camera2Module extends ICameraModule {
     private final Runnable mSettleTimeout = () -> onSettled(true, true);
 
     /**
+     * The camera whose auto-exposure and white balance have been waited on, or null. A new
+     * session on that camera, for a recording say, keeps what it settled on.
+     */
+    @Nullable
+    private CameraDevice mSettledDevice;
+
+    /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
      * written into every session's requests, so it survives a session change, a lens switch and a
      * reopen.
@@ -1187,7 +1194,13 @@ public class Camera2Module extends ICameraModule {
                             mRegisteringSession = null;
                         }
                         mReopenAttempts = 0;
-                        startSettling();
+                        if (mSettledDevice != mCameraDevice) {
+                            mSettledDevice = mCameraDevice;
+                            startSettling();
+                        } else {
+                            // A new session's focus is not held until it is asked again.
+                            mFocusTriggered = false;
+                        }
                         clampExposureCompensation();
                         // Before the first request goes out, so the preview starts at the zoom it
                         // was asked for rather than showing a frame at 1x first.
@@ -2577,8 +2590,8 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Begins a capture session's wait for auto-exposure and white balance to settle. A camera that
-     * never says they have is taken to have settled after a moment.
+     * Begins a newly opened camera's wait for auto-exposure and white balance to settle. A camera
+     * that never says they have is taken to have settled after a moment.
      */
     @MainThread
     private void startSettling() {

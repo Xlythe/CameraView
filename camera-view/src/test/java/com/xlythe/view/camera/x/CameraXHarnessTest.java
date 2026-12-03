@@ -898,11 +898,14 @@ public class CameraXHarnessTest {
     private static void exerciseExposureLock(CameraXModule module) throws Exception {
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
+        // A bound camera has a moment to settle before a hold keeps what it reached.
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(2));
         assertEquals("held", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
         module.setQuality(module.getQuality() == CameraView.Quality.LOW
                 ? CameraView.Quality.HIGH : CameraView.Quality.LOW);
         assertTrue(FakeCameraXHost.awaitBind(module));
-        assertEquals("held across a rebind", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
+        assertEquals("held across a rebind of the same lens, without settling again",
+                Boolean.TRUE, awaitLock(module, Boolean.TRUE));
         module.setExposureLocked(false);
         assertFalse(module.isExposureLocked());
         assertEquals("let go", Boolean.FALSE, awaitLock(module, Boolean.FALSE));

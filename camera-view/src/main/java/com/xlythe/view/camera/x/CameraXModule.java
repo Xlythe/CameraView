@@ -541,6 +541,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         applyExposureLockOnMainThread();
     };
     /**
+     * Which lens has had its moment to settle since the camera opened, or null for none. A rebind
+     * of that lens keeps what it settled on.
+     */
+    @Nullable private Boolean mSettledFrontFacing;
+    /**
      * The metering area of the point last focused on, in {@link CameraView#focus}'s coordinates,
      * where a spot meters, or null for none. Main thread.
      */
@@ -891,7 +896,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         publishSnapshot();
     }
 
-    @Override public void close() { runOnMainThread(this::closeOnMainThread); }
+    @Override public void close() {
+        runOnMainThread(() -> {
+            // The next open settles again, whatever lens it is.
+            mSettledFrontFacing = null;
+            mSettled = false;
+            mMainHandler.removeCallbacks(mSettleRunnable);
+            closeOnMainThread();
+        });
+    }
 
     private void closeOnMainThread() {
         if (mDestroyed) return;
@@ -1641,21 +1654,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Begins a bind's wait for auto-exposure and white balance to settle, holding neither until
-     * then, so that a hold keeps a settled exposure rather than a camera's first guess. CameraX
-     * says nothing of when they settle.
+     * Applies the holds to a new bind. A camera newly opened, or a lens newly switched to, holds
+     * neither exposure nor white balance until it has had a moment to settle, so that a hold keeps
+     * a settled exposure rather than its first guess; CameraX says nothing of when they settle. A
+     * rebind of the camera already open, for a recording say, holds at once what it had.
      */
     @MainThread
     private void startSettling() {
-        mSettled = false;
-        mMainHandler.removeCallbacks(mSettleRunnable);
         mMainHandler.removeCallbacks(mReapplyMetering);
+        // A new bind starts without the last one's focus-and-metering action.
         mStandingAction = false;
         mFocusHoldApplied = false;
+        if (mSettledFrontFacing == null || mSettledFrontFacing != mFrontFacing) {
+            mSettledFrontFacing = mFrontFacing;
+            mSettled = false;
+            mMainHandler.removeCallbacks(mSettleRunnable);
+            mMainHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
+        }
         if (holdsAutoExposure() || holdsAutoWhiteBalance()) {
             applyExposureLockOnMainThread();
         }
-        mMainHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
         applyStandingActionOnMainThread();
     }
 

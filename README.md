@@ -315,6 +315,20 @@ exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
+Holds exposure, white balance or focus where they have settled, as a camera app's AE/AF lock
+does, and chooses how the scene is metered: the whole frame (the default), the middle, or a spot
+where the preview was last tapped.
+```java
+if (mCameraView.isExposureLockSupported()) {
+  mCameraView.setExposureLocked(true);
+}
+mCameraView.setWhiteBalanceLocked(true);
+mCameraView.setFocusLocked(true);
+if (mCameraView.getSupportedMetering().contains(CameraView.Metering.SPOT)) {
+  mCameraView.setMetering(CameraView.Metering.SPOT);
+}
+```
+
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
@@ -516,11 +530,17 @@ Gestures
 CameraView reports the gestures people know from other camera apps once you turn them on: a swipe
 up or down across the preview (Samsung's camera switches lenses on it) and a double tap (Instagram
 and Snapchat do). Each is off by default, and one left off leaves tap-to-focus, clicks and
-pinch-to-zoom exactly as they were. The view does nothing with a gesture itself.
+pinch-to-zoom exactly as they were. The view does nothing with these two itself.
 ```java
 mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
 mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
 mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
+```
+A long press, once turned on, locks exposure and focus where the finger is, with the focus reticle
+kept up until the next tap lets go, as Samsung's and Pixel's cameras do. The listener hears it
+once both are held.
+```java
+mCameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
 ```
 In Compose, pass the gestures and onGesture to Camera.
 ```kotlin

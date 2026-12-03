@@ -83,6 +83,16 @@ enum class Gesture {
     LONG_PRESS_LOCK
 }
 
+/** How the camera meters the scene to set its exposure. See [CameraState.supportedMetering]. */
+enum class Metering {
+    /** The whole frame, as the camera weighs it itself. */
+    MATRIX,
+    /** The whole frame, weighted towards the middle. */
+    CENTER_WEIGHTED,
+    /** A small spot where the preview was last tapped or focused on, or the middle before that. */
+    SPOT
+}
+
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
 enum class ColorSpace {
     SRGB,
@@ -216,7 +226,16 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether this camera can hold its automatic exposure where it has settled. */
+    val isExposureLockSupported: Boolean = false,
+    /** Whether this camera can hold its automatic white balance where it has settled. */
+    val isWhiteBalanceLockSupported: Boolean = false,
+    /**
+     * The ways this camera can meter: always [Metering.MATRIX], and the others on a camera that
+     * can be told where to meter.
+     */
+    val supportedMetering: Set<Metering> = emptySet()
 )
 
 interface CameraController {
@@ -835,8 +854,19 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isExposureLockSupported = isExposureLockSupported,
+        isWhiteBalanceLockSupported = isWhiteBalanceLockSupported,
+        supportedMetering = supported(Metering.entries) {
+            getSupportedMetering().contains(it.toCameraView())
+        }
     )
+}
+
+private fun Metering.toCameraView() = when (this) {
+    Metering.MATRIX -> CameraView.Metering.MATRIX
+    Metering.CENTER_WEIGHTED -> CameraView.Metering.CENTER_WEIGHTED
+    Metering.SPOT -> CameraView.Metering.SPOT
 }
 
 private fun Quality.toCameraView() = when (this) {
