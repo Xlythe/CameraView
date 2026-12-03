@@ -597,12 +597,44 @@ public class VideoEditorTranslationTest {
             assertEquals(files[i], steadying.getFile());
             assertEquals(startsUs[i], steadying.getStartUs());
             assertEquals(2f, steadying.getSpeed(), 0f);
+            assertFalse("only from recorded motion, unless asked", steadying.isFromFrames());
             assertTrue(effects.get(1) instanceof Crop);
         }
 
         // Without it, nothing is steadied.
         for (Effect effect : onlyItem(VideoEditor.toComposition(INPUT,
                 new VideoEdits.Builder().setRotationDegrees(90).build()), 0)
+                .effects.videoEffects) {
+            assertFalse(effect instanceof StabilizeEffect);
+        }
+    }
+
+    /**
+     * Steadying from the frames reaches each recording's effect, with the clip's end for the
+     * frames to be measured up to, or none for a clip that runs to the end.
+     */
+    @Test
+    public void steadyingFromFramesReachesEachRecording() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 500, VideoEdits.UNSET_TIME_MS)
+                .setStabilized(true)
+                .setStabilizedFromFrames(true)
+                .build());
+
+        ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
+        assertEquals(2, items.size());
+        long[] endsUs = {3_000_000, Long.MAX_VALUE};
+        for (int i = 0; i < items.size(); i++) {
+            StabilizeEffect steadying =
+                    (StabilizeEffect) items.get(i).effects.videoEffects.get(0);
+            assertTrue(steadying.isFromFrames());
+            assertEquals(endsUs[i], steadying.getEndUs());
+        }
+
+        // Asked for alone, it steadies nothing: it only says how setStabilized steadies.
+        for (Effect effect : onlyItem(VideoEditor.toComposition(INPUT,
+                new VideoEdits.Builder().setStabilizedFromFrames(true).build()), 0)
                 .effects.videoEffects) {
             assertFalse(effect instanceof StabilizeEffect);
         }

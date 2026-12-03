@@ -1120,6 +1120,13 @@ is taken out and the intended movement kept, with each frame cropped by 5% on ev
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
+A video with no camera motion, such as one from another camera app, can be steadied from its own
+frames instead. The motion between frames is measured in the picture, which is less exact: a
+subject moving across most of the frame is taken for the camera. The clip is read through once
+before the export starts.
+```java
+new VideoEdits.Builder().setStabilized(true).setStabilizedFromFrames(true).build();
+```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java

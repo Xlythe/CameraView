@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.edit;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.RecordedMotion;
@@ -413,7 +414,6 @@ final class VideoStabilizer {
      * Whether a homography takes every corner of the steady picture to a point within the real
      * one, in front of the camera, so the warped frame shows no edge.
      */
-    @VisibleForTesting
     static boolean covers(@NonNull double[] homography, int width, int height) {
         double[][] corners = {{0, 0}, {width, 0}, {0, height}, {width, height}};
         // A thousandth of a pixel of give, for the rounding of a correction that just fits.
@@ -429,7 +429,7 @@ final class VideoStabilizer {
     }
 
     /** Where a homography takes a point, or null for one it takes behind the camera. */
-    @VisibleForTesting
+    @Nullable
     static double[] apply(@NonNull double[] homography, double x, double y) {
         double w = homography[6] * x + homography[7] * y + homography[8];
         if (w <= 0) {
