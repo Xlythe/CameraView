@@ -85,6 +85,10 @@ internal class HoistedCameraController : CameraController {
         target("stopBurst")?.stopBurst()
     }
 
+    override fun cancelCapture() {
+        target("cancelCapture")?.cancelCapture()
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     override fun startRecording() {
         target("startRecording")?.startRecording()
