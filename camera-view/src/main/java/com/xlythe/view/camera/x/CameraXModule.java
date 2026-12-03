@@ -513,6 +513,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private long mRecordedVideoDurationMillis;
     /** Pending image destination while a terminal callback is outstanding. */
     @Nullable private File mPendingImageFile;
+
+    /** Whether the shutter has fired for the picture {@link #mPendingImageFile} is for. */
+    private boolean mPendingImageExposed;
+
+    /**
+     * Whether a close is waiting for a picture past its shutter before it lets the camera go. See
+     * {@link ICameraModule#close}.
+     */
+    private boolean mClosingAfterPicture;
     /** The burst being taken, or null. Rebinding waits for it, as it does for a picture. */
     @Nullable private Burst mBurst;
     /** Pending maximum-duration stop task for the active recording. */
@@ -803,6 +812,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @SuppressLint("MissingPermission")
     private void updateBackendLifecycle() {
         if (mDestroyed) return;
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // CameraX aborts a capture whose lifecycle stops or whose use cases are unbound, so a
+            // host stopping under a picture past its shutter waits for the picture, as a close
+            // does. onPictureSettled catches the lifecycle up.
+            return;
+        }
         if (!mOpenRequested) {
             moveLifecycleTo(Lifecycle.State.CREATED);
             return;
@@ -850,14 +865,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mPaused = false;
         mPendingFrontFacing = null;
         mGeneration++;
-        failPendingImage(new CameraError.Cancelled(
-                "The camera closed before the picture was taken"));
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // Past its shutter, the picture is finished: unbinding now would abort it, so the
+            // camera stays bound until it is in, or given up on.
+            mClosingAfterPicture = true;
+            scheduleImageTimeout(mImageOperationId, FINISH_PICTURE_TIMEOUT_MILLIS);
+        } else {
+            failPendingImage(new CameraError.Cancelled(
+                    "The camera closed before the picture was taken"));
+        }
         if (mBurst != null) mBurst.end();
         cancelRecordingTimeouts();
         cancelDurationStop();
         publishSnapshot();
         if (mVideoRecording != null) {
             stopRecordingOnMainThread();
+            return;
+        }
+        if (mClosingAfterPicture) {
             return;
         }
         releaseAllUseCases();
@@ -1011,6 +1036,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mVideoRecording != null) {
             mPendingFrontFacing = frontFacing;
             Log.i(TAG, "Deferring CameraX lens switch until recording finalizes");
+            return;
+        }
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // A rebind would abort the picture, which keeps the lens it was exposed on.
+            mPendingFrontFacing = frontFacing;
+            Log.i(TAG, "Deferring CameraX lens switch until the picture is in");
             return;
         }
         if (frontFacing == mFrontFacing) return;
@@ -1856,7 +1887,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mImageOperationId;
         mPendingImageFile = file;
-        scheduleImageTimeout(operationId);
+        mPendingImageExposed = false;
+        scheduleImageTimeout(operationId, IMAGE_CAPTURE_TIMEOUT_MILLIS);
         if (raw) {
             takeRawPicture(imageCapture, file, operationId);
             return;
@@ -1871,6 +1903,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         imageCapture.takePicture(outputOptions(file, location), mMainExecutor,
                 new ImageCapture.OnImageSavedCallback() {
             @Override public void onCaptureStarted() {
+                if (operationId == mImageOperationId) mPendingImageExposed = true;
                 onShutter();
             }
             @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults results) {
@@ -2106,7 +2139,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int quality = getPictureQuality();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
-                if (mRawCapture == capture) onShutter();
+                if (mRawCapture != capture) return;
+                if (operationId == mImageOperationId) mPendingImageExposed = true;
+                onShutter();
             }
 
             @Override public void onCaptureSuccess(@NonNull ImageProxy image) {
@@ -2158,7 +2193,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         ExifCaptureParameters exifParameters = exifCaptureParameters();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
-                if (operationId == mImageOperationId) onShutter();
+                if (operationId != mImageOperationId) return;
+                mPendingImageExposed = true;
+                onShutter();
             }
 
             @Override public void onCaptureSuccess(@NonNull ImageProxy image) {
@@ -2408,23 +2445,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setExtension(getExtension());
     }
 
-    private void scheduleImageTimeout(long operationId) {
+    private void scheduleImageTimeout(long operationId, long delayMillis) {
         cancelImageTimeout();
         mImageTimeoutTask = () -> {
             if (operationId != mImageOperationId || mPendingImageFile == null) return;
             failPendingImage(new CameraError.Unknown("CameraX image capture timed out"));
         };
-        mMainHandler.postDelayed(mImageTimeoutTask, IMAGE_CAPTURE_TIMEOUT_MILLIS);
+        mMainHandler.postDelayed(mImageTimeoutTask, delayMillis);
     }
 
     private boolean completePendingImage(long operationId) {
         if (operationId != mImageOperationId || mPendingImageFile == null) return false;
         mImageOperationId++;
         mPendingImageFile = null;
+        mPendingImageExposed = false;
         cancelImageTimeout();
         // Posted, because a rebind from inside this CameraX callback would tear down the
         // pipeline that is still reporting.
         mMainHandler.post(this::rebindForSettledSize);
+        mMainHandler.post(this::onPictureSettled);
         return true;
     }
 
@@ -2433,11 +2472,40 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Log.e(TAG, error.getMessage());
         mImageOperationId++;
         mPendingImageFile = null;
+        mPendingImageExposed = false;
         cancelImageTimeout();
         // A RAW capture reports through its picture, once whatever it already handed to a writer
         // has finished.
         if (!abandonRawCapture(error)) onImageFailed(error);
         mMainHandler.post(this::rebindForSettledSize);
+        mMainHandler.post(this::onPictureSettled);
+    }
+
+    /**
+     * Carries out what waited for a picture past its shutter: a close lets the camera go, unless
+     * it has been opened again since, and a lens switch takes effect.
+     */
+    @MainThread
+    private void onPictureSettled() {
+        if (mPendingImageFile != null) return;
+        if (mClosingAfterPicture) {
+            mClosingAfterPicture = false;
+            if (!mOpenRequested && !mDestroyed && mVideoRecording == null) {
+                applyPendingLensFacing();
+                releaseAllUseCases();
+                moveLifecycleTo(Lifecycle.State.CREATED);
+                mState = State.CLOSED;
+                publishSnapshot();
+                return;
+            }
+        }
+        if (mPendingFrontFacing != null && mVideoRecording == null) {
+            applyPendingLensFacing();
+            publishSnapshot();
+            if (mOpenRequested && !mPaused) reconcileUseCases(true);
+        }
+        // A host that stopped or came back while the picture finished.
+        updateBackendLifecycle();
     }
 
     private void cancelImageTimeout() {

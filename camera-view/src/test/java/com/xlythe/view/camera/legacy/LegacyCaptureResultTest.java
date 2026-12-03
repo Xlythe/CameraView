@@ -172,10 +172,10 @@ public class LegacyCaptureResultTest {
         assertEquals(1, secondResult.results().size());
     }
 
-    /** A picture the camera closes under is called off, rather than never heard of. */
+    /** A picture past its shutter when the camera closes is finished, and comes back as one. */
     @Test
     @Config(shadows = ShadowSlowPictureCamera.class)
-    public void aPictureTheCameraClosesUnderIsCancelled() throws Exception {
+    public void aPictureTheCameraClosesUnderIsFinished() throws Exception {
         openCamera();
         CaptureResultRecorder recorder = new CaptureResultRecorder();
         cameraView.takePicture(folder.newFile("a.jpg"), recorder);
@@ -183,8 +183,10 @@ public class LegacyCaptureResultTest {
 
         cameraView.close();
         idle();
+        ShadowSlowPictureCamera.deliverPicture(EMPTY_JPEG);
+        idle();
 
-        recorder.awaitError(CameraError.Cancelled.class);
+        recorder.awaitSuccess();
     }
 
     /** A picture that cannot be written says why, with the writer's own error as the cause. */

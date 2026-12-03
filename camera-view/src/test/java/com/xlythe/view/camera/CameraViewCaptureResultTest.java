@@ -14,6 +14,8 @@ import android.provider.MediaStore;
 
 import androidx.annotation.NonNull;
 
+import com.xlythe.view.camera.viewer.MediaView;
+import com.xlythe.view.camera.viewer.MediaViewTestHooks;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowSlowPictureCamera;
 
@@ -112,6 +114,13 @@ public class CameraViewCaptureResultTest {
     /** A picture rejected at confirmation is called off, and its file is gone. */
     @Test
     public void aRejectedPictureIsCancelled() throws Exception {
+        // Read inline, the confirmation has let go of the file before the rejection deletes it,
+        // which Windows refuses while a worker still reads it.
+        for (int i = 0; i < cameraView.getChildCount(); i++) {
+            if (cameraView.getChildAt(i) instanceof MediaView) {
+                MediaViewTestHooks.workInline((MediaView) cameraView.getChildAt(i));
+            }
+        }
         cameraView.setImageConfirmationEnabled(true);
         File file = folder.newFile("a.jpg");
         CaptureResultRecorder recorder = new CaptureResultRecorder();

@@ -19,6 +19,7 @@ import android.hardware.camera2.params.SessionConfiguration;
 import android.media.FakeImage;
 import android.media.ImageReader;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
@@ -40,6 +41,7 @@ import androidx.camera.core.ImageCapture;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
@@ -55,17 +57,20 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -197,6 +202,7 @@ public class CameraXHarnessTest {
             exerciseExposureAcrossARebind(module);
             exerciseExposureLock(module);
             exerciseColorSpace(module);
+            exerciseCloseDuringAPicture(module, host);
 
             module.close();
             FakeCameraXHost.idle();
@@ -210,6 +216,91 @@ public class CameraXHarnessTest {
         }
         exerciseLateRecordingEnd(module, host);
         FakeCameraXHost.shutDownCameraX();
+    }
+
+    /**
+     * A close lets a picture past its shutter finish, keeping the still bound until it is in, and
+     * fails one before its shutter at once. No frame comes out of this camera, so the picture's
+     * state is set as the capture's callbacks set it, and its end is reported as theirs do.
+     */
+    private static void exerciseCloseDuringAPicture(CameraXModule module, FakeCameraXHost host)
+            throws Exception {
+        AtomicInteger failures = new AtomicInteger();
+        host.getCameraView().setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+            @Override public void onImageConfirmation() {}
+            @Override public void onFailure() { failures.incrementAndGet(); }
+        });
+        File file = File.createTempFile("harness", ".jpg");
+        file.deleteOnExit();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+
+        // Past its shutter.
+        long operation = startPicture(module, file, true /* exposed */);
+        module.close();
+        FakeCameraXHost.idle();
+        assertTrue("the camera stays bound for the picture", module.isCameraBoundForTesting());
+        assertEquals("nothing is reported before it is in", 0, failures.get());
+        // A lens switch meanwhile waits for it too.
+        boolean front = module.isUsingFrontFacingCamera();
+        module.toggleCamera();
+        FakeCameraXHost.idle();
+        assertEquals(front, module.isUsingFrontFacingCamera());
+        ReflectionHelpers.callInstanceMethod(module, "completePendingImage",
+                ReflectionHelpers.ClassParameter.from(long.class, operation));
+        FakeCameraXHost.idle();
+        assertFalse("and goes once it is in", module.isCameraBoundForTesting());
+        assertEquals("the switch waited for it", !front, module.isUsingFrontFacingCamera());
+
+        // Past its shutter and never coming: given up on.
+        module.open();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        startPicture(module, file, true /* exposed */);
+        module.close();
+        FakeCameraXHost.idle();
+        assertTrue(module.isCameraBoundForTesting());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(
+                ReflectionHelpers.<Long>getStaticField(ICameraModule.class,
+                        "FINISH_PICTURE_TIMEOUT_MILLIS")));
+        FakeCameraXHost.idle();
+        assertEquals(1, failures.get());
+        assertFalse(module.isCameraBoundForTesting());
+
+        // Before its shutter: failed as the camera closes.
+        module.open();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        startPicture(module, file, false /* exposed */);
+        module.close();
+        FakeCameraXHost.idle();
+        assertEquals(2, failures.get());
+        assertFalse(module.isCameraBoundForTesting());
+
+        // The host leaving under a picture past its shutter waits for it too, since CameraX
+        // aborts a capture whose lifecycle stops. Then the camera is suspended, and comes back
+        // with the host.
+        module.open();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        operation = startPicture(module, file, true /* exposed */);
+        host.leave();
+        assertTrue("the camera stays bound for the picture", module.isCameraBoundForTesting());
+        ReflectionHelpers.callInstanceMethod(module, "completePendingImage",
+                ReflectionHelpers.ClassParameter.from(long.class, operation));
+        FakeCameraXHost.idle();
+        assertFalse("and is suspended once it is in", module.isCameraBoundForTesting());
+        assertEquals("the picture was not lost", 2, failures.get());
+        host.comeBack();
+        assertTrue("and binds again with the host", FakeCameraXHost.awaitBind(module));
+
+        module.open();
+        assertTrue(FakeCameraXHost.awaitBind(module));
+    }
+
+    /** Marks a picture as asked for, as takePicture does, and its shutter as fired or not. */
+    private static long startPicture(CameraXModule module, File file, boolean exposed) {
+        long operation = ReflectionHelpers.<Long>getField(module, "mImageOperationId") + 1;
+        ReflectionHelpers.setField(module, "mImageOperationId", operation);
+        ReflectionHelpers.setField(module, "mPendingImageFile", file);
+        ReflectionHelpers.setField(module, "mPendingImageExposed", exposed);
+        return operation;
     }
 
     /**

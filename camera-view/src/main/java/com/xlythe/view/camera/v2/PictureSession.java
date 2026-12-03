@@ -118,6 +118,18 @@ class PictureSession extends PreviewSession {
     private volatile Metering mMetering;
 
     /**
+     * The picture whose shutter has fired and which has not been reported yet, which a closing
+     * camera stays open for; null otherwise. Touched on the main thread only, where the camera's
+     * callbacks run.
+     */
+    @Nullable
+    private PendingPicture mExposedPicture;
+
+    /** Told once {@link #mExposedPicture} is reported, then forgotten. */
+    @Nullable
+    private Runnable mOnPictureSettled;
+
+    /**
      * The renderer input the camera writes a still into, or null when nothing is drawing.
      *
      * <p>Made once in {@link #initialize} and held, because the session is configured around it
@@ -376,6 +388,43 @@ class PictureSession extends PreviewSession {
         abandonDrawnPicture(getModule().closedError());
     }
 
+    /**
+     * Whether a picture's shutter has fired and it has not been reported yet, which is the
+     * picture a closing camera stays open for. See {@link com.xlythe.view.camera.ICameraModule#close}.
+     */
+    @UiThread
+    boolean isFinishingPicture() {
+        return mExposedPicture != null && !mExposedPicture.isReported();
+    }
+
+    /** Tells a listener once the picture being finished is reported. Null stops telling. */
+    @UiThread
+    void setOnPictureSettledListener(@Nullable Runnable listener) {
+        mOnPictureSettled = listener;
+    }
+
+    /**
+     * Called as the camera closes with this session kept open to finish a picture: everything
+     * but the picture stops now. A picture session runs nothing else.
+     */
+    @UiThread
+    void onCameraClosing() {}
+
+    /** Forgets the picture being finished once it is reported, and says so. */
+    @UiThread
+    private void onPictureReported() {
+        PendingPicture picture = mExposedPicture;
+        if (picture == null || !picture.isReported()) {
+            return;
+        }
+        mExposedPicture = null;
+        Runnable listener = mOnPictureSettled;
+        mOnPictureSettled = null;
+        if (listener != null) {
+            listener.run();
+        }
+    }
+
     /** Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. */
     protected boolean metersForFlash() {
         return true;
@@ -452,11 +501,13 @@ class PictureSession extends PreviewSession {
                 // never hears of a picture before the moment it was taken.
                 shutter.report();
                 showImageConfirmation(saved, files);
+                getHandler().post(PictureSession.this::onPictureReported);
             }
 
             @Override
             public void onFailed(@NonNull CameraError error) {
                 onImageFailed(error);
+                getHandler().post(PictureSession.this::onPictureReported);
             }
         });
         Targets targets;
@@ -466,7 +517,7 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            targets = new Targets(drawn, shutter);
+            targets = new Targets(drawn, picture, shutter);
         } else {
             if (jpeg) {
                 mPictureSurface.initializePicture(file, exifCaptureParameters(), picture);
@@ -474,7 +525,7 @@ class PictureSession extends PreviewSession {
             if (raw) {
                 mRawSurface.initializePicture(dng, picture);
             }
-            targets = new Targets(jpeg, raw, shutter);
+            targets = new Targets(jpeg, raw, picture, shutter);
         }
         // The torch takes the flash strategy's place on every request, so nothing fires to meter
         // for.
@@ -503,21 +554,29 @@ class PictureSession extends PreviewSession {
         @Nullable
         final DrawnPicture mDrawn;
 
+        /** The press, reported once every file it writes is in, or null for a burst's. */
+        @Nullable
+        final PendingPicture mPicture;
+
         /** The press's shutter, or null for a picture of a burst, which reports its own. */
         @Nullable
         final Shutter mShutter;
 
-        Targets(boolean jpeg, boolean raw, @NonNull Shutter shutter) {
+        Targets(boolean jpeg, boolean raw, @Nullable PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = jpeg;
             mRaw = raw;
             mDrawn = null;
+            mPicture = picture;
             mShutter = shutter;
         }
 
-        Targets(@NonNull DrawnPicture drawn, @Nullable Shutter shutter) {
+        Targets(@NonNull DrawnPicture drawn, @NonNull PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = false;
             mRaw = false;
             mDrawn = drawn;
+            mPicture = picture;
             mShutter = shutter;
         }
     }
@@ -581,8 +640,14 @@ class PictureSession extends PreviewSession {
                         @NonNull CaptureRequest request, long timestamp, long frameNumber) {
                     if (burst) {
                         onBurstShutter();
-                    } else if (shutter != null) {
-                        shutter.report();
+                    } else {
+                        // Before the shutter is reported, because an app may close the camera
+                        // from inside onShutter, and the close has to see the picture it is to
+                        // wait for.
+                        mExposedPicture = targets.mPicture;
+                        if (shutter != null) {
+                            shutter.report();
+                        }
                     }
                 }
 
@@ -608,6 +673,15 @@ class PictureSession extends PreviewSession {
                     }
                     if (drawn != null) {
                         drawn.onCaptureFailed(failure);
+                    }
+                    // A failed capture may still have pushed its frame, which is then saved as
+                    // usual. One that did not never will, and a camera kept open for it would
+                    // otherwise wait out its timeout.
+                    if (!burst && targets.mJpeg && !failure.wasImageCaptured()) {
+                        Log.w(TAG, "The camera failed to capture the picture: "
+                                + failure.getReason());
+                        mPictureSurface.abandonPicture(new CameraError.Unknown(
+                                "The camera failed to capture the picture: " + failure.getReason()));
                     }
                 }
 
@@ -870,7 +944,7 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            captureStill(mDevice, mSession, new Targets(drawn, null /* shutter */),
+            captureStill(mDevice, mSession, new Targets(drawn, picture, null /* shutter */),
                     false /* fromBuffer */, false /* metered */, true /* burst */);
         }
 
@@ -1575,10 +1649,10 @@ class PictureSession extends PreviewSession {
                         final PendingPicture picture = mPicture;
                         new ImageSaver(
                                 mCameraView.getContext(),
-                                getLocation(),
+                                mLocation,
                                 frame,
-                                mCameraView.getRelativeCameraOrientation(),
-                                isUsingFrontFacingCamera(),
+                                mOrientation,
+                                mIsReversed,
                                 mFile,
                                 mExifParameters) {
                             @UiThread
@@ -1589,6 +1663,7 @@ class PictureSession extends PreviewSession {
                         }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
                         mFile = null;
                         mPicture = null;
+                        mLocation = null;
                     } else {
                         Log.w(TAG, "OnImageAvailable called but no file to write to");
                         onImageFailed(new CameraError.Unknown(
@@ -1611,6 +1686,21 @@ class PictureSession extends PreviewSession {
 
         /** How the picture for {@link #mFile} is being taken, described when it was asked for. */
         private ExifCaptureParameters mExifParameters = new ExifCaptureParameters();
+
+        /**
+         * The rotation the picture for {@link #mFile} is tagged with. This, its mirroring and its
+         * location are read when the picture is asked for rather than when its frame arrives, by
+         * which time a closing camera has stopped following location and a lens toggle may be
+         * waiting to change the lens.
+         */
+        private int mOrientation;
+
+        /** Whether the picture for {@link #mFile} came from a front lens, and is flipped to match. */
+        private boolean mIsReversed;
+
+        /** Where the picture for {@link #mFile} was taken, or null to leave it untagged. */
+        @Nullable
+        private Location mLocation;
 
         /** The burst whose frames this reader collects, or null when none is running. */
         @Nullable
@@ -1686,6 +1776,9 @@ class PictureSession extends PreviewSession {
             mFile = file;
             mExifParameters = exifParameters;
             mPicture = picture;
+            mOrientation = mCameraView.getRelativeCameraOrientation();
+            mIsReversed = isUsingFrontFacingCamera();
+            mLocation = getLocation();
             if (mFile.exists()) {
                 Log.w(TAG, "File already exists. Deleting.");
                 if (!mFile.delete()) {
@@ -1700,6 +1793,7 @@ class PictureSession extends PreviewSession {
             PendingPicture picture = mPicture;
             mFile = null;
             mPicture = null;
+            mLocation = null;
             if (file != null && picture != null) {
                 picture.onWritten(file, error);
             }

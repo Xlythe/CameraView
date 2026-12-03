@@ -134,9 +134,9 @@ public class Camera2CaptureResultTest {
         assertEquals(MediaTags.FORMAT_JPEG, metadata.getFormat());
     }
 
-    /** A picture whose frame never arrives before the camera closes is called off. */
+    /** A picture past its shutter when the camera closes is finished, and comes back as one. */
     @Test
-    public void aPictureTheCameraClosesUnderIsCancelled() throws Exception {
+    public void aPictureTheCameraClosesUnderIsFinished() throws Exception {
         openCamera();
         CaptureResultRecorder recorder = new CaptureResultRecorder();
         cameraView.takePicture(folder.newFile("a.jpg"), recorder);
@@ -145,8 +145,10 @@ public class Camera2CaptureResultTest {
 
         cameraView.close();
         FakeCamera2.idleMainLooper();
+        deliverFrame();
+        FakeCamera2.idleMainLooper();
 
-        recorder.awaitError(CameraError.Cancelled.class);
+        recorder.awaitSuccess();
     }
 
     /** A recorder that refuses the microphone, as it does without RECORD_AUDIO, says so. */
