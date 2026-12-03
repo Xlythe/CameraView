@@ -429,6 +429,12 @@ listener. Formats come from Barcode.Format, and the camera must already be open.
 mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
 ```
+In Compose, the controller's barcodes are a flow that scans while it is collected, starting again
+each time the camera opens.
+```kotlin
+val barcodes by controller.barcodes(Barcode.Format.QR_CODE)
+    .collectAsStateWithLifecycle(initialValue = emptyList())
+```
 
 
 Burst

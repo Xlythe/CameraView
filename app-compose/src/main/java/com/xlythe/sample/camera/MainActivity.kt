@@ -90,8 +90,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xlythe.view.camera.Barcode
 import com.xlythe.compose.camera.Camera
+import com.xlythe.compose.camera.barcodes
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.Gesture
@@ -749,7 +751,12 @@ fun PanoramaDemoScreen() {
 fun QrCodeDemoScreen() {
     val context = LocalContext.current
     val cameraController = rememberCameraController()
-    var detectedBarcodes by remember { mutableStateOf<List<Barcode>>(emptyList()) }
+    // Scans while this screen is shown and the camera is open, entering the scanner again each
+    // time the camera reopens.
+    val barcodes = remember(cameraController) {
+        cameraController.barcodes(Barcode.Format.ALL_FORMATS)
+    }
+    val detectedBarcodes by barcodes.collectAsStateWithLifecycle(initialValue = emptyList())
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
     val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
@@ -758,21 +765,6 @@ fun QrCodeDemoScreen() {
     }
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
-
-    // The scanner reads the camera's frames, so it starts once the camera is open.
-    val cameraOpen = cameraController.state != null
-    LaunchedEffect(cameraOpen) {
-        if (cameraOpen) {
-            cameraController.enterBarcodeScanner(
-                listener = { barcodes -> detectedBarcodes = barcodes },
-                com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
-            )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { cameraController.exitBarcodeScanner() }
-    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
