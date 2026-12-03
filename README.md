@@ -107,7 +107,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates,
+supportedWhiteBalances, isColorTemperatureSupported, minColorTemperature and maxColorTemperature.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -314,6 +315,19 @@ unsupported request is logged and dropped rather than applied.
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
+
+Balances white for a kind of light, or for a colour temperature in kelvin with an optional
+green-magenta tint, as a pro camera does. A temperature takes the place of the preset while it is
+set.
+```java
+if (mCameraView.getSupportedWhiteBalances().contains(CameraView.WhiteBalance.TUNGSTEN)) {
+  mCameraView.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+}
+if (mCameraView.isColorTemperatureSupported()) {
+  mCameraView.setColorTemperature(5600);
+  mCameraView.setColorTint(10);
+}
+```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
