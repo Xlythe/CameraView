@@ -1243,7 +1243,7 @@ public abstract class ICameraModule {
      * @param regionHeight that part's height
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @AnyThread
+    @WorkerThread
     public final void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
             @NonNull float[] yShifts, float regionWidth, float regionHeight) {
         MotionRecorder motion = mMotion;

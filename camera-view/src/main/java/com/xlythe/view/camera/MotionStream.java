@@ -227,7 +227,7 @@ public final class MotionStream {
      * @param focalX the lens's focal length along x, in its pixels
      * @param focalY its focal length along y
      */
-    @AnyThread
+    @WorkerThread
     void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
             @NonNull float[] yShifts, float focalX, float focalY) {
         if (!mRunning || !(focalX > 0) || !(focalY > 0)) {
@@ -241,6 +241,7 @@ public final class MotionStream {
     }
 
     /** Hands a sample to the listener, which may throw without ending the stream. */
+    @WorkerThread
     private void deliver(@NonNull Sample sample) {
         if (!mRunning) {
             return;
