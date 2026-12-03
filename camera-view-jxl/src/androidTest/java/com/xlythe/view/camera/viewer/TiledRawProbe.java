@@ -98,6 +98,41 @@ public final class TiledRawProbe {
     }
 
     /**
+     * A DNG's JPEG XL CFA raw developed whole as an add-on that doesn't correct would: optional
+     * opcodes skipped; or null where such an add-on refuses it, as for interleaving.
+     */
+    public static Bitmap developCfaUncorrected(File dng, int sampleSize) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            for (RawPreview.Found raw : RawPreview.candidates(channel, true, false, true)) {
+                if (raw.cfaRaw) {
+                    CfaRaws.Recipe recipe;
+                    try {
+                        recipe = CfaRaws.recipe(channel, raw, false);
+                    } catch (IOException refused) {
+                        return null;
+                    }
+                    return JxlTiles.developCfa(channel, raw, recipe, sampleSize);
+                }
+            }
+        }
+        throw new IOException("No JPEG XL CFA raw");
+    }
+
+    /** Whether a DNG's JPEG XL CFA raw develops with corrections. */
+    public static boolean isCorrected(File dng) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            for (RawPreview.Found raw : RawPreview.candidates(channel, true, false, true)) {
+                if (raw.cfaRaw) {
+                    return CfaRaws.recipe(channel, raw).corrections != null;
+                }
+            }
+        }
+        throw new IOException("No JPEG XL CFA raw");
+    }
+
+    /**
      * A region of the largest JPEG XL linear raw in a DNG, chosen over its previews, developed as
      * a viewer's tile is.
      */
@@ -110,7 +145,8 @@ public final class TiledRawProbe {
                 throw new IOException("No JPEG XL linear raw larger than the previews");
             }
             return JxlTiles.developRegion(channel, raw, LinearRaws.recipe(channel, raw),
-                    new Rect(left, top, right, bottom), sampleSize);
+                    LinearRaws.linearization(channel, raw), new Rect(left, top, right, bottom),
+                    sampleSize);
         }
     }
 
