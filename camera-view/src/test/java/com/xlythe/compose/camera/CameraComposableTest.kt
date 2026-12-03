@@ -8,7 +8,9 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.media.FakeImage
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -110,6 +113,8 @@ class CameraComposableTest {
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
                 captureDelayMillis = 3_000L,
+                gridEnabled = true,
+                levelEnabled = true,
                 controller = controller,
             )
         }
@@ -117,6 +122,8 @@ class CameraComposableTest {
 
         val camera = requireCameraView()
         assertEquals(3_000L, camera.captureDelay)
+        assertTrue(camera.isGridEnabled)
+        assertTrue(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.LOW, camera.quality)
         assertEquals(CameraView.Flash.ON, camera.flash)
         assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
@@ -169,6 +176,8 @@ class CameraComposableTest {
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
         assertEquals(0L, camera.captureDelay)
+        assertFalse(camera.isGridEnabled)
+        assertFalse(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.HIGH, camera.quality)
         assertEquals(CameraView.Flash.AUTO, camera.flash)
         assertTrue(camera.isPinchToZoomEnabled)
@@ -291,6 +300,26 @@ class CameraComposableTest {
         compose.waitForIdle()
     }
 
+    /** The controller answers for the camera it holds, as the view does. */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerSaysWhichLensCanStreamBesideIt() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            val controller = mutableStateOf<CameraController?>(null)
+            compose.setContent { Camera(lensFacing = LensFacing.BACK, controller = controller) }
+            compose.waitForIdle()
+            val camera = requireNotNull(controller.value)
+
+            assertTrue(camera.canStreamWith(LensFacing.FRONT))
+            assertFalse(camera.canStreamWith(LensFacing.BACK))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
+    }
+
     @Test
     fun togglingSwitchesTheLens() {
         val controller = mutableStateOf<CameraController?>(null)
@@ -302,6 +331,69 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /**
+     * The gestures asked for reach the view, and a swipe on it comes back through onGesture,
+     * which is where a caller switches the lens.
+     */
+    @Test
+    fun aSwipeIsReportedOnceAskedFor() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val gestures = mutableStateOf(setOf(Gesture.SWIPE_VERTICAL))
+        val heard = mutableListOf<Gesture>()
+        compose.setContent {
+            Camera(controller = controller, gestures = gestures.value,
+                    onGesture = { heard.add(it) })
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertTrue(camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        assertFalse(camera.isGestureEnabled(CameraView.Gesture.DOUBLE_TAP))
+
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+
+        gestures.value = emptySet()
+        compose.waitForIdle()
+        assertFalse("a gesture taken out of the set is turned off",
+                camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+    }
+
+    /** Leaving gestures out leaves the camera exactly as it was. */
+    @Test
+    fun noGestureIsOnByDefault() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+
+        val camera = requireCameraView()
+        for (gesture in CameraView.Gesture.entries) {
+            assertFalse(camera.isGestureEnabled(gesture))
+        }
+    }
+
+    /**
+     * A swipe 400 pixels up, as a finger draws one: past a tenth of any height the view can have
+     * in this window, and handed straight to the view, so wherever it was laid out.
+     */
+    private fun swipeUp(camera: CameraView) {
+        val down = SystemClock.uptimeMillis()
+        val x = 100f
+        val fromY = 450f
+        val toY = 50f
+        val events = listOf(
+            MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, fromY, 0),
+            MotionEvent.obtain(down, down + 50, MotionEvent.ACTION_MOVE, x, (fromY + toY) / 2, 0),
+            MotionEvent.obtain(down, down + 100, MotionEvent.ACTION_UP, x, toY, 0),
+        )
+        for (event in events) {
+            camera.onTouchEvent(event)
+            event.recycle()
+        }
+        compose.waitForIdle()
     }
 
     /** A capture asked for before the camera can deliver is reported as a failure, not thrown. */
