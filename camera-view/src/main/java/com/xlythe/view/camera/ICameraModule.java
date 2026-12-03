@@ -1264,6 +1264,15 @@ public abstract class ICameraModule {
         return getRelativeCameraOrientation();
     }
 
+    /**
+     * Whether the preview shows the camera's frame mirrored after turning it by
+     * {@link #getAreaOrientation}, so that a tap is unmirrored before it is turned into the
+     * camera's coordinates, which never are. Every backend mirrors a user-facing lens's preview.
+     */
+    protected boolean isAreaMirrored() {
+        return isUsingFrontFacingCamera();
+    }
+
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
     }
@@ -1674,7 +1683,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getAreaOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation(), isAreaMirrored());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
