@@ -366,15 +366,20 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * How often to read a sensor, in microseconds: as fast as it goes when the app may read it at
-     * its full rate, and otherwise as often as it is read without the permission. A sensor that
-     * does not say how fast it goes is read at that rate too.
+     * its full rate, and otherwise as often as it is read without the permission, but never
+     * faster than the sensor says it goes. A Galaxy Tab S11's gyroscope, which goes no faster
+     * than every 8 ms, gives no readings at all when asked for one every 5. A sensor that does
+     * not say how fast it goes is read at the usual rate.
      *
      * @param cappedUs how often it is read without the permission
      */
     @AnyThread
     static int periodUs(@NonNull Sensor sensor, int cappedUs, boolean fullRate) {
         int fastestUs = sensor.getMinDelay();
-        return fullRate && fastestUs > 0 ? Math.min(fastestUs, cappedUs) : cappedUs;
+        if (fastestUs <= 0) {
+            return cappedUs;
+        }
+        return fullRate ? fastestUs : Math.max(cappedUs, fastestUs);
     }
 
     /** Whether the app may read the sensors at their full rate, asked once. */
@@ -428,14 +433,14 @@ final class MotionRecorder implements SensorEventListener {
         if (gyroscope != null) {
             int periodUs = periodUs(gyroscope, GYROSCOPE_PERIOD_US, fullRate);
             mSensorManager.registerListener(this, gyroscope, periodUs, handler);
-            if (fullRate) {
+            if (periodUs != GYROSCOPE_PERIOD_US) {
                 Log.d(TAG, "Reading the gyroscope every " + periodUs + " us");
             }
         }
         if (accelerometer != null) {
             int periodUs = periodUs(accelerometer, ACCELEROMETER_PERIOD_US, fullRate);
             mSensorManager.registerListener(this, accelerometer, periodUs, handler);
-            if (fullRate) {
+            if (periodUs != ACCELEROMETER_PERIOD_US) {
                 Log.d(TAG, "Reading the accelerometer every " + periodUs + " us");
             }
         }
