@@ -143,6 +143,7 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
+        assertEquals(0L, camera.captureDelay)
         assertFalse(camera.isGridEnabled)
         assertFalse(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.HIGH, camera.quality)

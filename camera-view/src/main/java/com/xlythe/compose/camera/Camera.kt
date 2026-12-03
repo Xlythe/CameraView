@@ -265,6 +265,12 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
+     * then calls [Camera]'s onCountdownCancelled. Does nothing when nothing is counting down.
+     */
+    fun cancelCapture() {}
+
+    /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
      * onVideoSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onVideoCaptureFailed is called instead.
@@ -502,6 +508,15 @@ private class CameraControllerImpl(
     override fun stopBurst() {
         getView()?.stopBurst()
             ?: Log.e(TAG, "View not available for stopBurst")
+    }
+
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
     }
 
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
@@ -944,6 +959,9 @@ private fun Extension.toCameraView() = when (this) {
  *  file was filed.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
+ * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
+ *  counting down and then once a second, with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -965,6 +983,8 @@ fun Camera(
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1017,6 +1037,9 @@ fun Camera(
         slowMotionFrameRate = settings.slowMotionFrameRate,
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
+        captureDelayMillis = settings.captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         controller = bound,
@@ -1222,6 +1245,9 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1512,6 +1538,9 @@ fun Camera(
         slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = false,
         levelEnabled = false,
         controller = controller,
@@ -1635,6 +1664,9 @@ private fun CameraImpl(
     slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
+    captureDelayMillis: Long,
+    onCountdown: (remainingMillis: Long) -> Unit,
+    onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     controller: MutableState<CameraController?>,
@@ -1673,6 +1705,8 @@ private fun CameraImpl(
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnCountdown by rememberUpdatedState(onCountdown)
+    val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
     val currentState by rememberUpdatedState(state)
 
@@ -1711,6 +1745,16 @@ private fun CameraImpl(
 
                 override fun onFailure() {
                     currentOnImageCaptureFailed()
+                }
+            })
+
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
+                override fun onCountdown(remainingMillis: Long) {
+                    currentOnCountdown(remainingMillis)
+                }
+
+                override fun onCountdownCancelled() {
+                    currentOnCountdownCancelled()
                 }
             })
 
@@ -1892,6 +1936,7 @@ private fun CameraImpl(
         view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
+        view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
