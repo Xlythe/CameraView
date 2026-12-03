@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
+import android.widget.ImageView;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -26,13 +27,15 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.TransformMath;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.Executor;
 
 /**
- * Plays an animated picture, fitted inside the view and looping: an animated PNG on every
+ * Plays an animated picture, placed by its scale type and looping: an animated PNG on every
  * release, through {@link ApngDecoder}; an animated GIF, WebP, AVIF or HEIF sequence through the
  * platform's own decoder from Android 9; and an animated GIF before that, or one the platform
  * cannot read, through {@link GifDecoder}, a frame at a time. A picture that does not animate on
@@ -59,8 +62,12 @@ final class AnimationView extends View {
     /** Draws bitmaps scaled smoothly. */
     private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    /** Where the picture is drawn, fitted inside the view. */
+    /** Where the picture is drawn, as its scale type places it. */
     private final RectF mBounds = new RectF();
+
+    /** Where the picture is placed: where ImageView places a picture for the same scale type. */
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.FIT_CENTER;
 
     /** Decodes the file off the main thread. */
     @NonNull
@@ -427,6 +434,29 @@ final class AnimationView extends View {
         }
     }
 
+    /**
+     * Places the picture where {@link ImageView} places one of its size for a scale type,
+     * FIT_CENTER until told otherwise. Whatever overflows the view is cut off at its edges.
+     */
+    @MainThread
+    void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        mScaleType = scaleType;
+        invalidate();
+    }
+
+    @MainThread
+    @NonNull
+    ImageView.ScaleType getScaleType() {
+        return mScaleType;
+    }
+
+    /** Where the picture was last drawn, in the view's pixels, for tests. */
+    @VisibleForTesting
+    @NonNull
+    RectF getDrawnBounds() {
+        return new RectF(mBounds);
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         // Kept, paused, so a view shown again plays on from where it was; release() frees it.
@@ -589,16 +619,15 @@ final class AnimationView extends View {
         return delays.length - 1;
     }
 
-    /** Fits a picture of a size inside the view, keeping its shape; false if either is empty. */
+    /** Places a picture of a size by the scale type; false if it or the view is empty. */
     @MainThread
     private boolean fit(int width, int height) {
         if (width <= 0 || height <= 0 || getWidth() <= 0 || getHeight() <= 0) {
             return false;
         }
-        float scale = Math.min((float) getWidth() / width, (float) getHeight() / height);
-        float left = (getWidth() - width * scale) / 2;
-        float top = (getHeight() - height * scale) / 2;
-        mBounds.set(left, top, left + width * scale, top + height * scale);
+        mBounds.set(0, 0, width, height);
+        TransformMath.scaleType(mScaleType, width, height, getWidth(), getHeight())
+                .mapRect(mBounds);
         return true;
     }
 

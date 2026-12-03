@@ -59,6 +59,12 @@ final class PlainContainer extends MediaContainer {
         return false;
     }
 
+    /** {@inheritDoc} AMR has no place for metadata, so a sidecar holds it. */
+    @Override
+    boolean needsSidecar() {
+        return mFormat == MediaTags.FORMAT_AMR;
+    }
+
     @NonNull
     @Override
     Xmp xmp() {

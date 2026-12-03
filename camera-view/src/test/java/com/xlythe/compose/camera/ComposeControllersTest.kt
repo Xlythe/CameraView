@@ -14,6 +14,7 @@ import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
@@ -178,5 +179,7 @@ class ComposeControllersTest {
         controller.dismissBarcode()
         assertEquals(1, scanned.size)
         assertArrayEquals(intArrayOf(Barcode.Format.QR_CODE), scanned[0])
+        // A controller written before the query existed promises no second camera.
+        assertFalse(controller.canStreamWith(LensFacing.FRONT))
     }
 }
