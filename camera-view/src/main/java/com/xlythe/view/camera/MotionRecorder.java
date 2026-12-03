@@ -366,20 +366,15 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * How often to read a sensor, in microseconds: as fast as it goes when the app may read it at
-     * its full rate, and otherwise as often as it is read without the permission, but never
-     * faster than the sensor says it goes. A Galaxy Tab S11's gyroscope, which goes no faster
-     * than every 8 ms, gives no readings at all when asked for one every 5. A sensor that does
-     * not say how fast it goes is read at the usual rate.
+     * its full rate, and otherwise as often as it is read without the permission, within what
+     * the sensor can do, as {@link #periodUs(Sensor, int)} has it.
      *
      * @param cappedUs how often it is read without the permission
      */
     @AnyThread
     static int periodUs(@NonNull Sensor sensor, int cappedUs, boolean fullRate) {
         int fastestUs = sensor.getMinDelay();
-        if (fastestUs <= 0) {
-            return cappedUs;
-        }
-        return fullRate ? fastestUs : Math.max(cappedUs, fastestUs);
+        return fullRate && fastestUs > 0 ? fastestUs : periodUs(sensor, cappedUs);
     }
 
     /** Whether the app may read the sensors at their full rate, asked once. */
@@ -444,6 +439,18 @@ final class MotionRecorder implements SensorEventListener {
                 Log.d(TAG, "Reading the accelerometer every " + periodUs + " us");
             }
         }
+    }
+
+    /**
+     * How often to read a sensor, in microseconds: as often as asked, but never faster than the
+     * sensor says it goes. A Galaxy Tab S11's gyroscope, which goes no faster than every 8 ms,
+     * gives no readings at all when asked for one every 5, rather than its fastest. A sensor that
+     * does not say how fast it goes is read as often as asked.
+     */
+    @AnyThread
+    static int periodUs(@NonNull Sensor sensor, int askedUs) {
+        int fastestUs = sensor.getMinDelay();
+        return fastestUs > 0 ? Math.max(askedUs, fastestUs) : askedUs;
     }
 
     /** Stops reading the sensors, keeping what was read. */
