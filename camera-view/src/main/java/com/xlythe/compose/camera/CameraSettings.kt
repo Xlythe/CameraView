@@ -12,6 +12,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import com.xlythe.view.camera.ICameraModule
 
 /**
@@ -154,6 +157,12 @@ class CameraSettings {
     /** Whether the edges in focus are marked over the preview, on any camera. */
     var focusPeakingEnabled by mutableStateOf(false)
 
+    /**
+     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
+     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     */
+    var focusPeakingColor by mutableStateOf(Color.Unspecified)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -173,6 +182,7 @@ class CameraSettings {
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
                     it.focusDistance, it.focusPeakingEnabled,
+                    if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                 )
             },
             restore = { saved ->
@@ -208,6 +218,7 @@ class CameraSettings {
                     captureDelayMillis = saved[27] as Long
                     focusDistance = saved[28] as Float?
                     focusPeakingEnabled = saved[29] as Boolean
+                    focusPeakingColor = (saved[30] as Int?)?.let { Color(it) } ?: Color.Unspecified
                 }
             },
         )

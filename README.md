@@ -82,8 +82,8 @@ auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPho
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
 cancels it], gridEnabled [boolean], levelEnabled [boolean], focusDistance [diopters from 0 to
-minimumFocusDistance, or null for autofocus] and focusPeakingEnabled [boolean]. Camera also takes
-frameRenderer
+minimumFocusDistance, or null for autofocus], focusPeakingEnabled [boolean] and focusPeakingColor
+[a colour, or Color.Unspecified for the theme's accent]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
 every camera can do all of these, so CameraState below says which this one supports.
 
@@ -314,7 +314,8 @@ getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 
 Focuses by hand at a distance in diopters (one over the distance in metres), from 0, infinity, to
 getMinimumFocusDistance(), the closest the lens focuses, as a pro camera's focus ring does. Focus
 peaking marks the edges in focus over the preview, in the theme's colorAccent or the
-focusPeakingColor attribute, on every camera and with autofocus too.
+focusPeakingColor attribute, on every camera and with autofocus too. In Compose,
+CameraSettings.focusPeakingColor names the colour.
 ```java
 if (mCameraView.isManualFocusSupported()) {
   mCameraView.setFocusDistance(mCameraView.getMinimumFocusDistance() / 2);

@@ -646,6 +646,15 @@ public class CameraView extends FrameLayout {
     /** The focus peaking colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
     @ColorInt
     private int mFocusPeakingColor = UNSET_COLOR;
+    /** The focus peaking colour from the theme, which the others fall back to. */
+    @ColorInt
+    private int mFocusPeakingThemeColor;
+    /**
+     * The focus peaking colour Compose's settings name, which comes before the layout's, or
+     * {@link #UNSET_COLOR} for none.
+     */
+    @ColorInt
+    private int mFocusPeakingSettingsColor = UNSET_COLOR;
 
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
@@ -1001,6 +1010,7 @@ public class CameraView extends FrameLayout {
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
         addView(mFocusPeaking = new FocusPeaking(getContext()));
         mFocusPeaking.setPreview(mCameraView);
+        mFocusPeakingThemeColor = mFocusPeaking.getColor();
         if (mFocusPeakingColor != UNSET_COLOR) {
             mFocusPeaking.setColor(mFocusPeakingColor);
         }
@@ -3745,6 +3755,26 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isFocusPeakingEnabled() {
         return mFocusPeakingEnabled;
+    }
+
+    /**
+     * Marks focus peaking in the colour Compose's {@code CameraSettings.focusPeakingColor} names,
+     * or, for null, in the layout's {@code focusPeakingColor} or the theme's again. A View app
+     * sets the colour with the attribute.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void applyFocusPeakingColor(@Nullable @ColorInt Integer color) {
+        mFocusPeakingSettingsColor = color == null ? UNSET_COLOR : color;
+        if (mFocusPeaking == null) {
+            return;
+        }
+        int shown = mFocusPeakingSettingsColor != UNSET_COLOR ? mFocusPeakingSettingsColor
+                : mFocusPeakingColor != UNSET_COLOR ? mFocusPeakingColor
+                : mFocusPeakingThemeColor;
+        if (mFocusPeaking.getColor() != shown) {
+            mFocusPeaking.setColor(shown);
+        }
     }
 
     /**

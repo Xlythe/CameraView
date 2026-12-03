@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
@@ -105,6 +106,7 @@ class CameraSettingsTest {
             captureDelayMillis = 10_000L
             focusDistance = 2.5f
             focusPeakingEnabled = true
+            focusPeakingColor = Color(0xFFFF00FF)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -142,6 +144,7 @@ class CameraSettingsTest {
         assertEquals(10_000L, after.captureDelayMillis)
         assertEquals(2.5f, after.focusDistance)
         assertEquals(true, after.focusPeakingEnabled)
+        assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -159,6 +162,39 @@ class CameraSettingsTest {
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
         assertNull(settings!!.focusDistance)
+        assertEquals("the theme's colour unless asked for", Color.Unspecified,
+            settings!!.focusPeakingColor)
+    }
+
+    /**
+     * The peaking colour in the settings reaches the overlay that marks the edges, and unset
+     * gives it the theme's back. The view has no public colour setter: the settings reach it
+     * through the library's own call.
+     */
+    @Test
+    fun theFocusPeakingColorReachesTheOverlay() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val themeColor = peakingColor()
+
+        settings.focusPeakingColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+        assertEquals(0xFF00FF00.toInt(), peakingColor())
+
+        settings.focusPeakingColor = Color.Unspecified
+        compose.waitForIdle()
+        assertEquals(themeColor, peakingColor())
+    }
+
+    /** The colour the focus peaking overlay marks edges in, read from the overlay itself. */
+    private fun peakingColor(): Int {
+        val view = requireCameraView()
+        val peaking = (0 until view.childCount).map { view.getChildAt(it) }
+            .first { it.javaClass.simpleName == "FocusPeaking" }
+        val getter = peaking.javaClass.getDeclaredMethod("getColor")
+        getter.isAccessible = true
+        return getter.invoke(peaking) as Int
     }
 
     /** The focus distance and peaking reach the camera, and null hands focus back to it. */

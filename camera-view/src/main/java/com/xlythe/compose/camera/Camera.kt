@@ -28,6 +28,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1117,6 +1120,7 @@ fun Camera(
         levelEnabled = settings.levelEnabled,
         focusDistance = settings.focusDistance,
         focusPeakingEnabled = settings.focusPeakingEnabled,
+        focusPeakingColor = settings.focusPeakingColor,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1746,6 +1750,7 @@ private fun CameraImpl(
     levelEnabled: Boolean,
     focusDistance: Float? = null,
     focusPeakingEnabled: Boolean = false,
+    focusPeakingColor: Color = Color.Unspecified,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2031,6 +2036,8 @@ private fun CameraImpl(
             view.focusDistance = diopters
         }
         view.isFocusPeakingEnabled = focusPeakingEnabled
+        view.applyFocusPeakingColor(
+            if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.
