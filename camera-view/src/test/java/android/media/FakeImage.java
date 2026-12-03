@@ -52,6 +52,13 @@ public final class FakeImage extends Image {
                 ImageFormat.YUV_420_888, width, height, new byte[width * height]);
     }
 
+    /** {@link #yuv(int, int)} at a chosen moment, for a reader that times what it sees. */
+    public static FakeImage yuv(int width, int height, long timestamp) {
+        return new FakeImage(ImageFormat.YUV_420_888, width, height,
+                new Plane[] {new FakePlane(ByteBuffer.wrap(new byte[width * height]), 1, width)},
+                timestamp);
+    }
+
     /**
      * A three-plane YUV_420_888 frame, laid out the way a camera really lays one out.
      *
@@ -111,6 +118,13 @@ public final class FakeImage extends Image {
         }
         return new FakeImage(ImageFormat.YUV_420_888, width, height,
                 new Plane[] {lumaPlane, uPlane, vPlane});
+    }
+
+    /** As {@link #yuv420(int, int, int, int)}, taken at a chosen time on the camera's clock. */
+    public static FakeImage yuv420(int width, int height, int rowPadding, int uvPixelStride,
+            long timestamp) {
+        FakeImage image = yuv420(width, height, rowPadding, uvPixelStride);
+        return new FakeImage(image.format, width, height, image.planes, timestamp);
     }
 
     /**

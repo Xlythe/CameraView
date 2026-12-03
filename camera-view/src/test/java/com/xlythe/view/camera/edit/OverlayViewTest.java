@@ -40,6 +40,8 @@ import org.robolectric.shadows.DragEventBuilder;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowWindowManagerGlobal;
 
+import com.xlythe.view.camera.ui.Haptics;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -63,10 +65,18 @@ public class OverlayViewTest {
     private OverlayView view;
     private final List<List<Overlay>> changes = new ArrayList<>();
     private final List<Overlay> selections = new ArrayList<>();
+    /** The haptic feedback the view has performed, in order. */
+    private final List<Integer> haptics = new ArrayList<>();
 
     @Before
     public void setUp() {
-        view = new OverlayView(RuntimeEnvironment.getApplication());
+        view = new OverlayView(RuntimeEnvironment.getApplication()) {
+            @Override
+            public boolean performHapticFeedback(int feedbackConstant) {
+                haptics.add(feedbackConstant);
+                return super.performHapticFeedback(feedbackConstant);
+            }
+        };
         view.layout(0, 0, 400, 200);
         view.setCanvasSize(800, 400);
         view.setOnOverlayChangedListener(new OverlayView.OnOverlayChangedListener() {
@@ -490,6 +500,217 @@ public class OverlayViewTest {
         assertEquals(view.getOverlays(), restored.getOverlays());
         assertEquals(text.getId(), restored.getSelectedId());
         assertTrue(restored.isDecoded());
+    }
+
+    // ---------- Over a video ----------
+
+    /** A red sticker at (200, 200), keyed to slide to (600, 200) over 2 s, shown for 3 s. */
+    private Overlay addSlidingSticker() throws IOException {
+        Overlay sticker = addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        view.updateOverlay(new Overlay.Builder(view.getOverlays().get(0))
+                .setTimeRangeMillis(0, 3000)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(200, 200).build(),
+                        new Keyframe.Builder(2000).setCenter(600, 200).build()))
+                .build());
+        return view.getOverlays().get(0);
+    }
+
+    @Test
+    public void withATimeItemsShowWhereTheirKeyframesPutThemWhileTheyShow() throws IOException {
+        Overlay sticker = addSlidingSticker();
+
+        view.setTime(1, TimeUnit.SECONDS);
+        assertNotNull("halfway, at (400, 200), or (200, 100) in the view", view.itemAt(200, 100));
+        assertNull("not where it was placed", view.itemAt(100, 100));
+
+        view.setTime(3500, TimeUnit.MILLISECONDS);
+        assertNull("not shown after its time", view.itemAt(300, 100));
+        assertNull(view.itemAt(100, 100));
+
+        view.setTime(Overlay.UNSET_TIME, TimeUnit.MILLISECONDS);
+        assertNotNull("with no time, where it was placed", view.itemAt(100, 100));
+        assertEquals(sticker, view.getOverlays().get(0));
+    }
+
+    @Test
+    public void aDragAtATimeSetsTheKeyframeThereOnceAnItemHasKeyframes() throws IOException {
+        addSlidingSticker();
+        view.setTime(1_000_000, TimeUnit.MICROSECONDS);
+
+        // From halfway, at (200, 100) in the view, 50 down: 100 down in the picture.
+        drag(200, 100, 200, 150);
+        List<Keyframe> keyframes = view.getOverlays().get(0).getKeyframes();
+        assertEquals(3, keyframes.size());
+        Keyframe added = keyframes.get(1);
+        assertEquals(1000, added.getTimeMillis());
+        assertEquals(400f, added.getCenterX(), 1f);
+        assertEquals(300f, added.getCenterY(), 1f);
+        assertEquals("every value is set", 1f, added.getScale(), 1e-3f);
+        assertEquals(0f, added.getRotationDegrees(), 1e-3f);
+        assertEquals(1f, added.getOpacity(), 1e-3f);
+        assertEquals(OverlayView.NEW_KEYFRAME_EASING, added.getEasing());
+        assertEquals("the others are untouched", 200f, keyframes.get(0).getCenterX(), 0f);
+        assertEquals(600f, keyframes.get(2).getCenterX(), 0f);
+        assertTrue(view.isOnKeyframe(view.getOverlays().get(0)));
+        assertEquals("one tick as it lands",
+                Collections.singletonList(Haptics.foundFeedback()), haptics);
+
+        // Dragged again there, the keyframe moves, keeping its easing, and nothing ticks.
+        view.updateOverlay(withEasing(view.getOverlays().get(0), 1, Keyframe.EASING_SPRING));
+        haptics.clear();
+        drag(200, 150, 250, 150);
+        keyframes = view.getOverlays().get(0).getKeyframes();
+        assertEquals(3, keyframes.size());
+        assertEquals(500f, keyframes.get(1).getCenterX(), 1f);
+        assertEquals(Keyframe.EASING_SPRING, keyframes.get(1).getEasing());
+        assertTrue("no tick for a keyframe moved", haptics.isEmpty());
+
+        view.undo();
+        view.undo();
+        view.undo();
+        assertEquals("each drag is one step", 2, view.getOverlays().get(0).getKeyframes().size());
+    }
+
+    @Test
+    public void anItemWithoutKeyframesMovesAsAWholeAtATime() throws IOException {
+        addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        view.setTime(1500, TimeUnit.MILLISECONDS);
+
+        drag(100, 100, 150, 100);
+        Overlay moved = view.getOverlays().get(0);
+        assertTrue("no keyframes", moved.getKeyframes().isEmpty());
+        assertEquals(300f, moved.getCenterX(), 1f);
+        view.setTime(0, TimeUnit.MILLISECONDS);
+        assertNotNull("moved at every moment", view.itemAt(150, 100));
+    }
+
+    @Test
+    public void theDiamondSetsAndTakesAwayAKeyframeAtTheTime() throws IOException {
+        Overlay sticker = addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        view.setTime(500, TimeUnit.MILLISECONDS);
+        assertFalse(view.isOnKeyframe(view.getOverlays().get(0)));
+
+        // The sticker spans (75, 75) to (125, 125) in the view; the diamond is its bottom left.
+        tap(75, 125);
+        List<Keyframe> keyframes = view.getOverlays().get(0).getKeyframes();
+        assertEquals(1, keyframes.size());
+        assertEquals(500, keyframes.get(0).getTimeMillis());
+        assertEquals("where it stands", 200f, keyframes.get(0).getCenterX(), 0f);
+        assertEquals(1f, keyframes.get(0).getScale(), 0f);
+        assertTrue(view.isOnKeyframe(view.getOverlays().get(0)));
+        assertEquals(Collections.singletonList(Haptics.foundFeedback()), haptics);
+
+        // A second moment, moved there: the item now moves between the two.
+        view.setTime(1500, TimeUnit.MILLISECONDS);
+        assertFalse(view.isOnKeyframe(view.getOverlays().get(0)));
+        drag(100, 100, 200, 100);
+        Overlay moving = view.getOverlays().get(0);
+        assertEquals(2, moving.getKeyframes().size());
+        assertEquals(200f, moving.at(500).getCenterX(), 1f);
+        assertEquals(400f, moving.at(1500).getCenterX(), 1f);
+        assertEquals("eased in between", 300f, moving.at(1000).getCenterX(), 1f);
+
+        // Taking the first away leaves the second; taking that away leaves it where it shows.
+        view.setTime(500, TimeUnit.MILLISECONDS);
+        tap(75, 125);
+        assertEquals(1, view.getOverlays().get(0).getKeyframes().size());
+        view.setTime(1500, TimeUnit.MILLISECONDS);
+        tap(175, 125);
+        Overlay still = view.getOverlays().get(0);
+        assertTrue(still.getKeyframes().isEmpty());
+        assertEquals(400f, still.getCenterX(), 1f);
+        assertEquals(sticker.getId(), still.getId());
+
+        view.undo();
+        assertEquals("each tap is one step", 1, view.getOverlays().get(0).getKeyframes().size());
+    }
+
+    @Test
+    public void withNoTimeThereIsNoDiamond() throws IOException {
+        addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        tap(75, 125);
+        assertTrue(view.getOverlays().get(0).getKeyframes().isEmpty());
+        assertFalse(view.isOnKeyframe(view.getOverlays().get(0)));
+    }
+
+    @Test
+    public void aGestureKeepsToTheMomentItBeganAt() throws IOException {
+        addSlidingSticker();
+        view.setTime(1000, TimeUnit.MILLISECONDS);
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 200, 100, 0));
+        // The video plays on while the finger moves.
+        view.setTime(1500, TimeUnit.MILLISECONDS);
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 10, MotionEvent.ACTION_MOVE, 200, 125, 0));
+        view.setTime(1700, TimeUnit.MILLISECONDS);
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 20, MotionEvent.ACTION_UP, 200, 150, 0));
+
+        List<Keyframe> keyframes = view.getOverlays().get(0).getKeyframes();
+        assertEquals("one keyframe added, not one a frame", 3, keyframes.size());
+        assertEquals(1000, keyframes.get(1).getTimeMillis());
+        assertEquals(300f, keyframes.get(1).getCenterY(), 1f);
+    }
+
+    @Test
+    public void aTwistPastUprightStaysSmall() throws IOException {
+        addSticker(solid(100, 100, Color.RED), new PointF(200, 200));
+        view.updateOverlay(new Overlay.Builder(view.getOverlays().get(0))
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setRotationDegrees(350).build(),
+                        new Keyframe.Builder(2000).setRotationDegrees(350).build()))
+                .build());
+        view.setTime(1000, TimeUnit.MILLISECONDS);
+
+        // Two fingers either side of its middle, at (100, 100) in the view, turned 20 degrees.
+        MotionEvent.PointerProperties[] properties = properties(2);
+        double turn = Math.toRadians(20);
+        float dx = (float) (10 * Math.cos(turn));
+        float dy = (float) (10 * Math.sin(turn));
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, properties, 1, 90, 100, 0, 0));
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_POINTER_DOWN
+                | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), properties, 2, 90, 100, 110,
+                100));
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, properties, 2, 100 - dx,
+                100 - dy, 100 + dx, 100 + dy));
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_POINTER_UP
+                | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), properties, 2, 100 - dx,
+                100 - dy, 100 + dx, 100 + dy));
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_UP, properties, 1, 100 - dx, 100 - dy,
+                0, 0));
+
+        Keyframe twisted = view.getOverlays().get(0).getKeyframes().get(1);
+        assertEquals(1000, twisted.getTimeMillis());
+        assertEquals("350 and 20 more is 370, not 10 the long way round",
+                370f, twisted.getRotationDegrees(), 0.5f);
+    }
+
+    /** Before Android 9 the library decodes a GIF's frames itself, so they follow the time. */
+    @Test
+    @Config(sdk = 27)
+    public void aScrubbedAnimationShowsItsFrameAtTheMoment() throws IOException {
+        addGif();
+        Overlay gif = view.getOverlays().get(0);
+        view.setTime(gif.getStartMillis(), TimeUnit.MILLISECONDS);
+        Bitmap first = drawn();
+        view.setTime(gif.getStartMillis() + 150, TimeUnit.MILLISECONDS);
+        Bitmap later = drawn();
+        view.setTime(gif.getStartMillis(), TimeUnit.MILLISECONDS);
+        assertFalse("the second frame 150 ms in", first.sameAs(later));
+        assertTrue("the same frame back at the start", first.sameAs(drawn()));
+    }
+
+    /** What the view draws now. */
+    private Bitmap drawn() {
+        Bitmap bitmap = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(bitmap));
+        return bitmap;
+    }
+
+    /** An item with one keyframe's easing changed, as an app's easing picker would. */
+    private static Overlay withEasing(Overlay overlay, int index, int easing) {
+        List<Keyframe> keyframes = new ArrayList<>(overlay.getKeyframes());
+        keyframes.set(index, new Keyframe.Builder(keyframes.get(index)).setEasing(easing).build());
+        return new Overlay.Builder(overlay).setKeyframes(keyframes).build();
     }
 
     private Overlay addSticker(Bitmap bitmap, PointF at) throws IOException {

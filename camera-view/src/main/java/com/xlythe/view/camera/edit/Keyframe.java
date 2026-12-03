@@ -8,6 +8,8 @@ import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.xlythe.view.camera.ui.Motion;
+
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Arrays;
@@ -21,7 +23,7 @@ import java.util.List;
  */
 public final class Keyframe {
     /** How an item moves from the keyframe before to this one. */
-    @IntDef({EASING_LINEAR, EASING_IN, EASING_OUT, EASING_IN_OUT})
+    @IntDef({EASING_LINEAR, EASING_IN, EASING_OUT, EASING_IN_OUT, EASING_SPRING})
     @Retention(RetentionPolicy.SOURCE)
     public @interface Easing {}
 
@@ -33,6 +35,11 @@ public final class Keyframe {
     public static final int EASING_OUT = 2;
     /** Slowly at both ends and quickest halfway, on a cubic curve. */
     public static final int EASING_IN_OUT = 3;
+    /**
+     * On a spring: quickly at first, a little past the keyframe and back, and at rest by its
+     * time. A scale or opacity carried past its range stops at its end.
+     */
+    public static final int EASING_SPRING = 4;
 
     /** Which value of a keyframe {@link #valueAt} reads. */
     @IntDef({CENTER_X, CENTER_Y, SCALE, ROTATION, OPACITY})
@@ -49,6 +56,7 @@ public final class Keyframe {
     private final long mTimeMillis;
     /** The item's middle, scale, turn and opacity, by {@link Property}, each NaN where unset. */
     @NonNull private final float[] mValues;
+    /** How the item moves from the keyframe before to this one. */
     @Easing private final int mEasing;
 
     private Keyframe(long timeMillis, @NonNull float[] values, @Easing int easing) {
@@ -107,25 +115,29 @@ public final class Keyframe {
      * A value of an item at a moment, from the keyframes, in time order, that set it: held
      * before the first and after the last, and eased between two.
      *
-     * @param timeMillis the moment, in milliseconds from when the item starts showing
+     * <p>The moment is in microseconds, the unit of a video frame's presentation time, so a frame
+     * between two milliseconds gets the value at its own time rather than at a rounded one.</p>
+     *
+     * @param timeUs the moment, in microseconds from when the item starts showing
      * @param otherwise the value if no keyframe sets it
      */
     @AnyThread
     static float valueAt(@NonNull List<Keyframe> keyframes, @Property int property,
-            long timeMillis, float otherwise) {
+            long timeUs, float otherwise) {
         Keyframe before = null;
         for (Keyframe keyframe : keyframes) {
             float value = keyframe.mValues[property];
             if (Float.isNaN(value)) {
                 continue;
             }
-            if (keyframe.mTimeMillis >= timeMillis) {
-                if (before == null || keyframe.mTimeMillis == timeMillis) {
+            long keyframeUs = keyframe.mTimeMillis * 1000;
+            if (keyframeUs >= timeUs) {
+                if (before == null || keyframeUs == timeUs) {
                     return value;
                 }
                 float from = before.mValues[property];
-                float progress = (timeMillis - before.mTimeMillis)
-                        / (float) (keyframe.mTimeMillis - before.mTimeMillis);
+                long beforeUs = before.mTimeMillis * 1000;
+                float progress = (float) ((timeUs - beforeUs) / (double) (keyframeUs - beforeUs));
                 return from + (value - from) * ease(keyframe.mEasing, progress);
             }
             before = keyframe;
@@ -133,10 +145,16 @@ public final class Keyframe {
         return before == null ? otherwise : before.mValues[property];
     }
 
-    /** How far along an easing is, from 0 to 1, at a share of its time from 0 to 1. */
+    /**
+     * How far along an easing is at a share of its time from 0 to 1: from 0 to 1, except that a
+     * spring goes a little past 1 before it settles there.
+     */
     @AnyThread
     static float ease(@Easing int easing, float progress) {
         switch (easing) {
+            case EASING_SPRING:
+                // The library's one spring, so an item settles as everything else it draws does.
+                return Motion.spring(progress);
             case EASING_IN:
                 return progress * progress * progress;
             case EASING_OUT: {
@@ -206,8 +224,11 @@ public final class Keyframe {
 
     /** Builds a keyframe. */
     public static final class Builder {
+        /** When, in milliseconds from when the item starts showing. */
         private final long mTimeMillis;
-        @NonNull private final float[] mValues = unset();
+        /** The values set so far, by {@link Property}, each NaN where unset. */
+        @NonNull private final float[] mValues;
+        /** How the item moves from the keyframe before to this one. */
         @Easing private int mEasing = EASING_LINEAR;
 
         /** A keyframe at a moment, in milliseconds from when the item starts showing. */
@@ -216,6 +237,17 @@ public final class Keyframe {
                 throw new IllegalArgumentException("A keyframe is at 0 or later: " + timeMillis);
             }
             mTimeMillis = timeMillis;
+            mValues = unset();
+        }
+
+        /**
+         * Starts from another keyframe: its moment, the values it sets and leaves, and its
+         * easing, such as to change only how an item arrives there.
+         */
+        public Builder(@NonNull Keyframe keyframe) {
+            mTimeMillis = keyframe.mTimeMillis;
+            mValues = keyframe.mValues.clone();
+            mEasing = keyframe.mEasing;
         }
 
         /** Where the item's middle is, in the picture's units. */
