@@ -1095,6 +1095,81 @@ new PictureEditor(context, videoUri, positionMillis, output, new PictureEdits.Bu
     .start();
 ```
 
+Captions
+-----------------
+Captions writes subtitles for a recording as a SubRip (`.srt`) or WebVTT (`.vtt`) file beside it,
+with the recording's name, which is where players look for them. The recording itself isn't
+changed, and a viewer can turn the captions off. Cues can be added in any order, and may overlap.
+```java
+Captions captions = new Captions.Builder()
+    .addCue(0, 2400, "Happy birthday!")
+    .addCue(2400, 5100, "Make a wish.")
+    .build();
+// On a worker thread. holiday.mp4 gets holiday.srt.
+captions.write(Captions.sidecarFor(recording, CaptionFormat.SUB_RIP), CaptionFormat.SUB_RIP);
+```
+SpeechTranscriber writes the cues from what was said in a recording, with the device's own speech
+recognizer; isSupported says whether there is one. From Android 14 each caption starts as its first
+word is said; before that, within a few seconds of it. The on-device recognizer is used, or the
+default one when the on-device one lacks the language.
+```java
+SpeechTranscriber transcriber = new SpeechTranscriber(context, recording);
+transcriber.setLanguage(Locale.US);
+transcriber.setOnTranscribedListener(new SpeechTranscriber.OnTranscribedListener() {
+    @Override
+    public void onTranscribed(Captions captions) {
+        // Write them on a worker thread.
+    }
+
+    @Override
+    public void onFailed(int error) {
+        // ERROR_NO_SPEECH, ERROR_LANGUAGE_UNAVAILABLE, ...
+    }
+});
+transcriber.start();
+```
+A recording filed in the gallery is transcribed from its Uri instead. The listener is called on the
+main thread, and onProgress says how far through the recording it has got. A transcription can be
+abandoned while it runs, and reports nothing when it is.
+```java
+transcriber.cancel();
+```
+
+Live captions
+-----------------
+LiveCaptions captions a conversation as it happens, and can translate each line, for two people who
+don't share a language. Words arrive while the sentence is still being spoken, so the same line is
+reported again as more of it is heard, as it settles (isFinal), and when its translation arrives.
+Show each line by its index, replacing what was shown for that index.
+```java
+LiveCaptions captions = new LiveCaptions(context);
+captions.setTranslationLanguage(Locale.JAPANESE);
+captions.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {
+    @Override
+    public void onLiveCaption(LiveCaption caption) {
+        show(caption.getIndex(), caption.getText(), caption.getTranslation());
+    }
+
+    @Override
+    public void onFailed(int error) {}
+});
+captions.start();
+```
+start() listens to the microphone, and captioning carries on through silences until stop(). To
+caption audio the app has instead, such as the far side of a call, write it into the stream that
+start(AudioFormat) returns, and close the stream when the audio ends.
+```java
+OutputStream farSide = captions.start(new AudioFormat.Builder()
+    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+    .setSampleRate(48000)
+    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+    .build());
+```
+Translation runs on the device, with the languages its translation service has.
+isTranslationSupported says whether it has a pair, and blocks, so ask on a worker thread.
+getTranslationSettingsIntent opens the screen where the user downloads one. Without a pair, lines
+arrive untranslated, and onTranslationAvailable(false) says so.
+
 License
 -------
 
