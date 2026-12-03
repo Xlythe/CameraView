@@ -9,10 +9,12 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Debug;
 import android.os.SystemClock;
 
 import androidx.test.core.app.ActivityScenario;
@@ -25,9 +27,12 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PreviewOnlyAddOn;
 import com.xlythe.view.camera.edit.PictureEditor;
 import com.xlythe.view.camera.edit.PictureEdits;
+import com.xlythe.view.camera.viewer.ImageLoadListener;
+import com.xlythe.view.camera.viewer.LargeImageView;
 import com.xlythe.view.camera.viewer.LinearRawProbe;
 import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
+import com.xlythe.view.camera.viewer.TiledRawProbe;
 
 import org.junit.Assume;
 import org.junit.Before;
@@ -49,6 +54,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * libjxl on a device, through the add-on: libjxl's own test files decode upright at their size,
@@ -109,6 +116,13 @@ public class JxlDeviceTest {
      * to be a fixture).
      */
     private static final String FULL_CFA = "jxl-develop-input/full-cfa.dng";
+
+    /**
+     * Where the 50 MP JPEG XL CFA DNG is, under the app's own files: the uncut file's active area
+     * repeated to 8192x6144 and shown as 8160x6120, which the run script copies there
+     * (proof/dng-jxl/scripts/make_big_cfa_jxl.py makes it).
+     */
+    private static final String BIG_CFA = "jxl-develop-input/big-cfa.dng";
 
     /** The part of the full-size development kept losslessly: left, top, width and height. */
     private static final int[] FULL_REGION = {2700, 800, 1024, 1024};
@@ -707,6 +721,359 @@ public class JxlDeviceTest {
         }
         try (OutputStream out = new FileOutputStream(new File(folder, "full-cfa-timings.txt"))) {
             out.write(timings.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * A region of a raw develops exactly as that part of the whole: a CFA raw's at sample sizes
+     * 1, 2 and 4, across tile edges and with an odd crop; and a linear raw's at 1 and 2. The
+     * averaged half-size developments are kept losslessly for the host's reference.
+     */
+    @Test
+    public void aRawsRegionDevelopsExactlyAsTheWholeDoes() throws IOException {
+        File folder = developFolder();
+        File dng = copy(CFA_DNG);
+        int[][] anywhere = {{0, 0, 200, 200}, {200, 200, 300, 300}, {250, 0, 488, 200},
+                {0, 250, 488, 488}, {3, 5, 486, 487}};
+        int[][] onTheGrid = {{0, 0, 256, 256}, {256, 0, 488, 256}, {0, 256, 488, 488},
+                {100, 100, 300, 300}, {244, 244, 488, 488}};
+        Bitmap whole = LinearRawProbe.developCfa(dng, 1);
+        for (int[] r : anywhere) {
+            assertSameAsWhole("CFA", whole, r, 1,
+                    TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3], 1));
+        }
+        for (int sampleSize : new int[] {2, 4}) {
+            Bitmap smaller = LinearRawProbe.developCfa(dng, sampleSize);
+            assertEquals((488 + sampleSize - 1) / sampleSize, smaller.getWidth());
+            if (sampleSize == 2) {
+                writePng(smaller, new File(folder, "cfa-averaged-s2.png"));
+            }
+            for (int[] r : onTheGrid) {
+                if (r[0] % sampleSize == 0 && r[1] % sampleSize == 0) {
+                    assertSameAsWhole("CFA at 1/" + sampleSize, smaller, r, sampleSize,
+                            TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3],
+                                    sampleSize));
+                }
+            }
+        }
+        // The crop moved to 13, 15, a blue site first.
+        byte[] odd = asset(CFA_DNG);
+        int origin = u32(odd, entry(odd, CFA_IFD, 50719) + 8);
+        put32(odd, origin, 13);
+        put32(odd, origin + 8, 15);
+        File oddFile = file("cfa-odd-regions.dng", odd);
+        Bitmap oddWhole = LinearRawProbe.developCfa(oddFile, 1);
+        Bitmap oddHalf = LinearRawProbe.developCfa(oddFile, 2);
+        for (int[] r : onTheGrid) {
+            assertSameAsWhole("odd crop", oddWhole, r, 1,
+                    TiledRawProbe.developCfaRegion(oddFile, r[0], r[1], r[2], r[3], 1));
+            assertSameAsWhole("odd crop at 1/2", oddHalf, r, 2,
+                    TiledRawProbe.developCfaRegion(oddFile, r[0], r[1], r[2], r[3], 2));
+        }
+        // The 2048x1365 linear raw, in 352-pixel tiles.
+        Bitmap linear = LinearRawProbe.develop(dng, 1);
+        for (int[] r : new int[][] {{0, 0, 704, 352}, {300, 300, 1100, 900},
+                {1700, 1000, 2048, 1365}}) {
+            assertSameAsWhole("linear", linear, r, 1,
+                    TiledRawProbe.developRegion(dng, r[0], r[1], r[2], r[3], 1));
+        }
+        Bitmap linearHalf = LinearRawProbe.develop(dng, 2);
+        assertEquals(1024, linearHalf.getWidth());
+        assertEquals(683, linearHalf.getHeight());
+        writePng(linearHalf, new File(folder, "linear-averaged-s2.png"));
+        for (int[] r : new int[][] {{352, 352, 1056, 1056}, {300, 300, 1100, 900}}) {
+            assertSameAsWhole("linear at 1/2", linearHalf, r, 2,
+                    TiledRawProbe.developRegion(dng, r[0], r[1], r[2], r[3], 2));
+        }
+    }
+
+    /**
+     * The uncut 5472x3648 CFA raw, where the run script has put it, opened as the viewers open
+     * it: an overview developed once at 1/2 and found again, and full-detail tiles developed from
+     * the raw alone, timed, with the native heap each way takes against the old whole
+     * development and copy. Four tiles at the drake's head are kept for the host's reference.
+     */
+    @Test
+    public void aFullSizeRawDevelopsATileAtATime() throws Exception {
+        File dng = new File(mContext.getFilesDir(), FULL_CFA);
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        tileByTile(dng, "full", 5, 1);
+    }
+
+    /**
+     * The 50 MP CFA raw made from the uncut one (8160x6120 shown, 768 tiles), where the run
+     * script has put it: as {@link #aFullSizeRawDevelopsATileAtATime}, with an overview at 1/4,
+     * so tiles at 1/2 develop from the raw too.
+     */
+    @Test
+    public void aFiftyMegapixelRawDevelopsATileAtATime() throws Exception {
+        File dng = new File(mContext.getFilesDir(), BIG_CFA);
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        tileByTile(dng, "big", 7, 5);
+    }
+
+    /**
+     * Times and measures a raw opened the old way and tile by tile: the four viewer tiles from
+     * a column and row at each sample size finer than the overview are developed, stitched and
+     * kept losslessly.
+     */
+    private void tileByTile(File dng, String label, int column, int row) throws Exception {
+        File folder = developFolder();
+        StringBuilder report = new StringBuilder("cores: "
+                + Runtime.getRuntime().availableProcessors() + "\n");
+        TiledRawProbe.clearCache(mContext);
+        HeapPeak heap = new HeapPeak();
+        long start = SystemClock.elapsedRealtime();
+        assertNotNull(LinearRawProbe.rawPreview(mContext, dng));
+        report.append("before: developed whole and copied as a JPEG: ")
+                .append(SystemClock.elapsedRealtime() - start).append(" ms, ")
+                .append(heap.stop()).append('\n');
+
+        TiledRawProbe.clearCache(mContext);
+        heap = new HeapPeak();
+        start = SystemClock.elapsedRealtime();
+        TiledRawProbe.Opened opened = TiledRawProbe.open(mContext, dng,
+                TiledRawProbe.maxOverviewPixels());
+        long overviewMillis = SystemClock.elapsedRealtime() - start;
+        int overview = opened.getOverviewSampleSize();
+        assertTrue("overview at 1/" + overview, overview >= 2);
+        report.append("after: ").append(opened.getWidth()).append('x')
+                .append(opened.getHeight()).append(", overview developed at 1/").append(overview)
+                .append(" and written: ").append(overviewMillis).append(" ms\n");
+        try {
+            for (int sampleSize = 1; sampleSize < overview; sampleSize *= 2) {
+                int span = 512 * sampleSize;
+                Bitmap stitched = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(stitched);
+                int c0 = column / sampleSize;
+                int r0 = row / sampleSize;
+                for (int i = 0; i < 4; i++) {
+                    int left = (c0 + i % 2) * span;
+                    int top = (r0 + i / 2) * span;
+                    long tileStart = SystemClock.elapsedRealtime();
+                    Bitmap tile = opened.decode(left, top, left + span, top + span, sampleSize);
+                    long tileMillis = SystemClock.elapsedRealtime() - tileStart;
+                    assertNotNull(tile);
+                    assertEquals(512, tile.getWidth());
+                    assertEquals(512, tile.getHeight());
+                    canvas.drawBitmap(tile, (i % 2) * 512, (i / 2) * 512, null);
+                    tile.recycle();
+                    report.append("  tile at 1/").append(sampleSize).append(", ").append(left)
+                            .append(',').append(top).append(": ").append(tileMillis)
+                            .append(" ms\n");
+                }
+                writePng(stitched, new File(folder, label + "-tiles-s" + sampleSize + ".png"));
+                report.append("  kept: ").append(label).append("-tiles-s").append(sampleSize)
+                        .append(".png, from ").append(c0 * span).append(',').append(r0 * span)
+                        .append(", ").append(2 * span).append(" square\n");
+                stitched.recycle();
+            }
+            long coarseStart = SystemClock.elapsedRealtime();
+            Bitmap coarse = opened.decode(0, 0, opened.getWidth(), opened.getHeight(),
+                    overview * 2);
+            assertNotNull(coarse);
+            report.append("  the whole at 1/").append(overview * 2).append(" from the overview: ")
+                    .append(SystemClock.elapsedRealtime() - coarseStart).append(" ms\n");
+            coarse.recycle();
+        } finally {
+            opened.close();
+        }
+        report.append("after, in all: ").append(heap.stop()).append('\n');
+        start = SystemClock.elapsedRealtime();
+        TiledRawProbe.open(mContext, dng, TiledRawProbe.maxOverviewPixels()).close();
+        report.append("opened again, the overview found: ")
+                .append(SystemClock.elapsedRealtime() - start).append(" ms\n");
+        try (OutputStream out = new FileOutputStream(new File(folder, label + "-tiles.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * LargeImageView on the uncut raw, the old way and tile by tile: opened, then zoomed to the
+     * drake's head at full detail, then dragged across; each timed until no tile on screen is
+     * missing, screenshotted, and the native heap's peak kept.
+     */
+    @Test
+    public void theViewerZoomsIntoAFullSizeRaw() throws Exception {
+        File dng = new File(mContext.getFilesDir(), FULL_CFA);
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        zoomIn(dng, "full", FULL_REGION[0] + 512, FULL_REGION[1] + 512);
+    }
+
+    /** As {@link #theViewerZoomsIntoAFullSizeRaw}, on the 50 MP raw. */
+    @Test
+    public void theViewerZoomsIntoAFiftyMegapixelRaw() throws Exception {
+        File dng = new File(mContext.getFilesDir(), BIG_CFA);
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        zoomIn(dng, "big", 4080, 3060);
+    }
+
+    private void zoomIn(File dng, String label, float x, float y) throws Exception {
+        File folder = developFolder();
+        StringBuilder report = new StringBuilder();
+        for (boolean tiles : new boolean[] {false, true}) {
+            String mode = label + (tiles ? "-tiles" : "-copy");
+            TiledRawProbe.clearCache(mContext);
+            HeapPeak heap = new HeapPeak();
+            CountDownLatch loaded = new CountDownLatch(1);
+            AtomicBoolean failed = new AtomicBoolean();
+            AtomicReference<LargeImageView> shown = new AtomicReference<>();
+            try (ActivityScenario<JxlTestActivity> scenario =
+                    ActivityScenario.launch(JxlTestActivity.class)) {
+                long start = SystemClock.elapsedRealtime();
+                scenario.onActivity(activity -> {
+                    LargeImageView view = TiledRawProbe.newView(activity, tiles);
+                    view.setImageLoadListener(new ImageLoadListener() {
+                        @Override
+                        public void onImageLoaded() {
+                            loaded.countDown();
+                        }
+
+                        @Override
+                        public void onImageFailed() {
+                            failed.set(true);
+                            loaded.countDown();
+                        }
+                    });
+                    activity.setContentView(view);
+                    view.setFile(dng);
+                    shown.set(view);
+                });
+                assertTrue(mode + " never loaded", loaded.await(180, TimeUnit.SECONDS));
+                assertFalse(mode + " failed", failed.get());
+                LargeImageView view = shown.get();
+                report.append(mode).append(": loaded ")
+                        .append(SystemClock.elapsedRealtime() - start).append(" ms");
+                report.append(", fit sharp ").append(awaitTiles(view)).append(" ms");
+                screenshot(folder, mode + "-fit.png");
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                        () -> TiledRawProbe.zoom(view, 1f, x, y));
+                report.append(", 1:1 sharp ").append(awaitTiles(view)).append(" ms");
+                screenshot(folder, mode + "-1x.png");
+                for (int i = 0; i < 3; i++) {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                            () -> TiledRawProbe.pan(view, -300, -200));
+                    report.append(", pan ").append(awaitTiles(view)).append(" ms");
+                }
+                AtomicLong pixels = new AtomicLong();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                        () -> pixels.set(TiledRawProbe.peakPixels(view)));
+                report.append(", view's peak ").append(pixels.get() * 4 / (1024 * 1024))
+                        .append(" MB of pixels; ").append(heap.stop()).append('\n');
+            }
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, label + "-viewer.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /** Waits until no tile on screen is missing at the detail shown, and says how long. */
+    private static long awaitTiles(LargeImageView view) {
+        long start = SystemClock.elapsedRealtime();
+        AtomicInteger missing = new AtomicInteger();
+        do {
+            SystemClock.sleep(50);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                view.invalidate();
+                missing.set(TiledRawProbe.shownSampleSize(view) < 0 ? 1
+                        : TiledRawProbe.missingTiles(view));
+            });
+        } while (missing.get() > 0 && SystemClock.elapsedRealtime() - start < 120_000);
+        assertEquals("tiles still missing", 0, missing.get());
+        return SystemClock.elapsedRealtime() - start;
+    }
+
+    private void screenshot(File folder, String name) throws IOException {
+        SystemClock.sleep(300);
+        Bitmap shot = InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                .takeScreenshot();
+        assertNotNull(shot);
+        writePng(shot, new File(folder, name));
+    }
+
+    private File developFolder() {
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        return folder;
+    }
+
+    /** A region's development is pixel for pixel the whole's at the same place. */
+    private static void assertSameAsWhole(String what, Bitmap whole, int[] region, int sampleSize,
+            Bitmap part) {
+        String where = what + " " + Arrays.toString(region);
+        assertNotNull(where, part);
+        int left = region[0] / sampleSize;
+        int top = region[1] / sampleSize;
+        int width = (region[2] - region[0] + sampleSize - 1) / sampleSize;
+        int height = (region[3] - region[1] + sampleSize - 1) / sampleSize;
+        assertEquals(where, width, part.getWidth());
+        assertEquals(where, height, part.getHeight());
+        int[] ours = new int[width * height];
+        int[] theirs = new int[width * height];
+        part.getPixels(ours, 0, width, 0, 0, width, height);
+        whole.getPixels(theirs, 0, width, left, top, width, height);
+        int differ = 0;
+        for (int i = 0; i < ours.length; i++) {
+            if (ours[i] != theirs[i]) {
+                differ++;
+            }
+        }
+        assertEquals(where + ": pixels that differ", 0, differ);
+    }
+
+    /**
+     * The most the native heap, where bitmaps' pixels and libjxl's buffers live, and the Java
+     * heap hold above where they started, sampled on a thread of its own every 5 ms.
+     */
+    private static final class HeapPeak {
+        /** The native heap's bytes at the start. */
+        private final long mNativeStart;
+
+        /** The Java heap's bytes at the start. */
+        private final long mJavaStart;
+
+        /** The most bytes the native heap has held. */
+        private volatile long mNativePeak;
+
+        /** The most bytes the Java heap has held. */
+        private volatile long mJavaPeak;
+
+        /** Whether to keep sampling. */
+        private volatile boolean mRunning = true;
+
+        /** Samples. */
+        private final Thread mThread;
+
+        HeapPeak() {
+            System.gc();
+            System.runFinalization();
+            System.gc();
+            mNativeStart = Debug.getNativeHeapAllocatedSize();
+            mJavaStart = javaHeap();
+            mNativePeak = mNativeStart;
+            mJavaPeak = mJavaStart;
+            mThread = new Thread(() -> {
+                while (mRunning) {
+                    mNativePeak = Math.max(mNativePeak, Debug.getNativeHeapAllocatedSize());
+                    mJavaPeak = Math.max(mJavaPeak, javaHeap());
+                    SystemClock.sleep(5);
+                }
+            });
+            mThread.start();
+        }
+
+        private static long javaHeap() {
+            Runtime runtime = Runtime.getRuntime();
+            return runtime.totalMemory() - runtime.freeMemory();
+        }
+
+        /** Stops sampling, and says how much more each heap held at most. */
+        String stop() throws InterruptedException {
+            mRunning = false;
+            mThread.join();
+            return String.format(Locale.US, "native heap +%.0f MB, Java heap +%.0f MB at most",
+                    (mNativePeak - mNativeStart) / 1048576.0,
+                    (mJavaPeak - mJavaStart) / 1048576.0);
         }
     }
 
