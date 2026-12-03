@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.location.Location;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.util.Log;
@@ -232,6 +233,9 @@ public class ViewerFragment extends Fragment {
      */
     @MainThread
     private void transcribe() {
+        if (Build.VERSION.SDK_INT < 33) {
+            return;
+        }
         Uri uri = mUri;
         // The recognizers check for the microphone even when they read a file. The camera asks
         // for it, so it is granted once a video has been recorded here.
