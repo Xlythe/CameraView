@@ -550,6 +550,9 @@ public final class BackendMatrixDeviceTest {
      * reader of YUV planes behind that was handed buffers it could not lock, and the process
      * aborted in {@code getPlanes()}. The analyzer reads every frame's planes, as a detector
      * does.</p>
+     *
+     * <p>CameraX reads the frames through an analysis of its own, which it never shares, so they
+     * keep coming while it records. Camera2 does once a recording carries its stream (#173).</p>
      */
     @Test
     public void frameAnalysisReadsEveryFrameThroughARecording() throws Exception {
@@ -557,6 +560,7 @@ public final class BackendMatrixDeviceTest {
         DeviceState.assumeTheBackendCanRecord(backend);
         File file = temporaryFile(".mp4");
         AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger whileRecording = new AtomicInteger();
         CountDownLatch finished = new CountDownLatch(1);
 
         withOpenCamera(camera -> {
@@ -581,13 +585,24 @@ public final class BackendMatrixDeviceTest {
                 });
                 camera.startRecording(file);
             });
-            sleep(3_000);
+            awaitRecording(camera);
+            // Past the rebind, so the count is of frames from the recording's own bind.
+            sleep(500);
+            int atStart = analyzed.get();
+            sleep(2_500);
+            whileRecording.set(analyzed.get() - atStart);
             onMain(camera::stopRecording);
             assertTrue("the recording never reported on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             awaitFrames(analyzed, analyzed.get() + 2);
             onMain(camera::stopFrameAnalysis);
         });
+
+        Log.i(TAG, backend + " analyzed " + whileRecording.get() + " frames while recording");
+        if (backend == CameraView.Backend.CAMERA_X) {
+            assertTrue("frames stopped while " + backend + " recorded",
+                    whileRecording.get() >= 2);
+        }
     }
 
     /**
@@ -619,6 +634,72 @@ public final class BackendMatrixDeviceTest {
             awaitFrames(analyzed, analyzed.get() + 10);
             onMain(camera::stopFrameAnalysis);
         });
+    }
+
+    /**
+     * Frame analysis follows a lens switch: the frames after it say they come from the new lens,
+     * and from the old one again after switching back.
+     */
+    @Test
+    public void frameAnalysisFollowsALensSwitch() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger mirroredFrames = new AtomicInteger();
+        AtomicInteger rotation = new AtomicInteger(-1);
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this device has only one camera",
+                    onMain(camera::hasFrontFacingCamera));
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    onMain(() -> camera.startFrameAnalysis(frame -> {
+                        rotation.set(frame.getRotationDegrees());
+                        if (frame.isMirrored()) {
+                            mirroredFrames.incrementAndGet();
+                        }
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480)))));
+            awaitFrames(analyzed, 2);
+            assertEquals("the back lens's frames are not mirrored on " + backend,
+                    0, mirroredFrames.get());
+            int backRotation = rotation.get();
+
+            // On the main thread, as an app switches lenses.
+            onMain(camera::toggleCamera);
+            awaitCount(mirroredFrames, 2, "mirrored frames after switching to the front lens");
+            int frontRotation = rotation.get();
+            Log.i(TAG, backend + " frame rotation: back " + backRotation + ", front "
+                    + frontRotation);
+
+            onMain(camera::toggleCamera);
+            // Past the switch, so every frame counted after is the back lens's.
+            sleep(1_500);
+            int mirroredBefore = mirroredFrames.get();
+            int analyzedBefore = analyzed.get();
+            awaitFrames(analyzed, analyzedBefore + 2);
+            assertEquals("the frames say they come from the back lens again on " + backend,
+                    mirroredBefore, mirroredFrames.get());
+            assertEquals("and turn as the back lens's did", backRotation, rotation.get());
+            onMain(camera::stopFrameAnalysis);
+        });
+    }
+
+    /** Waits for a counter to reach this many. */
+    private void awaitCount(AtomicInteger counter, int count, String what) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (counter.get() < count && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue("only " + counter.get() + " of " + count + " " + what + " on " + backend,
+                counter.get() >= count);
+    }
+
+    /** Waits for the camera to say it is recording. */
+    private void awaitRecording(CameraView camera) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (!onMain(camera::isRecording) && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue(backend + " never started recording", onMain(camera::isRecording));
     }
 
     /** Waits for the camera to be open on the lens facing this way. */
