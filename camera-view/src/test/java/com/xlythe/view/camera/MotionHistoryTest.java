@@ -1,0 +1,143 @@
+package com.xlythe.view.camera;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
+
+import androidx.test.core.app.ApplicationProvider;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.shadows.SensorBuilder;
+import org.robolectric.shadows.ShadowSensorManager;
+
+import java.util.List;
+
+/**
+ * The last few seconds of motion, kept while anything holds the sensors, for pictures that come
+ * back for the readings over their exposure.
+ */
+@RunWith(RobolectricTestRunner.class)
+public class MotionHistoryTest {
+    private Context context;
+    private SensorManager sensors;
+    private MotionHistory history;
+
+    @Before
+    public void setUp() {
+        context = ApplicationProvider.getApplicationContext();
+        ShadowSensorManager.reset();
+        sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        shadowOf(sensors).addSensor(SensorBuilder.newBuilder()
+                .setType(Sensor.TYPE_GYROSCOPE).setMinDelay(1_250).build());
+        shadowOf(sensors).addSensor(SensorBuilder.newBuilder()
+                .setType(Sensor.TYPE_ACCELEROMETER).setMinDelay(2_500).build());
+        history = new MotionHistory(context);
+    }
+
+    @After
+    public void tearDown() {
+        while (history.isHeld()) {
+            history.release();
+        }
+    }
+
+    @Test
+    public void theSensorsRunWhileAnythingHoldsThem() {
+        assertFalse(shadowOf(sensors).hasListener(history));
+
+        history.hold();
+        history.hold();
+        assertTrue(shadowOf(sensors).hasListener(history));
+
+        history.release();
+        assertTrue("one still holds them", shadowOf(sensors).hasListener(history));
+
+        history.release();
+        assertFalse(shadowOf(sensors).hasListener(history));
+        assertFalse(history.isHeld());
+        history.release();
+        assertFalse("letting go once too often changes nothing", history.isHeld());
+    }
+
+    @Test
+    public void readingsAreHandedOutBetweenTwoMoments() {
+        history.hold();
+        for (int i = 0; i < 10; i++) {
+            history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 1_000_000L * i,
+                    new float[] {i, -i, 0.5f});
+        }
+        history.record(MediaTags.MotionSample.TYPE_ACCELEROMETER, 4_500_000L,
+                new float[] {0, 9.8f, 0});
+
+        List<MotionHistory.Reading> readings = history.between(3_000_000L, 5_000_000L);
+
+        assertEquals(4, readings.size());
+        assertEquals(3_000_000L, readings.get(0).timeNs);
+        assertEquals(MediaTags.MotionSample.TYPE_ACCELEROMETER, readings.get(2).type);
+        assertArrayEquals(new float[] {0, 9.8f, 0}, readings.get(2).values, 0);
+        assertArrayEquals(new float[] {5, -5, 0.5f}, readings.get(3).values, 0);
+    }
+
+    @Test
+    public void readingsOlderThanTheKeptSpanAreForgotten() {
+        history.hold();
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 0, new float[] {1, 1, 1});
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 1_000_000_000L,
+                new float[] {2, 2, 2});
+
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE,
+                MotionHistory.KEPT_NS + 500_000_000L, new float[] {3, 3, 3});
+
+        List<MotionHistory.Reading> readings = history.between(0, Long.MAX_VALUE);
+        assertEquals(2, readings.size());
+        assertEquals(1_000_000_000L, readings.get(0).timeNs);
+    }
+
+    @Test
+    public void aFullRingKeepsTheNewest() {
+        history.hold();
+        // A sensor far faster than any phone's: 20,000 readings within a second.
+        for (int i = 0; i < 20_000; i++) {
+            history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 50_000L * i,
+                    new float[] {i, 0, 0});
+        }
+
+        List<MotionHistory.Reading> readings = history.between(0, Long.MAX_VALUE);
+
+        assertEquals(8_000, readings.size());
+        assertEquals(19_999, readings.get(readings.size() - 1).values[0], 0);
+        assertEquals(12_000, readings.get(0).values[0], 0);
+    }
+
+    @Test
+    public void lettingGoForgetsWhatWasRead() {
+        history.hold();
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 1, new float[] {1, 1, 1});
+        history.release();
+
+        history.hold();
+        assertTrue(history.between(0, Long.MAX_VALUE).isEmpty());
+    }
+
+    @Test
+    public void aDeviceWithoutTheSensorsIsHeldButReadsNothing() {
+        ShadowSensorManager.reset();
+        MotionHistory bare = new MotionHistory(context);
+
+        bare.hold();
+
+        assertTrue(bare.isHeld());
+        assertFalse(shadowOf(sensors).hasListener(bare));
+        bare.release();
+    }
+}

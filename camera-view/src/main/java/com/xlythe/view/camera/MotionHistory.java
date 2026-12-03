@@ -1,0 +1,216 @@
+package com.xlythe.view.camera;
+
+import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+
+import androidx.annotation.AnyThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Reads the gyroscope and accelerometer for as long as anything holds it, and keeps the last few
+ * seconds of what they read, in the device's axes and on the elapsed-realtime clock their events
+ * are stamped with.
+ *
+ * <p>A picture taken in a burst asks it for the readings over its own exposure, which come in
+ * after the picture is taken, so the readings are kept a while rather than handed out as they
+ * arrive. Each holder starts the sensors if none was holding them, and the last to let go stops
+ * them, so nothing is read while nothing wants it.</p>
+ *
+ * <p>It reads at the rate a recording does: as fast as the sensors go for an app that holds
+ * {@code HIGH_SAMPLING_RATE_SENSORS}, and 200 and 50 times a second otherwise.</p>
+ */
+final class MotionHistory implements SensorEventListener {
+    private static final String TAG = "MotionHistory";
+
+    /** How long readings are kept: long enough for the slowest picture to come back for them. */
+    @VisibleForTesting
+    static final long KEPT_NS = 4_000_000_000L;
+
+    /** How often the gyroscope is read without the permission: 200 times a second. */
+    private static final int GYROSCOPE_PERIOD_US = 5_000;
+
+    /** How often the accelerometer is read without it: 50 times a second. */
+    private static final int ACCELEROMETER_PERIOD_US = 20_000;
+
+    /**
+     * How many readings fit: four seconds of both sensors at a thousand times a second, which
+     * no phone's sensors outrun.
+     */
+    private static final int CAPACITY = 8_000;
+
+    /** One reading, in the device's axes. */
+    static final class Reading {
+        /** A gyroscope's or accelerometer's type, as CAMM numbers them. */
+        @MediaTags.MotionSample.Type
+        final int type;
+
+        /** When the sensor read it, on the elapsed-realtime clock, in nanoseconds. */
+        final long timeNs;
+
+        /** What it read, along the device's x, y and z. */
+        @NonNull
+        final float[] values;
+
+        Reading(@MediaTags.MotionSample.Type int type, long timeNs, @NonNull float[] values) {
+            this.type = type;
+            this.timeNs = timeNs;
+            this.values = values;
+        }
+    }
+
+    /** The sensors, or null where the device has no sensor service. */
+    @Nullable
+    private final SensorManager mSensorManager;
+
+    /** The app, which says whether it may read the sensors at their full rate. */
+    @NonNull
+    private final Context mContext;
+
+    /** Where sensor events arrive, while held. Guarded by this. */
+    @Nullable
+    private HandlerThread mThread;
+
+    /** How many hold the sensors. Guarded by this. */
+    private int mHolders;
+
+    /** The readings' types, a ring of {@link #CAPACITY}. Guarded by this. */
+    private final int[] mTypes = new int[CAPACITY];
+
+    /** The readings' times. Guarded by this. */
+    private final long[] mTimes = new long[CAPACITY];
+
+    /** The readings' values, three to a reading. Guarded by this. */
+    private final float[] mValues = new float[CAPACITY * 3];
+
+    /** Where the next reading goes in the ring. Guarded by this. */
+    private int mNext;
+
+    /** How many readings the ring holds. Guarded by this. */
+    private int mCount;
+
+    MotionHistory(@NonNull Context context) {
+        Context application = context.getApplicationContext();
+        mContext = application == null ? context : application;
+        mSensorManager = (SensorManager) mContext.getSystemService(Context.SENSOR_SERVICE);
+    }
+
+    /** Starts the sensors, unless something already holds them. */
+    @AnyThread
+    synchronized void hold() {
+        if (mHolders++ > 0 || mSensorManager == null) {
+            return;
+        }
+        Sensor gyroscope = mSensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        Sensor accelerometer = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (gyroscope == null && accelerometer == null) {
+            return;
+        }
+        mThread = new HandlerThread(TAG);
+        mThread.start();
+        Handler handler = new Handler(mThread.getLooper());
+        boolean fullRate = MotionRecorder.mayReadAtFullRate(mContext);
+        if (gyroscope != null) {
+            mSensorManager.registerListener(this, gyroscope,
+                    MotionRecorder.periodUs(gyroscope, GYROSCOPE_PERIOD_US, fullRate), handler);
+        }
+        if (accelerometer != null) {
+            mSensorManager.registerListener(this, accelerometer,
+                    MotionRecorder.periodUs(accelerometer, ACCELEROMETER_PERIOD_US, fullRate),
+                    handler);
+        }
+    }
+
+    /**
+     * Lets go of the sensors, which stops them and forgets what they read if nothing else holds
+     * them.
+     */
+    @AnyThread
+    synchronized void release() {
+        if (mHolders == 0 || --mHolders > 0) {
+            return;
+        }
+        if (mSensorManager != null) {
+            mSensorManager.unregisterListener(this);
+        }
+        if (mThread != null) {
+            if (Build.VERSION.SDK_INT >= 18) {
+                mThread.quitSafely();
+            } else {
+                mThread.quit();
+            }
+            mThread = null;
+        }
+        mNext = 0;
+        mCount = 0;
+    }
+
+    /** Whether anything holds the sensors. */
+    @AnyThread
+    synchronized boolean isHeld() {
+        return mHolders > 0;
+    }
+
+    /**
+     * The readings kept from one moment to another, inclusive, on the elapsed-realtime clock, in
+     * the order they were read.
+     */
+    @AnyThread
+    @NonNull
+    synchronized List<Reading> between(long fromNs, long toNs) {
+        List<Reading> readings = new ArrayList<>();
+        int first = (mNext - mCount + CAPACITY) % CAPACITY;
+        for (int i = 0; i < mCount; i++) {
+            int at = (first + i) % CAPACITY;
+            long timeNs = mTimes[at];
+            if (timeNs >= fromNs && timeNs <= toNs) {
+                readings.add(new Reading(mTypes[at], timeNs, new float[] {
+                        mValues[at * 3], mValues[at * 3 + 1], mValues[at * 3 + 2]}));
+            }
+        }
+        return readings;
+    }
+
+    @Override
+    public void onSensorChanged(@NonNull SensorEvent event) {
+        int type = event.sensor.getType() == Sensor.TYPE_GYROSCOPE
+                ? MediaTags.MotionSample.TYPE_GYROSCOPE
+                : MediaTags.MotionSample.TYPE_ACCELEROMETER;
+        record(type, event.timestamp, event.values);
+    }
+
+    @Override
+    public void onAccuracyChanged(@NonNull Sensor sensor, int accuracy) {}
+
+    /**
+     * Keeps a reading, and forgets those older than {@link #KEPT_NS} before it, or the oldest when
+     * the ring is full.
+     */
+    @VisibleForTesting
+    synchronized void record(@MediaTags.MotionSample.Type int type, long timeNs,
+            @NonNull float[] values) {
+        if (values.length < 3) {
+            return;
+        }
+        while (mCount > 0 && mTimes[(mNext - mCount + CAPACITY) % CAPACITY] < timeNs - KEPT_NS) {
+            mCount--;
+        }
+        mTypes[mNext] = type;
+        mTimes[mNext] = timeNs;
+        mValues[mNext * 3] = values[0];
+        mValues[mNext * 3 + 1] = values[1];
+        mValues[mNext * 3 + 2] = values[2];
+        mNext = (mNext + 1) % CAPACITY;
+        mCount = Math.min(mCount + 1, CAPACITY);
+    }
+}
