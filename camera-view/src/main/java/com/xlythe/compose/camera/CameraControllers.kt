@@ -17,6 +17,7 @@ import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.BackgroundReplacer
+import com.xlythe.view.camera.gl.FaceMask
 import java.io.File
 
 private const val TAG = "CameraController"
@@ -196,6 +197,10 @@ internal class HoistedCameraController : CameraController {
     override fun exitBackgroundReplacement() {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
     }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean =
+        target("applyFaceMask")?.applyFaceMask(mask) ?: false
 
     /** A key while no camera shows this controller is not taken, and goes elsewhere. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
