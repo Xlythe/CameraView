@@ -1,4 +1,4 @@
-package com.xlythe.view.camera.edit;
+package com.xlythe.view.camera.ui;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -11,7 +11,7 @@ import java.util.List;
  * Tracing the outlines of a selection's mask: where they run, which way round, which are kept,
  * and how one is turned to match a loop.
  */
-public class SelectionContourTest {
+public class ContourTest {
     /** Points per outline in these tests. */
     private static final int POINTS = 128;
 
@@ -20,7 +20,7 @@ public class SelectionContourTest {
         byte[] mask = new byte[120 * 100];
         disc(mask, 120, 60, 50, 30);
 
-        List<float[]> outlines = SelectionContour.trace(mask, 120, 100, POINTS, 0.02f, 6);
+        List<float[]> outlines = Contour.trace(mask, 120, 100, POINTS, 0.02f, 6);
 
         assertEquals(1, outlines.size());
         float[] outline = outlines.get(0);
@@ -29,7 +29,7 @@ public class SelectionContourTest {
             double r = Math.hypot(outline[i * 2] - 60, outline[i * 2 + 1] - 50);
             assertEquals("point " + i + " lies on the edge", 30, r, 1.2);
         }
-        assertTrue("clockwise on screen", SelectionContour.signedArea(outline, POINTS) > 0);
+        assertTrue("clockwise on screen", Contour.signedArea(outline, POINTS) > 0);
     }
 
     @Test
@@ -37,7 +37,7 @@ public class SelectionContourTest {
         byte[] mask = new byte[120 * 100];
         rect(mask, 120, 20, 30, 100, 70);
 
-        float[] outline = SelectionContour.trace(mask, 120, 100, POINTS, 0.02f, 6).get(0);
+        float[] outline = Contour.trace(mask, 120, 100, POINTS, 0.02f, 6).get(0);
 
         double perimeter = 2 * (80 + 40);
         for (int i = 0; i < POINTS; i++) {
@@ -54,7 +54,7 @@ public class SelectionContourTest {
         disc(mask, 200, 50, 50, 20);
         disc(mask, 200, 140, 50, 35);
 
-        List<float[]> outlines = SelectionContour.trace(mask, 200, 100, POINTS, 0.02f, 6);
+        List<float[]> outlines = Contour.trace(mask, 200, 100, POINTS, 0.02f, 6);
 
         assertEquals(2, outlines.size());
         assertCentredOn(outlines.get(0), 140, 50);
@@ -74,7 +74,7 @@ public class SelectionContourTest {
             }
         }
 
-        List<float[]> outlines = SelectionContour.trace(mask, 120, 120, POINTS, 0.02f, 6);
+        List<float[]> outlines = Contour.trace(mask, 120, 120, POINTS, 0.02f, 6);
 
         assertEquals("only the outside", 1, outlines.size());
         float[] outline = outlines.get(0);
@@ -91,8 +91,8 @@ public class SelectionContourTest {
         // A speck of 2 by 2, far below 2% of the biggest.
         rect(mask, 300, 250, 50, 252, 52);
 
-        assertEquals(2, SelectionContour.trace(mask, 300, 100, POINTS, 0.02f, 6).size());
-        assertEquals(1, SelectionContour.trace(mask, 300, 100, POINTS, 0.02f, 1).size());
+        assertEquals(2, Contour.trace(mask, 300, 100, POINTS, 0.02f, 6).size());
+        assertEquals(1, Contour.trace(mask, 300, 100, POINTS, 0.02f, 1).size());
     }
 
     @Test
@@ -106,7 +106,7 @@ public class SelectionContourTest {
             }
         }
 
-        float[] outline = SelectionContour.trace(mask, 100, 20, POINTS, 0.02f, 6).get(0);
+        float[] outline = Contour.trace(mask, 100, 20, POINTS, 0.02f, 6).get(0);
 
         float left = Float.MAX_VALUE;
         for (int i = 0; i < POINTS; i++) {
@@ -123,10 +123,10 @@ public class SelectionContourTest {
         rect(mask, width, 1000, 800, 3000, 2200);
 
         long start = System.nanoTime();
-        float[] outline = SelectionContour.trace(mask, width, height, POINTS, 0.02f, 6).get(0);
+        float[] outline = Contour.trace(mask, width, height, POINTS, 0.02f, 6).get(0);
         long millis = (System.nanoTime() - start) / 1_000_000;
 
-        int block = SelectionContour.block(width, height);
+        int block = Contour.block(width, height);
         assertEquals("16 pixels a cell", 16, block);
         for (int i = 0; i < POINTS; i++) {
             float x = outline[i * 2];
@@ -144,8 +144,8 @@ public class SelectionContourTest {
         byte[] mask = new byte[100 * 50];
         rect(mask, 100, 0, 0, 50, 50);
 
-        float[] outline = SelectionContour.trace(mask, 100, 50, POINTS, 0.02f, 6).get(0);
-        float[] visible = SelectionContour.visibility(outline, 100, 50);
+        float[] outline = Contour.trace(mask, 100, 50, POINTS, 0.02f, 6).get(0);
+        float[] visible = Contour.visibility(outline, 100, 50);
 
         int shown = 0;
         for (int i = 0; i < POINTS; i++) {
@@ -161,7 +161,7 @@ public class SelectionContourTest {
 
     @Test
     public void anEmptyMaskHasNoOutlines() {
-        assertTrue(SelectionContour.trace(new byte[40 * 40], 40, 40, POINTS, 0.02f, 6)
+        assertTrue(Contour.trace(new byte[40 * 40], 40, 40, POINTS, 0.02f, 6)
                 .isEmpty());
     }
 
@@ -174,7 +174,7 @@ public class SelectionContourTest {
                 {0, 255, 0, 0},
                 {0, 0, 255, 0},
                 {0, 0, 0, 0}});
-        assertEquals(2, SelectionContour.march(apart, 4, 4).size());
+        assertEquals(2, Contour.march(apart, 4, 4).size());
 
         // The other two corners are outside, but bright enough to lift the middle over half.
         float[] joined = grid(new float[][] {
@@ -182,7 +182,7 @@ public class SelectionContourTest {
                 {0, 255, 30, 0},
                 {0, 30, 255, 0},
                 {0, 0, 0, 0}});
-        assertEquals(1, SelectionContour.march(joined, 4, 4).size());
+        assertEquals(1, Contour.march(joined, 4, 4).size());
     }
 
     @Test
@@ -200,11 +200,11 @@ public class SelectionContourTest {
             outline[i * 2 + 1] = (float) (100 + 40 * Math.sin(b));
         }
 
-        float[] turned = SelectionContour.alignTo(loop, outline);
+        float[] turned = Contour.alignTo(loop, outline);
 
         assertEquals("the loop's way round",
-                SelectionContour.signedArea(loop, count) > 0,
-                SelectionContour.signedArea(turned, count) > 0);
+                Contour.signedArea(loop, count) > 0,
+                Contour.signedArea(turned, count) > 0);
         for (int i = 0; i < count; i++) {
             double loopAngle = Math.atan2(loop[i * 2 + 1] - 100, loop[i * 2] - 100);
             double turnedAngle = Math.atan2(turned[i * 2 + 1] - 100, turned[i * 2] - 100);
@@ -218,7 +218,7 @@ public class SelectionContourTest {
     public void resamplingAnOpenLineKeepsItsEnds() {
         float[] line = {0, 0, 10, 0, 10, 30};
 
-        float[] even = SelectionContour.resample(line, 3, false, 5);
+        float[] even = Contour.resample(line, 3, false, 5);
 
         assertEquals(0, even[0], 1e-4);
         assertEquals(0, even[1], 1e-4);

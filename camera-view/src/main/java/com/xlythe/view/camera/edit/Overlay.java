@@ -57,6 +57,9 @@ public final class Overlay implements Parcelable {
     /** The time an item shows until when it shows to the end. */
     public static final long UNSET_TIME = -1;
 
+    /** The least scale a pose keeps when a spring carries it past a keyframe near nothing. */
+    private static final float MIN_POSE_SCALE = 1e-3f;
+
     /** What the item is called across edits. */
     @NonNull private final String mId;
     @Kind private final int mKind;
@@ -225,6 +228,13 @@ public final class Overlay implements Parcelable {
         return timeMillis >= mStartMillis && (mEndMillis == UNSET_TIME || timeMillis < mEndMillis);
     }
 
+    /** Whether the item shows at a moment of a video, in microseconds, such as a frame's. */
+    @AnyThread
+    boolean isShownAtMicros(long timeUs) {
+        return timeUs >= mStartMillis * 1000
+                && (mEndMillis == UNSET_TIME || timeUs < mEndMillis * 1000);
+    }
+
     /** How opaque the item is where no keyframe says otherwise, from 0 for invisible to 1. */
     @AnyThread
     public float getOpacity() {
@@ -251,19 +261,33 @@ public final class Overlay implements Parcelable {
     @AnyThread
     @NonNull
     public Overlay at(long timeMillis) {
+        return atMicros(timeMillis * 1000);
+    }
+
+    /**
+     * The item as it stands at a moment of a video in microseconds, as {@link #at(long)} says:
+     * the unit of a frame's presentation time, so an export draws each frame at its own moment
+     * rather than at the millisecond before it.
+     */
+    @AnyThread
+    @NonNull
+    Overlay atMicros(long timeUs) {
         if (mKeyframes.isEmpty()) {
             return this;
         }
-        long time = timeMillis - mStartMillis;
+        long sinceStartUs = timeUs - mStartMillis * 1000;
         Builder builder = new Builder(this)
-                .setCenter(Keyframe.valueAt(mKeyframes, Keyframe.CENTER_X, time, mCenterX),
-                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, time, mCenterY))
-                .setRotationDegrees(
-                        Keyframe.valueAt(mKeyframes, Keyframe.ROTATION, time, mRotationDegrees));
-        // Every keyframe's scale is positive and its opacity within 0 to 1, and no easing
-        // overshoots its ends, so these stay in range without the setters' checks.
-        builder.mScale = Keyframe.valueAt(mKeyframes, Keyframe.SCALE, time, mScale);
-        builder.mOpacity = Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, time, mOpacity);
+                .setCenter(
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_X, sinceStartUs, mCenterX),
+                        Keyframe.valueAt(mKeyframes, Keyframe.CENTER_Y, sinceStartUs, mCenterY))
+                .setRotationDegrees(Keyframe.valueAt(
+                        mKeyframes, Keyframe.ROTATION, sinceStartUs, mRotationDegrees));
+        // A spring carries a value a little past its keyframe, which for a scale near nothing or
+        // an opacity near its ends would leave the range; there it stops at the end instead.
+        builder.mScale = Math.max(MIN_POSE_SCALE,
+                Keyframe.valueAt(mKeyframes, Keyframe.SCALE, sinceStartUs, mScale));
+        builder.mOpacity = Math.max(0f, Math.min(1f,
+                Keyframe.valueAt(mKeyframes, Keyframe.OPACITY, sinceStartUs, mOpacity)));
         builder.mKeyframes = Collections.emptyList();
         return builder.build();
     }
