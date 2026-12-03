@@ -50,6 +50,13 @@ import java.util.concurrent.ExecutionException;
  * {@code interactive_segmentation.task} model, in the app's assets under {@link #DEFAULT_MODEL_ASSET} or in
  * a file. The model segments whatever is under the tap, or at the middle of the loop, so each
  * selection runs it again. Without MediaPipe or the model it selects people, as above.</p>
+ *
+ * <p>Where the app adds ML Kit's subject segmentation,
+ * {@code com.google.android.gms:play-services-mlkit-subject-segmentation}, on API 24 and up,
+ * the subjects are every foreground subject rather than people alone: pets, things and people,
+ * each apart from the others even where they touch. {@link #selectSubjects()} takes them all
+ * with no tap or loop, for an app that offers to pick a subject. Google Play services downloads
+ * its model; until it has, the selfie segmenter stands in.</p>
  */
 @RequiresApi(21)
 public final class ObjectSelector implements Closeable {
@@ -108,17 +115,28 @@ public final class ObjectSelector implements Closeable {
     static final class Grid {
         /** One confidence a cell, row major. */
         final float[] confidence;
+        /**
+         * Which object each cell belongs to, from 1, with 0 for the background; or null where
+         * the segmenter can't tell objects apart and touching cells are taken as one.
+         */
+        @Nullable final int[] labels;
         /** The grid's width in cells. */
         final int width;
         /** The grid's height in cells. */
         final int height;
 
         Grid(@NonNull float[] confidence, int width, int height) {
-            if (confidence.length != width * height || width <= 0 || height <= 0) {
+            this(confidence, null, width, height);
+        }
+
+        Grid(@NonNull float[] confidence, @Nullable int[] labels, int width, int height) {
+            if (confidence.length != width * height || width <= 0 || height <= 0
+                    || (labels != null && labels.length != confidence.length)) {
                 throw new IllegalArgumentException(
                         "A " + width + "x" + height + " grid needs that many confidences");
             }
             this.confidence = confidence;
+            this.labels = labels;
             this.width = width;
             this.height = height;
         }
@@ -126,9 +144,12 @@ public final class ObjectSelector implements Closeable {
 
     /** The picture the objects are picked from. */
     private final Bitmap mPicture;
-    /** Segments it for people, or null where {@link #mPointSource} picks out any object. */
+    /**
+     * Segments it for its subjects. Made with the selector, except where {@link #mPointSource}
+     * picks out each object, when {@link #selectSubjects()} makes it. Guarded by this.
+     */
     @Nullable
-    private final MaskSource mSource;
+    private MaskSource mSource;
     /** Segments the object at each selection's point, or null to select people. */
     @Nullable
     private final PointSource mPointSource;
@@ -150,7 +171,7 @@ public final class ObjectSelector implements Closeable {
      * @throws IllegalStateException if the segmenter is missing; see {@link #isAvailable()}
      */
     public ObjectSelector(@NonNull Bitmap picture) {
-        this(picture, newMlKitSource());
+        this(picture, newMaskSource());
     }
 
     /**
@@ -182,7 +203,16 @@ public final class ObjectSelector implements Closeable {
     ObjectSelector(@NonNull Bitmap picture, @Nullable PointSource pointSource) {
         mPicture = picture;
         mPointSource = pointSource;
-        mSource = pointSource == null ? newMlKitSource() : null;
+        mSource = pointSource == null ? newMaskSource() : null;
+    }
+
+    /** Selects with both: each object through the point source, the subjects through the mask. */
+    @VisibleForTesting
+    ObjectSelector(@NonNull Bitmap picture, @NonNull PointSource pointSource,
+            @NonNull MaskSource source) {
+        mPicture = picture;
+        mPointSource = pointSource;
+        mSource = source;
     }
 
     @VisibleForTesting
@@ -202,12 +232,18 @@ public final class ObjectSelector implements Closeable {
     }
 
     /**
-     * Whether ML Kit's selfie segmentation is in this app.
+     * Whether a segmenter that finds subjects is in this app: ML Kit's selfie segmentation, or
+     * its subject segmentation on API 24 and up.
      *
      * <p>Checked by name and without initializing the class, so a missing dependency is a false
      * here rather than a NoClassDefFoundError out of the constructor.</p>
      */
     public static boolean isAvailable() {
+        return isSelfieAvailable() || MlKitSubjectSource.isAvailable();
+    }
+
+    /** Whether ML Kit's selfie segmentation is in this app. */
+    private static boolean isSelfieAvailable() {
         try {
             Class.forName(ML_KIT_CLASS, false, ObjectSelector.class.getClassLoader());
             return true;
@@ -241,6 +277,47 @@ public final class ObjectSelector implements Closeable {
         }
         return select(SelectionMath.pictureMask(grid.confidence, mLabels, grid.width,
                 grid.height, null, label, mPicture.getWidth(), mPicture.getHeight()), true);
+    }
+
+    /**
+     * Picks every subject in the picture at once, with no tap or loop: the foreground subjects
+     * ML Kit's subject segmentation finds where the app has it, or the people the selfie
+     * segmenter finds. An app that offers to pick a subject shows these, then picks the one the
+     * user taps with {@link #selectAt}.
+     *
+     * <p>The picture is segmented once for this and for every tap or loop that isn't left to
+     * MediaPipe's interactive segmenter.</p>
+     *
+     * @return every subject as one selection, or null where there is none or the picture could
+     *     not be segmented
+     */
+    @WorkerThread
+    @Nullable
+    public synchronized Selection selectSubjects() {
+        if (mSource == null && mPointSource != null && isAvailable()) {
+            try {
+                mSource = newMaskSource();
+            } catch (IllegalStateException error) {
+                Log.w(TAG, "No segmenter to find the subjects with", error);
+            }
+        }
+        if (!segment()) {
+            return null;
+        }
+        Grid grid = mGrid;
+        int count = 0;
+        for (int label : mLabels) {
+            count = Math.max(count, label);
+        }
+        if (count == 0) {
+            return null;
+        }
+        boolean[] taken = new boolean[count + 1];
+        for (int label = 1; label <= count; label++) {
+            taken[label] = true;
+        }
+        return select(SelectionMath.pictureMask(grid.confidence, mLabels, grid.width,
+                grid.height, taken, 0, mPicture.getWidth(), mPicture.getHeight()), true);
     }
 
     /**
@@ -382,7 +459,8 @@ public final class ObjectSelector implements Closeable {
         }
         try {
             Grid grid = source.segment(mPicture);
-            mLabels = SelectionMath.label(grid.confidence, grid.width, grid.height);
+            mLabels = grid.labels != null ? grid.labels
+                    : SelectionMath.label(grid.confidence, grid.width, grid.height);
             mGrid = grid;
             return true;
         } catch (IOException | RuntimeException error) {
@@ -481,11 +559,34 @@ public final class ObjectSelector implements Closeable {
         }
     }
 
+    /**
+     * ML Kit's subject segmentation where the app has it, with the selfie segmenter standing in
+     * until its model is there; the selfie segmenter alone otherwise.
+     *
+     * @throws IllegalStateException with neither
+     */
+    @NonNull
+    private static MaskSource newMaskSource() {
+        if (MlKitSubjectSource.isAvailable()) {
+            try {
+                MaskSource subjects = new MlKitSubjectSource();
+                Log.i(TAG, "Finding subjects with ML Kit's subject segmentation");
+                return isSelfieAvailable()
+                        ? new FallbackSource(subjects, ObjectSelector::newMlKitSource) : subjects;
+            } catch (RuntimeException | LinkageError error) {
+                Log.e(TAG, "ML Kit's subject segmentation could not start", error);
+            }
+        }
+        return newMlKitSource();
+    }
+
     @NonNull
     private static MaskSource newMlKitSource() {
-        if (!isAvailable()) {
-            throw new IllegalStateException("Selecting objects needs ML Kit's selfie"
-                    + " segmentation: add com.google.mlkit:segmentation-selfie to the app");
+        if (!isSelfieAvailable()) {
+            throw new IllegalStateException("Selecting objects needs ML Kit's selfie or subject"
+                    + " segmentation: add com.google.mlkit:segmentation-selfie or"
+                    + " com.google.android.gms:play-services-mlkit-subject-segmentation to the"
+                    + " app");
         }
         try {
             return new MlKitSource();
