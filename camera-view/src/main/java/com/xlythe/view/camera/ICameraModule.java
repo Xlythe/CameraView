@@ -40,6 +40,8 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
@@ -800,8 +802,165 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        attachAmbientConditions(Collections.singletonList(file),
+        List<MotionRecorder.Reading> motion = mMotion == null || file == null
+                ? null : mMotion.takeReadings();
+        if (motion == null || motion.isEmpty()) {
+            videoConfirmation(file).run();
+            return;
+        }
+        // The motion track is written off the thread the recording ended on, before the ambient
+        // conditions, and the view hears of the video once its file is finished. Where the track
+        // is timed from is read on the main thread's next turn: frames captured before the stop
+        // can still be queued there behind it, and the last of them is the video's last.
+        MotionRecorder recorder = mMotion;
+        Runnable confirmation = videoConfirmation(file);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
+            MOTION_WRITER.execute(() -> {
+                MotionRecorder.writeQuietly(file, motion, anchors);
+                onMainThread(confirmation);
+            });
+        });
+    }
+
+    /**
+     * Records the ambient conditions in a finished video and then shows it, as a task for the
+     * main thread, made apart from the writer's task that posts it so each runs on the thread it
+     * says.
+     */
+    @NonNull
+    private Runnable videoConfirmation(@Nullable File file) {
+        return () -> attachAmbientConditions(Collections.singletonList(file),
                 () -> mView.showVideoConfirmation(file));
+    }
+
+    /**
+     * Records the camera's motion with each video, or null before the first one. Volatile, as
+     * the camera's threads tell it of frames.
+     */
+    @Nullable
+    private volatile MotionRecorder mMotion;
+
+    /** Where every module writes a finished recording's motion track, one at a time. */
+    private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
+
+    /**
+     * Starts recording the gyroscope and accelerometer for a video that is starting now, in the
+     * axes of the camera recording it.
+     */
+    void startRecordingMotion() {
+        if (mMotion == null) {
+            mMotion = new MotionRecorder(getContext());
+        }
+        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale(),
+                uprightRecordingTurn());
+    }
+
+    /**
+     * How far the sensor's picture turns clockwise to stand upright, unmirrored, with the screen
+     * as it is now: the turn a recorder that stores the sensor's picture tags its file with. Not
+     * the preview's turn, which the old camera API takes the other way round for a front camera,
+     * because it mirrors that preview after turning it.
+     */
+    int uprightRecordingTurn() {
+        return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(),
+                isUsingFrontFacingCamera(), false);
+    }
+
+    /**
+     * How much longer the next recording shows a moment than it took: a slow-motion recording's
+     * capture rate over the rate it plays at, and 1 for any other.
+     */
+    private double recordingTimeScale() {
+        int frameRate = getSlowMotionFrameRate();
+        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
+            return 1;
+        }
+        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+    }
+
+    /**
+     * Notes that the recorder starts taking frames now, so the camera's motion is timed from the
+     * first frame it takes. Each backend calls it just before its recorder starts, or, where the
+     * recorder starts on its own, as soon as it says it has.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStarted() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStarted();
+        }
+    }
+
+    /**
+     * Notes that the recorder is told to stop now, so the camera's motion is timed back from the
+     * last frame captured before it. Each backend calls it just before it tells its recorder to
+     * stop.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStopping() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStopping();
+        }
+    }
+
+    /**
+     * Notes that the recorder ended on its own at a duration or size limit, so the stop that
+     * follows says nothing about its last frame.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStoppedItself() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStoppedItself();
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame, by its timestamp, as a backend sees each one while
+     * recording, up to and past the recorder's stop.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrame(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onFrame(timestampNs);
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
+     * backend that hears of frames only that way. The preview shows frames late and skips some,
+     * so the frames it never showed before the recorder's stop are counted along the frame rate.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrameShown(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onShownFrame(timestampNs);
+        }
+    }
+
+    /** Stops reading the sensors, keeping what they read for the video being finished. */
+    void stopRecordingMotion() {
+        if (mMotion != null) {
+            mMotion.stop();
+        }
+    }
+
+    /**
+     * How far the active camera's sensor turns its picture clockwise to stand it upright on the
+     * device in its natural orientation, as Camera2 says it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected int getSensorOrientation() {
+        return 0;
     }
 
     /**
@@ -898,6 +1057,9 @@ public abstract class ICameraModule {
     }
 
     public void onVideoFailed() {
+        if (mMotion != null) {
+            mMotion.discard();
+        }
         mView.onVideoFailed();
     }
 

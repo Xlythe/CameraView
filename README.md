@@ -18,6 +18,12 @@ dependencies {
 }
 ```
 
+A few features use a library only if you add it, and report that they're unsupported without it:
+- **Object selection beyond people, and the palm timer:** `com.google.mediapipe:tasks-vision`, with
+  Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
+- **The smile shutter:** `com.google.mlkit:face-detection`.
+- **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under JPEG XL below.
+
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
 If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
@@ -49,32 +55,34 @@ Camera
 -----------------
 Camera is a Composable that simplifies the Android Camera APIs.
 
-Camera includes the optional attributes quality [max, high, medium, low],
-flash [auto, on, off], lensFacing [back, front], maxVideoDuration [milliseconds],
-maxVideoSize [bytes], pinchToZoom [boolean], imageConfirmationEnabled [boolean],
-videoConfirmationEnabled [boolean] and matchPreviewAspectRatioEnabled [boolean].
+Camera takes its settings and its controller hoisted. The settings are state you read and change,
+and they are saved, so they survive a rotation and process death. The controller takes pictures and
+recordings, and says what the camera can do.
 ```kotlin
-val cameraController = remember { mutableStateOf<CameraController?>(null) }
-Camera(
-    modifier = Modifier,
-    quality = Quality.HIGH,
-    lensFacing = LensFacing.BACK,
-    maxVideoDuration = 10000,
-    maxVideoSize = 10000000,
-    controller = cameraController
-)
+val settings = rememberCameraSettings {
+    quality = Quality.HIGH
+    lensFacing = LensFacing.BACK
+    maxVideoDuration = 10000
+    maxVideoSize = 10000000
+}
+val cameraController = rememberCameraController()
+Camera(settings = settings, controller = cameraController, modifier = Modifier)
 ```
 
-Camera also accepts zoomRatio [minZoomRatio to maxZoomRatio, or null to leave the zoom to
-pinchToZoom], animateZoom [boolean], shutterSoundEnabled [boolean], shutterSound [raw resource],
-pictureQuality [1 to 100], colorSpace [srgb, displayP3],
-pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureCompensation to
-maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
-dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
-stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], frameRenderer [FrameRenderer,
-see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera
-can do all of these, so CameraState below says which this one supports.
+CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
+[back, front], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
+gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
+videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
+[minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
+shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
+[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation
+[minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
+torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
+auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean] and
+levelEnabled [boolean]. Camera also takes frameRenderer
+[FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
+every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -83,21 +91,13 @@ back when the HDR preview ends, the camera closes or the Camera leaves the compo
 preview is drawn as an SDR one is, so every modifier applies to it as before. While the window is
 in HDR colour mode, a fade over a saturated colour blends a little differently.
 
-Pass a state to be told what the camera can do and what it is doing. It holds null until a camera
-opens, and is republished when the camera reconfigures, so ask it before offering a control: a
-request the active camera cannot honour is dropped rather than applied.
+The controller's state says what the camera can do and what it is doing. It is null until a camera
+opens, and changes when the camera reconfigures, so ask it before offering a control: a request the
+active camera cannot honour is dropped rather than applied.
 ```kotlin
-val cameraState = remember { mutableStateOf<CameraState?>(null) }
-Camera(
-    modifier = Modifier,
-    controller = cameraController,
-    state = cameraState,
-    torchEnabled = torchOn
-)
-
-val camera = cameraState.value
+val camera = cameraController.state
 if (camera != null && camera.hasFlash) {
-    Button(onClick = { torchOn = !torchOn }) { Text("Torch") }
+    Button(onClick = { settings.torchEnabled = !settings.torchEnabled }) { Text("Torch") }
 }
 ```
 
@@ -109,21 +109,13 @@ isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSuppor
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
 isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
-Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
-for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
-to each new ratio rather than jumping to it.
+A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
+and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
+settings.lensFacing the same way.
 ```kotlin
-var zoom by remember { mutableStateOf(1f) }
-Camera(
-    controller = cameraController,
-    state = cameraState,
-    zoomRatio = zoom,
-    animateZoom = true,
-    onZoomChanged = { zoom = it }
-)
-
-cameraState.value?.zoomPresets?.forEach { preset ->
-    Button(onClick = { zoom = preset.ratio }) { Text("${preset.label}x") }
+settings.animateZoom = true
+cameraController.state?.zoomPresets?.forEach { preset ->
+    Button(onClick = { settings.zoomRatio = preset.ratio }) { Text("${preset.label}x") }
 }
 ```
 
@@ -380,7 +372,7 @@ mCameraView.requestFocus();
 In Compose, hand the controller the keys the camera's container hears.
 ```kotlin
 Box(Modifier.focusRequester(focus).onKeyEvent {
-    cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true
+    cameraController.dispatchKeyEvent(it.nativeKeyEvent)
 }.focusable()) {
     Camera(controller = cameraController)
 }
@@ -542,12 +534,13 @@ once both are held.
 ```java
 mCameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
 ```
-In Compose, pass the gestures and onGesture to Camera.
+In Compose, put the gestures in the settings and pass onGesture to Camera.
 ```kotlin
+settings.gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
 Camera(
+    settings = settings,
     controller = cameraController,
-    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
-    onGesture = { cameraController.value?.toggleCamera() },
+    onGesture = { cameraController.toggleCamera() },
 )
 ```
 
@@ -826,6 +819,15 @@ MediaTags.MotionPhoto motion = tags.getMotionPhoto();
 boolean hdr = tags.getGainMap() != MediaTags.GAIN_MAP_NONE;
 original.copyTo(MediaTags.open(edited));
 ```
+Every video also records how the camera moved: its gyroscope and accelerometer readings, as the
+Camera Motion Metadata track Street View reads, each on the video's own clock.
+```java
+for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
+    if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+        double[] radiansPerSecond = sample.getValues();   // around the camera's x, y and z
+    }
+}
+```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
 tags.setExifTag(0xA4F0, Exif.TYPE_ASCII, "A tag from a later standard");
@@ -1041,6 +1043,12 @@ mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
 ObjectSelection(canvasWidth = width, canvasHeight = height, selection = selection,
     onTap = { x, y -> scope.launch(Dispatchers.Default) { selection = selector.selectAt(x, y) } })
 ```
+To select any object rather than people, add MediaPipe and its interactive segmentation model, as
+listed under Where to Download, or pass the model's file. Then build the selector with a Context. It needs API 24, and without
+MediaPipe or the model it selects people as above.
+```java
+ObjectSelector selector = new ObjectSelector(context, picture);
+```
 
 VideoEditor
 -----------------
@@ -1106,6 +1114,81 @@ metadata, edited as a picture.
 new PictureEditor(context, videoUri, positionMillis, output, new PictureEdits.Builder().build())
     .start();
 ```
+
+Captions
+-----------------
+Captions writes subtitles for a recording as a SubRip (`.srt`) or WebVTT (`.vtt`) file beside it,
+with the recording's name, which is where players look for them. The recording itself isn't
+changed, and a viewer can turn the captions off. Cues can be added in any order, and may overlap.
+```java
+Captions captions = new Captions.Builder()
+    .addCue(0, 2400, "Happy birthday!")
+    .addCue(2400, 5100, "Make a wish.")
+    .build();
+// On a worker thread. holiday.mp4 gets holiday.srt.
+captions.write(Captions.sidecarFor(recording, CaptionFormat.SUB_RIP), CaptionFormat.SUB_RIP);
+```
+SpeechTranscriber writes the cues from what was said in a recording, with the device's own speech
+recognizer; isSupported says whether there is one. From Android 14 each caption starts as its first
+word is said; before that, within a few seconds of it. The on-device recognizer is used, or the
+default one when the on-device one lacks the language.
+```java
+SpeechTranscriber transcriber = new SpeechTranscriber(context, recording);
+transcriber.setLanguage(Locale.US);
+transcriber.setOnTranscribedListener(new SpeechTranscriber.OnTranscribedListener() {
+    @Override
+    public void onTranscribed(Captions captions) {
+        // Write them on a worker thread.
+    }
+
+    @Override
+    public void onFailed(int error) {
+        // ERROR_NO_SPEECH, ERROR_LANGUAGE_UNAVAILABLE, ...
+    }
+});
+transcriber.start();
+```
+A recording filed in the gallery is transcribed from its Uri instead. The listener is called on the
+main thread, and onProgress says how far through the recording it has got. A transcription can be
+abandoned while it runs, and reports nothing when it is.
+```java
+transcriber.cancel();
+```
+
+Live captions
+-----------------
+LiveCaptions captions a conversation as it happens, and can translate each line, for two people who
+don't share a language. Words arrive while the sentence is still being spoken, so the same line is
+reported again as more of it is heard, as it settles (isFinal), and when its translation arrives.
+Show each line by its index, replacing what was shown for that index.
+```java
+LiveCaptions captions = new LiveCaptions(context);
+captions.setTranslationLanguage(Locale.JAPANESE);
+captions.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {
+    @Override
+    public void onLiveCaption(LiveCaption caption) {
+        show(caption.getIndex(), caption.getText(), caption.getTranslation());
+    }
+
+    @Override
+    public void onFailed(int error) {}
+});
+captions.start();
+```
+start() listens to the microphone, and captioning carries on through silences until stop(). To
+caption audio the app has instead, such as the far side of a call, write it into the stream that
+start(AudioFormat) returns, and close the stream when the audio ends.
+```java
+OutputStream farSide = captions.start(new AudioFormat.Builder()
+    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+    .setSampleRate(48000)
+    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+    .build());
+```
+Translation runs on the device, with the languages its translation service has.
+isTranslationSupported says whether it has a pair, and blocks, so ask on a worker thread.
+getTranslationSettingsIntent opens the screen where the user downloads one. Without a pair, lines
+arrive untranslated, and onTranslationAvailable(false) says so.
 
 License
 -------

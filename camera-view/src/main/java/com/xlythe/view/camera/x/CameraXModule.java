@@ -2716,12 +2716,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
         Recorder recorder;
         if (slowMotion != null) {
-            // Bare but for its rotation: the session refuses a recording that names a mirror mode
-            // or a frame rate of its own, and has no room for stabilization or HDR.
+            // Bare but for its rotation and the frame times: the session refuses a recording that
+            // names a mirror mode or a frame rate of its own, and has no room for stabilization
+            // or HDR.
             recorder = new Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(slowMotion.mQuality)).build();
-            mVideoCapture = new VideoCapture.Builder<>(recorder)
-                    .setTargetRotation(getTargetRotation()).build();
+            VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
+                    .setTargetRotation(getTargetRotation());
+            applyFrameTimes(videoBuilder);
+            mVideoCapture = videoBuilder.build();
             mSlowMotion = slowMotion;
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
@@ -2740,6 +2743,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     videoBuilder.setVideoStabilizationEnabled(true);
                 }
             }
+            applyFrameTimes(videoBuilder);
             mVideoCapture = videoBuilder.build();
         }
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
@@ -2794,6 +2798,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = Math.max(mRecordedVideoDurationMillis,
                 event.getRecordingStats().getRecordedDurationNanos() / 1_000_000L);
         if (event instanceof VideoRecordEvent.Start) {
+            // The encoder takes the frames captured from when it started, which it says here.
+            onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
             mState = State.RECORDING;
@@ -2878,6 +2884,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelDurationStop();
         mState = State.STOPPING;
         try {
+            // The recorder keeps the frames captured until it is told to stop.
+            onRecorderStopping();
             recording.stop();
             scheduleRecordingFinalizeTimeout(mVideoOperationId);
         } catch (RuntimeException error) {
@@ -4155,6 +4163,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
+     * Tells the module when the camera captures each frame while recording, so the camera's
+     * motion is timed from the first frame the recorder takes.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyFrameTimes(@NonNull VideoCapture.Builder<Recorder> builder) {
+        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(
+                new CameraCaptureSession.CaptureCallback() {
+                    @WorkerThread
+                    @Override public void onCaptureStarted(
+                            @NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                        onCameraFrame(timestamp);
+                    }
+                });
+    }
+
+    /**
      * The still a camera streaming beside another takes: a JPEG no larger than s1440p, the most
      * the concurrent stream combinations promise beside a preview, taken without kept frames,
      * which would need a stream of their own.
@@ -5024,7 +5049,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera camera = mActiveCamera;
         return camera == null ? mSensorOrientation : camera.getCameraInfo().getSensorRotationDegrees();
     }
