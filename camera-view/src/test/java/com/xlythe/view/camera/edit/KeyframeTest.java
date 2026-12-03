@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.edit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -75,6 +76,127 @@ public class KeyframeTest {
     public void anItemWithoutKeyframesIsItsOwnPose() {
         Overlay still = Overlay.Builder.text("still").setCenter(5, 6).build();
         assertSame(still, still.at(1234));
+        assertSame(still, still.atMicros(1_234_567));
+    }
+
+    @Test
+    public void aMomentBetweenMillisecondsIsEvaluatedAtItsOwnMicrosecond() {
+        // Shown from 1 s, sliding 300 units in 3 ms: 100 units a millisecond, 0.1 a microsecond.
+        Overlay fast = Overlay.Builder.text("fast").setSize(40, 20)
+                .setTimeRangeMillis(1000, Overlay.UNSET_TIME)
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(0, 0).build(),
+                        new Keyframe.Builder(3).setCenter(300, 0).build()))
+                .build();
+
+        assertEquals(150f, fast.atMicros(1_001_500).getCenterX(), EPSILON);
+        assertEquals(0.1f, fast.atMicros(1_000_001).getCenterX(), EPSILON);
+        assertEquals(299.9f, fast.atMicros(1_002_999).getCenterX(), EPSILON);
+        assertEquals("a whole millisecond is the same either way",
+                fast.at(1002).getCenterX(), fast.atMicros(1_002_000).getCenterX(), 0f);
+        assertEquals("held before the item's first keyframe",
+                0f, fast.atMicros(999_999).getCenterX(), 0f);
+        assertEquals("held after its last", 300f, fast.atMicros(1_003_001).getCenterX(), 0f);
+    }
+
+    @Test
+    public void framesOfThirtyAndTwentyNineNinetySevenGetTheirOwnPoses() {
+        // 33 333 µs apart, so truncating to milliseconds would lose a third of one each frame.
+        Overlay overlay = sliding(Keyframe.EASING_LINEAR);
+        for (int frame = 0; frame <= 60; frame++) {
+            long thirty = Math.round(frame * 1_000_000 / 30.0);
+            long ntsc = Math.round(frame * 1_001_000 / 30.0);
+            for (long timeUs : new long[] {thirty, ntsc}) {
+                float progress = Math.max(0f, Math.min(1f, (timeUs - 1_000_000) / 2_000_000f));
+                assertEquals("at " + timeUs + " µs", 100f + 200f * progress,
+                        overlay.atMicros(timeUs).getCenterX(), EPSILON);
+                assertEquals(1f + 2f * progress, overlay.atMicros(timeUs).getScale(), EPSILON);
+            }
+        }
+    }
+
+    @Test
+    public void aSpringGoesALittlePastAndSettlesByItsKeyframe() {
+        assertEquals(0f, Keyframe.ease(Keyframe.EASING_SPRING, 0f), 0f);
+        assertEquals(1f, Keyframe.ease(Keyframe.EASING_SPRING, 1f), 0f);
+        float peak = 0f;
+        float peakAt = 0f;
+        for (int step = 0; step <= 1000; step++) {
+            float value = Keyframe.ease(Keyframe.EASING_SPRING, step / 1000f);
+            if (value > peak) {
+                peak = value;
+                peakAt = step / 1000f;
+            }
+        }
+        assertTrue("it goes past the keyframe: " + peak, peak > 1.01f);
+        assertTrue("but only a little: " + peak, peak < 1.06f);
+        assertTrue("past it before the end, at " + peakAt, peakAt < 0.9f);
+        assertEquals("nearly at rest a moment before the keyframe",
+                1f, Keyframe.ease(Keyframe.EASING_SPRING, 0.98f), 0.005f);
+        assertTrue("quicker than linear at first",
+                Keyframe.ease(Keyframe.EASING_SPRING, 0.25f) > 0.35f);
+
+        // An item springing 100 units right overshoots to about 103, and arrives on time.
+        Overlay springing = Overlay.Builder.text("boing")
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setCenter(0, 0).build(),
+                        new Keyframe.Builder(1000).setCenter(100, 0)
+                                .setEasing(Keyframe.EASING_SPRING).build()))
+                .build();
+        assertEquals(100f * peak, springing.at(Math.round(peakAt * 1000)).getCenterX(), 0.5f);
+        assertEquals(100f, springing.at(1000).getCenterX(), 0f);
+    }
+
+    @Test
+    public void aSpringKeepsScaleAndOpacityInRange() {
+        // Springing down to nearly nothing and to invisible, both carried past their ends.
+        Overlay overlay = Overlay.Builder.text("gone")
+                .setKeyframes(Arrays.asList(
+                        new Keyframe.Builder(0).setScale(2).setOpacity(1).build(),
+                        new Keyframe.Builder(1000).setScale(0.01f).setOpacity(0)
+                                .setEasing(Keyframe.EASING_SPRING).build(),
+                        new Keyframe.Builder(2000).setOpacity(0).build(),
+                        new Keyframe.Builder(3000).setOpacity(1)
+                                .setEasing(Keyframe.EASING_SPRING).build()))
+                .build();
+        float leastScale = Float.MAX_VALUE;
+        for (long time = 0; time <= 3000; time += 5) {
+            Overlay pose = overlay.at(time);
+            leastScale = Math.min(leastScale, pose.getScale());
+            assertTrue("a positive scale at " + time, pose.getScale() > 0f);
+            assertTrue("opacity within range at " + time, pose.getOpacity() >= 0f
+                    && pose.getOpacity() <= 1f);
+        }
+        assertTrue("the spring did carry the scale down to its floor: " + leastScale,
+                leastScale < 0.005f);
+    }
+
+    @Test
+    public void aKeyframeCopiedKeepsEverythingButWhatIsChanged() {
+        Keyframe keyframe = new Keyframe.Builder(750).setCenter(1, 2).setOpacity(0.5f)
+                .setEasing(Keyframe.EASING_OUT).build();
+        assertEquals(keyframe, new Keyframe.Builder(keyframe).build());
+
+        Keyframe springy = new Keyframe.Builder(keyframe).setEasing(Keyframe.EASING_SPRING)
+                .build();
+        assertEquals(750, springy.getTimeMillis());
+        assertEquals(1f, springy.getCenterX(), 0f);
+        assertEquals(2f, springy.getCenterY(), 0f);
+        assertEquals(0.5f, springy.getOpacity(), 0f);
+        assertTrue("what it left, it still leaves", Float.isNaN(springy.getScale()));
+        assertTrue(Float.isNaN(springy.getRotationDegrees()));
+        assertEquals(Keyframe.EASING_SPRING, springy.getEasing());
+        assertEquals("the original is untouched", Keyframe.EASING_OUT, keyframe.getEasing());
+    }
+
+    @Test
+    public void isShownAtMicrosAgreesWithTheTimeRangeToTheMicrosecond() {
+        Overlay overlay = Overlay.Builder.text("x").setTimeRangeMillis(1000, 2000).build();
+        assertFalse(overlay.isShownAtMicros(999_999));
+        assertTrue(overlay.isShownAtMicros(1_000_000));
+        assertTrue(overlay.isShownAtMicros(1_999_999));
+        assertFalse(overlay.isShownAtMicros(2_000_000));
+        assertTrue(Overlay.Builder.text("y").build().isShownAtMicros(Long.MAX_VALUE / 2));
     }
 
     @Test

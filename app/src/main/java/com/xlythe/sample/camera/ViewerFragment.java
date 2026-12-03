@@ -42,7 +42,7 @@ import java.util.List;
  * motion photo, a 360° video, a recording or an animated picture.
  *
  * <p>MainFragment opens it on the picture it just filed; the menu opens it empty, to pick a
- * file from the gallery. A picture can be opened in the editor from here.</p>
+ * file from the gallery. A picture or a video can be opened in its editor from here.</p>
  */
 public class ViewerFragment extends Fragment {
     /** The argument naming the file to show. */
@@ -233,14 +233,22 @@ public class ViewerFragment extends Fragment {
         }
     }
 
-    /** Whether the editor can edit what a file turned out to be: a still picture of some kind. */
+    /**
+     * Whether an editor can edit what a file turned out to be: a still picture of some kind, in
+     * the picture editor, or a video, in the video editor.
+     */
     @VisibleForTesting
     static boolean isEditable(@MediaView.MediaType int type) {
+        return isPicture(type) || type == MediaView.VIDEO;
+    }
+
+    /** Whether a file is a still picture of some kind, which the picture editor edits. */
+    private static boolean isPicture(@MediaView.MediaType int type) {
         return type == MediaView.PICTURE || type == MediaView.PANORAMA
                 || type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO;
     }
 
-    /** Edit, in the app bar, once a picture shows. */
+    /** Edit, in the app bar, once a picture or a video shows. */
     private final class ViewerMenu implements MenuProvider {
         @Override
         public void onCreateMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
@@ -257,8 +265,13 @@ public class ViewerFragment extends Fragment {
             if (item.getItemId() != R.id.viewer_edit || mUri == null) {
                 return false;
             }
-            NavHostFragment.findNavController(ViewerFragment.this).navigate(
-                    R.id.editor_fragment, EditorFragment.arguments(mUri));
+            if (isPicture(mType)) {
+                NavHostFragment.findNavController(ViewerFragment.this).navigate(
+                        R.id.editor_fragment, EditorFragment.arguments(mUri));
+            } else {
+                NavHostFragment.findNavController(ViewerFragment.this).navigate(
+                        R.id.video_editor_fragment, VideoEditorFragment.arguments(mUri));
+            }
             return true;
         }
     }

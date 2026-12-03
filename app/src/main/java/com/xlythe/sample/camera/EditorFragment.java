@@ -7,7 +7,6 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,8 +21,6 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
-import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.PopupMenu;
 import android.widget.Toast;
@@ -32,7 +29,6 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
-import androidx.appcompat.app.AlertDialog;
 import androidx.core.os.BundleCompat;
 import androidx.core.view.MenuProvider;
 import androidx.fragment.app.Fragment;
@@ -337,11 +333,12 @@ public class EditorFragment extends Fragment {
     }
 
     private void setUpStickers(@NonNull View root) {
-        setUpSticker(root.findViewById(R.id.editor_sticker_heart), R.raw.sticker_heart,
-                "image/png");
-        setUpSticker(root.findViewById(R.id.editor_sticker_star), R.raw.sticker_star,
-                "image/gif");
-        root.findViewById(R.id.editor_text).setOnClickListener(v -> editText());
+        StickerTools.setUpSticker(root.findViewById(R.id.editor_sticker_heart),
+                R.raw.sticker_heart, "image/png", mOverlays);
+        StickerTools.setUpSticker(root.findViewById(R.id.editor_sticker_star),
+                R.raw.sticker_star, "image/gif", mOverlays);
+        root.findViewById(R.id.editor_text).setOnClickListener(
+                v -> StickerTools.editText(requireContext(), mOverlays));
         View deleteZone = root.findViewById(R.id.editor_delete_zone);
         mOverlays.setDropTargetEnabled(true);
         mOverlays.setDeleteZone(deleteZone);
@@ -354,53 +351,6 @@ public class EditorFragment extends Fragment {
                 deleteZone.setVisibility(overlay != null ? View.VISIBLE : View.GONE);
             }
         });
-    }
-
-    /** A sticker on the row: a tap adds it, and a long press drags it onto the picture. */
-    private void setUpSticker(@NonNull ImageButton button, int raw, @NonNull String mimeType) {
-        Uri uri = new Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-                .authority(requireContext().getPackageName())
-                .appendPath(getResources().getResourceTypeName(raw))
-                .appendPath(getResources().getResourceEntryName(raw))
-                .build();
-        button.setImageURI(uri);
-        button.setImageTintList(null);
-        button.setOnClickListener(v -> mOverlays.addImage(uri, mimeType, null));
-        button.setOnLongClickListener(v -> OverlayView.startDrag(v, uri, mimeType));
-    }
-
-    /** Asks for text to add, or to put in place of the chosen text. */
-    private void editText() {
-        Overlay chosen = null;
-        for (Overlay overlay : mOverlays.getOverlays()) {
-            if (overlay.getId().equals(mOverlays.getSelectedId())
-                    && overlay.getKind() == Overlay.KIND_TEXT) {
-                chosen = overlay;
-            }
-        }
-        Overlay editing = chosen;
-        EditText input = new EditText(requireContext());
-        input.setHint(R.string.editor_text_hint);
-        input.setSingleLine(true);
-        if (editing != null && editing.getText() != null) {
-            input.setText(editing.getText());
-        }
-        new AlertDialog.Builder(requireContext())
-                .setView(input)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String text = input.getText().toString().trim();
-                    if (text.isEmpty() || mOverlays == null) {
-                        return;
-                    }
-                    if (editing != null) {
-                        mOverlays.updateOverlay(new Overlay.Builder(editing).setText(text)
-                                .build());
-                    } else {
-                        mOverlays.addText(text, Color.WHITE);
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
     }
 
     /**
