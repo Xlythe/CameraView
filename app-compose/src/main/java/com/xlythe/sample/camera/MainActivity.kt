@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -78,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +93,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.Waveform
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
@@ -276,7 +280,12 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+        // Zebras from 90% of white, a little before clipping, to leave room to pull back.
+        zebraThreshold = 0.9f
     }
+    // The view's theme doesn't know this app's Material colours, so the zebras get them here.
+    val zebraColor = MaterialTheme.colorScheme.primary
+    LaunchedEffect(zebraColor) { settings.zebraColor = zebraColor }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
@@ -298,6 +307,17 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    // The exposure tool showing: the histogram or waveform drawn here from the camera's numbers,
+    // or the camera's own zebras or false colour, which the settings turn on.
+    var scopeMode by rememberSaveable { mutableStateOf(ScopeMode.OFF) }
+    var histogram by remember { mutableStateOf<Histogram?>(null) }
+    var waveform by remember { mutableStateOf<Waveform?>(null) }
+    LaunchedEffect(scopeMode) {
+        settings.zebraEnabled = scopeMode == ScopeMode.ZEBRAS
+        settings.falseColorEnabled = scopeMode == ScopeMode.FALSE_COLOR
+        histogram = null
+        waveform = null
+    }
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -383,8 +403,19 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     },
                     onImageCaptureFailed = { uiStatusText = "Capture Failed" },
                     onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
-                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
+                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
+                    onHistogram = if (scopeMode == ScopeMode.HISTOGRAM) ({ histogram = it }) else null,
+                    onWaveform = if (scopeMode == ScopeMode.WAVEFORM) ({ waveform = it }) else null,
                 )
+                val scopeModifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .size(width = 160.dp, height = 96.dp)
+                when (scopeMode) {
+                    ScopeMode.HISTOGRAM -> HistogramScope(histogram, scopeModifier)
+                    ScopeMode.WAVEFORM -> WaveformScope(waveform, scopeModifier)
+                    else -> {}
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -487,6 +518,11 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+                TextButton(onClick = { scopeMode = scopeMode.next() }) {
+                    Icon(Icons.Default.Exposure, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(scopeMode.label, fontWeight = FontWeight.SemiBold)
                 }
                 if (motionPhotoSupported) {
                     IconToggleButton(
