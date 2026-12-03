@@ -78,6 +78,12 @@
     <string name="viewer_gyroscope">Gyro</string>
     <!-- The picture could not be shown -->
     <string name="viewer_failed">This device cannot show this file</string>
+    <!-- Writes captions for a video or recording from what was said in it -->
+    <string name="viewer_captions">Captions</string>
+    <!-- The captions were written, to this file -->
+    <string name="viewer_captions_written">%1$s\n\nSaved to %2$s</string>
+    <!-- No captions could be written -->
+    <string name="viewer_captions_failed">No captions: nothing was said that could be made out</string>
     <!-- What the editor shows, for accessibility services -->
     <string name="editor_picture">The picture being edited</string>
     <!-- The editor's tools, along its bottom -->
