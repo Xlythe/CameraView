@@ -40,6 +40,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
 
@@ -416,6 +417,23 @@ interface CameraController {
     fun exitBackgroundReplacement()
 
     /**
+     * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
+     * frameRenderer, or with null stops painting it and draws through the frameRenderer again.
+     * Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see [FaceMask]. The model loads off the main thread, so faces are masked a moment after the
+     * call, and a model MediaPipe refuses takes the mask off again.
+     *
+     * @return whether the mask is now as asked: true once null clears it. Returns false,
+     *     changing nothing, while [startFrameAnalysis], the barcode scanner or a background
+     *     replacement is running, since they read the same frames. False also on a camera that
+     *     cannot draw frames, which [CameraState.isFrameEffectSupported] says in advance, below
+     *     API 24, and where MediaPipe or the mask's model is missing.
+     * @throws IllegalStateException if a mask is given while the camera is not open
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun applyFaceMask(mask: FaceMask?): Boolean = false
+
+    /**
      * Hands the camera a key, as a phone's camera app hears them: the camera key, Space, Enter
      * and a headset's button take a picture, held they do what [setKeyHoldAction] says, and the
      * volume keys do the same once [setVolumeKeysEnabled] turns them on. Pass on what
@@ -771,6 +789,23 @@ private class CameraControllerImpl(
         view.exitBackgroundReplacement()
         frameEffects.restore(view)
         onCameraStateChanged()
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for applyFaceMask")
+            return false
+        }
+        val applied = view.applyFaceMask(mask)
+        if (mask == null || !applied) {
+            // A cleared mask hands the frames back to the caller's renderer, and a refusal can
+            // clear the view's renderer, which was the caller's.
+            frameEffects.restore(view)
+        }
+        onCameraStateChanged()
+        return applied
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1599,9 +1634,9 @@ private class ZoomSync {
 
 /**
  * Pushes [Camera]'s frameRenderer and cameraTextureProvider to the view when they change, rather
- * than on every recomposition. A background replacement draws in the renderer's place, and neither
- * an unrelated recomposition nor a new renderer may undo it; once it ends, [restore] puts the
- * latest renderer back.
+ * than on every recomposition. A background replacement or a face mask draws in the renderer's
+ * place, and neither an unrelated recomposition nor a new renderer may undo it; once it ends,
+ * [restore] puts the latest renderer back.
  */
 private class FrameEffectSync {
     /** The frameRenderer [Camera] was last given, which the view starts out matching as null. */
@@ -1618,7 +1653,7 @@ private class FrameEffectSync {
         }
         if (renderer !== this.renderer) {
             this.renderer = renderer
-            if (!view.isReplacingBackground) {
+            if (!view.isReplacingBackground && !view.isShowingFaceMask) {
                 view.frameRenderer = renderer
             }
         }
