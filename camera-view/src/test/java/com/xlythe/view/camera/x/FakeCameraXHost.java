@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.view.ViewGroup;
 
+import androidx.camera.camera2.impl.DisplayInfoManager;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -147,8 +148,9 @@ public final class FakeCameraXHost {
     }
 
     /**
-     * Shuts CameraX's process-wide provider down, so the next host configures it afresh and it
-     * learns the cameras the shadow lists then.
+     * Shuts CameraX's process-wide provider down and forgets the display camera-camera2 found
+     * for it, so the next host configures it afresh against the cameras the shadow lists then and
+     * the display of the test running then.
      *
      * <p>Robolectric resets the shadowed camera service between test methods, and between test
      * classes, but keeps the process, and with it a provider that still describes the cameras of
@@ -156,13 +158,26 @@ public final class FakeCameraXHost {
      * released, and a test that binds calls it first as well, whatever ran before it.</p>
      */
     public static void shutDownCameraX() {
-        if (!sConfigured) {
-            return;
-        }
+        // A provider can also come from code under test, which starts CameraX without this host,
+        // so it is shut down whoever configured it.
         Context application = org.robolectric.RuntimeEnvironment.getApplication();
-        ProcessCameraProvider provider =
-                awaitDone(ProcessCameraProvider.getInstance(application));
-        awaitDone(provider.shutdownAsync());
+        ProcessCameraProvider provider;
+        try {
+            provider = awaitDone(ProcessCameraProvider.getInstance(application));
+        } catch (AssertionError | RuntimeException e) {
+            // A provider that cannot start leaves nothing running to shut down.
+            provider = null;
+        }
+        if (provider != null) {
+            awaitDone(provider.shutdownAsync());
+        }
+        // camera-camera2 looks the display up once per process, through the application that
+        // first started CameraX, and sizes a preview from it the first time one is needed. A
+        // start with no cameras sizes nothing, and once Robolectric replaces that application its
+        // display service lists no displays: the next start with cameras fails, and its retry
+        // waits on a clock Robolectric holds still. Dropping the lookup makes the next start find
+        // the current test's display.
+        DisplayInfoManager.Companion.releaseInstance();
         sConfigured = false;
     }
 

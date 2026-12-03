@@ -2,24 +2,34 @@ package com.xlythe.sample.camera;
 
 import static com.xlythe.sample.camera.MainActivity.TAG;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.LocaleList;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CompoundButton;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
 import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.VideoStream;
 import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.caption.LiveCaption;
+import com.xlythe.view.camera.caption.LiveCaptions;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -30,12 +40,26 @@ public class StreamFragment extends CameraFragment {
     private CameraView mCameraView;
     private VideoView mViewStreamView;
 
+    /** Captions what the microphone hears while the CC box is checked, or null. */
+    @Nullable
+    private LiveCaptions mLiveCaptions;
+
+    /** Shows the latest lines of captions. */
+    private TextView mCaptionText;
+
+    /** The latest report of each line, by index, oldest first. */
+    private final Map<Integer, LiveCaption> mCaptionLines = new LinkedHashMap<>();
+
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         View view = inflater.inflate(R.layout.fragment_stream, container, false);
 
         mCameraView = view.findViewById(R.id.camera);
         mViewStreamView = view.findViewById(R.id.video_stream);
+        mCaptionText = view.findViewById(R.id.live_caption_text);
+        CompoundButton captions = view.findViewById(R.id.live_captions);
+        captions.setVisibility(LiveCaptions.isSupported(requireContext()) ? View.VISIBLE : View.GONE);
+        captions.setOnCheckedChangeListener((button, checked) -> setCaptioning(checked));
 
         return view;
     }
@@ -128,4 +152,60 @@ public class StreamFragment extends CameraFragment {
         Toast.makeText(getContext(), msg, Toast.LENGTH_SHORT).show();
     }
 
+    @Override
+    public void onDestroyView() {
+        setCaptioning(false);
+        super.onDestroyView();
+    }
+
+    /**
+     * Captions what the microphone hears, as a call would caption its near side. Someone with a
+     * second language set on the device sees each line translated into it.
+     */
+    private void setCaptioning(boolean on) {
+        if (mLiveCaptions != null) {
+            mLiveCaptions.stop();
+            mLiveCaptions = null;
+        }
+        mCaptionLines.clear();
+        mCaptionText.setText(null);
+        mCaptionText.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (!on) {
+            return;
+        }
+        mLiveCaptions = new LiveCaptions(requireContext());
+        if (Build.VERSION.SDK_INT >= 31 && LocaleList.getDefault().size() > 1) {
+            mLiveCaptions.setTranslationLanguage(LocaleList.getDefault().get(1));
+        }
+        mLiveCaptions.setOnLiveCaptionListener(new LiveCaptions.OnLiveCaptionListener() {
+            @Override
+            public void onLiveCaption(@NonNull LiveCaption caption) {
+                // A line is reported again as more is heard and when its translation arrives, so
+                // it replaces the line with its index rather than adding one.
+                mCaptionLines.put(caption.getIndex(), caption);
+                while (mCaptionLines.size() > 2) {
+                    mCaptionLines.remove(mCaptionLines.keySet().iterator().next());
+                }
+                StringBuilder text = new StringBuilder();
+                for (LiveCaption line : mCaptionLines.values()) {
+                    text.append(line.getText());
+                    if (line.getTranslation() != null) {
+                        text.append('\n').append(line.getTranslation());
+                    }
+                    text.append('\n');
+                }
+                mCaptionText.setText(text.toString().trim());
+            }
+
+            @Override
+            public void onFailed(int error) {
+                report("Captions stopped: error " + error);
+            }
+        });
+        // The stream holds the microphone already, so this is granted whenever the camera is open.
+        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            mLiveCaptions.start();
+        }
+    }
 }
