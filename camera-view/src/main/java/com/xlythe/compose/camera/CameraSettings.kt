@@ -11,7 +11,10 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 /**
  * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
@@ -131,6 +134,23 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * The ISO to expose at, from [CameraState.minIso] to [CameraState.maxIso], or 0 to leave it to
+     * the camera. With only one of this and [exposureTime] set, the other is worked out to keep
+     * the light the camera last metered. A camera without [CameraState.isManualExposureSupported]
+     * ignores it.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var iso by mutableIntStateOf(CameraView.ISO_AUTO)
+
+    /**
+     * How long each frame is exposed, from [CameraState.minExposureTime] to
+     * [CameraState.maxExposureTime], or null to leave it to the camera. The preview and
+     * recordings hold their frames to a fraction of a second, and a picture takes all of it.
+     */
+    var exposureTime by mutableStateOf<Duration?>(null)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -148,6 +168,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.iso, it.exposureTime?.inWholeNanoseconds,
                 )
             },
             restore = { saved ->
@@ -180,6 +201,8 @@ class CameraSettings {
                     levelEnabled = saved[25] as Boolean
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
+                    iso = saved[27] as Int
+                    exposureTime = (saved[28] as Long?)?.nanoseconds
                 }
             },
         )

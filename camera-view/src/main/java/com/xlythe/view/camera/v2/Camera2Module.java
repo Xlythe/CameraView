@@ -2627,6 +2627,12 @@ public class Camera2Module extends ICameraModule {
                 focus == null ? Float.NaN : focus, temperature == null ? 0 : temperature);
     }
 
+    @MainThread
+    @Override
+    public void onReadingsWanted() {
+        reissueRepeatingRequest("readings");
+    }
+
     /** Whether the repeating request needs each frame's result for metering or readings. */
     boolean wantsFrameResults() {
         return wantsReadings() || (mCameraDevice != null && isManualExposureSupported());

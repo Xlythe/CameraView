@@ -3796,7 +3796,11 @@ public class CameraView extends FrameLayout {
                 () -> setOnCameraReadingsListener(listener))) {
             return;
         }
+        boolean changed = (mCameraReadingsListener == null) != (listener == null);
         mCameraReadingsListener = listener;
+        if (changed) {
+            mCameraModule.onReadingsWanted();
+        }
     }
 
     /** Whether something listens to the camera's readings. */

@@ -32,6 +32,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
@@ -962,6 +963,9 @@ private fun Extension.toCameraView() = when (this) {
  *  file was filed.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
+ * @param onReadings Receives what the camera exposes at, where it focuses and the colour
+ *  temperature it balances for, for a pro readout: at most four times a second, and only when
+ *  something changed. Null, the default, asks the camera for none of it.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -983,6 +987,7 @@ fun Camera(
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1037,6 +1042,8 @@ fun Camera(
         shutterSound = settings.shutterSound,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        iso = settings.iso,
+        exposureTime = settings.exposureTime,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1051,6 +1058,7 @@ fun Camera(
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
         onGesture = onGesture,
+        onReadings = onReadings,
         onZoomChanged = { ratio ->
             // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
             // ratio as the view's own and does not push it back.
@@ -1655,6 +1663,8 @@ private fun CameraImpl(
     @RawRes shutterSound: Int,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    iso: Int = CameraView.ISO_AUTO,
+    exposureTime: Duration? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1669,6 +1679,7 @@ private fun CameraImpl(
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
     onGesture: (gesture: Gesture) -> Unit,
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onZoomChanged: (ratio: Float) -> Unit,
 ) {
     // Grab system variables
@@ -1692,6 +1703,12 @@ private fun CameraImpl(
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnReadings by rememberUpdatedState(onReadings)
+    // One listener for the life of the view, so a recomposition doesn't make the camera start
+    // and stop reporting.
+    val readingsListener = remember {
+        CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
+    }
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -1912,6 +1929,14 @@ private fun CameraImpl(
         view.shutterSound = shutterSound
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        if (view.iso != iso) {
+            view.iso = iso
+        }
+        val exposureNanos = exposureTime?.inWholeNanoseconds ?: CameraView.EXPOSURE_TIME_AUTO
+        if (view.getExposureTime(TimeUnit.NANOSECONDS) != exposureNanos) {
+            view.setExposureTime(exposureNanos, TimeUnit.NANOSECONDS)
+        }
+        view.setOnCameraReadingsListener(if (onReadings != null) readingsListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

@@ -1402,6 +1402,14 @@ public abstract class ICameraModule {
         mView.onCameraReadings(readings);
     }
 
+    /**
+     * Called when the view starts or stops listening to the camera's readings, for a backend that
+     * only asks the camera for its results while someone listens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void onReadingsWanted() {}
+
     /** Whether the view has a readings listener, so a backend asks the camera for its results. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
