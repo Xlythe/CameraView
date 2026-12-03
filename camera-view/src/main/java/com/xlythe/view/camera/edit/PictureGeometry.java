@@ -152,6 +152,13 @@ final class PictureGeometry {
         return new Matrix(mUprightToOutput);
     }
 
+    /** Maps stored pixels to upright ones. */
+    @AnyThread
+    @NonNull
+    Matrix storedToUpright() {
+        return new Matrix(mStoredToUpright);
+    }
+
     /** Maps stored pixels to edited ones, at full resolution. */
     @AnyThread
     @NonNull

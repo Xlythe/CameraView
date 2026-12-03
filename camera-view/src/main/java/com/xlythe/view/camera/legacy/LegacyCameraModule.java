@@ -30,6 +30,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
@@ -1681,6 +1682,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     @Override
     public void setLensFacing(CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            // The old camera API lists only the built-in cameras, so there is none to switch to,
+            // and the camera in use stays open.
+            Log.w(TAG, "The old camera API cannot open an external camera");
+            return;
+        }
         boolean shouldOpen = isOpenOrOpening();
         close();
 
@@ -1723,6 +1730,25 @@ public class LegacyCameraModule extends ICameraModule {
         return false;
     }
 
+    /** Which cameras the old API lists: only the built-in ones, never one plugged in. */
+    @Override
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        int facing = lensFacing == CameraView.LensFacing.FRONT
+                ? Camera.CameraInfo.CAMERA_FACING_FRONT : Camera.CameraInfo.CAMERA_FACING_BACK;
+        int numberOfCameras = Camera.getNumberOfCameras();
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == facing) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public boolean isUsingFrontFacingCamera() {
         Camera.CameraInfo info = new Camera.CameraInfo();
@@ -1733,6 +1759,17 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     protected int getRelativeCameraOrientation() {
         return getRelativeCameraOrientation(true /* isPreview */);
+    }
+
+    /**
+     * The turn without the front camera's mirroring taken off, as the other backends report it.
+     * The preview's turn here is the one {@link Camera#setDisplayOrientation} takes, which for a
+     * front camera runs the other way to make up for the mirror; mapped through it, a tap on a
+     * front camera landed half a turn from the finger.
+     */
+    @Override
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation(false /* isPreview */);
     }
 
     /**
@@ -1750,6 +1787,19 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public float getVerticalFieldOfView() {
         return fieldOfView(false /* horizontal */);
+    }
+
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera.Parameters parameters = camera.getParameters();
+        return LensGeometry.ofViewAngles(parameters.getFocalLength(),
+                parameters.getHorizontalViewAngle(), parameters.getVerticalViewAngle(),
+                getZoomRatio());
     }
 
     private float fieldOfView(boolean horizontal) {

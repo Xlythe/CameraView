@@ -70,7 +70,7 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 ```
 
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
-[back, front], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
+[back, front, external], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
 gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
 videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
@@ -79,8 +79,9 @@ shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean] and
-levelEnabled [boolean]. Camera also takes frameRenderer
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
+[milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
+cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
 every camera can do all of these, so CameraState below says which this one supports.
 
@@ -286,7 +287,7 @@ CameraFragment, then this will happen for free.
 
 
 CameraView includes the optional attributes quality [max, high, medium, low],
-flash [auto, on, off], lensFacing [back, front], maxVideoDuration [milliseconds],
+flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
 shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
@@ -397,6 +398,14 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+Picks a camera plugged into the device, such as a USB webcam, where the device offers one to
+apps. hasCamera says whether one is plugged in now. One unplugged while in use gives way to the
+back camera, and the camera goes back to it when it is plugged in again.
+```java
+if (mCameraView.hasCamera(CameraView.LensFacing.EXTERNAL)) {
+  mCameraView.setLensFacing(CameraView.LensFacing.EXTERNAL);
+}
+```
 Says whether a second CameraView on the other lens can open beside this one, with both previewing
 and each able to record or stream at the same time. Ask before showing the second view, and open
 it before the first starts recording.
@@ -404,7 +413,8 @@ it before the first starts recording.
 frontCameraView.setVisibility(
         mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
-Reports when the camera opens and closes. CameraFragment already implements this.
+Reports when the camera opens and closes, and when a camera is plugged in or out. CameraFragment
+already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
@@ -681,8 +691,8 @@ frame.getWidth and frame.getHeight are the size of that upright picture.
 
 While the camera frames HDR, the preview through ColorFilter or a background replacement shows in
 HDR as the camera's own preview does, from Android 14, where the camera, the display and the GPU
-can. Recordings and pictures drawn beside it stay SDR. A renderer of your own is always handed
-SDR frames, so the preview through it stays SDR.
+can, and a recording through them is HDR as the camera's own is. Pictures drawn beside them stay
+SDR. A renderer of your own is always handed SDR frames, so what is drawn through it stays SDR.
 
 For a mask rather than a filter, enterBackgroundReplacement segments the subject out of each frame
 and draws it over a colour or an image, in place of any frame renderer. It takes the frames an
@@ -701,6 +711,22 @@ setBackgroundLook keeps the camera's own background and draws it through a Look 
 behind a subject in colour, or darkened behind a clean one.
 ```java
 replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
+```
+
+applyFaceMask paints a texture onto every face the camera sees, wrapped over a 3D mesh of the face
+so it follows the face as it turns, in place of any frame renderer, and null takes it off again.
+Paint the texture over MediaPipe's canonical face mesh layout
+(`canonical_face_model_uv_visualization.png`); transparent parts leave the face as it is. Faces are
+found by MediaPipe's face landmarker: add `com.google.mediapipe:tasks-vision` to your dependencies
+and Google's `face_landmarker.task` model to your assets. The model loads off the main thread, so
+faces are masked a moment after the call. It needs API 24, and like background replacement it takes
+the frames an analyzer would.
+```java
+FaceMask mask = new FaceMask(texture);
+mask.setBlendMode(FaceMask.BLEND_MULTIPLY); // face paint; BLEND_NORMAL covers, BLEND_SCREEN glows
+mask.setModel("models/face_landmarker.task"); // if not at assets/face_landmarker.task
+mCameraView.applyFaceMask(mask);
+mCameraView.applyFaceMask(null);
 ```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
@@ -836,6 +862,8 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
         double[] radiansPerSecond = sample.getValues();   // around the camera's x, y and z
     }
 }
+String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
+String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
 ```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
@@ -852,6 +880,15 @@ mVideoView.setFile(file); // or setUri(uri)
 mVideoView.play();
 mVideoView.pause();
 mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
+```
+A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
+rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
+Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
+security config, as it does for anything else an app fetches. A live feed shows nothing until it
+plays, and then plays from now.
+```java
+mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
+mVideoView.play();
 ```
 ```java
 mVideoView.setStream(new VideoStream.Builder().withAudioStream(...).withVideoStream(...).build());
@@ -994,6 +1031,11 @@ scanner would.
 ```java
 new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).build();
 ```
+setFaceMask paints a face mask onto the faces in a picture already taken, as applyFaceMask does
+live. It needs MediaPipe and the model too, and the editor reports onFailure without them.
+```java
+new PictureEdits.Builder().setFaceMask(mask).build();
+```
 
 Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
 straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars, and
@@ -1101,6 +1143,11 @@ new VideoEdits.Builder()
     .setBackgroundMusic(music, 0.3f)
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
+```
+A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
+is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+```java
+new VideoEdits.Builder().setStabilized(true).build();
 ```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
