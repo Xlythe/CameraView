@@ -616,6 +616,75 @@ public class BackgroundReplacerTest {
         assertTrue(ShadowRecordingGles20.isTextureDeleted(table));
     }
 
+    /** A look reads a library mask of another shape cropped to the frame, as the colour does. */
+    @Test
+    public void aLookCropsALibraryMaskOfAnotherShapeToTheFrame() {
+        replacer.onRendererStarted();
+        replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale())
+                .build());
+        replacer.setMask(timedMask(4, 3, 1_000L));
+        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+
+        replacer.onDrawFrame(frame);
+
+        float[] reads = ShadowRecordingGles20.uniform("uMaskMatrix");
+        assertArrayEquals(new float[] {0.125f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {0.875f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+    }
+
+    /**
+     * An HLG frame is drawn through the look too, from its 2D texture, by a look program of its
+     * own, built when the first one comes.
+     */
+    @Test
+    public void anHlgFrameIsDrawnThroughTheLookByItsOwnProgram() {
+        Look grey = new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build();
+        replacer.setBackgroundLook(grey);
+        replacer.onRendererStarted();
+        replacer.setMask(mask(1, 1, 0f));
+        replacer.onDrawFrame(frame);
+        int sdrLook = ShadowRecordingGles20.draws().get(0).program;
+        GlFrame hlg = new GlFrame(new OesTextureProgram());
+        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+
+        assertTrue(replacer.onDrawFrame(hlg));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        ShadowRecordingGles20.Draw drawn = draws.get(draws.size() - 1);
+        assertNotEquals("its own program", sdrLook, drawn.program);
+        assertEquals("no external texture", 0, drawn.externalTexture);
+        assertArrayEquals("the frame through its own matrix", mirror, drawn.textureMatrix,
+                TOLERANCE);
+        assertArrayEquals(new float[] {1f}, ShadowRecordingGles20.uniform("uHasMask"), TOLERANCE);
+        assertArrayEquals(new float[] {1080, 1920, LookShader.seed(1_000L), 1},
+                ShadowRecordingGles20.uniform("uLookShape"), TOLERANCE);
+
+        replacer.onRendererStopped();
+        assertTrue("given back on stop", ShadowRecordingGles20.isProgramDeleted(drawn.program));
+    }
+
+    /**
+     * Where the driver refuses the HLG look program, an HLG frame gets the colour behind the
+     * subject, as it would with no look, and SDR frames keep their look.
+     */
+    @Test
+    public void anHlgLookTheDriverRefusesFallsBackToTheColour() {
+        replacer.onRendererStarted();
+        GlFrame hlg = new GlFrame(new OesTextureProgram());
+        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        replacer.onDrawFrame(hlg);
+        int hlgReplacing = ShadowRecordingGles20.draws().get(0).program;
+        ShadowRecordingGles20.setShadersCompile(false);
+        replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale())
+                .build());
+
+        assertTrue(replacer.onDrawFrame(hlg));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        assertEquals("the HLG replacing program", hlgReplacing,
+                draws.get(draws.size() - 1).program);
+    }
+
     /** A mask of these confidences, row major, in the native-order floats a model hands over. */
     private static SegmentationMask mask(int width, int height, float... confidences) {
         return new SegmentationMask(floats(confidences), width, height, false);

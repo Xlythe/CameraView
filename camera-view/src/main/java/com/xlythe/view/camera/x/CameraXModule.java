@@ -54,6 +54,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
 import androidx.camera.camera2.interop.SessionConfigCamera2Configurator;
 import androidx.camera.core.CameraEffect;
 import androidx.camera.core.CameraInfo;
+import androidx.camera.core.ExperimentalLensFacing;
 import androidx.camera.core.ExperimentalZeroShutterLag;
 import androidx.camera.core.DynamicRange;
 import androidx.camera.core.ExposureState;
@@ -113,12 +114,14 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
+import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -552,15 +555,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Integer mLastCriticalCameraError;
     /** Whether a critical runtime camera failure requires an explicit reopen. */
     private boolean mCriticalCameraFailure;
-    /** Lens requested while recording, applied after CameraX emits Finalize. */
-    @Nullable private Boolean mPendingFrontFacing;
+    /**
+     * Lens requested while recording, as a CameraSelector lens facing, applied after CameraX emits
+     * Finalize.
+     */
+    @Nullable private Integer mPendingLensFacing;
     /** Whether the host is gone, after which the lifecycle registry cannot be driven again. */
     private boolean mDestroyed;
     /** Whether CameraView currently wants this backend open. */
     private boolean mOpenRequested;
     /** Whether confirmation UI has intentionally paused CameraX use cases. */
     private boolean mPaused;
-    /** Requested lens; false is back-facing and true is front-facing. */
+    /** Requested lens, as a CameraSelector lens facing: back, front or external. */
+    private int mLensFacing = CameraSelector.LENS_FACING_BACK;
+    /**
+     * Whether {@link #mLensFacing} is the front camera, whose frames are mirrored. Changed only
+     * alongside it.
+     */
     private boolean mFrontFacing;
     /** Sensor orientation for the requested lens, available before CameraX finishes binding. */
     private int mSensorOrientation;
@@ -597,6 +608,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private long mRecordedVideoDurationMillis;
     /** Pending image destination while a terminal callback is outstanding. */
     @Nullable private File mPendingImageFile;
+
+    /** Whether the shutter has fired for the picture {@link #mPendingImageFile} is for. */
+    private boolean mPendingImageExposed;
+
+    /**
+     * Whether a close is waiting for a picture past its shutter before it lets the camera go. See
+     * {@link ICameraModule#close}.
+     */
+    private boolean mClosingAfterPicture;
     /** The burst being taken, or null. Rebinding waits for it, as it does for a picture. */
     @Nullable private Burst mBurst;
     /** Pending maximum-duration stop task for the active recording. */
@@ -609,6 +629,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Runnable mRecordingFinalizeTimeoutTask;
     /** Snapshot of requested lens facing guarded by mSnapshotLock. */
     private boolean mSnapshotFrontFacing;
+    /** Snapshot of {@link #mLensFacing} guarded by mSnapshotLock. */
+    private int mSnapshotLensFacing = CameraSelector.LENS_FACING_BACK;
     /** Snapshot of pause state guarded by mSnapshotLock. */
     private boolean mSnapshotPaused;
     /** Snapshot of recording state guarded by mSnapshotLock. */
@@ -673,8 +695,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 hasFrontCamera = provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_FRONT));
                 ExtensionsManager extensionsManager = mExtensionsManager;
                 if (extensionsManager != null) {
-                    CameraSelector selector = selectorFor(mFrontFacing
-                            ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+                    CameraSelector selector = selectorFor(mLensFacing);
                     for (CameraView.Extension extension : CameraView.Extension.values()) {
                         if (extension != CameraView.Extension.NONE
                                 && extensionsManager.isExtensionAvailable(selector, toExtensionMode(extension))) {
@@ -745,6 +766,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         synchronized (mSnapshotLock) {
             mSnapshotFrontFacing = mFrontFacing;
+            mSnapshotLensFacing = mLensFacing;
             mSnapshotPaused = mPaused;
             mSnapshotRecording = mVideoRecording != null;
             mSnapshotZoomRatio = mZoomRatio;
@@ -887,6 +909,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @SuppressLint("MissingPermission")
     private void updateBackendLifecycle() {
         if (mDestroyed) return;
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // CameraX aborts a capture whose lifecycle stops or whose use cases are unbound, so a
+            // host stopping under a picture past its shutter waits for the picture, as a close
+            // does. onPictureSettled catches the lifecycle up.
+            return;
+        }
         if (!mOpenRequested) {
             moveLifecycleTo(Lifecycle.State.CREATED);
             return;
@@ -915,11 +943,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void openOnMainThread() {
         if (mDestroyed) return;
         if (mOpenRequested && mState != State.ERROR) return;
+        FaceTracker faces = mFaceTracker;
+        if (faces != null && mFrameAnalyzer == null) {
+            // Closing let the face analyzer go; it binds with the rest as the camera opens.
+            startFrameAnalyzerOnMainThread(new CameraXFaceAnalyzer(faces), "Face");
+        }
         mOpenRequested = true;
         mPaused = false;
         mLastCriticalCameraError = null;
         mCriticalCameraFailure = false;
-        mPendingFrontFacing = null;
+        mPendingLensFacing = null;
         mGeneration++;
         updateBackendLifecycle();
         publishSnapshot();
@@ -932,15 +965,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (!mOpenRequested && mState == State.CLOSED) return;
         mOpenRequested = false;
         mPaused = false;
-        mPendingFrontFacing = null;
+        mPendingLensFacing = null;
         mGeneration++;
-        failPendingImage("Camera closed before image capture completed");
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // Past its shutter, the picture is finished: unbinding now would abort it, so the
+            // camera stays bound until it is in, or given up on.
+            mClosingAfterPicture = true;
+            scheduleImageTimeout(mImageOperationId, FINISH_PICTURE_TIMEOUT_MILLIS);
+        } else {
+            failPendingImage("Camera closed before image capture completed");
+        }
         if (mBurst != null) mBurst.end();
         cancelRecordingTimeouts();
         cancelDurationStop();
         publishSnapshot();
         if (mVideoRecording != null) {
             stopRecordingOnMainThread();
+            return;
+        }
+        if (mClosingAfterPicture) {
             return;
         }
         releaseAllUseCases();
@@ -1064,6 +1107,32 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    @NonNull
+    @Override public CameraView.LensFacing getLensFacing() {
+        synchronized (mSnapshotLock) {
+            return fromCameraX(mSnapshotLensFacing);
+        }
+    }
+
+    /**
+     * Asks CameraX, whose list of cameras is the one a lens is picked from. Before CameraX is
+     * ready, the front camera is what the last snapshot said and the back camera is assumed, as
+     * it is for opening.
+     */
+    @Override public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        ProcessCameraProvider provider = mCameraProvider;
+        if (provider == null) {
+            return lensFacing == CameraView.LensFacing.FRONT ? hasFrontFacingCamera()
+                    : lensFacing == CameraView.LensFacing.BACK;
+        }
+        try {
+            return provider.hasCamera(selectorFor(toCameraX(lensFacing)));
+        } catch (CameraInfoUnavailableException | RuntimeException error) {
+            Log.w(TAG, "Unable to look for a " + lensFacing + " camera", error);
+            return false;
+        }
+    }
+
     /**
      * False even where the device streams both cameras together: two views preview side by side
      * here, but only one records at a time, since binding the second recording unbinds both
@@ -1077,38 +1146,80 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @SuppressLint("MissingPermission")
     @Override public void toggleCamera() {
         runOnMainThread(() -> {
-            boolean requested = mPendingFrontFacing == null ? mFrontFacing : mPendingFrontFacing;
-            setLensFacingOnMainThread(!requested);
+            int requested = mPendingLensFacing == null ? mLensFacing : mPendingLensFacing;
+            // Between the two built-in cameras, and from one plugged in to the back camera.
+            setLensFacingOnMainThread(requested == CameraSelector.LENS_FACING_BACK
+                    ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
         });
     }
 
     @SuppressLint("MissingPermission")
     @Override public void setLensFacing(CameraView.LensFacing lensFacing) {
         if (lensFacing == null) throw new NullPointerException("lensFacing cannot be null");
-        runOnMainThread(() -> setLensFacingOnMainThread(lensFacing == CameraView.LensFacing.FRONT));
+        runOnMainThread(() -> setLensFacingOnMainThread(toCameraX(lensFacing)));
+    }
+
+    /** CameraX's lens facing for ours. CameraX marks the external one experimental. */
+    @OptIn(markerClass = ExperimentalLensFacing.class)
+    private static int toCameraX(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return CameraSelector.LENS_FACING_FRONT;
+            case EXTERNAL:
+                return CameraSelector.LENS_FACING_EXTERNAL;
+            case BACK:
+            default:
+                return CameraSelector.LENS_FACING_BACK;
+        }
+    }
+
+    /** Ours for CameraX's lens facing. */
+    @OptIn(markerClass = ExperimentalLensFacing.class)
+    @NonNull
+    private static CameraView.LensFacing fromCameraX(int lensFacing) {
+        switch (lensFacing) {
+            case CameraSelector.LENS_FACING_FRONT:
+                return CameraView.LensFacing.FRONT;
+            case CameraSelector.LENS_FACING_EXTERNAL:
+                return CameraView.LensFacing.EXTERNAL;
+            case CameraSelector.LENS_FACING_BACK:
+            default:
+                return CameraView.LensFacing.BACK;
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private void setLensFacingOnMainThread(boolean frontFacing) {
-        if (!isLensAvailable(frontFacing)) return;
+    private void setLensFacingOnMainThread(int lensFacing) {
+        if (!isLensAvailable(lensFacing)) return;
         if (mVideoRecording != null) {
-            mPendingFrontFacing = frontFacing;
+            mPendingLensFacing = lensFacing;
             Log.i(TAG, "Deferring CameraX lens switch until recording finalizes");
             return;
         }
-        if (frontFacing == mFrontFacing) return;
-        mFrontFacing = frontFacing;
+        if (mPendingImageFile != null && mPendingImageExposed) {
+            // A rebind would abort the picture, which keeps the lens it was exposed on.
+            mPendingLensFacing = lensFacing;
+            Log.i(TAG, "Deferring CameraX lens switch until the picture is in");
+            return;
+        }
+        if (lensFacing == mLensFacing) return;
+        setRequestedLens(lensFacing);
         mGeneration++;
         publishSnapshot();
         if (mOpenRequested && mVideoRecording == null) reconcileUseCases(true);
     }
 
-    private boolean isLensAvailable(boolean frontFacing) {
+    /** Asks for a lens, keeping {@link #mFrontFacing} in step with it. */
+    private void setRequestedLens(int lensFacing) {
+        mLensFacing = lensFacing;
+        mFrontFacing = lensFacing == CameraSelector.LENS_FACING_FRONT;
+    }
+
+    private boolean isLensAvailable(int lensFacing) {
         ProcessCameraProvider provider = mCameraProvider;
         if (provider == null) return true;
         try {
-            int facing = frontFacing ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
-            if (provider.hasCamera(selectorFor(facing))) return true;
+            if (provider.hasCamera(selectorFor(lensFacing))) return true;
             Log.w(TAG, "Ignoring lens switch because the requested camera is unavailable");
         } catch (CameraInfoUnavailableException | RuntimeException error) {
             Log.w(TAG, "Unable to validate requested camera", error);
@@ -1117,25 +1228,48 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Turns to the other lens when the one asked for is missing and the other is there, as Camera2
-     * and the old camera API open the only camera there is. A lens asked for before CameraX could
-     * list its cameras was taken on trust, so this is checked once it can, and again at each bind.
+     * Turns to another lens when the one asked for is missing, as Camera2 and the old camera API
+     * open the only camera there is: the other built-in lens for a missing front or back one, and
+     * the back lens (or the front, with no back) for an external camera that isn't plugged in. A
+     * lens asked for before CameraX could list its cameras was taken on trust, so this is checked
+     * once it can, and again at each bind.
      */
     @MainThread
+    @OptIn(markerClass = ExperimentalLensFacing.class)
     private void fallBackToALensThereIs(@NonNull ProcessCameraProvider provider) {
-        boolean opens;
+        int opens;
         try {
-            opens = lensToOpen(mFrontFacing,
+            opens = lensToOpen(mLensFacing,
                     provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_FRONT)),
-                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_BACK)));
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_BACK)),
+                    provider.hasCamera(selectorFor(CameraSelector.LENS_FACING_EXTERNAL)));
         } catch (CameraInfoUnavailableException | RuntimeException error) {
             Log.w(TAG, "Unable to list the cameras", error);
             return;
         }
-        if (opens == mFrontFacing) return;
-        Log.w(TAG, "No camera found for lens facing " + (mFrontFacing ? "FRONT" : "BACK"));
-        mFrontFacing = opens;
+        if (opens == mLensFacing) return;
+        Log.w(TAG, "No camera found for lens facing " + fromCameraX(mLensFacing));
+        setRequestedLens(opens);
         publishSnapshot();
+    }
+
+    /**
+     * The CameraX lens to open for the one asked for: itself where the device has it; for a
+     * missing front or back lens, the other; for a missing external camera, the back lens, or the
+     * front with no back. With none of those, the request stands, and the bind reports the
+     * failure.
+     */
+    @VisibleForTesting
+    @OptIn(markerClass = ExperimentalLensFacing.class)
+    static int lensToOpen(int asked, boolean hasFront, boolean hasBack, boolean hasExternal) {
+        if (asked == CameraSelector.LENS_FACING_EXTERNAL) {
+            if (hasExternal) return asked;
+            if (hasBack) return CameraSelector.LENS_FACING_BACK;
+            return hasFront ? CameraSelector.LENS_FACING_FRONT : asked;
+        }
+        boolean front = asked == CameraSelector.LENS_FACING_FRONT;
+        return lensToOpen(front, hasFront, hasBack) ? CameraSelector.LENS_FACING_FRONT
+                : CameraSelector.LENS_FACING_BACK;
     }
 
     /**
@@ -1150,17 +1284,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void applyPendingLensFacing() {
-        Boolean frontFacing = mPendingFrontFacing;
-        mPendingFrontFacing = null;
-        if (frontFacing == null || frontFacing == mFrontFacing || !isLensAvailable(frontFacing)) return;
-        mFrontFacing = frontFacing;
+        Integer lensFacing = mPendingLensFacing;
+        mPendingLensFacing = null;
+        if (lensFacing == null || lensFacing == mLensFacing || !isLensAvailable(lensFacing)) return;
+        setRequestedLens(lensFacing);
         mGeneration++;
     }
 
     /** Whether the bind after a recording keeps the lens it recorded with. */
     private boolean keepsLensAfterRecording() {
-        Boolean frontFacing = mPendingFrontFacing;
-        return frontFacing == null || frontFacing == mFrontFacing || !isLensAvailable(frontFacing);
+        Integer lensFacing = mPendingLensFacing;
+        return lensFacing == null || lensFacing == mLensFacing || !isLensAvailable(lensFacing);
     }
 
     /**
@@ -1487,8 +1621,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (extension == CameraView.Extension.NONE) return true;
         ExtensionsManager manager = mExtensionsManager;
         if (manager == null || mCameraProvider == null) return false;
-        CameraSelector selector = selectorFor(mFrontFacing
-                ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+        CameraSelector selector = selectorFor(mLensFacing);
         try {
             return manager.isExtensionAvailable(selector, toExtensionMode(extension));
         } catch (IllegalArgumentException | IllegalStateException error) {
@@ -1877,6 +2010,30 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(this::stopBarcodeScannerOnMainThread);
     }
 
+    /**
+     * The tracker faces are found for, kept to hand frames to again when the camera reopens,
+     * until {@link #stopFaceTracking}; or null. Main thread only.
+     */
+    @Nullable
+    private FaceTracker mFaceTracker;
+
+    /** Finds faces in the analysis use case's frames, which is the one slot a model can take. */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        runOnMainThread(() -> {
+            mFaceTracker = tracker;
+            startFrameAnalyzerOnMainThread(new CameraXFaceAnalyzer(tracker), "Face");
+        });
+        return true;
+    }
+
+    @Override protected void stopFaceTracking() {
+        runOnMainThread(() -> {
+            mFaceTracker = null;
+            stopBarcodeScannerOnMainThread();
+        });
+    }
+
     @Override protected void stopBarcodeScanner() {
         runOnMainThread(this::stopBarcodeScannerOnMainThread);
     }
@@ -1938,7 +2095,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mImageOperationId;
         mPendingImageFile = file;
-        scheduleImageTimeout(operationId);
+        mPendingImageExposed = false;
+        scheduleImageTimeout(operationId, IMAGE_CAPTURE_TIMEOUT_MILLIS);
         if (raw) {
             takeRawPicture(imageCapture, file, operationId);
             return;
@@ -1953,6 +2111,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         imageCapture.takePicture(outputOptions(file, location), mMainExecutor,
                 new ImageCapture.OnImageSavedCallback() {
             @Override public void onCaptureStarted() {
+                if (operationId == mImageOperationId) mPendingImageExposed = true;
                 onShutter();
             }
             @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults results) {
@@ -2156,7 +2315,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int quality = getPictureQuality();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
-                if (mRawCapture == capture) onShutter();
+                if (mRawCapture != capture) return;
+                if (operationId == mImageOperationId) mPendingImageExposed = true;
+                onShutter();
             }
 
             @Override public void onCaptureSuccess(@NonNull ImageProxy image) {
@@ -2207,7 +2368,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         ExifCaptureParameters exifParameters = exifCaptureParameters();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
-                if (operationId == mImageOperationId) onShutter();
+                if (operationId != mImageOperationId) return;
+                mPendingImageExposed = true;
+                onShutter();
             }
 
             @Override public void onCaptureSuccess(@NonNull ImageProxy image) {
@@ -2451,23 +2614,25 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setExtension(getExtension());
     }
 
-    private void scheduleImageTimeout(long operationId) {
+    private void scheduleImageTimeout(long operationId, long delayMillis) {
         cancelImageTimeout();
         mImageTimeoutTask = () -> {
             if (operationId != mImageOperationId || mPendingImageFile == null) return;
             failPendingImage("CameraX image capture timed out");
         };
-        mMainHandler.postDelayed(mImageTimeoutTask, IMAGE_CAPTURE_TIMEOUT_MILLIS);
+        mMainHandler.postDelayed(mImageTimeoutTask, delayMillis);
     }
 
     private boolean completePendingImage(long operationId) {
         if (operationId != mImageOperationId || mPendingImageFile == null) return false;
         mImageOperationId++;
         mPendingImageFile = null;
+        mPendingImageExposed = false;
         cancelImageTimeout();
         // Posted, because a rebind from inside this CameraX callback would tear down the
         // pipeline that is still reporting.
         mMainHandler.post(this::rebindForSettledSize);
+        mMainHandler.post(this::onPictureSettled);
         return true;
     }
 
@@ -2476,11 +2641,40 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Log.e(TAG, reason);
         mImageOperationId++;
         mPendingImageFile = null;
+        mPendingImageExposed = false;
         cancelImageTimeout();
         // A RAW capture reports through its picture, once whatever it already handed to a writer
         // has finished.
         if (!abandonRawCapture()) onImageFailed();
         mMainHandler.post(this::rebindForSettledSize);
+        mMainHandler.post(this::onPictureSettled);
+    }
+
+    /**
+     * Carries out what waited for a picture past its shutter: a close lets the camera go, unless
+     * it has been opened again since, and a lens switch takes effect.
+     */
+    @MainThread
+    private void onPictureSettled() {
+        if (mPendingImageFile != null) return;
+        if (mClosingAfterPicture) {
+            mClosingAfterPicture = false;
+            if (!mOpenRequested && !mDestroyed && mVideoRecording == null) {
+                applyPendingLensFacing();
+                releaseAllUseCases();
+                moveLifecycleTo(Lifecycle.State.CREATED);
+                mState = State.CLOSED;
+                publishSnapshot();
+                return;
+            }
+        }
+        if (mPendingLensFacing != null && mVideoRecording == null) {
+            applyPendingLensFacing();
+            publishSnapshot();
+            if (mOpenRequested && !mPaused) reconcileUseCases(true);
+        }
+        // A host that stopped or came back while the picture finished.
+        updateBackendLifecycle();
     }
 
     private void cancelImageTimeout() {
@@ -3992,6 +4186,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             @NonNull CaptureRequest request, long timestamp, long frameNumber) {
                         onCameraFrame(timestamp);
                     }
+
+                    @WorkerThread
+                    @Override public void onCaptureCompleted(
+                            @NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+                        Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+                        if (skew != null) {
+                            onFrameReadout(skew);
+                        }
+                    }
                 });
     }
 
@@ -4676,8 +4880,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @NonNull private CameraSelector getCameraSelector() {
-        CameraSelector selector = selectorFor(mFrontFacing
-                ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+        CameraSelector selector = selectorFor(mLensFacing);
         CameraView.Extension extension = getExtension();
         ExtensionsManager manager = mExtensionsManager;
         if (mVideoCapture == null && extension != CameraView.Extension.NONE && manager != null) {
@@ -4868,6 +5071,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             case 0:
             default: return Surface.ROTATION_0;
         }
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+        return LensGeometry.ofCamera2(
+                info.getCameraCharacteristic(
+                        CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                getZoomRatio());
     }
 
     @Override
