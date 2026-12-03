@@ -25,6 +25,6 @@ public final class MotionAccess {
 
     /** A burst picture's motion, as a file that is not turned stores it. */
     public static List<MediaTags.MotionSample> pictureMotion(ICameraModule module, File file) {
-        return module.pictureMotion(file, 0);
+        return module.pictureMotion(file, 0, 0);
     }
 }

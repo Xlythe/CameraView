@@ -56,6 +56,17 @@ public final class Burst {
         void onBurstFinished();
     }
 
+    /** Adds to each picture's file once it is written, before the app hears of it. */
+    public interface Finisher {
+        /**
+         * What to add to a picture's file, run on the burst's thread for saves, or null where
+         * there is nothing to add, which reports the picture at once.
+         */
+        @MainThread
+        @Nullable
+        Runnable finishing(@NonNull File file);
+    }
+
     /** Where every picture of the burst is written. */
     private final File mDirectory;
 
@@ -79,6 +90,10 @@ public final class Burst {
 
     /** What runs once the burst is stopped short of its count, or finishes. */
     private final List<Runnable> mOnStopped = new ArrayList<>();
+
+    /** What each picture's file is finished with before it is reported, or null for nothing. */
+    @Nullable
+    private Finisher mFinisher;
 
     /** Whether the burst has been stopped short of its count, or has finished. */
     private boolean mStopped;
@@ -130,8 +145,35 @@ public final class Burst {
         return new File(mDirectory, String.format(Locale.US, "%s_%03d.jpg", mName, mRequested));
     }
 
+    /**
+     * Has each picture's file finished before it is reported, on the burst's thread for saves,
+     * so pictures are still reported in the order they were taken.
+     */
+    public void setFinisher(@Nullable Finisher finisher) {
+        mFinisher = finisher;
+    }
+
     /** Reports a picture written to a file from {@link #nextFile}. */
     public void onPictureTaken(@NonNull File file) {
+        Finisher finisher = mFinisher;
+        Runnable finishing = finisher == null || mFinished ? null : finisher.finishing(file);
+        if (finishing == null) {
+            report(file);
+            return;
+        }
+        // Still pending while it is finished, so the burst does not end before it is reported.
+        EXECUTOR.execute(() -> {
+            try {
+                finishing.run();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Failed to finish " + file, e);
+            }
+            mHandler.post(() -> report(file));
+        });
+    }
+
+    /** Hands a written picture to the callback, unless the burst has already given up on it. */
+    private void report(@NonNull File file) {
         if (mFinished) {
             // Landed after the burst gave up on it, and after the app was told how many there
             // were, so it is not one of them.

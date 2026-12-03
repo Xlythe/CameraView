@@ -847,6 +847,15 @@ for (MediaTags.LensShiftSample shift : tags.getLensShiftSamples()) {
     float x = shift.getX();   // to the right; getY() is down
 }
 ```
+Each picture of a burst keeps the camera's motion over its own exposure, read as a video's is:
+first a `TYPE_EXPOSURE` sample with how long each row was exposed and how long the rolling shutter
+took, then the readings from just before its first row to just after its last, timed from the
+first row's exposure. The sharpest of a burst are those that turned least.
+```java
+for (MediaTags.MotionSample sample : MediaTags.open(burstPicture).getMotionSamples()) {
+    long sinceExposureUs = sample.getTime(TimeUnit.MICROSECONDS);
+}
+```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
 tags.setExifTag(0xA4F0, Exif.TYPE_ASCII, "A tag from a later standard");

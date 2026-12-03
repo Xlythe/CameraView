@@ -693,15 +693,60 @@ public abstract class ICameraModule {
                 }
             });
         }
-        // The readings over each picture's exposure arrive after it, so they are kept a while.
+        // The readings over each picture's exposure arrive after it, so they are kept a while,
+        // and each picture keeps those over its exposure before the app hears of it.
         MotionHistory history = motionHistory();
         history.hold();
         burst.whenFinished(history::release);
+        burst.setFinisher(this::pictureMotionWriter);
         startBurst(burst);
     }
 
     /** The most burst pictures whose exposure is kept until written: more than are in flight. */
     private static final int MAX_EXPOSURES = 64;
+
+    /**
+     * An exposure the old camera API's pictures take from their own Exif once written, as that
+     * API says nothing of it as the picture is taken.
+     */
+    private static final long EXPOSURE_FROM_FILE = -1;
+
+    /** How a burst picture was exposed, and through which camera, until its motion is read. */
+    private static final class PictureExposure {
+        /** When its first row's exposure started, on the elapsed-realtime clock, in ns. */
+        final long startNs;
+
+        /**
+         * How long each row was exposed, in nanoseconds, or {@link #EXPOSURE_FROM_FILE} where
+         * the picture's Exif says.
+         */
+        final long exposureNs;
+
+        /** How long the rolling shutter took from the first row to the last, in ns, or 0. */
+        final long skewNs;
+
+        /** The camera's sensor orientation, as Camera2 gives it. */
+        final int sensorOrientation;
+
+        /** Whether the camera faces the same way as the screen. */
+        final boolean front;
+
+        /**
+         * How far the sensor's picture turned clockwise to stand upright, unmirrored, as it was
+         * exposed.
+         */
+        final int uprightTurn;
+
+        PictureExposure(long startNs, long exposureNs, long skewNs, int sensorOrientation,
+                boolean front, int uprightTurn) {
+            this.startNs = startNs;
+            this.exposureNs = exposureNs;
+            this.skewNs = skewNs;
+            this.sensorOrientation = sensorOrientation;
+            this.front = front;
+            this.uprightTurn = uprightTurn;
+        }
+    }
 
     /**
      * Keeps the last few seconds of motion while a burst runs, or null before the first burst.
@@ -711,11 +756,10 @@ public abstract class ICameraModule {
     private MotionHistory mMotionHistory;
 
     /**
-     * How each burst picture was exposed, by its file, until its motion is read: when its first
-     * row's exposure started, on the elapsed-realtime clock, how long each row was exposed and
-     * how long the rolling shutter took, in nanoseconds. Guarded by itself.
+     * How each burst picture was exposed, by its file, until its motion is read. Guarded by
+     * itself.
      */
-    private final Map<File, long[]> mExposures = new LinkedHashMap<>();
+    private final Map<File, PictureExposure> mExposures = new LinkedHashMap<>();
 
     /** The motion history, made the first time a burst asks for it. */
     @MainThread
@@ -737,11 +781,33 @@ public abstract class ICameraModule {
     @AnyThread
     public final void onPictureExposed(@NonNull File file, long timestampNs, long exposureNs,
             long skewNs) {
-        long startNs = MotionRecorder.toElapsedRealtime(timestampNs, System.nanoTime(),
-                elapsedRealtimeNanos());
+        noteExposure(file, MotionRecorder.toElapsedRealtime(timestampNs, System.nanoTime(),
+                elapsedRealtimeNanos()), exposureNs, skewNs);
+    }
+
+    /**
+     * Notes that a burst picture is being exposed now, for a backend that hears of nothing more
+     * than its shutter, as the old camera API does: the shutter stands in for the start of the
+     * exposure, the picture's Exif says how long it was once written, and the rolling shutter is
+     * not known. Coarser than {@link #onPictureExposed}, by the shutter callback's own delay.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onPictureShutter(@NonNull File file) {
+        noteExposure(file, elapsedRealtimeNanos(), EXPOSURE_FROM_FILE, 0);
+    }
+
+    /** Keeps how a burst picture was exposed, and through which camera, until it is written. */
+    @AnyThread
+    private void noteExposure(@NonNull File file, long startNs, long exposureNs, long skewNs) {
+        boolean front = isUsingFrontFacingCamera();
+        int sensorOrientation = getSensorOrientation();
+        PictureExposure exposure = new PictureExposure(startNs, exposureNs, skewNs,
+                sensorOrientation, front, getRelativeImageOrientation(getDisplayRotation(),
+                        sensorOrientation, front, false));
         synchronized (mExposures) {
             mExposures.remove(file);
-            mExposures.put(file, new long[] {startNs, exposureNs, skewNs});
+            mExposures.put(file, exposure);
             Iterator<File> eldest = mExposures.keySet().iterator();
             while (mExposures.size() > MAX_EXPOSURES) {
                 eldest.next();
@@ -751,15 +817,60 @@ public abstract class ICameraModule {
     }
 
     /**
+     * What writes the camera's motion over a burst picture's exposure into its file, or null
+     * where its exposure or any readings are not known, so there is nothing to write.
+     */
+    @MainThread
+    @Nullable
+    Runnable pictureMotionWriter(@NonNull File file) {
+        MotionHistory history = mMotionHistory;
+        boolean exposed;
+        synchronized (mExposures) {
+            exposed = mExposures.containsKey(file);
+        }
+        return exposed && history != null && history.hasReadings()
+                ? () -> writePictureMotion(file) : null;
+    }
+
+    /**
+     * Writes the camera's motion over a burst picture's exposure into its file, where the
+     * exposure and the readings over it are known, with a failure logged: the picture is still
+     * whole without it.
+     */
+    @WorkerThread
+    void writePictureMotion(@NonNull File file) {
+        try {
+            MediaTags tags = MediaTags.open(file);
+            MediaTags.CaptureSettings settings = tags.getCaptureSettings();
+            double seconds = settings == null ? Double.NaN : settings.getExposureTime();
+            List<MediaTags.MotionSample> samples = pictureMotion(file, tags.getRotation(),
+                    seconds > 0 ? Math.round(seconds * 1e9) : 0);
+            if (samples == null) {
+                return;
+            }
+            if (tags.setPictureMotion(samples)) {
+                tags.save();
+            } else {
+                Log.w(TAG, "The " + samples.size() + " motion samples do not fit in " + file);
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to write the camera's motion into " + file, e);
+        }
+    }
+
+    /**
      * The camera's motion over a burst picture's exposure, in the axes of the picture as its
      * file stores it, or null when its exposure or the readings are not known.
      *
      * @param fileTurn how far the file says to turn its picture clockwise to show it
+     * @param fileExposureNs how long the file's Exif says the picture was exposed, in ns, or 0;
+     *     taken where the camera did not say
      */
     @AnyThread
     @Nullable
-    List<MediaTags.MotionSample> pictureMotion(@NonNull File file, int fileTurn) {
-        long[] exposure;
+    List<MediaTags.MotionSample> pictureMotion(@NonNull File file, int fileTurn,
+            long fileExposureNs) {
+        PictureExposure exposure;
         synchronized (mExposures) {
             exposure = mExposures.remove(file);
         }
@@ -767,19 +878,19 @@ public abstract class ICameraModule {
         if (exposure == null || history == null) {
             return null;
         }
-        long fromNs = exposure[0] - FrameMotion.MARGIN_NS;
-        long toNs = exposure[0] + exposure[1] + exposure[2] + FrameMotion.MARGIN_NS;
+        long exposureNs = exposure.exposureNs == EXPOSURE_FROM_FILE
+                ? Math.max(0, fileExposureNs) : exposure.exposureNs;
+        long fromNs = exposure.startNs - FrameMotion.MARGIN_NS;
+        long toNs = exposure.startNs + exposureNs + exposure.skewNs + FrameMotion.MARGIN_NS;
         List<MotionHistory.Reading> readings = history.between(fromNs, toNs);
         if (readings.isEmpty()) {
             return null;
         }
-        boolean front = isUsingFrontFacingCamera();
-        int sensorOrientation = getSensorOrientation();
         // Captures are mirrored as the preview is, which for a front camera is mirrored.
-        int pictureTurn = MotionRecorder.pictureTurn(getRelativeImageOrientation(
-                getDisplayRotation(), sensorOrientation, front, false), fileTurn, front);
-        return FrameMotion.over(readings, exposure[0], exposure[1], exposure[2],
-                MotionRecorder.axes(sensorOrientation, front), pictureTurn);
+        int pictureTurn = MotionRecorder.pictureTurn(exposure.uprightTurn, fileTurn,
+                exposure.front);
+        return FrameMotion.over(readings, exposure.startNs, exposureNs, exposure.skewNs,
+                MotionRecorder.axes(exposure.sensorOrientation, exposure.front), pictureTurn);
     }
 
     /** Now, on the elapsed-realtime clock, in nanoseconds. */

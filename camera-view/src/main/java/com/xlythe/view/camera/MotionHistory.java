@@ -196,6 +196,12 @@ final class MotionHistory implements SensorEventListener {
         return mHolders > 0;
     }
 
+    /** Whether any readings are kept. */
+    @AnyThread
+    synchronized boolean hasReadings() {
+        return mCount > 0;
+    }
+
     /**
      * The readings kept from one moment to another, inclusive, on the elapsed-realtime clock, in
      * the order they were read.

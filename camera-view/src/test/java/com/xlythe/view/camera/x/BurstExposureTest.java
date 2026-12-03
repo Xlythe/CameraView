@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * CameraX's burst pictures are told how they were exposed from the stills' capture results,
@@ -76,8 +77,8 @@ public final class BurstExposureTest {
         assertEquals(1_000_000, firstMotion.get(0).getValues()[0], 0);
         assertEquals(9_000_000, firstMotion.get(0).getValues()[1], 0);
         // Each has the reading in the middle of its own exposure, 0.5 ms into it.
-        assertEquals(500, firstMotion.get(1).getTimeUs());
-        assertEquals(500, secondMotion.get(1).getTimeUs());
+        assertEquals(500, firstMotion.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(500, secondMotion.get(1).getTime(TimeUnit.MICROSECONDS));
     }
 
     @Test
@@ -108,7 +109,7 @@ public final class BurstExposureTest {
 
         List<MediaTags.MotionSample> motion = MotionAccess.pictureMotion(module, file);
         assertNotNull(motion);
-        assertEquals(500, motion.get(1).getTimeUs());
+        assertEquals(500, motion.get(1).getTime(TimeUnit.MICROSECONDS));
     }
 
     private static CaptureRequest still() {

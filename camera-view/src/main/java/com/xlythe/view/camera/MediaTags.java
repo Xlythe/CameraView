@@ -1454,8 +1454,14 @@ public final class MediaTags {
 
     /**
      * The camera's motion while a video was recorded, as its Camera Motion Metadata track
-     * holds it, in order: CameraView records the gyroscope and accelerometer with every video,
-     * and other cameras the same and more. Each sample's time is on the video's own clock.
+     * holds it, or over the picture's exposure, in order: CameraView records the gyroscope and
+     * accelerometer with every video, and other cameras the same and more. Each sample's time is
+     * on the video's own clock.
+     *
+     * <p>A picture CameraView takes in a burst keeps the motion over its own exposure: first a
+     * {@link MotionSample#TYPE_EXPOSURE} sample at time 0, then the gyroscope and accelerometer
+     * from just before its first row was exposed to just after its last row was, each timed from
+     * the first row's exposure and in the axes of the picture as the file stores it.</p>
      *
      * @return the samples, or an empty list if the file has no motion track or it could not be
      *     read
@@ -1464,7 +1470,11 @@ public final class MediaTags {
     @NonNull
     public List<MotionSample> getMotionSamples() {
         CameraMotionTrack.Table table = mContainer.cameraMotion();
-        if (table == null || mOpener == null) {
+        if (table == null) {
+            return PictureMotion.parse(
+                    mContainer.xmp().getArray(Xmp.NS_CAMERA_VIEW, PictureMotion.PROPERTY));
+        }
+        if (mOpener == null) {
             return new ArrayList<>();
         }
         List<MotionSample> samples = new ArrayList<>(table.sizes.length);
@@ -1517,6 +1527,21 @@ public final class MediaTags {
             Log.w(TAG, "Unable to read the lens's shifts", e);
         }
         return samples;
+    }
+
+    /**
+     * Keeps the camera's motion over a picture's exposure in its XMP, as
+     * {@link #getMotionSamples()} reads it back, in place of any it kept, or removes it for none.
+     *
+     * @return false, with nothing changed, if the file keeps no XMP or the samples would not fit
+     */
+    @WorkerThread
+    boolean setPictureMotion(@NonNull List<MotionSample> samples) {
+        if (!editable()) {
+            return false;
+        }
+        List<String> entries = PictureMotion.format(samples);
+        return editXmp(xmp -> xmp.setSeq(Xmp.NS_CAMERA_VIEW, PictureMotion.PROPERTY, entries));
     }
 
     /** The motion photo's clip, if the file is a motion photo, or null. */
@@ -2022,11 +2047,11 @@ public final class MediaTags {
 
     /**
      * One reading of a camera's motion, as Google's Camera Motion Metadata defines it: what it
-     * is, when it was taken on the video's clock, and its values in the order the spec gives
-     * them. Directions are in the camera's axes: x to the right of the picture the video stores,
-     * before any turn a player gives it, y down it and z out of the lens. A picture stored
-     * mirrored, as a front camera's preview is, is taken flipped back across its width, since
-     * mirrored axes would not be right-handed.
+     * is, when it was taken on the video's clock, or from a picture's exposure, and its values
+     * in the order the spec gives them. Directions are in the camera's axes: x to the right of
+     * the picture the file stores, before any turn a viewer gives it, y down it and z out of the
+     * lens. A picture stored mirrored, as a front camera's preview is, is taken flipped back
+     * across its width, since mirrored axes would not be right-handed.
      */
     public static final class MotionSample {
         /** What a sample holds. */
@@ -2067,7 +2092,10 @@ public final class MediaTags {
         @Type
         private final int mType;
 
-        /** When it was taken, in microseconds on the video's clock. */
+        /**
+         * When it was taken, in microseconds on the video's clock, or from the first row of a
+         * picture's exposure.
+         */
         private final long mTimeUs;
 
         /** Its values, in the order the spec gives them. */
@@ -2086,9 +2114,13 @@ public final class MediaTags {
             return mType;
         }
 
-        /** When it was taken, in microseconds from the start of the video. */
-        public long getTimeUs() {
-            return mTimeUs;
+        /**
+         * When it was taken, in the given unit: from the start of the video, or for a picture,
+         * from the start of its first row's exposure, which a reading from just before it is
+         * before.
+         */
+        public long getTime(@NonNull TimeUnit unit) {
+            return unit.convert(mTimeUs, TimeUnit.MICROSECONDS);
         }
 
         /** Its values, in the order its type lists them. */
