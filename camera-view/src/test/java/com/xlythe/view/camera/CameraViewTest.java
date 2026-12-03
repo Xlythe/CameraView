@@ -10,6 +10,8 @@ import android.util.Log;
 import android.view.MotionEvent;
 
 import com.xlythe.view.camera.v2.FakeCamera2;
+import com.xlythe.view.camera.viewer.MediaView;
+import com.xlythe.view.camera.viewer.MediaViewTestHooks;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -59,9 +61,9 @@ public class CameraViewTest {
 
     @Test
     public void programmaticConstructionCreatesPreviewViews() {
-        // The preview, the two confirmation views, the sweep guide, the grid, the level, the
-        // countdown, and the focus reticle over them.
-        assertEquals(8, cameraView.getChildCount());
+        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown,
+        // and the focus reticle over them.
+        assertEquals(7, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
     }
 
@@ -284,6 +286,13 @@ public class CameraViewTest {
     @Test
     public void aPostedCallThatCanNoLongerRunIsLogged() throws Exception {
         File picture = File.createTempFile("picture", ".jpg", context.getCacheDir());
+        // Read inline, the confirmation has let go of the file before the rejection deletes it,
+        // which Windows refuses while a worker still reads it.
+        for (int i = 0; i < cameraView.getChildCount(); i++) {
+            if (cameraView.getChildAt(i) instanceof MediaView) {
+                MediaViewTestHooks.workInline((MediaView) cameraView.getChildAt(i));
+            }
+        }
         cameraView.setImageConfirmationEnabled(true);
         cameraView.showImageConfirmation(picture);
         assertTrue(cameraView.isImageConfirmationPending());

@@ -19,6 +19,9 @@ import android.util.SparseArray;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.xlythe.view.camera.viewer.MediaView;
+import com.xlythe.view.camera.viewer.MediaViewTestHooks;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -31,7 +34,6 @@ import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaPlayer;
-import org.robolectric.shadows.ShadowPausedAsyncTask;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -137,9 +139,6 @@ public class CameraViewFilingTest {
     public void setUp() {
         context = RuntimeEnvironment.getApplication();
         CaptureDelivery.allowDngInMediaStore();
-        // The confirmation preview decodes the picture on AsyncTask's pool. Inline, the decode is
-        // finished, and the file closed, before anything tries to delete it.
-        ShadowPausedAsyncTask.overrideExecutor(Runnable::run);
         // The video confirmation starts its player before there is a surface to prepare it on,
         // which a real MediaPlayer refuses with an exception VideoView expects.
         ShadowMediaPlayer.setCreateListener((player, shadow) -> shadow.setInvalidStateBehavior(
@@ -150,6 +149,19 @@ public class CameraViewFilingTest {
         heard = new Heard();
         cameraView.setOnImageCapturedListener(heard);
         cameraView.setOnVideoCapturedListener(heard);
+        confirmInline(cameraView);
+    }
+
+    /**
+     * Has a view's confirmation work out what a capture is on the calling thread. Inline, it has
+     * read the file and let go of it before anything tries to delete it.
+     */
+    private static void confirmInline(CameraView view) {
+        for (int i = 0; i < view.getChildCount(); i++) {
+            if (view.getChildAt(i) instanceof MediaView) {
+                MediaViewTestHooks.workInline((MediaView) view.getChildAt(i));
+            }
+        }
     }
 
     @Test
@@ -314,6 +326,7 @@ public class CameraViewFilingTest {
         SparseArray<Parcelable> state = new SparseArray<>();
         cameraView.saveHierarchyState(state);
         CameraView restored = new CameraView(context);
+        confirmInline(restored);
         restored.setId(cameraView.getId());
         restored.layout(0, 0, 1080, 1920);
         restored.restoreHierarchyState(state);
@@ -545,6 +558,7 @@ public class CameraViewFilingTest {
         SparseArray<Parcelable> state = new SparseArray<>();
         cameraView.saveHierarchyState(state);
         CameraView restored = new CameraView(context);
+        confirmInline(restored);
         restored.setId(cameraView.getId());
         restored.layout(0, 0, 1080, 1920);
         restored.restoreHierarchyState(state);

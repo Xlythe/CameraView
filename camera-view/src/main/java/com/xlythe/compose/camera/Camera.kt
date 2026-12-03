@@ -63,6 +63,20 @@ enum class LensFacing {
     FRONT
 }
 
+/** A gesture on the preview that [Camera] reports to onGesture once it is in gestures. */
+enum class Gesture {
+    /**
+     * A swipe up or down across the preview, at least a tenth of its height and mostly vertical.
+     * Samsung's camera switches between the front and back cameras on it.
+     */
+    SWIPE_VERTICAL,
+    /**
+     * Two taps in quick succession at about the same place, on which Instagram and Snapchat switch
+     * cameras. The first tap still focuses; the second only reports the gesture.
+     */
+    DOUBLE_TAP
+}
+
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
 enum class ColorSpace {
     SRGB,
@@ -852,6 +866,16 @@ private fun LensFacing.toCameraView() = when (this) {
     LensFacing.FRONT -> CameraView.LensFacing.FRONT
 }
 
+private fun Gesture.toCameraView() = when (this) {
+    Gesture.SWIPE_VERTICAL -> CameraView.Gesture.SWIPE_VERTICAL
+    Gesture.DOUBLE_TAP -> CameraView.Gesture.DOUBLE_TAP
+}
+
+private fun CameraView.Gesture.toCompose() = when (this) {
+    CameraView.Gesture.SWIPE_VERTICAL -> Gesture.SWIPE_VERTICAL
+    CameraView.Gesture.DOUBLE_TAP -> Gesture.DOUBLE_TAP
+}
+
 private fun ColorSpace.toCameraView() = when (this) {
     ColorSpace.SRGB -> CameraView.ColorSpace.SRGB
     ColorSpace.DISPLAY_P3 -> CameraView.ColorSpace.DISPLAY_P3
@@ -910,6 +934,8 @@ private fun Extension.toCameraView() = when (this) {
  * @param flash The active flash strategy.
  * @param lensFacing Which camera (front or back) to use.
  * @param pinchToZoom Allows the user to pinch the camera to zoom in/out.
+ * @param gestures The gestures on the preview reported to [onGesture], none by default. Each that
+ *  is left out leaves the touches it would use to tap-to-focus and [pinchToZoom].
  * @param maxVideoDuration The maximum video duration in milliseconds.
  * @param maxVideoSize The maximum video size in bytes.
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
@@ -987,9 +1013,116 @@ private fun Extension.toCameraView() = when (this) {
  * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
  * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
  *  file was filed.
+ * @param onGesture Called as one of [gestures] finishes. The camera does nothing with it itself:
+ *  switching cameras on it, say, is a change of lensFacing.
  * @param onZoomChanged Called with the zoom ratio whenever it changes, a pinch included, which is
  *  what keeps buttons for [CameraState.zoomPresets] in step with the gesture.
  */
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    val zoomSync = remember { ZoomSync() }
+    CameraImpl(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        applyZoom = { view -> zoomSync.update(view, zoomRatio, animateZoom) },
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = { ratio ->
+            zoomSync.onReported(ratio)
+            onZoomChanged(ratio)
+        },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with gestures and onGesture replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -1040,21 +1173,20 @@ fun Camera(
     onCameraClosed: () -> Unit = {},
     onZoomChanged: (ratio: Float) -> Unit = {},
 ) {
-    val zoomSync = remember { ZoomSync() }
-    CameraImpl(
+    Camera(
         modifier = modifier,
         quality = quality,
         flash = flash,
         lensFacing = lensFacing,
         pinchToZoom = pinchToZoom,
+        gestures = emptySet(),
         maxVideoDuration = maxVideoDuration,
         maxVideoSize = maxVideoSize,
         imageConfirmationEnabled = imageConfirmationEnabled,
         videoConfirmationEnabled = videoConfirmationEnabled,
         matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
-        applyZoom = { view -> zoomSync.update(view, zoomRatio, animateZoom) },
-        frameRenderer = frameRenderer,
-        cameraTextureProvider = cameraTextureProvider,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
         exposureCompensation = exposureCompensation,
         torchEnabled = torchEnabled,
         colorSpace = colorSpace,
@@ -1071,6 +1203,8 @@ fun Camera(
         captureDelayMillis = captureDelayMillis,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1086,10 +1220,8 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
-        onZoomChanged = { ratio ->
-            zoomSync.onReported(ratio)
-            onZoomChanged(ratio)
-        },
+        onGesture = {},
+        onZoomChanged = onZoomChanged,
     )
 }
 
@@ -1239,6 +1371,7 @@ fun Camera(
         flash = flash,
         lensFacing = lensFacing,
         pinchToZoom = pinchToZoom,
+        gestures = emptySet(),
         maxVideoDuration = maxVideoDuration,
         maxVideoSize = maxVideoSize,
         imageConfirmationEnabled = imageConfirmationEnabled,
@@ -1278,6 +1411,7 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
+        onGesture = {},
         onZoomChanged = {},
     )
 }
@@ -1363,6 +1497,7 @@ private fun CameraImpl(
     flash: Flash,
     lensFacing: LensFacing,
     pinchToZoom: Boolean,
+    gestures: Set<Gesture>,
     maxVideoDuration: Long?,
     maxVideoSize: Long?,
     imageConfirmationEnabled: Boolean,
@@ -1402,6 +1537,7 @@ private fun CameraImpl(
     onVideoCaptureFailed: () -> Unit,
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
+    onGesture: (gesture: Gesture) -> Unit,
     onZoomChanged: (ratio: Float) -> Unit,
 ) {
     // Grab system variables
@@ -1426,6 +1562,7 @@ private fun CameraImpl(
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
+    val currentOnGesture by rememberUpdatedState(onGesture)
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -1513,6 +1650,7 @@ private fun CameraImpl(
             })
 
             this.setOnZoomChangedListener { ratio -> currentOnZoomChanged(ratio) }
+            this.setOnGestureListener { gesture -> currentOnGesture(gesture.toCompose()) }
         }
     }
 
@@ -1600,6 +1738,7 @@ private fun CameraImpl(
             cameraView.setOnVideoCapturedListener(null)
             cameraView.setOnCameraStateChangedListener(null)
             cameraView.setOnZoomChangedListener(null)
+            cameraView.setOnGestureListener(null)
         }
     }
 
@@ -1609,6 +1748,9 @@ private fun CameraImpl(
         view.flash = flash.toCameraView()
         view.lensFacing = lensFacing.toCameraView()
         view.isPinchToZoomEnabled = pinchToZoom
+        for (gesture in Gesture.entries) {
+            view.setGestureEnabled(gesture.toCameraView(), gesture in gestures)
+        }
         if (maxVideoDuration != null) {
             view.maxVideoDuration = maxVideoDuration
         } else {
