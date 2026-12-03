@@ -4,14 +4,21 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.util.Size;
 
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowMediaCodec;
+
+import java.io.File;
+import java.lang.reflect.Field;
+import java.util.concurrent.TimeUnit;
 
 /**
  * What an HDR recording drawn through an effect is made as: HEVC Main 10 told BT.2020 and HLG,
@@ -21,6 +28,14 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37)
 public class HlgRecorderTest {
+    /** The most audio the recorder may hold for the video, 1 MiB, and one encoder buffer more. */
+    private static final long WAITING_LIMIT_BYTES = (1 << 20) + 4096;
+
+    @After
+    public void forgetTheEncoders() {
+        ShadowMediaCodec.clearCodecs();
+    }
+
     private static HlgRecorder.Settings settings(long maxDurationMillis, long maxFileSize) {
         return new HlgRecorder.Settings(new Size(1920, 1080), 30, 20_000_000,
                 MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51, 48_000, 2, 192_000, 90,
@@ -113,5 +128,100 @@ public class HlgRecorderTest {
     public void noLimitIsNeverReached() {
         assertFalse(HlgRecorder.reachedLimit(settings(0, 0), Long.MAX_VALUE, Long.MAX_VALUE));
         assertFalse(HlgRecorder.reachedLimit(settings(-1, -1), Long.MAX_VALUE, Long.MAX_VALUE));
+    }
+
+    /**
+     * Audio waiting for video that never comes is held to a limit, rather than kept until the
+     * recording stops. Robolectric's microphone answers at once and its encoders pass their input
+     * straight through, so audio piles up far faster here than on a phone.
+     */
+    @Test
+    public void audioWaitingForVideoIsHeldToALimit() throws Exception {
+        givenPassThroughEncoders();
+        File file = File.createTempFile("hlg", ".mp4");
+        HlgRecorder recorder = new HlgRecorder(file, settings(0, 0), new NoListener());
+        try {
+            recorder.prepare();
+            recorder.start();
+
+            long most = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline && most <= WAITING_LIMIT_BYTES) {
+                most = Math.max(most, waitingAudioBytes(recorder));
+                Thread.sleep(20);
+            }
+
+            assertTrue("audio waiting for video: " + most + " bytes",
+                    most > 0 && most <= WAITING_LIMIT_BYTES);
+        } finally {
+            recorder.release();
+            file.delete();
+        }
+    }
+
+    /** Released, the recorder's threads end, even after a stop that waited for them in vain. */
+    @Test
+    public void releasingEndsTheRecordersThreads() throws Exception {
+        givenPassThroughEncoders();
+        File file = File.createTempFile("hlg", ".mp4");
+        HlgRecorder recorder = new HlgRecorder(file, settings(0, 0), new NoListener());
+        try {
+            recorder.prepare();
+            recorder.start();
+            Thread.sleep(100);
+            try {
+                recorder.stop();
+            } catch (IllegalStateException nothingRecorded) {
+                // No video frame came, so there is no recording.
+            }
+        } finally {
+            recorder.release();
+            file.delete();
+        }
+
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            assertFalse(thread.getName() + " outlived the recorder",
+                    thread.isAlive() && thread.getName().startsWith("HlgRecorder"));
+        }
+    }
+
+    private static void givenPassThroughEncoders() {
+        ShadowMediaCodec.clearCodecs();
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC,
+                new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_AUDIO_AAC,
+                new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
+    }
+
+    /** The bytes of audio the recorder holds back for the video, read under its own lock. */
+    private static long waitingAudioBytes(HlgRecorder recorder)
+            throws ReflectiveOperationException {
+        Object lock = field(recorder, "mMuxerLock");
+        synchronized (lock) {
+            long bytes = 0;
+            for (String name : new String[] {"mPending", "mHeldAudio"}) {
+                for (Object sample : (Iterable<?>) field(recorder, name)) {
+                    if (!(boolean) field(sample, "video")) {
+                        bytes += ((MediaCodec.BufferInfo) field(sample, "info")).size;
+                    }
+                }
+            }
+            return bytes;
+        }
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+        Field field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
+    }
+
+    /** Hears nothing. */
+    private static final class NoListener implements HlgRecorder.Listener {
+        @Override
+        public void onLimitReached() {}
+
+        @Override
+        public void onError() {}
     }
 }
