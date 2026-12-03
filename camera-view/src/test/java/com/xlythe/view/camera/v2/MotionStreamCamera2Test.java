@@ -120,6 +120,33 @@ public class MotionStreamCamera2Test {
     }
 
     @Test
+    public void aFramesCalibrationWaitsForTheCameraToSayHowItWasCaptured() throws Exception {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        Rect sensor = new Rect(0, 0, 4000, 3000);
+        MotionAccess.frameDetails(module, 1_000_000L, sensor);
+        Thread result = new Thread(() -> {
+            try {
+                Thread.sleep(30);
+            } catch (InterruptedException e) {
+                return;
+            }
+            MotionAccess.frameDetails(module, 2_000_000L, sensor);
+        });
+
+        result.start();
+        LensCalibration late = MotionAccess.lensCalibration(module, 2_000_000L, 4000, 3000);
+        result.join();
+
+        assertNotNull("the frame's result came a little after the frame", late);
+        long start = System.nanoTime();
+        assertNull("one the camera passed over without a word",
+                MotionAccess.lensCalibration(module, 1_500_000L, 4000, 3000));
+        assertTrue("and is not waited for",
+                System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(50));
+    }
+
+    @Test
     public void aMotionStreamAsksThePreviewForTheLensShiftsAndHandsThemOut() {
         offerOisData();
         ShadowCallbackCameraCaptureSession.setResultValue(CaptureResult.STATISTICS_OIS_SAMPLES,

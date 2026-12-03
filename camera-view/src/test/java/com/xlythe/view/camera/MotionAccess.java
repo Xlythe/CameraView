@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.graphics.Rect;
+
 import java.io.File;
 import java.util.List;
 
@@ -44,6 +46,13 @@ public final class MotionAccess {
     public static LensCalibration lensCalibration(ICameraModule module, long timestampNs,
             int width, int height) {
         return module.getLensCalibration(timestampNs, width, height);
+    }
+
+    /** Tells the module what the camera said of a frame: when, and the sensor it shows. */
+    public static void frameDetails(ICameraModule module, long timestampNs,
+            Rect cropRegion) {
+        module.onFrameDetails(new FrameCalibration.Frame(timestampNs, cropRegion, 1, false, 0, 0,
+                null, null, null, null));
     }
 
     /** A burst picture's motion, as a file that is not turned stores it. */

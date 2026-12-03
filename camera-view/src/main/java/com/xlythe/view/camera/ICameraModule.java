@@ -1275,6 +1275,19 @@ public abstract class ICameraModule {
     /** Where the next frame's details go in {@link #mFrameDetails}. Guarded by it. */
     private int mNextFrameDetails;
 
+    /**
+     * The newest frame the camera has said anything of, by timestamp, or the earliest time
+     * before it has. Guarded by {@link #mFrameDetails}.
+     */
+    private long mNewestFrameDetailsNs = Long.MIN_VALUE;
+
+    /**
+     * How long a frame's lens calibration waits for what the camera says of the frame: three
+     * frames at 30 a second. A camera can hand a frame to analysis before its capture result,
+     * which CameraX on a Galaxy Tab S11 Ultra does for every frame.
+     */
+    private static final long FRAME_DETAILS_WAIT_MS = 100;
+
     /** Notes the motion stream that runs now, or that none does, for the backend to ask for. */
     @MainThread
     void setMotionStream(@Nullable MotionStream stream) {
@@ -1311,6 +1324,8 @@ public abstract class ICameraModule {
         synchronized (mFrameDetails) {
             mFrameDetails[mNextFrameDetails] = frame;
             mNextFrameDetails = (mNextFrameDetails + 1) % FRAME_DETAILS;
+            mNewestFrameDetailsNs = Math.max(mNewestFrameDetailsNs, frame.timestampNs);
+            mFrameDetails.notifyAll();
         }
     }
 
@@ -1328,26 +1343,53 @@ public abstract class ICameraModule {
 
     /**
      * The lens calibration of a frame the camera captured, by its timestamp, in the frame's own
-     * pixels, or null where the camera said nothing of that frame or its lens.
+     * pixels, or null where the camera said nothing of that frame or its lens. Waits up to
+     * {@link #FRAME_DETAILS_WAIT_MS} for what the camera says of a frame newer than any it has
+     * said anything of yet.
      */
-    @AnyThread
+    @WorkerThread
     @Nullable
     LensCalibration getLensCalibration(long timestampNs, int width, int height) {
         if (Build.VERSION.SDK_INT < 21 || width <= 0 || height <= 0) {
             return null;
         }
-        FrameCalibration.Frame frame = null;
+        FrameCalibration.Lens lens = getCalibrationLens();
+        if (lens == null) {
+            return null;
+        }
+        FrameCalibration.Frame frame;
+        long deadline = SystemClock.uptimeMillis() + FRAME_DETAILS_WAIT_MS;
         synchronized (mFrameDetails) {
-            for (Object details : mFrameDetails) {
-                if (details != null
-                        && ((FrameCalibration.Frame) details).timestampNs == timestampNs) {
-                    frame = (FrameCalibration.Frame) details;
+            while ((frame = frameDetails(timestampNs)) == null
+                    // A camera that says nothing of its frames is not waited for, nor one that
+                    // has said something of a later frame and so has passed this one by.
+                    && mNewestFrameDetailsNs != Long.MIN_VALUE
+                    && mNewestFrameDetailsNs < timestampNs) {
+                long left = deadline - SystemClock.uptimeMillis();
+                if (left <= 0) {
+                    break;
+                }
+                try {
+                    mFrameDetails.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     break;
                 }
             }
         }
-        FrameCalibration.Lens lens = frame == null ? null : getCalibrationLens();
-        return lens == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
+        return frame == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
+    }
+
+    /** What the camera said of a frame, by its timestamp, or null. Holds mFrameDetails. */
+    @Nullable
+    private FrameCalibration.Frame frameDetails(long timestampNs) {
+        for (Object details : mFrameDetails) {
+            if (details != null
+                    && ((FrameCalibration.Frame) details).timestampNs == timestampNs) {
+                return (FrameCalibration.Frame) details;
+            }
+        }
+        return null;
     }
 
     /**

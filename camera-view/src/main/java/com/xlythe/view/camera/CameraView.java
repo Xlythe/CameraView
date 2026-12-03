@@ -2914,9 +2914,9 @@ public class CameraView extends FrameLayout {
 
     /**
      * The lens calibration of a frame the camera captured, by its timestamp, in its own pixels,
-     * or null where the camera said nothing of it.
+     * or null where the camera said nothing of it. May wait a few frames for the camera to.
      */
-    @AnyThread
+    @WorkerThread
     @Nullable
     LensCalibration getLensCalibration(long timestampNs, int width, int height) {
         return mCameraModule.getLensCalibration(timestampNs, width, height);
