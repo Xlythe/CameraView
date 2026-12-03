@@ -156,12 +156,17 @@ public final class FakeCameraXHost {
      * released, and a test that binds calls it first as well, whatever ran before it.</p>
      */
     public static void shutDownCameraX() {
-        if (!sConfigured) {
+        // A provider can also come from code under test, which starts CameraX without this host,
+        // so it is shut down whoever configured it.
+        Context application = org.robolectric.RuntimeEnvironment.getApplication();
+        ProcessCameraProvider provider;
+        try {
+            provider = awaitDone(ProcessCameraProvider.getInstance(application));
+        } catch (AssertionError | RuntimeException e) {
+            // A provider that cannot start leaves nothing running to shut down.
+            sConfigured = false;
             return;
         }
-        Context application = org.robolectric.RuntimeEnvironment.getApplication();
-        ProcessCameraProvider provider =
-                awaitDone(ProcessCameraProvider.getInstance(application));
         awaitDone(provider.shutdownAsync());
         sConfigured = false;
     }
