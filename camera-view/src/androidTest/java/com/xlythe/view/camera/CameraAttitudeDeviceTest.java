@@ -136,10 +136,11 @@ public final class CameraAttitudeDeviceTest {
         double elevation = conditions == null ? Double.NaN
                 : conditions.getCameraElevationAngle();
         float heading = tags.getHeading();
+        boolean magnetic = tags.isHeadingMagnetic();
         Log.i(TAG, String.format(Locale.US,
-                "%s %s %s sdk=%d elevation=%.2f (test %.2f) heading=%.2f (test %.2f)",
+                "%s %s %s sdk=%d elevation=%.2f (test %.2f) heading=%.2f%s (test %.2f%s)",
                 Build.MODEL, backend, kind, Build.VERSION.SDK_INT, elevation, expected[0],
-                heading, expected[1]));
+                heading, magnetic ? "M" : "T", expected[1], expected[2] > 0 ? "M" : "T"));
         assertEquals(backend + " " + kind + "'s elevation", expected[0], elevation,
                 ELEVATION_TOLERANCE);
         if (Double.isNaN(expected[1])) {
@@ -149,6 +150,8 @@ public final class CameraAttitudeDeviceTest {
             double apart = Math.abs(((heading - expected[1]) % 360 + 540) % 360 - 180);
             assertTrue(backend + " " + kind + "'s heading " + heading + " against "
                     + expected[1], apart <= HEADING_TOLERANCE);
+            assertEquals(backend + " " + kind + "'s heading is from magnetic north",
+                    expected[2] > 0, magnetic);
         }
     }
 
@@ -156,8 +159,8 @@ public final class CameraAttitudeDeviceTest {
      * Opens the camera, lets the sensors settle, works out the way the back lens points, and
      * takes a picture or records two seconds of video into the file.
      *
-     * @return the elevation and heading the test worked out as the capture started, the heading
-     *     NaN where the device does not know where it is or its field cannot be trusted
+     * @return the elevation, heading and magnetic north (1) or true north (0) the test worked
+     *     out as the capture started, the heading NaN where the field cannot be trusted
      */
     private double[] capture(File file, boolean video) throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
@@ -274,9 +277,10 @@ public final class CameraAttitudeDeviceTest {
         }
 
         /**
-         * The lens's elevation and heading now, the heading NaN without a location or a field
-         * the magnetometer trusts. Worked out from first principles rather than through the
-         * library: the lens's direction turned into east, north and up.
+         * The lens's elevation, heading and whether that is from magnetic north (1) or true
+         * north (0) now: from true north with a location, from magnetic north without one, and
+         * NaN without a field the magnetometer trusts. Worked out from first principles rather
+         * than through the library: the lens's direction turned into east, north and up.
          */
         synchronized double[] attitude(boolean front, int displayRotation) {
             assertTrue("gravity never reported", mHasGravity);
@@ -285,18 +289,22 @@ public final class CameraAttitudeDeviceTest {
             double lensZ = front ? 1 : -1;
             double elevation = Math.toDegrees(Math.asin(lensZ * mGravity[2] / g));
             Location location = location();
-            if (location == null || !mHasField
-                    || mFieldAccuracy < SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
-                return new double[] {elevation, Double.NaN};
+            if (!mHasField || mFieldAccuracy < SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
+                return new double[] {elevation, Double.NaN, 0};
             }
-            GeomagneticField earth = new GeomagneticField((float) location.getLatitude(),
-                    (float) location.getLongitude(), (float) location.getAltitude(),
-                    System.currentTimeMillis());
-            double expected = earth.getFieldStrength() / 1000.0;
             double measured = Math.sqrt(mField[0] * mField[0] + mField[1] * mField[1]
                     + mField[2] * mField[2]);
-            if (Math.abs(measured - expected) > 0.5 * expected) {
-                return new double[] {elevation, Double.NaN};
+            GeomagneticField earth = location == null ? null : new GeomagneticField(
+                    (float) location.getLatitude(), (float) location.getLongitude(),
+                    (float) location.getAltitude(), System.currentTimeMillis());
+            if (earth != null) {
+                double expected = earth.getFieldStrength() / 1000.0;
+                if (Math.abs(measured - expected) > 0.5 * expected) {
+                    return new double[] {elevation, Double.NaN, 0};
+                }
+            } else if (measured < 22 * 0.5 || measured > 67 * 1.5) {
+                // Nowhere on earth is the field that weak or strong.
+                return new double[] {elevation, Double.NaN, 0};
             }
             // East is the field across gravity; north is gravity across east.
             double[] up = {mGravity[0] / g, mGravity[1] / g, mGravity[2] / g};
@@ -310,8 +318,8 @@ public final class CameraAttitudeDeviceTest {
                         sign * Math.round(Math.cos(turn)), 0};
             }
             double heading = Math.toDegrees(Math.atan2(dot(facing, east), dot(facing, north)))
-                    + earth.getDeclination();
-            return new double[] {elevation, ((heading % 360) + 360) % 360};
+                    + (earth == null ? 0 : earth.getDeclination());
+            return new double[] {elevation, ((heading % 360) + 360) % 360, earth == null ? 1 : 0};
         }
 
         /** Where the device is, as the library would find it, or null. Never logged. */
