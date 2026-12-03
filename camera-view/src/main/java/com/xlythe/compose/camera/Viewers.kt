@@ -157,7 +157,8 @@ fun Media(
     onFailed: () -> Unit = {},
 ) {
     Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
-        recognizedText = null, translatedText = null, onLoaded = onLoaded, onFailed = onFailed)
+        scaleType, looping, volume, recognizedText = null, translatedText = null,
+        onLoaded = onLoaded, onFailed = onFailed)
 }
 
 /**
@@ -182,6 +183,9 @@ fun Media(
     holdToPlay: Boolean = true,
     showProgress: Boolean = true,
     showError: Boolean = true,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    looping: Boolean = false,
+    volume: Float = 1f,
     recognizedText: RecognizedText? = null,
     translatedText: TranslatedText? = null,
     onLoaded: (Int) -> Unit = {},
