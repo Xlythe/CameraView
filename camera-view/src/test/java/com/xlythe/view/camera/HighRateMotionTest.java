@@ -93,13 +93,26 @@ public class HighRateMotionTest {
     }
 
     @Test
-    public void aSensorThatDoesNotSayOrGoesSlowerKeepsTheUsualRate() {
-        assertEquals("one that does not say how fast it goes", GYROSCOPE_PERIOD_US,
-                MotionRecorder.periodUs(sensor(Sensor.TYPE_GYROSCOPE, 0), GYROSCOPE_PERIOD_US,
-                        true));
-        assertEquals("never slower than without the permission", GYROSCOPE_PERIOD_US,
-                MotionRecorder.periodUs(sensor(Sensor.TYPE_GYROSCOPE, 10_000),
-                        GYROSCOPE_PERIOD_US, true));
+    public void aSensorThatDoesNotSayHowFastItGoesKeepsTheUsualRate() {
+        assertEquals(GYROSCOPE_PERIOD_US, MotionRecorder.periodUs(
+                sensor(Sensor.TYPE_GYROSCOPE, 0), GYROSCOPE_PERIOD_US, true));
+        assertEquals(GYROSCOPE_PERIOD_US, MotionRecorder.periodUs(
+                sensor(Sensor.TYPE_GYROSCOPE, 0), GYROSCOPE_PERIOD_US, false));
+    }
+
+    /**
+     * A Galaxy Tab S11's gyroscope goes no faster than every 8 ms, and gives no readings at all
+     * when asked for one every 5, so a sensor is never asked to go faster than it says it can.
+     */
+    @Test
+    public void aSensorIsNeverAskedToGoFasterThanItCan() {
+        Sensor slow = sensor(Sensor.TYPE_GYROSCOPE, 8_000);
+
+        assertEquals(8_000, MotionRecorder.periodUs(slow, GYROSCOPE_PERIOD_US, false));
+        assertEquals(8_000, MotionRecorder.periodUs(slow, GYROSCOPE_PERIOD_US, true));
+        assertEquals("slower than it goes is fine", ACCELEROMETER_PERIOD_US,
+                MotionRecorder.periodUs(sensor(Sensor.TYPE_ACCELEROMETER, 8_000),
+                        ACCELEROMETER_PERIOD_US, false));
     }
 
     @Test
