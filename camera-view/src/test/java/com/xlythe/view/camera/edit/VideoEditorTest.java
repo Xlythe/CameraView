@@ -332,6 +332,9 @@ public class VideoEditorTest {
                 .setRotationDegrees(90).build()));
         assertFalse(VideoEditor.keepsGeometry(new VideoEdits.Builder()
                 .setCrop(new RectF(0, 0, 0.5f, 1)).build()));
+        // A steadied frame is turned and cropped.
+        assertFalse(VideoEditor.keepsGeometry(new VideoEdits.Builder()
+                .setStabilized(true).build()));
     }
 
     @Test

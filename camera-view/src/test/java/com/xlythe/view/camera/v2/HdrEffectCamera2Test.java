@@ -3,6 +3,7 @@ package com.xlythe.view.camera.v2;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -12,6 +13,8 @@ import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.params.DynamicRangeProfiles;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 import android.media.MediaRecorder;
 import android.opengl.EGL14;
 import android.opengl.EGLExt;
@@ -22,6 +25,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.gl.ColorFilter;
 import com.xlythe.view.camera.gl.ColorMatrix;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -44,19 +48,25 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowMediaCodecList;
 
 import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 
 /**
- * Which effects the Camera2 backend streams HLG into, and shows in HDR: only the library's own
- * renderers, with HDR asked for, on an HDR display, on a camera that streams HLG beside an 8-bit
- * still, and a GPU and EGL that draw it onto an HLG window. The preview is then that window, held
- * in HDR like the camera's own HDR preview; every other output is tone-mapped.
+ * Which effects the Camera2 backend streams HLG into, and shows or records in HDR: only the
+ * library's own renderers, with HDR asked for, on a camera that streams HLG beside an 8-bit
+ * still, and a GPU and EGL that draw it onto an HLG window, while an HDR output is in use. That
+ * is the preview on an HDR display, which is then an HLG window held in HDR like the camera's own
+ * HDR preview, or a recording in HEVC Main 10; every other output is tone-mapped.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, shadows = {
@@ -83,6 +93,8 @@ public class HdrEffectCamera2Test {
     private Activity activity;
     private FakeCamera2.TestCameraView cameraView;
     private Camera2Module module;
+    /** Where a recording goes. */
+    private File output;
 
     @Before
     public void setUp() {
@@ -92,6 +104,14 @@ public class HdrEffectCamera2Test {
         ShadowFrameSurfaceTexture.reset();
         ShadowRecordingGles20.reset();
         HdrEglSurface.resetCapabilities();
+        ShadowMediaCodecList.reset();
+        Camera2Module.resetMain10Level();
+        ShadowGeotaggingMediaRecorder.forgetLocation();
+        // Encoders that pass what goes in straight out, which is all a recorder's plumbing needs.
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC,
+                new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_AUDIO_AAC,
+                new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
         ShadowRecordingGles20.setExtensions(YUV_TARGET);
         ShadowConfiguredEgl14.addConfig(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
@@ -105,6 +125,7 @@ public class HdrEffectCamera2Test {
         activity.setContentView(cameraView, new ViewGroup.LayoutParams(1080, 1920));
         cameraView.layout(0, 0, 1080, 1920);
         module = new Camera2Module(cameraView);
+        output = new File(activity.getCacheDir(), "hdr-effect-recording.mp4");
     }
 
     @After
@@ -113,6 +134,11 @@ public class HdrEffectCamera2Test {
         FakeCamera2.idleMainLooper();
         cameraView.release();
         HdrEglSurface.resetCapabilities();
+        Camera2Module.resetMain10Level();
+        ShadowMediaCodec.clearCodecs();
+        if (output.exists() && !output.delete()) {
+            output.deleteOnExit();
+        }
     }
 
     /**
@@ -131,7 +157,7 @@ public class HdrEffectCamera2Test {
         assertNotNull(effect);
         assertTrue(effect.isHdrInputReady());
         assertTrue(effect.canDrawHlgOutput());
-        assertEquals(DynamicRangeProfiles.HLG10, module.effectInputProfile());
+        assertEquals(DynamicRangeProfiles.HLG10, module.effectInputProfile(false));
         ShadowConfigurableCameraDevice.Session session = lastSession();
         assertTrue("the preview streams HLG",
                 session.profiles.contains(DynamicRangeProfiles.HLG10));
@@ -271,7 +297,7 @@ public class HdrEffectCamera2Test {
         module.open();
         settle();
 
-        assertEquals(Camera2Module.STANDARD_PROFILE, module.effectInputProfile());
+        assertEquals(Camera2Module.STANDARD_PROFILE, module.effectInputProfile(false));
         assertNoTenBitOutput(lastSession());
         assertFalse(module.hdrStreams().isShowing());
     }
@@ -327,9 +353,9 @@ public class HdrEffectCamera2Test {
         module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
         module.open();
         settle();
-        File output = new File(activity.getCacheDir(), "hdr-preview-recording.mp4");
+        File recording = new File(activity.getCacheDir(), "hdr-preview-recording.mp4");
         try {
-            module.startRecording(output);
+            module.startRecording(recording);
             settle();
 
             assertFalse(module.recordsHdr());
@@ -356,10 +382,129 @@ public class HdrEffectCamera2Test {
             module.stopRecording();
             settle();
         } finally {
-            if (output.exists() && !output.delete()) {
-                output.deleteOnExit();
+            if (recording.exists() && !recording.delete()) {
+                recording.deleteOnExit();
             }
         }
+    }
+
+    // ---------- The recording ----------
+
+    /** A library filter can record HDR where the camera, an encoder and EGL can. */
+    @Test
+    public void aLibraryFilterRecordsHdr() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        assertTrue(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
+
+        module.setFrameRenderer(new CallersRenderer());
+        settle();
+        assertFalse("not through a caller's renderer",
+                module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
+    }
+
+    /**
+     * On an SDR display, the camera streams HLG into the filter only while it records, and the
+     * recording is made by an HLG recorder, not MediaRecorder, drawn through an HLG window over
+     * its encoder's surface.
+     */
+    @Test
+    public void aFilteredHdrRecordingIsHlgOnlyWhileItRecords() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        assertTrue(module.getEffect().isHdrInputAllowed());
+        assertNoTenBitOutput(lastSession());
+
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsHdr());
+        assertTrue("the preview streams HLG while recording",
+                lastSession().profiles.contains(DynamicRangeProfiles.HLG10));
+        Camera2Module.Session session = activeSession();
+        assertTrue(session instanceof VideoSession);
+        assertTrue("an HLG recorder, not MediaRecorder",
+                ((VideoSession) session).recordsThroughHlgRecorder());
+        assertNull("no MediaRecorder", ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertFalse("an SDR display shows no HDR", module.hdrStreams().isShowing());
+        ShadowFrameSurfaceTexture.setFrameDataSpace(HLG_DATASPACE);
+        ShadowFrameSurfaceTexture.deliverFrame(module.getEffect().getInputSurfaceTexture());
+        assertTrue("the encoder is drawn through an HLG window", madeAnHlgWindow());
+
+        module.stopRecording();
+        settle();
+        assertNoTenBitOutput(lastSession());
+    }
+
+    /**
+     * The HLG recorder starts through the session as MediaRecorder does, so the camera's motion
+     * is timed from the first frame it keeps.
+     */
+    @Test
+    public void anHlgRecordingTimesTheMotionFromItsStart() throws ReflectiveOperationException {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        Method startMotion = ICameraModule.class.getDeclaredMethod("startRecordingMotion");
+        startMotion.setAccessible(true);
+        startMotion.invoke(module);
+        Object motion = readField(ICameraModule.class, module, "mMotion");
+
+        module.startRecording(output);
+        settle();
+
+        assertTrue(((VideoSession) activeSession()).recordsThroughHlgRecorder());
+        assertTrue("the recorder's start is noted",
+                (long) readField(motion.getClass(), motion, "mRecorderStartNs") >= 0);
+        module.stopRecording();
+        settle();
+    }
+
+    private static Object readField(Class<?> owner, Object instance, String name)
+            throws ReflectiveOperationException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(instance);
+    }
+
+    /** The active session, which the module keeps to itself. */
+    private Camera2Module.Session activeSession() {
+        try {
+            Field field = Camera2Module.class.getDeclaredField("mActiveSession");
+            field.setAccessible(true);
+            return (Camera2Module.Session) field.get(module);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    /** A caller's renderer records SDR, as it always has. */
+    @Test
+    public void aCallersRendererRecordsSdr() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new CallersRenderer());
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+        assertFalse(module.recordsHdr());
+        assertNoTenBitOutput(lastSession());
     }
 
     @Test
@@ -402,6 +547,27 @@ public class HdrEffectCamera2Test {
         ShadowConfiguredEgl14.addConfig(EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10,
                 EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
                 EGL14.EGL_RENDERABLE_TYPE, ES2_AND_3, EGL14.EGL_SURFACE_TYPE, WINDOW_AND_PBUFFER);
+    }
+
+    /** An HEVC encoder that writes Main 10. */
+    private static void givenMain10Encoder() {
+        MediaCodecInfo.CodecProfileLevel main10 = new MediaCodecInfo.CodecProfileLevel();
+        main10.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
+        main10.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {main10})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        Camera2Module.resetMain10Level();
     }
 
     private void makeTheDisplayHdr() {

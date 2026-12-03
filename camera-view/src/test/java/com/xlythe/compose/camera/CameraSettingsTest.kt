@@ -1,6 +1,7 @@
 package com.xlythe.compose.camera
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -15,6 +16,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.gl.FaceMask
+import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
@@ -102,6 +105,7 @@ class CameraSettingsTest {
             gridEnabled = true
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+            captureDelayMillis = 10_000L
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -136,6 +140,7 @@ class CameraSettingsTest {
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
+        assertEquals(10_000L, after.captureDelayMillis)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -151,6 +156,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
+        assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -209,6 +215,42 @@ class CameraSettingsTest {
                 camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
         swipeUp(camera)
         assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+    }
+
+    /**
+     * The delay in the settings reaches the camera. A picture through the remembered controller
+     * counts down, telling onCountdown, and the controller's cancelCapture stops it, telling
+     * onCountdownCancelled.
+     */
+    @Test
+    fun aDelayedPictureCountsDownAndTheControllerCancelsIt() {
+        val settings = CameraSettings().apply { captureDelayMillis = 3_000L }
+        val counted = mutableListOf<Long>()
+        var cancelled = 0
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(
+                settings = settings,
+                controller = controller,
+                onCountdown = { counted.add(it) },
+                onCountdownCancelled = { cancelled++ },
+            )
+        }
+        awaitUntil { controller.state != null }
+        assertEquals(3_000L, requireCameraView().captureDelay)
+
+        compose.runOnUiThread { controller.takePicture(File("delayed.jpg")) }
+        compose.waitForIdle()
+        assertEquals(3_000L, counted.first())
+
+        compose.runOnUiThread { controller.cancelCapture() }
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
+
+        settings.captureDelayMillis = 0L
+        compose.waitForIdle()
+        assertEquals(0L, requireCameraView().captureDelay)
     }
 
     /** A setting changed after the camera shows reaches the camera. */
@@ -365,6 +407,32 @@ class CameraSettingsTest {
             // Robolectric runs no resetter for a shadow named in a test's own @Config.
             ShadowConcurrentCameraManager.reset()
         }
+    }
+
+    /**
+     * A face mask goes through the remembered controller to the camera. Without the landmarker's
+     * model, which a unit test does not have, it is refused and the renderer stays; null, which
+     * clears a mask, is taken, which only the camera answers.
+     */
+    @Test
+    fun aFaceMaskGoesThroughTheRememberedController() {
+        val renderer = FrameRenderer { false }
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(controller = controller, frameRenderer = renderer)
+        }
+        awaitUntil { controller.state != null }
+        val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+
+        assertFalse("no face model here", controller.applyFaceMask(mask))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        assertTrue("null clears, with or without a mask shown", controller.applyFaceMask(null))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+        assertFalse(requireCameraView().isShowingFaceMask)
     }
 
     /** A controller from elsewhere, such as a test's fake, still shows a camera run by settings. */

@@ -388,6 +388,20 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
+
+    /**
+     * Starts handing frames to a face tracker until {@link #stopFaceTracking}, starting again
+     * whenever the camera reopens or switches lens. The tracker stays the caller's to close.
+     *
+     * @return whether it started. False where this camera cannot hand out frames.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        return false;
+    }
+
+    /** Stops handing frames to the face tracker. */
+    protected void stopFaceTracking() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return new VideoRecorder.Canvas() {
@@ -730,6 +744,14 @@ public abstract class ICameraModule {
         }
     }
 
+    /**
+     * Called each second a delayed capture counts down: a tick, where the caller wants the
+     * camera's sounds. A tick is never required, so it is silent otherwise.
+     */
+    public void onCountdownTick() {
+        mSounds.playTick(getContext(), mShutterSoundEnabled);
+    }
+
     /** Called once the recorder has stopped, so the tone is not in the recording. */
     public void onRecordingStopped() {
         if (!playsSystemSounds()) {
@@ -857,6 +879,46 @@ public abstract class ICameraModule {
     private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
 
     /**
+     * The camera the video starting now is recorded through, which it says in its metadata:
+     * whether it faces the same way as the screen, or null before the first video.
+     */
+    @Nullable
+    private volatile Boolean mRecordingFront;
+
+    /**
+     * The lens the video starting now is recorded through, or null where the backend cannot
+     * say, which leaves its 35 mm equivalent focal length out of the video's metadata.
+     */
+    @Nullable
+    private volatile LensGeometry mRecordingLens;
+
+    /**
+     * Notes the camera and lens a video starting now is recorded through, for its metadata,
+     * before the backend reconfigures for it.
+     */
+    void noteRecordingCamera() {
+        mRecordingFront = isUsingFrontFacingCamera();
+        LensGeometry lens = null;
+        try {
+            lens = getLensGeometry();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to read the lens the recording is made through", e);
+        }
+        mRecordingLens = lens;
+    }
+
+    /**
+     * The active camera's lens: its focal length, the sensor area it covers and the zoom, as a
+     * recording's 35 mm equivalent focal length is worked out from, or null where the backend
+     * cannot say.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Nullable
+    protected LensGeometry getLensGeometry() {
+        return null;
+    }
+
+    /**
      * Starts recording the gyroscope and accelerometer for a video that is starting now, in the
      * axes of the camera recording it.
      */
@@ -946,6 +1008,19 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes how long the sensor took to read a frame out, from its first row to its last, as
+     * the camera reports it for each frame while recording.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onFrameReadout(long readoutNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onReadout(readoutNs);
+        }
+    }
+
+    /**
      * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
      * backend that hears of frames only that way. The preview shows frames late and skips some,
      * so the frames it never showed before the recorder's stop are counted along the frame rate.
@@ -991,6 +1066,20 @@ public abstract class ICameraModule {
                 .set(VideoMetadata.Tag.SOFTWARE, Exif.softwareName(getContext()))
                 .set(VideoMetadata.Tag.CREATION_DATE, isoDate(now))
                 .set(VideoMetadata.Tag.YEAR, year(now));
+        Boolean front = mRecordingFront;
+        if (front != null) {
+            metadata.set(VideoMetadata.Tag.CAMERA_IDENTIFIER,
+                    front ? RecordedMotion.FRONT : RecordedMotion.BACK);
+            // Which way round the backend stored the picture: the old API stores a front
+            // camera's as the lens saw it, the others mirrored as the preview showed it.
+            metadata.setLibraryKey(VideoMetadata.KEY_MIRRORED,
+                    front && isFrontVideoMirrored() ? 1 : 0);
+        }
+        int focalLength35mm = focalLength35mm(file, mRecordingLens);
+        if (focalLength35mm > 0) {
+            metadata.set(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM,
+                    Integer.toString(focalLength35mm));
+        }
         Location location = getLocation();
         if (location != null) {
             metadata.setLocation(location.getLatitude(), location.getLongitude())
@@ -1054,6 +1143,18 @@ public abstract class ICameraModule {
                 Log.w(TAG, "Unable to record the conditions in " + file, e);
             }
         }
+    }
+
+    /**
+     * A recorded video's 35 mm equivalent focal length, from the lens it was recorded through
+     * and the shape of its frame, or 0 where either is not known.
+     */
+    private static int focalLength35mm(@NonNull File file, @Nullable LensGeometry lens) {
+        if (lens == null) {
+            return 0;
+        }
+        int[] size = VideoMetadata.videoSize(file);
+        return size == null ? 0 : lens.focalLength35mm(size[0], size[1]);
     }
 
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
@@ -1124,6 +1225,31 @@ public abstract class ICameraModule {
 
     public abstract boolean isUsingFrontFacingCamera();
 
+    /**
+     * Which way the camera in use faces. A backend that can open a camera plugged into the device
+     * overrides this to report {@link CameraView.LensFacing#EXTERNAL} for one.
+     */
+    @NonNull
+    public CameraView.LensFacing getLensFacing() {
+        return isUsingFrontFacingCamera() ? CameraView.LensFacing.FRONT : CameraView.LensFacing.BACK;
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. A backend that can open a camera
+     * plugged into the device overrides this; otherwise there is never an external one.
+     */
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return hasFrontFacingCamera();
+            case BACK:
+                return true;
+            case EXTERNAL:
+            default:
+                return false;
+        }
+    }
+
     public abstract void focus(Rect focus, Rect metering);
 
     /**
@@ -1176,6 +1302,16 @@ public abstract class ICameraModule {
     }
 
     protected abstract int getRelativeCameraOrientation();
+
+    /**
+     * Degrees the camera's own coordinates, which focus and metering areas are in, are turned
+     * from the view, so that a tap lands under the finger and an area is shown where the camera
+     * looks. The relative orientation, for a backend that reports it without taking off a front
+     * camera's mirroring.
+     */
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation();
+    }
 
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
@@ -1587,7 +1723,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getRelativeCameraOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
