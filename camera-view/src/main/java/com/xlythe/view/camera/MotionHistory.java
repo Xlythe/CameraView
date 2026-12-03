@@ -13,6 +13,7 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -73,6 +74,7 @@ final class MotionHistory implements SensorEventListener {
     /** Hears each reading as it arrives, on the sensors' own thread. */
     interface Listener {
         /** A reading, in the device's axes, on the elapsed-realtime clock. */
+        @WorkerThread
         void onReading(@NonNull Reading reading);
     }
 
@@ -188,6 +190,14 @@ final class MotionHistory implements SensorEventListener {
     static long toCameraClock(long elapsedNs, boolean cameraRealtime, long elapsedNowNs,
             long monotonicNowNs) {
         return cameraRealtime ? elapsedNs : elapsedNs - (elapsedNowNs - monotonicNowNs);
+    }
+
+    /** Whether the device has a gyroscope or an accelerometer to read. */
+    @AnyThread
+    static boolean hasSensors(@NonNull Context context) {
+        SensorManager sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        return sensors != null && (sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+                || sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null);
     }
 
     /** Whether anything holds the sensors. */

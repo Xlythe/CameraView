@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.util.ArrayList;
@@ -54,6 +55,11 @@ class StreamSession extends PictureSession {
 
     public VideoRecorder.SurfaceProvider getSurfaceProvider() {
         return mStreamSurface.mSurfaceProvider;
+    }
+
+    @Override
+    boolean feedsFrameStream() {
+        return getSurfaceProvider() instanceof FrameStream.FrameSurfaceProvider;
     }
 
     /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
@@ -122,6 +128,7 @@ class StreamSession extends PictureSession {
         applyZoom(builder);
         applyStabilization(builder);
         applyFaceDetection(builder);
+        applyOisData(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
         return builder.build();

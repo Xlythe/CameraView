@@ -19,6 +19,8 @@ import android.view.Surface;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.FrameCalibration;
+import com.xlythe.view.camera.LensShifts;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -151,8 +153,10 @@ abstract class SessionImpl implements Camera2Module.Session {
     @Nullable
     CameraCaptureSession.CaptureCallback repeatingCallback() {
         boolean locked = mCamera2Module.isExposureLocked();
+        boolean frameDetails = feedsFrameStream();
+        boolean lensShifts = reportsLensShifts();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
-                && !tracksExposure() && !locked) {
+                && !tracksExposure() && !locked && !frameDetails && !lensShifts) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -162,6 +166,12 @@ abstract class SessionImpl implements Camera2Module.Session {
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session,
                     @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+                if (frameDetails) {
+                    FrameCalibration.report(getModule(), result);
+                }
+                if (lensShifts && Build.VERSION.SDK_INT >= 28) {
+                    LensShifts.report(getModule(), result);
+                }
                 if (mCamera2Module.getFaceDetectMode() != null) {
                     mCamera2Module.onFacesCaptured(result);
                 }
@@ -342,14 +352,36 @@ abstract class SessionImpl implements Camera2Module.Session {
 
     /**
      * Asks for how far optical stabilisation moves the picture, with each frame, where the camera
-     * can say: a recording keeps it beside the gyroscope.
+     * can say and this session wants it: a recording keeps it beside the gyroscope, and a motion
+     * stream hands it out.
      */
     void applyOisData(@NonNull CaptureRequest.Builder builder) {
-        if (Build.VERSION.SDK_INT >= 28
-                && Camera2Module.offersOisData(mCamera2Module.getCameraCharacteristics())) {
+        if (reportsLensShifts()) {
             builder.set(CaptureRequest.STATISTICS_OIS_DATA_MODE,
                     CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
         }
+    }
+
+    /**
+     * Whether this session wants how far optical stabilisation moves the picture: while a
+     * motion stream runs, and for a recording always.
+     */
+    boolean asksForOisData() {
+        return mCamera2Module.streamsMotion();
+    }
+
+    /** Whether the camera is asked for its lens's shifts, and reports them, in this session. */
+    private boolean reportsLensShifts() {
+        return Build.VERSION.SDK_INT >= 28 && asksForOisData()
+                && Camera2Module.offersOisData(mCamera2Module.getCameraCharacteristics());
+    }
+
+    /**
+     * Whether this session fills a frame stream, whose frames each want what the camera said of
+     * them for their lens calibration.
+     */
+    boolean feedsFrameStream() {
+        return false;
     }
 
     /** Whether this session sends frames to an encoder, which video stabilization steadies. */

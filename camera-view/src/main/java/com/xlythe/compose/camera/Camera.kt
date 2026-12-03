@@ -37,6 +37,7 @@ import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.ICameraModule
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
@@ -361,6 +362,20 @@ interface CameraController {
     ): Boolean
 
     fun stopFrameAnalysis()
+
+    /**
+     * Hands the camera's motion to [listener] as the gyroscope and accelerometer read it, on the
+     * clock the camera stamps its frames with and in the axes of [startFrameAnalysis]'s frames,
+     * until [stopMotionStream]. Each frame's [FrameStream.Frame.getLensCalibration] says where its
+     * rays land. The listener is called on the sensors' own thread.
+     *
+     * @return whether the stream started. False where the device has neither a gyroscope nor an
+     *     accelerometer.
+     * @throws IllegalStateException if the camera is not open, or a stream is already running
+     */
+    fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean = false
+
+    fun stopMotionStream() {}
 
     /**
      * Reports the faces the camera is tracking, or stops when given null.
@@ -691,6 +706,20 @@ private class CameraControllerImpl(
         }
         view.stopFrameAnalysis()
         onCameraStateChanged()
+    }
+
+    override fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startMotionStream")
+            return false
+        }
+        return view.startMotionStream(MotionStream.Listener { sample -> listener(sample) })
+    }
+
+    override fun stopMotionStream() {
+        getView()?.stopMotionStream()
+            ?: Log.e(TAG, "View not available for stopMotionStream")
     }
 
     override fun setFaceDetectionListener(

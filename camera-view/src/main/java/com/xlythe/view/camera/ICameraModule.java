@@ -1211,9 +1211,9 @@ public abstract class ICameraModule {
 
     /**
      * Notes how far optical stabilisation moved the lens's optical centre while the camera
-     * captured a frame, as a camera that reports it says with each frame while recording: each
-     * shift in pixels of the sensor's active array, along its rows and down its columns, at the
-     * moment it was measured, on the camera's clock.
+     * captured a frame, as a camera that reports it says with each frame while recording or
+     * while a motion stream runs: each shift in pixels of the sensor's active array, along its
+     * rows and down its columns, at the moment it was measured, on the camera's clock.
      *
      * @param regionWidth the width of the part of the active array the frame's picture was cut
      *     from, in its pixels
@@ -1227,6 +1227,104 @@ public abstract class ICameraModule {
         if (motion != null) {
             motion.onLensShifts(timestampsNs, xShifts, yShifts, regionWidth, regionHeight);
         }
+        MotionStream stream = mMotionStream;
+        if (stream != null && Build.VERSION.SDK_INT >= 21) {
+            FrameCalibration.Lens lens = getCalibrationLens();
+            if (lens != null) {
+                stream.onLensShifts(timestampsNs, xShifts, yShifts, lens.focalX(),
+                        lens.focalY());
+            }
+        }
+    }
+
+    // ---------- The live motion stream and each frame's lens ----------
+
+    /** The motion stream handing out samples, or null while none runs. */
+    @Nullable
+    private volatile MotionStream mMotionStream;
+
+    /** How many frames' capture details are kept: more than are ever waiting to be analyzed. */
+    private static final int FRAME_DETAILS = 32;
+
+    /** The last frames' capture details, a ring of {@link #FRAME_DETAILS}. Guarded by itself. */
+    private final Object[] mFrameDetails = new Object[FRAME_DETAILS];
+
+    /** Where the next frame's details go in {@link #mFrameDetails}. Guarded by it. */
+    private int mNextFrameDetails;
+
+    /** Notes the motion stream that runs now, or that none does, for the backend to ask for. */
+    @MainThread
+    void setMotionStream(@Nullable MotionStream stream) {
+        MotionStream previous = mMotionStream;
+        mMotionStream = stream;
+        if ((previous == null) != (stream == null)) {
+            onMotionStreamChanged();
+        }
+    }
+
+    /** Whether a motion stream runs, which asks the camera for its lens's shifts too. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    protected final boolean isMotionStreaming() {
+        return mMotionStream != null;
+    }
+
+    /**
+     * Called as a motion stream starts or stops, for a backend that asks the camera for its
+     * lens's shifts only while one runs.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void onMotionStreamChanged() {}
+
+    /**
+     * Notes what the camera said of a frame as it captured it, for that frame's lens calibration
+     * once it is analyzed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @RequiresApi(21)
+    public final void onFrameDetails(@NonNull FrameCalibration.Frame frame) {
+        synchronized (mFrameDetails) {
+            mFrameDetails[mNextFrameDetails] = frame;
+            mNextFrameDetails = (mNextFrameDetails + 1) % FRAME_DETAILS;
+        }
+    }
+
+    /**
+     * What the active camera says of its lens, or null where the backend cannot say: the old
+     * camera API, whose frames are never analyzed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @RequiresApi(21)
+    @Nullable
+    protected FrameCalibration.Lens getCalibrationLens() {
+        return null;
+    }
+
+    /**
+     * The lens calibration of a frame the camera captured, by its timestamp, in the frame's own
+     * pixels, or null where the camera said nothing of that frame or its lens.
+     */
+    @AnyThread
+    @Nullable
+    LensCalibration getLensCalibration(long timestampNs, int width, int height) {
+        if (Build.VERSION.SDK_INT < 21 || width <= 0 || height <= 0) {
+            return null;
+        }
+        FrameCalibration.Frame frame = null;
+        synchronized (mFrameDetails) {
+            for (Object details : mFrameDetails) {
+                if (details != null
+                        && ((FrameCalibration.Frame) details).timestampNs == timestampNs) {
+                    frame = (FrameCalibration.Frame) details;
+                    break;
+                }
+            }
+        }
+        FrameCalibration.Lens lens = frame == null ? null : getCalibrationLens();
+        return lens == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
     }
 
     /**

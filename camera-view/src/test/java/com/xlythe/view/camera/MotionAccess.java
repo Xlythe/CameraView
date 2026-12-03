@@ -3,7 +3,10 @@ package com.xlythe.view.camera;
 import java.io.File;
 import java.util.List;
 
-/** Reaches a module's motion history and burst pictures' motion, for tests in other packages. */
+/**
+ * Reaches a module's motion history, burst pictures' motion, motion streams and frames' lens
+ * calibrations, for tests in other packages.
+ */
 public final class MotionAccess {
     private MotionAccess() {}
 
@@ -21,6 +24,25 @@ public final class MotionAccess {
     public static void record(ICameraModule module, long timeNs) {
         module.motionHistory().record(MediaTags.MotionSample.TYPE_GYROSCOPE, timeNs,
                 new float[] {1, 0, 0});
+    }
+
+    /** Starts a motion stream on a module, as CameraView does. */
+    public static MotionStream startMotionStream(ICameraModule module,
+            MotionStream.Listener listener) {
+        MotionStream stream = new MotionStream(module, listener);
+        stream.start();
+        return stream;
+    }
+
+    /** Stops a motion stream, as CameraView does. */
+    public static void stopMotionStream(MotionStream stream) {
+        stream.close();
+    }
+
+    /** The lens calibration of a frame the module was told of, as a frame stream asks it. */
+    public static LensCalibration lensCalibration(ICameraModule module, long timestampNs,
+            int width, int height) {
+        return module.getLensCalibration(timestampNs, width, height);
     }
 
     /** A burst picture's motion, as a file that is not turned stores it. */
