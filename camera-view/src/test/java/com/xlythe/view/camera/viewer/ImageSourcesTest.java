@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.viewer;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -22,6 +23,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ApplicationProvider;
+
+import com.xlythe.view.camera.MediaTestFiles;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -260,6 +263,45 @@ public class ImageSourcesTest {
         assertThrows(IOException.class, () -> ImageSources.copy(mContext, ImageLocation.of(file),
                 100, 100, ImageSources.MAX_COPY_PIXELS));
         assertFalse(copies().length > 0);
+    }
+
+    /**
+     * A DNG whose raw image and previews are JPEG XL, as ProRAW and Expert RAW write them, opens
+     * from its preview, decoded by the add-on, and turned as IFD0 says, without asking the
+     * platform's decoders.
+     */
+    @Test
+    public void aJpegXlDngOpensUprightFromItsPreview() throws IOException {
+        File dng = new File(mDirectory, "proraw.dng");
+        Files.write(dng.toPath(), JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_ROTATE_90));
+        MediaTestFiles.useFakeJpegXl(true);
+        try {
+            assertTrue(ImageSources.isJpegXlRaw(mContext, ImageLocation.of(dng)));
+            assertArrayEquals(new int[] {2048, 1365, 0},
+                    ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+            ImageSources.Opened opened = ImageSources.open(mContext, ImageLocation.of(dng));
+            try {
+                assertEquals(2048, opened.source.getWidth());
+                assertEquals(1365, opened.source.getHeight());
+                assertEquals(ExifInterface.ORIENTATION_ROTATE_90, opened.orientation);
+            } finally {
+                opened.source.close();
+            }
+        } finally {
+            MediaTestFiles.useFakeJpegXl(false);
+        }
+    }
+
+    /** Without the add-on, the same DNG has no preview here, and fails rather than opening. */
+    @Test
+    public void aJpegXlDngFailsWithoutTheAddOn() throws IOException {
+        File dng = new File(mDirectory, "proraw.dng");
+        Files.write(dng.toPath(), JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_NORMAL));
+        MediaTestFiles.useFakeJpegXl(false);
+        assertNull(ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+        assertNull(ImageSources.rawPreview(mContext, ImageLocation.of(dng)));
+        assertThrows(IOException.class, () -> ImageSources.open(mContext,
+                ImageLocation.of(dng)));
     }
 
     private File[] copies() {

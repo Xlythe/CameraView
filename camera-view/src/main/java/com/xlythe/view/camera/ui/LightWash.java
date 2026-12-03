@@ -5,7 +5,6 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
@@ -69,15 +68,13 @@ public final class LightWash {
      */
     public void drawRing(@NonNull Canvas canvas, @NonNull Bitmap mask, float x, float y,
             float radius, float scaleX, float scaleY, float opacity) {
-        placeRing(x, y, radius, scaleX, scaleY, opacity);
+        mMatrix.setScale(Math.max(0.5f, radius), Math.max(0.5f, radius));
+        mMatrix.postTranslate(x, y);
+        mMatrix.postScale(scaleX, scaleY);
+        mRing.setLocalMatrix(mMatrix);
+        mPaint.setShader(mRing);
+        mPaint.setAlpha(Math.round(255 * opacity));
         canvas.drawBitmap(mask, 0, 0, mPaint);
-    }
-
-    /** A ring of light spreading through a shape, all in the canvas's pixels. */
-    public void drawRing(@NonNull Canvas canvas, @NonNull Path shape, float x, float y,
-            float radius, float opacity) {
-        placeRing(x, y, radius, 1f, 1f, opacity);
-        canvas.drawPath(shape, mPaint);
     }
 
     /**
@@ -92,34 +89,6 @@ public final class LightWash {
         if (progress <= 0f || progress >= 1f) {
             return;
         }
-        placeSweep(bounds, progress, minBand, scaleX, scaleY, opacity);
-        canvas.drawBitmap(mask, 0, 0, mPaint);
-    }
-
-    /** One band of light crossing a shape, all in the canvas's pixels; as the masked sweep. */
-    public void drawSweep(@NonNull Canvas canvas, @NonNull Path shape, @NonNull RectF bounds,
-            float progress, float minBand, float opacity) {
-        if (progress <= 0f || progress >= 1f) {
-            return;
-        }
-        placeSweep(bounds, progress, minBand, 1f, 1f, opacity);
-        canvas.drawPath(shape, mPaint);
-    }
-
-    /** Readies the paint with the ring, placed in the canvas's pixels. */
-    private void placeRing(float x, float y, float radius, float scaleX, float scaleY,
-            float opacity) {
-        mMatrix.setScale(Math.max(0.5f, radius), Math.max(0.5f, radius));
-        mMatrix.postTranslate(x, y);
-        mMatrix.postScale(scaleX, scaleY);
-        mRing.setLocalMatrix(mMatrix);
-        mPaint.setShader(mRing);
-        mPaint.setAlpha(Math.round(255 * opacity));
-    }
-
-    /** Readies the paint with the sweeping band, placed in the canvas's pixels. */
-    private void placeSweep(@NonNull RectF bounds, float progress, float minBand, float scaleX,
-            float scaleY, float opacity) {
         float diagonal = (float) Math.hypot(bounds.width(), bounds.height());
         float band = Math.max(diagonal * BAND, minBand);
         float travel = Motion.easeInOut(progress) * (diagonal + band * 2) - band;
@@ -133,5 +102,6 @@ public final class LightWash {
         mPaint.setShader(mSweep);
         float strength = (float) Math.sin(Math.PI * progress);
         mPaint.setAlpha(Math.round(255 * opacity * strength));
+        canvas.drawBitmap(mask, 0, 0, mPaint);
     }
 }

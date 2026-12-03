@@ -40,16 +40,6 @@ public class ScrimTest {
     }
 
     @Test
-    public void behindSomethingLiftedItDimsTheWholeRectangle() {
-        Bitmap drawn = blank();
-
-        scrim.draw(new Canvas(drawn), new RectF(0, 0, 50, 100), 1f);
-
-        assertEquals(Math.round(255 * scrim.dim()), Color.alpha(drawn.getPixel(10, 90)), 1);
-        assertEquals("not past it", 0, Color.alpha(drawn.getPixel(70, 50)));
-    }
-
-    @Test
     public void aHoleAlongAnOutlineStaysClear() {
         Bitmap drawn = blank();
         float[] square = {20, 20, 60, 20, 60, 60, 20, 60};

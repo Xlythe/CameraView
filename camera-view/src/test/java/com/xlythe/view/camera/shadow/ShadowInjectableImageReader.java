@@ -37,6 +37,7 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
 
     @RealObject private ImageReader realReader;
 
+    /** Frames offered and not yet acquired, oldest first. Every use holds its lock. */
     private final Deque<Image> mImages = new ArrayDeque<>();
     @Nullable private ImageReader.OnImageAvailableListener mListener;
     @Nullable private Handler mHandler;
@@ -136,26 +137,37 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
         }
     }
 
+    /**
+     * Locks the queue, since a test offers frames on its own thread while the code under test
+     * acquires them on another, as a camera and a reader do. Unlocked, a frame offered between
+     * taking the newest and clearing the rest was dropped without being closed.
+     */
     @Implementation
     @Nullable
     protected Image acquireLatestImage() {
-        // Matches the real contract: everything older than the newest frame is dropped.
-        Image latest = mImages.pollLast();
-        for (Image stale : mImages) {
-            stale.close();
+        synchronized (mImages) {
+            // Matches the real contract: everything older than the newest frame is dropped.
+            Image latest = mImages.pollLast();
+            for (Image stale : mImages) {
+                stale.close();
+            }
+            mImages.clear();
+            return latest;
         }
-        mImages.clear();
-        return latest;
     }
 
     @Implementation
     @Nullable
     protected Image acquireNextImage() {
-        return mImages.pollFirst();
+        synchronized (mImages) {
+            return mImages.pollFirst();
+        }
     }
 
     private void offer(Image image) {
-        mImages.add(image);
+        synchronized (mImages) {
+            mImages.add(image);
+        }
         ImageReader.OnImageAvailableListener listener = mListener;
         if (listener == null) {
             return;
