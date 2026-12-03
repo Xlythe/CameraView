@@ -25,6 +25,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.gl.ColorFilter;
 import com.xlythe.view.camera.gl.ColorMatrix;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -54,6 +55,7 @@ import org.robolectric.shadows.ShadowMediaCodecList;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashSet;
@@ -440,6 +442,41 @@ public class HdrEffectCamera2Test {
         module.stopRecording();
         settle();
         assertNoTenBitOutput(lastSession());
+    }
+
+    /**
+     * The HLG recorder starts through the session as MediaRecorder does, so the camera's motion
+     * is timed from the first frame it keeps.
+     */
+    @Test
+    public void anHlgRecordingTimesTheMotionFromItsStart() throws ReflectiveOperationException {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        Method startMotion = ICameraModule.class.getDeclaredMethod("startRecordingMotion");
+        startMotion.setAccessible(true);
+        startMotion.invoke(module);
+        Object motion = readField(ICameraModule.class, module, "mMotion");
+
+        module.startRecording(output);
+        settle();
+
+        assertTrue(((VideoSession) activeSession()).recordsThroughHlgRecorder());
+        assertTrue("the recorder's start is noted",
+                (long) readField(motion.getClass(), motion, "mRecorderStartNs") >= 0);
+        module.stopRecording();
+        settle();
+    }
+
+    private static Object readField(Class<?> owner, Object instance, String name)
+            throws ReflectiveOperationException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(instance);
     }
 
     /** The active session, which the module keeps to itself. */
