@@ -2647,6 +2647,8 @@ public class CameraView extends FrameLayout {
             return true;
         }
         clearFaceMask();
+        // The face tracker takes the frames tracking was reading.
+        mSubjectTracking.release();
         setFrameRenderer(mask);
         mFaceMask = mask;
         // Comes and goes in the library's motion, which the system's animation scale times.
@@ -3673,9 +3675,9 @@ public class CameraView extends FrameLayout {
         /**
          * Called on the main thread once a subject {@link #onSubjectTracked} reported is gone:
          * it left the frame, a tap on nothing to follow replaced it, the camera closed or changed
-         * lens, a recording started, or frame analysis, the barcode scanner, a sweep or a
-         * replaced background took the frames. Focus goes back to the camera's own choice until
-         * the next tap. A tap that never found anything to follow is not reported.
+         * lens, a recording started, or frame analysis, the barcode scanner, a sweep, a
+         * replaced background or a face mask took the frames. Focus goes back to the camera's own
+         * choice until the next tap. A tap that never found anything to follow is not reported.
          */
         void onSubjectLost();
     }
@@ -3689,8 +3691,9 @@ public class CameraView extends FrameLayout {
      * focusing once per tap, and the listener is not called.</p>
      *
      * <p>Following a subject reads the camera's frames, so it gives way to
-     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama and a replaced
-     * background, and does not start while any of them runs.</p>
+     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
+     * background and a {@link #applyFaceMask face mask}, and does not start while any of them
+     * runs.</p>
      *
      * @see #isSubjectTrackingSupported
      */
