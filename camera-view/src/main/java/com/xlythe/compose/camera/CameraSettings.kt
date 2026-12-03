@@ -131,6 +131,16 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
+     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
+     * camera without [CameraState.isManualFocusSupported] ignores it.
+     */
+    var focusDistance by mutableStateOf<Float?>(null)
+
+    /** Whether the edges in focus are marked over the preview, on any camera. */
+    var focusPeakingEnabled by mutableStateOf(false)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -148,6 +158,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.focusDistance, it.focusPeakingEnabled,
                 )
             },
             restore = { saved ->
@@ -180,6 +191,8 @@ class CameraSettings {
                     levelEnabled = saved[25] as Boolean
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
+                    focusDistance = saved[27] as Float?
+                    focusPeakingEnabled = saved[28] as Boolean
                 }
             },
         )

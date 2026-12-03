@@ -1034,6 +1034,8 @@ fun Camera(
         shutterSound = settings.shutterSound,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        focusDistance = settings.focusDistance,
+        focusPeakingEnabled = settings.focusPeakingEnabled,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1652,6 +1654,8 @@ private fun CameraImpl(
     @RawRes shutterSound: Int,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    focusDistance: Float? = null,
+    focusPeakingEnabled: Boolean = false,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1909,6 +1913,11 @@ private fun CameraImpl(
         view.shutterSound = shutterSound
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        val diopters = focusDistance ?: CameraView.FOCUS_DISTANCE_AUTO
+        if (view.focusDistance != diopters) {
+            view.focusDistance = diopters
+        }
+        view.isFocusPeakingEnabled = focusPeakingEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

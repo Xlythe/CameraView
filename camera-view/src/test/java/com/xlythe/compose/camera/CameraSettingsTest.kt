@@ -99,6 +99,8 @@ class CameraSettingsTest {
             gridEnabled = true
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+            focusDistance = 2.5f
+            focusPeakingEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -133,6 +135,8 @@ class CameraSettingsTest {
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
+        assertEquals(2.5f, after.focusDistance)
+        assertEquals(true, after.focusPeakingEnabled)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -148,6 +152,29 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
+        assertNull(settings!!.focusDistance)
+    }
+
+    /** The focus distance and peaking reach the camera, and null hands focus back to it. */
+    @Test
+    fun theFocusReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+        assertFalse(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = 3f
+        settings.focusPeakingEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().focusDistance)
+        assertTrue(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
