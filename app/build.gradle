@@ -47,6 +47,11 @@ dependencies {
     implementation 'androidx.navigation:navigation-ui:+'
     implementation 'com.google.android.material:material:+'
     implementation 'com.google.android.gms:play-services-wearable:+'
+    if (!coreOnly) {
+        // The palm timer's gesture recognizer. MediaPipe needs API 24, so the core build's sample,
+        // at 23, goes without, and offers no palm timer.
+        implementation 'com.google.mediapipe:tasks-vision:+'
+    }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'
 }

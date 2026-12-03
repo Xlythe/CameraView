@@ -32,6 +32,7 @@ import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureDelivery;
 import com.xlythe.view.camera.Exif;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlFrame;
@@ -52,12 +53,14 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -522,9 +525,34 @@ public class FrameEffectSessionTest {
         deliverDrawnPicture(still);
     }
 
-    /** Closing the camera while a picture is being drawn reports it lost, and leaves no file. */
+    /**
+     * Closing the camera while a picture past its shutter is being drawn keeps the camera and the
+     * renderer until the drawing is in, and the picture is saved.
+     */
     @Test
-    public void closingWhileAPictureIsDrawnReportsItLost() {
+    public void closingWhileAPictureIsDrawnFinishesIt() {
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        SurfaceTexture still = stillInput(effect);
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        module.close();
+        FakeCamera2.idleMainLooper();
+        assertFalse("nothing is reported before the drawing is in", failed.get());
+
+        deliverDrawnPicture(still);
+
+        assertEquals(output, captured.get());
+        assertFalse(failed.get());
+    }
+
+    /** A drawing that never comes is given up on, reported lost, and leaves no file. */
+    @Test
+    public void closingWhileAPictureIsDrawnGivesUpOnADrawingThatNeverComes() {
         module.setFrameRenderer(renderer);
         module.open();
         FakeCamera2.idleMainLooper();
@@ -532,6 +560,9 @@ public class FrameEffectSessionTest {
         module.takePicture(output);
         FakeCamera2.idleMainLooper();
         module.close();
+        FakeCamera2.idleMainLooper();
+        ShadowLooper.idleMainLooper(ReflectionHelpers.<Long>getStaticField(ICameraModule.class,
+                "FINISH_PICTURE_TIMEOUT_MILLIS"), TimeUnit.MILLISECONDS);
         FakeCamera2.idleMainLooper();
 
         assertTrue("the picture is reported lost", failed.get());

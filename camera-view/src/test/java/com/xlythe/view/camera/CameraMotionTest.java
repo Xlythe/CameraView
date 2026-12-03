@@ -19,6 +19,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowSensor;
 
 import java.io.ByteArrayOutputStream;
@@ -747,6 +748,39 @@ public class CameraMotionTest {
         assertFalse(MotionRecorder.writeQuietly(copy("chromium_bear-av1.webm"),
                 Collections.singletonList(new MotionRecorder.Reading(
                         MediaTags.MotionSample.TYPE_GYROSCOPE, 0, new double[] {1, 2, 3})), 0));
+    }
+
+    /**
+     * A Galaxy Tab S11's gyroscope goes no faster than every 8 ms, and gives no readings at all
+     * when asked for one every 5, so a sensor is never asked to go faster than it says it can.
+     */
+    @Test
+    public void aSensorIsNeverAskedToGoFasterThanItCan() {
+        assertEquals(8_000, MotionRecorder.periodUs(sensor(Sensor.TYPE_GYROSCOPE, 8_000), 5_000));
+        assertEquals("one that goes faster is asked as usual", 5_000,
+                MotionRecorder.periodUs(sensor(Sensor.TYPE_GYROSCOPE, 2_500), 5_000));
+        assertEquals("one that does not say how fast it goes", 5_000,
+                MotionRecorder.periodUs(sensor(Sensor.TYPE_GYROSCOPE, 0), 5_000));
+        assertEquals("asked slower than it goes", 20_000,
+                MotionRecorder.periodUs(sensor(Sensor.TYPE_ACCELEROMETER, 8_000), 20_000));
+    }
+
+    @Test
+    public void aSlowGyroscopeIsStillRead() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SensorManager sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        Sensor gyroscope = sensor(Sensor.TYPE_GYROSCOPE, 8_000);
+        shadowOf(sensors).addSensor(gyroscope);
+        MotionRecorder recorder = new MotionRecorder(context);
+
+        recorder.start(90, false, 1, 90);
+
+        assertTrue(shadowOf(sensors).hasListener(recorder, gyroscope));
+        recorder.discard();
+    }
+
+    private static Sensor sensor(int type, int minDelayUs) {
+        return SensorBuilder.newBuilder().setType(type).setMinDelay(minDelayUs).build();
     }
 
     @Test

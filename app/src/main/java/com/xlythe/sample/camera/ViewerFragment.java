@@ -1,9 +1,14 @@
 package com.xlythe.sample.camera;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.location.Location;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.util.Log;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.view.LayoutInflater;
@@ -22,6 +27,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 import androidx.core.os.BundleCompat;
 import androidx.core.view.MenuProvider;
 import androidx.fragment.app.Fragment;
@@ -29,9 +35,14 @@ import androidx.lifecycle.Lifecycle;
 import androidx.navigation.fragment.NavHostFragment;
 
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.caption.CaptionFormat;
+import com.xlythe.view.camera.caption.Captions;
+import com.xlythe.view.camera.caption.SpeechTranscriber;
 import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -42,9 +53,12 @@ import java.util.List;
  * motion photo, a 360° video, a recording or an animated picture.
  *
  * <p>MainFragment opens it on the picture it just filed; the menu opens it empty, to pick a
- * file from the gallery. A picture can be opened in the editor from here.</p>
+ * file from the gallery. A picture or a video can be opened in its editor from here.</p>
  */
 public class ViewerFragment extends Fragment {
+    /** Tag for logging. */
+    private static final String TAG = "ViewerFragment";
+
     /** The argument naming the file to show. */
     static final String ARG_URI = "uri";
 
@@ -76,6 +90,14 @@ public class ViewerFragment extends Fragment {
     @Nullable
     private ProgressBar mProgress;
 
+    /** Writes captions for a video or recording, where the device can. */
+    @Nullable
+    private View mCaptions;
+
+    /** Transcribing the file being shown, or null. */
+    @Nullable
+    private SpeechTranscriber mTranscriber;
+
     /** Says what to do, or that the file cannot be shown. */
     @Nullable
     private TextView mMessage;
@@ -101,6 +123,8 @@ public class ViewerFragment extends Fragment {
         mGyroscope = view.findViewById(R.id.viewer_gyroscope);
         mProgress = view.findViewById(R.id.viewer_progress);
         mMessage = view.findViewById(R.id.viewer_message);
+        mCaptions = view.findViewById(R.id.viewer_captions);
+        mCaptions.setOnClickListener(v -> transcribe());
 
         mMedia.setMediaListener(new MediaListener() {
             @Override
@@ -116,6 +140,12 @@ public class ViewerFragment extends Fragment {
                 if (mMedia != null && (type == MediaView.VIDEO
                         || type == MediaView.SPHERICAL_VIDEO || type == MediaView.AUDIO)) {
                     mMedia.play();
+                }
+                // Captions are written from what was said, where the device can hear it.
+                if (mCaptions != null) {
+                    mCaptions.setVisibility((type == MediaView.VIDEO || type == MediaView.AUDIO)
+                            && SpeechTranscriber.isSupported(requireContext())
+                            ? View.VISIBLE : View.GONE);
                 }
             }
 
@@ -169,6 +199,11 @@ public class ViewerFragment extends Fragment {
         mGyroscope = null;
         mProgress = null;
         mMessage = null;
+        mCaptions = null;
+        if (mTranscriber != null) {
+            mTranscriber.cancel();
+            mTranscriber = null;
+        }
         super.onDestroyView();
     }
 
@@ -176,12 +211,70 @@ public class ViewerFragment extends Fragment {
     @MainThread
     private void show(@NonNull Uri uri) {
         mUri = uri;
+        if (mTranscriber != null) {
+            mTranscriber.cancel();
+            mTranscriber = null;
+        }
+        if (mCaptions != null) {
+            mCaptions.setVisibility(View.GONE);
+        }
         mType = MediaView.UNKNOWN;
         requireActivity().invalidateMenu();
         if (mMedia != null) {
             mMedia.setUri(uri);
         }
         setBusy(true, null);
+    }
+
+    /**
+     * Writes captions for the video or recording being shown, from what was said in it. A file
+     * of the app's own would take a sidecar beside it; one from the gallery can't, so the
+     * captions go to the app's Movies folder under the recording's name.
+     */
+    @MainThread
+    private void transcribe() {
+        if (Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        Uri uri = mUri;
+        // The recognizers check for the microphone even when they read a file. The camera asks
+        // for it, so it is granted once a video has been recorded here.
+        if (uri == null || mTranscriber != null || ContextCompat.checkSelfPermission(
+                requireContext(), Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        File captions = new File(requireContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES),
+                uri.getLastPathSegment() + "." + CaptionFormat.SUB_RIP.getExtension());
+        mTranscriber = new SpeechTranscriber(requireContext(), uri);
+        mTranscriber.setOnTranscribedListener(new SpeechTranscriber.OnTranscribedListener() {
+            @Override
+            public void onTranscribed(@NonNull Captions transcribed) {
+                mTranscriber = null;
+                new Thread(() -> {
+                    try {
+                        transcribed.write(captions, CaptionFormat.SUB_RIP);
+                    } catch (IOException e) {
+                        Log.w(TAG, "Unable to write captions to " + captions, e);
+                    }
+                }).start();
+                StringBuilder text = new StringBuilder();
+                for (Captions.Cue cue : transcribed.getCues()) {
+                    text.append(cue.getText()).append('\n');
+                }
+                setBusy(false, getString(R.string.viewer_captions_written,
+                        text.toString().trim(), captions.getName()));
+            }
+
+            @Override
+            public void onFailed(int error) {
+                mTranscriber = null;
+                Log.w(TAG, "Unable to transcribe " + uri + ": error " + error);
+                setBusy(false, getString(R.string.viewer_captions_failed));
+            }
+        });
+        setBusy(true, null);
+        mTranscriber.start();
     }
 
     /** What metadata says that is worth showing: when, where, what, and how it is special. */
@@ -233,14 +326,22 @@ public class ViewerFragment extends Fragment {
         }
     }
 
-    /** Whether the editor can edit what a file turned out to be: a still picture of some kind. */
+    /**
+     * Whether an editor can edit what a file turned out to be: a still picture of some kind, in
+     * the picture editor, or a video, in the video editor.
+     */
     @VisibleForTesting
     static boolean isEditable(@MediaView.MediaType int type) {
+        return isPicture(type) || type == MediaView.VIDEO;
+    }
+
+    /** Whether a file is a still picture of some kind, which the picture editor edits. */
+    private static boolean isPicture(@MediaView.MediaType int type) {
         return type == MediaView.PICTURE || type == MediaView.PANORAMA
                 || type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO;
     }
 
-    /** Edit, in the app bar, once a picture shows. */
+    /** Edit, in the app bar, once a picture or a video shows. */
     private final class ViewerMenu implements MenuProvider {
         @Override
         public void onCreateMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
@@ -257,8 +358,13 @@ public class ViewerFragment extends Fragment {
             if (item.getItemId() != R.id.viewer_edit || mUri == null) {
                 return false;
             }
-            NavHostFragment.findNavController(ViewerFragment.this).navigate(
-                    R.id.editor_fragment, EditorFragment.arguments(mUri));
+            if (isPicture(mType)) {
+                NavHostFragment.findNavController(ViewerFragment.this).navigate(
+                        R.id.editor_fragment, EditorFragment.arguments(mUri));
+            } else {
+                NavHostFragment.findNavController(ViewerFragment.this).navigate(
+                        R.id.video_editor_fragment, VideoEditorFragment.arguments(mUri));
+            }
             return true;
         }
     }
