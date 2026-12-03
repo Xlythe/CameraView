@@ -227,7 +227,8 @@ def rangedModules = [
 configurations.configureEach {
     resolutionStrategy.componentSelection.all { selection ->
         def candidate = selection.candidate
-        if ("${candidate.group}:${candidate.module}" in rangedModules
+        // toString(): a GString hashes differently from a String, so the set never matches it.
+        if ("${candidate.group}:${candidate.module}".toString() in rangedModules
                 && candidate.version ==~ /(?i).*[.-](alpha|beta|rc|dev|snapshot|eap)\d*([.-].*)?/) {
             selection.reject('a pre-release')
         }
