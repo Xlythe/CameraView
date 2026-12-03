@@ -6,6 +6,9 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 
 import com.google.mlkit.nl.entityextraction.DateTimeEntity;
@@ -18,6 +21,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Entity extraction: ML Kit's annotations as the library's own entities, and the way into it.
@@ -60,6 +65,61 @@ public class TextEntitiesTest {
                 new TextEntity(TextEntity.TYPE_DATE_TIME, "May 4 at 3pm", 75, 87,
                         1_777_906_800_000L)),
                 entities);
+    }
+
+    /**
+     * A postcode inside an address, which ML Kit annotated as a phone number of its own on a
+     * device, is part of the address and is left out.
+     */
+    @Test
+    public void anEntityInsideAnotherIsLeftOut() {
+        List<EntityAnnotation> annotations = Arrays.asList(
+                annotation("(650) 555-0142", 0, 14, entity(Entity.TYPE_PHONE)),
+                annotation("1600 Harbor Road, Portland, OR 97209", 15, 51,
+                        entity(Entity.TYPE_ADDRESS)),
+                annotation("97209", 46, 51, entity(Entity.TYPE_PHONE)));
+
+        List<TextEntity> entities = MlKitEntities.map(annotations);
+
+        assertEquals(Arrays.asList(
+                new TextEntity(TextEntity.TYPE_PHONE, "(650) 555-0142", 0, 14, 0),
+                new TextEntity(TextEntity.TYPE_ADDRESS, "1600 Harbor Road, Portland, OR 97209",
+                        15, 51, 0)),
+                entities);
+    }
+
+    /** Without an answer from the model in time, the callback hears a failure, once. */
+    @Test
+    public void noAnswerInTimeIsAFailure() {
+        RecordingCallback callback = new RecordingCallback();
+        int[] closed = new int[1];
+        MlKitEntities.Answer answer = new MlKitEntities.Answer(callback, () -> closed[0]++,
+                new Handler(Looper.getMainLooper()), 1000);
+
+        ShadowLooper.idleMainLooper(999, TimeUnit.MILLISECONDS);
+        assertEquals("", callback.heard.toString());
+        ShadowLooper.idleMainLooper(1, TimeUnit.MILLISECONDS);
+        answer.found(Collections.emptyList());
+        answer.failed();
+
+        assertEquals("failure ", callback.heard.toString());
+        assertEquals(1, closed[0]);
+    }
+
+    /** An answer in time is the only one: the time limit passes without a word. */
+    @Test
+    public void anAnswerInTimeIsTheOnlyOne() {
+        RecordingCallback callback = new RecordingCallback();
+        int[] closed = new int[1];
+        MlKitEntities.Answer answer = new MlKitEntities.Answer(callback, () -> closed[0]++,
+                new Handler(Looper.getMainLooper()), 1000);
+
+        answer.found(Collections.emptyList());
+        ShadowLooper.idleMainLooper(2000, TimeUnit.MILLISECONDS);
+        answer.failed();
+
+        assertEquals("found 0 ", callback.heard.toString());
+        assertEquals(1, closed[0]);
     }
 
     @Test
@@ -128,6 +188,22 @@ public class TextEntitiesTest {
     }
 
     /** A callback that hears nothing worth checking. */
+    /** Writes down what it hears. */
+    private static final class RecordingCallback implements TextEntities.Callback {
+        /** What it heard, in order. */
+        final StringBuilder heard = new StringBuilder();
+
+        @Override
+        public void onEntitiesFound(@NonNull List<TextEntity> entities) {
+            heard.append("found ").append(entities.size()).append(' ');
+        }
+
+        @Override
+        public void onFailure() {
+            heard.append("failure ");
+        }
+    }
+
     private static final class Callbacks implements TextEntities.Callback {
         @Override
         public void onEntitiesFound(@NonNull List<TextEntity> entities) {}

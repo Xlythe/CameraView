@@ -3,6 +3,7 @@ package com.xlythe.view.camera.text;
 import android.os.Handler;
 import android.util.Log;
 
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -30,6 +31,10 @@ final class MlKitEntities {
     /** The tag this logs under. */
     private static final String TAG = "TextEntities";
 
+    /** How long the model has to download, if it must, and answer. */
+    @VisibleForTesting
+    static final long TIMEOUT_MILLIS = 60_000;
+
     private MlKitEntities() {}
 
     /** Reads text for {@link TextEntities#extract}, answering on the main thread. */
@@ -55,20 +60,82 @@ final class MlKitEntities {
                 .setReferenceTimeZone(TimeZone.getDefault())
                 .setReferenceTime(System.currentTimeMillis())
                 .build();
+        // Without a network, the model's download waits for one and never fails, so the answer
+        // has a time limit.
+        Answer answer = new Answer(callback, client::close, main, TIMEOUT_MILLIS);
         try {
             client.downloadModelIfNeeded()
                     .onSuccessTask(ignored -> client.annotate(params))
-                    .addOnSuccessListener(main::post,
-                            annotations -> callback.onEntitiesFound(map(annotations)))
+                    .addOnSuccessListener(main::post, annotations -> answer.found(map(annotations)))
                     .addOnFailureListener(main::post, error -> {
                         Log.w(TAG, "Entity extraction failed", error);
-                        callback.onFailure();
-                    })
-                    .addOnCompleteListener(main::post, ignored -> client.close());
+                        answer.failed();
+                    });
         } catch (RuntimeException error) {
             Log.w(TAG, "Entity extraction could not start", error);
-            client.close();
-            main.post(callback::onFailure);
+            main.post(answer::failed);
+        }
+    }
+
+    /**
+     * Answers a callback once, with whichever comes first: the entities, a failure, or the time
+     * limit. The client closes then, which leaves a download still waiting to the next try.
+     */
+    @VisibleForTesting
+    static final class Answer {
+        /** Told the answer. */
+        @NonNull private final TextEntities.Callback mCallback;
+        /** Closes the client. */
+        @NonNull private final Runnable mClose;
+        /** The main thread, where every answer is given. */
+        @NonNull private final Handler mMain;
+        /** Gives up at the time limit. */
+        private final Runnable mTimeout = this::timeOut;
+        /** Whether the callback has been answered. Read and written on the main thread. */
+        private boolean mAnswered;
+
+        Answer(@NonNull TextEntities.Callback callback, @NonNull Runnable close,
+                @NonNull Handler main, long timeoutMillis) {
+            mCallback = callback;
+            mClose = close;
+            mMain = main;
+            main.postDelayed(mTimeout, timeoutMillis);
+        }
+
+        /** The model found these, unless the answer was given already. */
+        @MainThread
+        void found(@NonNull List<TextEntity> entities) {
+            if (finish()) {
+                mCallback.onEntitiesFound(entities);
+            }
+        }
+
+        /** The model failed, unless the answer was given already. */
+        @MainThread
+        void failed() {
+            if (finish()) {
+                mCallback.onFailure();
+            }
+        }
+
+        @MainThread
+        private void timeOut() {
+            if (finish()) {
+                Log.w(TAG, "Entity extraction gave up: the model did not arrive in time");
+                mCallback.onFailure();
+            }
+        }
+
+        /** Marks the answer given and closes the client, or says it was given already. */
+        @MainThread
+        private boolean finish() {
+            if (mAnswered) {
+                return false;
+            }
+            mAnswered = true;
+            mMain.removeCallbacks(mTimeout);
+            mClose.run();
+            return true;
         }
     }
 
@@ -104,14 +171,35 @@ final class MlKitEntities {
     @VisibleForTesting
     @NonNull
     static List<TextEntity> map(@NonNull List<EntityAnnotation> annotations) {
-        List<TextEntity> entities = new ArrayList<>(annotations.size());
+        List<TextEntity> found = new ArrayList<>(annotations.size());
         for (EntityAnnotation annotation : annotations) {
             TextEntity entity = map(annotation);
             if (entity != null) {
+                found.add(entity);
+            }
+        }
+        // One inside another is part of it, as a postcode is part of its address, which ML Kit
+        // can annotate as a phone number of its own.
+        List<TextEntity> entities = new ArrayList<>(found.size());
+        for (TextEntity entity : found) {
+            if (!isInsideAnother(entity, found)) {
                 entities.add(entity);
             }
         }
         return entities;
+    }
+
+    /** Whether an entity's text lies within a longer one's. */
+    private static boolean isInsideAnother(@NonNull TextEntity entity,
+            @NonNull List<TextEntity> entities) {
+        for (TextEntity other : entities) {
+            if (other != entity && other.getStart() <= entity.getStart()
+                    && entity.getEnd() <= other.getEnd()
+                    && other.getEnd() - other.getStart() > entity.getEnd() - entity.getStart()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** One annotation as its first entity of a kind the library names, or null for none. */

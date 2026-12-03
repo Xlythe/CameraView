@@ -21,8 +21,9 @@ import java.util.Locale;
  *
  * <p>ML Kit's entity extraction is the app's to add, {@code com.google.mlkit:entity-extraction};
  * {@link #isAvailable} says whether it is there. Its models are not bundled: the first extraction
- * in a language downloads that language's model, a few megabytes, through Google Play services,
- * and fails without a network until it has.</p>
+ * in a language downloads that language's model, a few megabytes. Until it has, an extraction
+ * without a network, or one whose model takes more than a minute to arrive, fails, and the next
+ * one tries again.</p>
  */
 public final class TextEntities {
     /** The tag this logs under. */

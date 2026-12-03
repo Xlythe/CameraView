@@ -105,12 +105,13 @@ public class MlKitTextTest {
         MlKitText.Frame upright = new MlKitText.Frame(0, 0, 0);
         assertArrayEquals(new float[] {1, 2, 3, 4, 5, 6, 7, 8}, MlKitText.corners(new Point[] {
                 new Point(1, 2), new Point(3, 4), new Point(5, 6), new Point(7, 8)}, null,
-                upright, identity), TOLERANCE);
+                Float.NaN, upright, identity), TOLERANCE);
         assertArrayEquals(new float[] {1, 2, 3, 2, 3, 4, 1, 4},
-                MlKitText.corners(new Point[0], new Rect(1, 2, 3, 4), upright, identity),
+                MlKitText.corners(new Point[0], new Rect(1, 2, 3, 4), Float.NaN, upright,
+                        identity),
                 TOLERANCE);
         assertArrayEquals("nothing to go on is a point at the origin", new float[8],
-                MlKitText.corners(null, null, upright, identity), TOLERANCE);
+                MlKitText.corners(null, null, Float.NaN, upright, identity), TOLERANCE);
     }
 
     /**
@@ -123,8 +124,8 @@ public class MlKitTextTest {
         Point[] written = {new Point(679, 903), new Point(668, 663), new Point(720, 660),
                 new Point(731, 900)};
 
-        float[] corners = MlKitText.corners(written, new Rect(57, 668, 300, 731), turned,
-                new Matrix());
+        float[] corners = MlKitText.corners(written, new Rect(57, 668, 300, 731), -92.6f,
+                turned, new Matrix());
 
         assertArrayEquals(new float[] {57, 679, 297, 668, 300, 720, 60, 731}, corners,
                 TOLERANCE);
@@ -137,7 +138,8 @@ public class MlKitTextTest {
                 new Point(60, 731)};
 
         assertArrayEquals(new float[] {57, 679, 297, 668, 300, 720, 60, 731},
-                MlKitText.corners(upright, new Rect(57, 668, 300, 731), turned, new Matrix()),
+                MlKitText.corners(upright, new Rect(57, 668, 300, 731), Float.NaN, turned,
+                        new Matrix()),
                 TOLERANCE);
     }
 
@@ -148,7 +150,27 @@ public class MlKitTextTest {
                 new Point(0, 10)};
 
         assertArrayEquals(new float[] {57, 668, 300, 668, 300, 731, 57, 731},
-                MlKitText.corners(elsewhere, new Rect(57, 668, 300, 731), turned, new Matrix()),
+                MlKitText.corners(elsewhere, new Rect(57, 668, 300, 731), Float.NaN, turned,
+                        new Matrix()),
+                TOLERANCE);
+    }
+
+    /**
+     * A block whose first corner ML Kit put at the text's bottom left, as it did on the emulator
+     * once the text tilted past a quarter turn in the frame as written, starts at its top left
+     * again, by the angle ML Kit gives.
+     */
+    @Test
+    public void cornersStartWhereTheTextStarts() {
+        MlKitText.Frame turned = new MlKitText.Frame(90, 1280, 960);
+        // The menu word's corners as written, starting one corner late: bottom left first.
+        Point[] written = {new Point(731, 900), new Point(679, 903), new Point(668, 663),
+                new Point(720, 660)};
+
+        float[] corners = MlKitText.corners(written, new Rect(57, 668, 300, 731), -92.6f,
+                turned, new Matrix());
+
+        assertArrayEquals(new float[] {57, 679, 297, 668, 300, 720, 60, 731}, corners,
                 TOLERANCE);
     }
 
@@ -172,7 +194,7 @@ public class MlKitTextTest {
                 points[j] = new Point(written[i][j * 2], written[i][j * 2 + 1]);
             }
             assertArrayEquals("turned " + rotations[i], upright, MlKitText.corners(points,
-                    new Rect(100, 50, 300, 90), frame, new Matrix()), TOLERANCE);
+                    new Rect(100, 50, 300, 90), Float.NaN, frame, new Matrix()), TOLERANCE);
         }
     }
 
