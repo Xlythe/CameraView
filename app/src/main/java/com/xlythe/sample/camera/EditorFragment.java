@@ -3,145 +3,120 @@ package com.xlythe.sample.camera;
 import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
-import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.ImageView;
-import android.widget.ProgressBar;
-import android.widget.RadioGroup;
-import android.widget.TextView;
+import android.widget.PopupMenu;
+import android.widget.Toast;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
-import androidx.appcompat.app.AlertDialog;
 import androidx.core.os.BundleCompat;
+import androidx.core.view.MenuProvider;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.Lifecycle;
+import androidx.navigation.NavOptions;
+import androidx.navigation.fragment.NavHostFragment;
 
-import com.xlythe.view.camera.MediaTags;
+import com.google.android.material.slider.Slider;
+import com.google.android.material.tabs.TabLayout;
 import com.xlythe.view.camera.edit.BrushPanelView;
-import com.xlythe.view.camera.edit.Drawing;
+import com.xlythe.view.camera.edit.CropView;
 import com.xlythe.view.camera.edit.DrawingView;
 import com.xlythe.view.camera.edit.EditHistory;
+import com.xlythe.view.camera.edit.FilterStripView;
 import com.xlythe.view.camera.edit.Overlay;
 import com.xlythe.view.camera.edit.OverlayView;
 import com.xlythe.view.camera.edit.PictureEditor;
 import com.xlythe.view.camera.edit.PictureEdits;
 import com.xlythe.view.camera.gl.ColorMatrix;
-import com.xlythe.view.camera.viewer.MediaListener;
-import com.xlythe.view.camera.viewer.MediaView;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Collections;
+import java.io.OutputStream;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * EditorFragment edits a picture with the library's pieces: a DrawingView to draw on it with a
- * pen or a finger and a BrushPanelView to pick the brush, then PictureEditor to turn, flip,
- * straighten, crop and filter it with the drawing on it, and write it in any format the device
- * can, keeping its metadata. The result is shown in a MediaView, with what MediaTags reads.
+ * EditorFragment edits a picture the viewer opened, with the library's pieces laid out as an app
+ * would: CropView to crop, turn and square up, FilterStripView for filters, DrawingView and
+ * BrushPanelView to draw, OverlayView for stickers and text, and one EditHistory to undo across
+ * them. PictureEditor writes the result, which is filed in the gallery and opened in the viewer.
+ *
+ * <p>The drawing and the stickers lie over the whole picture, as PictureEdits lays an overlay,
+ * so cropping crops them with it.</p>
  */
 public class EditorFragment extends Fragment {
     /** The argument naming the picture to edit. */
-    static final String ARG_URI = "uri";
+    private static final String ARG_URI = "uri";
 
-    /** The saved instance state's key for the edited picture. */
-    private static final String STATE_EDITED = "edited";
-
-    /** The saved instance state's key for the quarter turn. */
-    private static final String STATE_TURN = "turn";
-
-    /** How far the straighten choice levels the picture, in degrees. */
-    private static final float STRAIGHTEN_DEGREES = 8f;
-
-    /** What the crop choice keeps: the middle of the picture. */
-    private static final RectF CROP = new RectF(0.2f, 0.2f, 0.8f, 0.8f);
-
-    /** The pixels the small choice limits the result to. */
-    private static final long SMALL_PIXELS = 2_000_000L;
-
-    /** The quality lossy formats are written at. */
-    private static final int QUALITY = 90;
-
-    /** The longest side the drawing is drawn at to go over the picture. */
-    private static final int MAX_OVERLAY_SIDE = 2048;
-
-    /** The longest side the picture is shown at while it is edited. */
+    /** The longest side of the picture shown while editing. */
     private static final int MAX_PREVIEW_SIDE = 1600;
 
-    /** Picks a picture from the gallery or the files app. */
-    private final ActivityResultLauncher<String[]> mPicker = registerForActivityResult(
-            new ActivityResultContracts.OpenDocument(), uri -> {
-                if (uri != null) {
-                    open(uri);
-                }
-            });
+    /** The longest side the drawing and stickers are drawn at to save. */
+    private static final int MAX_OVERLAY_SIDE = 2048;
 
-    /** Reads sizes, metadata and which formats can be written, off the main thread. */
+    /** How opaque an app bar icon is while there is nothing for it to do. */
+    private static final int DISABLED_ICON_ALPHA = 97;
+
+    /** The tools, in the order of their tabs. */
+    private static final int TOOL_CROP = 0;
+    private static final int TOOL_FILTER = 1;
+    private static final int TOOL_DRAW = 2;
+    private static final int TOOL_STICKERS = 3;
+
+    /** Decodes and files pictures off the main thread. */
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
-
-    /** Posts what the executor finds back. */
+    /** Brings results back to the main thread. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    /** One undo across every tool. */
+    private final EditHistory mHistory = new EditHistory();
 
-    /** The picture to edit, or null before one is picked. */
+    /** The picture being edited. */
     @Nullable private Uri mUri;
-    /** The last edited picture, or null. */
-    @Nullable private File mEdited;
-    /** The picture's width as seen, once read. */
-    private int mUprightWidth;
-    /** The picture's height as seen, once read. */
-    private int mUprightHeight;
-    /** The quarter turn to make, in degrees. */
-    private int mTurn;
-    /** The edit in progress, or null. */
-    @Nullable private PictureEditor mEditor;
-
-    @Nullable private MediaView mMedia;
-    @Nullable private ImageView mPreview;
+    /** The picture, upright, at about the screen's size, or null while it loads. */
+    @Nullable private Bitmap mPreview;
+    /** The picture, with the drawing and stickers over it. */
+    @Nullable private View mCanvas;
+    /** The picture, shown through the filter. */
+    @Nullable private ImageView mPicture;
+    /** The crop tool, which shows the picture itself. */
+    @Nullable private CropView mCrop;
+    /** The filter tool. */
+    @Nullable private FilterStripView mFilters;
+    /** The drawing over the picture. */
     @Nullable private DrawingView mDrawing;
-    @Nullable private OverlayView mOverlays;
-    @Nullable private View mDeleteZone;
-    @Nullable private Button mUndo;
-    @Nullable private Button mRedo;
+    /** The drawing tool's brushes. */
     @Nullable private BrushPanelView mBrushes;
-    @Nullable private CheckBox mErase;
-    @Nullable private CheckBox mShowResult;
-    @Nullable private TextView mInfo;
-    @Nullable private TextView mMessage;
-    @Nullable private ProgressBar mProgress;
-    @Nullable private Button mTurnButton;
-    @Nullable private Button mSave;
-    @Nullable private CheckBox mFlipHorizontal;
-    @Nullable private CheckBox mFlipVertical;
-    @Nullable private CheckBox mStraighten;
-    @Nullable private CheckBox mCrop;
-    @Nullable private CheckBox mFilter;
-    @Nullable private CheckBox mMarkFiltered;
-    @Nullable private CheckBox mSmall;
-    @Nullable private RadioGroup mFormat;
-    @Nullable private RadioGroup mClip;
+    /** The stickers and text over the drawing. */
+    @Nullable private OverlayView mOverlays;
+    /** Spins while the picture loads or saves. */
+    @Nullable private View mProgress;
+    /** Each tool's controls, in the order of the tools. */
+    @Nullable private View[] mPanels;
+    /** Whether a save is under way. */
+    private boolean mSaving;
 
     /** The arguments that open this on a picture. */
     @NonNull
@@ -159,140 +134,49 @@ public class EditorFragment extends Fragment {
 
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
-        super.onViewCreated(view, savedInstanceState);
-        mMedia = view.findViewById(R.id.editor_media);
-        mPreview = view.findViewById(R.id.editor_preview);
-        mDrawing = view.findViewById(R.id.editor_drawing);
-        mOverlays = view.findViewById(R.id.editor_overlays);
-        mDeleteZone = view.findViewById(R.id.editor_delete_zone);
-        mUndo = view.findViewById(R.id.editor_undo);
-        mRedo = view.findViewById(R.id.editor_redo);
-        mBrushes = view.findViewById(R.id.editor_brushes);
-        mErase = view.findViewById(R.id.editor_erase);
-        mShowResult = view.findViewById(R.id.editor_show_result);
-        mInfo = view.findViewById(R.id.editor_info);
-        mMessage = view.findViewById(R.id.editor_message);
-        mProgress = view.findViewById(R.id.editor_progress);
-        mTurnButton = view.findViewById(R.id.editor_turn);
-        mSave = view.findViewById(R.id.editor_save);
-        mFlipHorizontal = view.findViewById(R.id.editor_flip_horizontal);
-        mFlipVertical = view.findViewById(R.id.editor_flip_vertical);
-        mStraighten = view.findViewById(R.id.editor_straighten);
+        mCanvas = view.findViewById(R.id.editor_canvas);
+        mPicture = view.findViewById(R.id.editor_picture);
         mCrop = view.findViewById(R.id.editor_crop);
-        mFilter = view.findViewById(R.id.editor_filter);
-        mMarkFiltered = view.findViewById(R.id.editor_mark_filtered);
-        mSmall = view.findViewById(R.id.editor_small);
-        mFormat = view.findViewById(R.id.editor_format);
-        mClip = view.findViewById(R.id.editor_clip);
+        mFilters = view.findViewById(R.id.editor_filters);
+        mDrawing = view.findViewById(R.id.editor_drawing);
+        mBrushes = view.findViewById(R.id.editor_brushes);
+        mOverlays = view.findViewById(R.id.editor_overlays);
+        mProgress = view.findViewById(R.id.editor_progress);
+        mPanels = new View[] {view.findViewById(R.id.editor_crop_tools), mFilters, mBrushes,
+                view.findViewById(R.id.editor_sticker_tools)};
 
-        mMedia.setMediaListener(new MediaListener() {
-            @Override
-            public void onMediaLoaded(int type) {
-                setBusy(false, null);
-            }
-
-            @Override
-            public void onMediaFailed() {
-                setBusy(false, getString(R.string.viewer_failed));
-            }
-        });
-        view.findViewById(R.id.editor_open).setOnClickListener(
-                v -> mPicker.launch(new String[] {"image/*"}));
-        mTurnButton.setOnClickListener(v -> {
-            mTurn = (mTurn + 90) % 360;
-            updateTurn();
-        });
-        mSave.setOnClickListener(v -> save());
+        mHistory.attach(mCrop);
+        mHistory.attach(mFilters);
+        mHistory.attach(mDrawing);
+        mHistory.attach(mOverlays);
+        mHistory.setOnHistoryChangedListener(() -> requireActivity().invalidateMenu());
         mBrushes.setDrawingView(mDrawing);
-        mErase.setOnCheckedChangeListener((box, checked) -> mDrawing.setTool(
-                checked ? DrawingView.TOOL_ERASE : DrawingView.TOOL_DRAW));
-        // One undo across the drawing and the stickers, in the order things were done.
-        EditHistory history = new EditHistory();
-        history.attach(mDrawing);
-        history.attach(mOverlays);
-        history.setOnHistoryChangedListener(() -> {
-            if (mUndo != null && mRedo != null) {
-                mUndo.setEnabled(history.canUndo());
-                mRedo.setEnabled(history.canRedo());
-            }
-        });
-        mUndo.setOnClickListener(v -> history.undo());
-        mRedo.setOnClickListener(v -> history.redo());
-        setUpOverlays(view);
-        mShowResult.setOnCheckedChangeListener((box, checked) -> showResult(checked));
+        mFilters.setOnFilterSelectedListener((index, intensity, matrix) ->
+                mPicture.setColorFilter(ColorMatrix.toColorFilter(matrix)));
+        setUpCropTools(view);
+        setUpStickers(view);
+        setUpTabs(view.findViewById(R.id.editor_tools));
+        requireActivity().addMenuProvider(new EditorMenu(), getViewLifecycleOwner(),
+                Lifecycle.State.RESUMED);
 
-        // HEIF and AVIF need encoders not every device has.
-        View heif = view.findViewById(R.id.editor_format_heif);
-        View avif = view.findViewById(R.id.editor_format_avif);
-        heif.setEnabled(false);
-        avif.setEnabled(false);
-        mExecutor.execute(() -> {
-            boolean writesHeif = PictureEditor.isOutputFormatSupported(PictureEditor.FORMAT_HEIF);
-            boolean writesAvif = PictureEditor.isOutputFormatSupported(PictureEditor.FORMAT_AVIF);
-            mHandler.post(() -> {
-                heif.setEnabled(writesHeif);
-                avif.setEnabled(writesAvif);
-            });
-        });
-
-        Uri uri = getArguments() == null ? null
+        mUri = getArguments() == null ? null
                 : BundleCompat.getParcelable(getArguments(), ARG_URI, Uri.class);
-        if (savedInstanceState != null) {
-            Uri saved = BundleCompat.getParcelable(savedInstanceState, ARG_URI, Uri.class);
-            if (saved != null) {
-                uri = saved;
-            }
-            mTurn = savedInstanceState.getInt(STATE_TURN);
-            String edited = savedInstanceState.getString(STATE_EDITED);
-            mEdited = edited == null ? null : new File(edited);
+        if (mUri != null) {
+            load(mUri);
         }
-        updateTurn();
-        if (uri != null) {
-            open(uri);
-        }
-        if (mEdited != null && mEdited.isFile()) {
-            showEdited(mEdited);
-        }
-    }
-
-    @Override
-    public void onSaveInstanceState(@NonNull Bundle outState) {
-        super.onSaveInstanceState(outState);
-        outState.putParcelable(ARG_URI, mUri);
-        outState.putInt(STATE_TURN, mTurn);
-        outState.putString(STATE_EDITED, mEdited == null ? null : mEdited.getPath());
     }
 
     @Override
     public void onDestroyView() {
-        if (mEditor != null && mEditor.isRunning()) {
-            mEditor.cancel();
-        }
-        mEditor = null;
-        mMedia = null;
-        mPreview = null;
-        mDrawing = null;
-        mOverlays = null;
-        mDeleteZone = null;
-        mUndo = null;
-        mRedo = null;
-        mBrushes = null;
-        mErase = null;
-        mShowResult = null;
-        mInfo = null;
-        mMessage = null;
-        mProgress = null;
-        mTurnButton = null;
-        mSave = null;
-        mFlipHorizontal = null;
-        mFlipVertical = null;
-        mStraighten = null;
+        mCanvas = null;
+        mPicture = null;
         mCrop = null;
-        mFilter = null;
-        mMarkFiltered = null;
-        mSmall = null;
-        mFormat = null;
-        mClip = null;
+        mFilters = null;
+        mDrawing = null;
+        mBrushes = null;
+        mOverlays = null;
+        mProgress = null;
+        mPanels = null;
         super.onDestroyView();
     }
 
@@ -302,421 +186,318 @@ public class EditorFragment extends Fragment {
         super.onDestroy();
     }
 
-    /** Opens a picture to edit, and reads its size as seen for the mark's overlay. */
+    // ---------- Loading ----------
+
+    /** Decodes the picture upright and small, then shows it to every tool. */
     @MainThread
-    private void open(@NonNull Uri uri) {
-        mUri = uri;
-        mUprightWidth = 0;
-        mUprightHeight = 0;
-        showResult(false);
-        if (mShowResult != null) {
-            mShowResult.setChecked(false);
-            mShowResult.setEnabled(false);
-        }
-        if (mSave != null) {
-            mSave.setEnabled(true);
-        }
-        setBusy(true, null);
+    private void load(@NonNull Uri uri) {
         Context context = requireContext().getApplicationContext();
-        mExecutor.execute(() -> {
-            int[] size = uprightSize(context, uri);
-            String summary = describe(context, uri);
-            Bitmap preview = preview(context, uri);
-            mHandler.post(() -> {
-                if (uri.equals(mUri)) {
-                    mUprightWidth = size[0];
-                    mUprightHeight = size[1];
-                    setInfo(summary);
-                    setBusy(false, preview == null ? getString(R.string.viewer_failed) : null);
-                    if (mPreview != null) {
-                        mPreview.setImageBitmap(preview);
-                    }
-                    if (mDrawing != null) {
-                        // The drawing is kept in the picture's own pixels.
-                        mDrawing.setDrawingSize(size[0], size[1]);
-                    }
-                    if (mOverlays != null) {
-                        // So are the stickers.
-                        mOverlays.setCanvasSize(size[0], size[1]);
-                        mOverlays.setOverlays(Collections.<Overlay>emptyList());
-                    }
-                }
-            });
-        });
-    }
-
-    /** Edits the picture as the choices say, and shows the result. */
-    @MainThread
-    private void save() {
-        if (mUri == null) {
-            return;
-        }
-        if (mEditor != null && mEditor.isRunning()) {
-            mEditor.cancel();
-        }
-        int format = formatOf(mFormat == null ? View.NO_ID : mFormat.getCheckedRadioButtonId());
-        File directory = requireContext().getExternalFilesDir(null);
-        File output = new File(directory == null ? requireContext().getFilesDir() : directory,
-                "edited-" + System.currentTimeMillis() + extensionOf(format));
-        Drawing drawing = mDrawing == null ? null : mDrawing.getDrawing();
-        PictureEdits edits = edits();
-        if (mOverlays != null && (!mOverlays.getOverlays().isEmpty()
-                || (drawing != null && !drawing.isEmpty()))) {
-            // The ink and the stickers over it, as one picture to lay over the one edited.
-            int[] size = overlaySize(mUprightWidth, mUprightHeight);
-            edits = new PictureEdits.Builder(edits)
-                    .setOverlay(mOverlays.toBitmap(size[0], size[1], 0, drawing)).build();
-        }
-        setBusy(true, null);
-        startEditor(mUri, output, format, edits);
-    }
-
-    /** Writes the edited picture. */
-    @MainThread
-    private void startEditor(@NonNull Uri source, @NonNull File output, int format,
-            @NonNull PictureEdits edits) {
-        PictureEditor editor = new PictureEditor(requireContext(), source, output, edits);
-        editor.setOutputFormat(format);
-        editor.setQuality(QUALITY);
-        editor.setMaxOutputPixels(mSmall != null && mSmall.isChecked() ? SMALL_PIXELS : 0);
-        editor.setMotionPhotoPolicy(
-                clipPolicyOf(mClip == null ? View.NO_ID : mClip.getCheckedRadioButtonId()));
+        File file = new File(context.getCacheDir(), "editor-preview.png");
+        PictureEditor editor = new PictureEditor(context, uri, file,
+                new PictureEdits.Builder().build());
+        editor.setOutputFormat(PictureEditor.FORMAT_PNG);
+        editor.setMaxOutputPixels((long) MAX_PREVIEW_SIDE * MAX_PREVIEW_SIDE);
         editor.setOnPictureEditedListener(new PictureEditor.OnPictureEditedListener() {
             @Override
-            public void onPictureEdited(@NonNull File file) {
-                Log.d(TAG, "Edited into " + file);
-                File previous = mEdited;
-                mEdited = file;
-                showEdited(file);
-                if (previous != null && !previous.equals(file) && !previous.delete()) {
-                    Log.w(TAG, "Could not delete " + previous);
-                }
+            public void onPictureEdited(@NonNull File preview) {
+                mExecutor.execute(() -> {
+                    Bitmap bitmap = BitmapFactory.decodeFile(preview.getPath());
+                    mHandler.post(() -> show(bitmap));
+                });
             }
 
             @Override
             public void onFailure() {
-                setBusy(false, getString(R.string.editor_failed));
+                show(null);
             }
         });
-        mEditor = editor;
         editor.start();
     }
 
-    /** The edits the choices make. */
     @MainThread
-    @NonNull
-    private PictureEdits edits() {
-        return new PictureEdits.Builder()
-                .setRotationDegrees(mTurn)
-                .setFlippedHorizontally(isChecked(mFlipHorizontal))
-                .setFlippedVertically(isChecked(mFlipVertical))
-                .setStraightenDegrees(isChecked(mStraighten) ? STRAIGHTEN_DEGREES : 0)
-                .setCrop(isChecked(mCrop) ? CROP : null)
-                .setColorMatrix(isChecked(mFilter) ? ColorMatrix.grayscale() : null)
-                .setOverlayFiltered(isChecked(mMarkFiltered))
-                .build();
-    }
-
-    /** The size to draw what goes over the picture at: its own, no larger than it needs. */
-    @NonNull
-    private static int[] overlaySize(int width, int height) {
-        float scale = Math.min(1f, MAX_OVERLAY_SIDE / (float) Math.max(1, Math.max(width,
-                height)));
-        return new int[] {Math.max(1, Math.round(width * scale)),
-                Math.max(1, Math.round(height * scale))};
-    }
-
-    /** Wires the sticker row, text and the delete zone to the overlay view. */
-    @MainThread
-    private void setUpOverlays(@NonNull View root) {
-        OverlayView overlays = mOverlays;
-        if (overlays == null) {
+    private void show(@Nullable Bitmap preview) {
+        if (mPicture == null) {
             return;
         }
-        setUpSticker(root.findViewById(R.id.editor_sticker_heart), rawUri(R.raw.sticker_heart),
-                "image/png");
-        setUpSticker(root.findViewById(R.id.editor_sticker_star), rawUri(R.raw.sticker_star),
-                "image/gif");
-        overlays.setDropTargetEnabled(true);
-        overlays.setDeleteZone(mDeleteZone);
-        overlays.setOnOverlayChangedListener(new OverlayView.OnOverlayChangedListener() {
+        mProgress.setVisibility(View.GONE);
+        if (preview == null) {
+            Log.w(TAG, "Could not open " + mUri + " to edit");
+            Toast.makeText(requireContext(), R.string.editor_failed, Toast.LENGTH_LONG).show();
+            NavHostFragment.findNavController(this).popBackStack();
+            return;
+        }
+        mPreview = preview;
+        mPicture.setImageBitmap(preview);
+        mCrop.setPicture(preview);
+        mFilters.setPicture(preview);
+        // The drawing and stickers are kept in the picture's own pixels, here the preview's.
+        mDrawing.setDrawingSize(preview.getWidth(), preview.getHeight());
+        mOverlays.setCanvasSize(preview.getWidth(), preview.getHeight());
+        requireActivity().invalidateMenu();
+    }
+
+    // ---------- Tools ----------
+
+    private void setUpTabs(@NonNull TabLayout tabs) {
+        int[] icons = {R.drawable.ic_crop_rotate, R.drawable.ic_tune, R.drawable.ic_brush,
+                R.drawable.ic_emoji};
+        int[] labels = {R.string.editor_tool_crop, R.string.editor_tool_filter,
+                R.string.editor_tool_draw, R.string.editor_tool_stickers};
+        for (int i = 0; i < icons.length; i++) {
+            tabs.addTab(tabs.newTab().setIcon(icons[i]).setText(labels[i]), i == TOOL_DRAW);
+        }
+        tabs.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
+            @Override
+            public void onTabSelected(TabLayout.Tab tab) {
+                choose(tab.getPosition());
+            }
+
+            @Override
+            public void onTabUnselected(TabLayout.Tab tab) {}
+
+            @Override
+            public void onTabReselected(TabLayout.Tab tab) {}
+        });
+        choose(TOOL_DRAW);
+    }
+
+    /** Shows a tool's controls, and the picture as that tool works on it. */
+    @MainThread
+    private void choose(int tool) {
+        for (int i = 0; i < mPanels.length; i++) {
+            mPanels[i].setVisibility(i == tool ? View.VISIBLE : View.GONE);
+        }
+        boolean cropping = tool == TOOL_CROP;
+        if (cropping && mPreview != null) {
+            // The frame crops what will be saved: the view draws the filter and the drawing and
+            // stickers over the picture, keeping its steps to undo, and finds a page beneath them.
+            mCrop.setEdits(edits(mPreview.getWidth(), mPreview.getHeight()));
+        }
+        mCrop.setVisibility(cropping ? View.VISIBLE : View.GONE);
+        mCanvas.setVisibility(cropping ? View.GONE : View.VISIBLE);
+        // A finger draws only with the drawing tool; with the stickers it moves them alone.
+        mDrawing.setEnabled(tool == TOOL_DRAW);
+        mOverlays.setEnabled(tool == TOOL_DRAW || tool == TOOL_STICKERS);
+    }
+
+    private void setUpCropTools(@NonNull View root) {
+        root.findViewById(R.id.editor_rotate).setOnClickListener(v -> mCrop.rotate90(true));
+        root.findViewById(R.id.editor_flip).setOnClickListener(v -> mCrop.flipHorizontal());
+        root.findViewById(R.id.editor_aspect).setOnClickListener(this::chooseProportions);
+        root.findViewById(R.id.editor_document).setOnClickListener(v -> {
+            if (!mCrop.fitDocument()) {
+                Toast.makeText(requireContext(), R.string.editor_no_document,
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.findViewById(R.id.editor_perspective).setOnClickListener(v -> {
+            mCrop.setPerspectiveMode(!mCrop.isPerspectiveMode());
+            v.setActivated(mCrop.isPerspectiveMode());
+        });
+        Slider straighten = root.findViewById(R.id.editor_straighten);
+        straighten.addOnChangeListener((slider, value, fromUser) -> {
+            if (fromUser) {
+                mCrop.setStraightenDegrees(value);
+            }
+        });
+        mCrop.setOnEditsChangedListener(edits -> {
+            if (straighten.getValue() != edits.getStraightenDegrees()) {
+                straighten.setValue(edits.getStraightenDegrees());
+            }
+        });
+    }
+
+    /** Offers the proportions the crop can be held to. */
+    private void chooseProportions(@NonNull View anchor) {
+        PopupMenu menu = new PopupMenu(requireContext(), anchor);
+        int[] labels = {R.string.editor_aspect_free, R.string.editor_aspect_original,
+                R.string.editor_aspect_square, R.string.editor_aspect_4_3,
+                R.string.editor_aspect_16_9, R.string.editor_aspect_card,
+                R.string.editor_aspect_a4};
+        for (int i = 0; i < labels.length; i++) {
+            menu.getMenu().add(Menu.NONE, i, i, labels[i]);
+        }
+        menu.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 0: mCrop.setFreeAspectRatio(); break;
+                case 1: mCrop.setOriginalAspectRatio(); break;
+                case 2: mCrop.setAspectRatio(1, 1); break;
+                case 3: mCrop.setAspectRatio(4, 3); break;
+                case 4: mCrop.setAspectRatio(16, 9); break;
+                case 5: mCrop.setAspectRatio(856, 540); break;
+                default: mCrop.setAspectRatio(210, 297); break;
+            }
+            return true;
+        });
+        menu.show();
+    }
+
+    private void setUpStickers(@NonNull View root) {
+        StickerTools.setUpSticker(root.findViewById(R.id.editor_sticker_heart),
+                R.raw.sticker_heart, "image/png", mOverlays);
+        StickerTools.setUpSticker(root.findViewById(R.id.editor_sticker_star),
+                R.raw.sticker_star, "image/gif", mOverlays);
+        root.findViewById(R.id.editor_text).setOnClickListener(
+                v -> StickerTools.editText(requireContext(), mOverlays));
+        View deleteZone = root.findViewById(R.id.editor_delete_zone);
+        mOverlays.setDropTargetEnabled(true);
+        mOverlays.setDeleteZone(deleteZone);
+        mOverlays.setOnOverlayChangedListener(new OverlayView.OnOverlayChangedListener() {
             @Override
             public void onOverlaysChanged(@NonNull List<Overlay> items) {}
 
             @Override
             public void onSelectionChanged(@Nullable Overlay overlay) {
-                if (mDeleteZone != null) {
-                    mDeleteZone.setVisibility(overlay != null ? View.VISIBLE : View.GONE);
-                }
+                deleteZone.setVisibility(overlay != null ? View.VISIBLE : View.GONE);
             }
         });
-        root.findViewById(R.id.editor_text).setOnClickListener(v -> editText());
     }
 
-    /** A sticker in the row: a tap adds it, and a long press drags it onto the picture. */
-    @MainThread
-    private void setUpSticker(@NonNull ImageView view, @NonNull Uri uri,
-            @NonNull String mimeType) {
-        view.setImageURI(uri);
-        view.setOnClickListener(v -> {
-            if (mOverlays != null) {
-                mOverlays.addImage(uri, mimeType, null);
-            }
-        });
-        view.setOnLongClickListener(v -> OverlayView.startDrag(v, uri, mimeType));
-    }
-
-    /** Asks for text to add, or to put in place of the chosen text. */
-    @MainThread
-    private void editText() {
-        OverlayView overlays = mOverlays;
-        if (overlays == null) {
-            return;
-        }
-        Overlay chosen = null;
-        for (Overlay overlay : overlays.getOverlays()) {
-            if (overlay.getId().equals(overlays.getSelectedId())
-                    && overlay.getKind() == Overlay.KIND_TEXT) {
-                chosen = overlay;
-            }
-        }
-        Overlay editing = chosen;
-        EditText input = new EditText(requireContext());
-        input.setHint(R.string.editor_text_hint);
-        input.setSingleLine(true);
-        if (editing != null && editing.getText() != null) {
-            input.setText(editing.getText());
-        }
-        new AlertDialog.Builder(requireContext())
-                .setView(input)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String text = input.getText().toString().trim();
-                    if (text.isEmpty() || mOverlays == null) {
-                        return;
-                    }
-                    if (editing != null) {
-                        mOverlays.updateOverlay(new Overlay.Builder(editing).setText(text)
-                                .build());
-                    } else {
-                        mOverlays.addText(text, Color.WHITE);
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
-    /** A resource of this app's as a URI the overlay view can read. */
+    /**
+     * The edits as they stand: the crop's geometry, the filter, and the drawing with the stickers
+     * over it, drawn at a size.
+     */
     @NonNull
-    private Uri rawUri(int id) {
-        return new Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-                .authority(requireContext().getPackageName())
-                .appendPath(getResources().getResourceTypeName(id))
-                .appendPath(getResources().getResourceEntryName(id))
+    private PictureEdits edits(int overlayWidth, int overlayHeight) {
+        return new PictureEdits.Builder(mCrop.getEdits())
+                .setColorMatrix(mFilters.getColorMatrix())
+                .setOverlay(mOverlays.toBitmap(overlayWidth, overlayHeight, 0,
+                        mDrawing.getDrawing()))
                 .build();
     }
 
-    /** The picture, upright, small enough to show while it is edited, or null. */
+    // ---------- Saving ----------
+
+    /** Writes the edited picture, files it in the gallery, and opens it in the viewer. */
+    @MainThread
+    private void save() {
+        if (mUri == null || mPreview == null || mSaving) {
+            return;
+        }
+        mSaving = true;
+        mProgress.setVisibility(View.VISIBLE);
+        requireActivity().invalidateMenu();
+        float scale = MAX_OVERLAY_SIDE / (float) Math.max(mPreview.getWidth(),
+                mPreview.getHeight());
+        PictureEdits edits = edits(Math.round(mPreview.getWidth() * scale),
+                Math.round(mPreview.getHeight() * scale));
+        Context context = requireContext().getApplicationContext();
+        File output = new File(context.getCacheDir(), "edited-" + System.currentTimeMillis()
+                + ".jpg");
+        PictureEditor editor = new PictureEditor(context, mUri, output, edits);
+        editor.setOutputFormat(PictureEditor.FORMAT_JPEG);
+        editor.setOnPictureEditedListener(new PictureEditor.OnPictureEditedListener() {
+            @Override
+            public void onPictureEdited(@NonNull File file) {
+                mExecutor.execute(() -> {
+                    Uri saved = fileInGallery(context, file);
+                    mHandler.post(() -> saved(saved));
+                });
+            }
+
+            @Override
+            public void onFailure() {
+                saved(null);
+            }
+        });
+        editor.start();
+    }
+
+    @MainThread
+    private void saved(@Nullable Uri uri) {
+        mSaving = false;
+        if (!isAdded() || mProgress == null) {
+            return;
+        }
+        mProgress.setVisibility(View.GONE);
+        requireActivity().invalidateMenu();
+        if (uri == null) {
+            Toast.makeText(requireContext(), R.string.editor_failed, Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(requireContext(), R.string.editor_saved, Toast.LENGTH_SHORT).show();
+        // The copy shows in place of the editor, so Back returns to the picture it came from.
+        NavHostFragment.findNavController(this).navigate(R.id.viewer_fragment,
+                ViewerFragment.arguments(uri),
+                new NavOptions.Builder().setPopUpTo(R.id.editor_fragment, true).build());
+    }
+
+    /** Copies a picture into the gallery's Pictures, returning where it went, or null. */
     @WorkerThread
     @Nullable
-    private static Bitmap preview(@NonNull Context context, @NonNull Uri uri) {
-        File file = new File(context.getCacheDir(), "editor-preview.png");
-        PictureEditor editor = new PictureEditor(context, uri, file,
-                new PictureEdits.Builder().build());
-        CountDownLatch done = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).post(() -> {
-            editor.setOutputFormat(PictureEditor.FORMAT_PNG);
-            editor.setMaxOutputPixels((long) MAX_PREVIEW_SIDE * MAX_PREVIEW_SIDE);
-            editor.setOnPictureEditedListener(new PictureEditor.OnPictureEditedListener() {
-                @Override
-                public void onPictureEdited(@NonNull File edited) {
-                    done.countDown();
-                }
-
-                @Override
-                public void onFailure() {
-                    done.countDown();
-                }
-            });
-            editor.start();
-        });
-        try {
-            done.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    private static Uri fileInGallery(@NonNull Context context, @NonNull File file) {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, file.getName());
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        if (Build.VERSION.SDK_INT >= 29) {
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES);
+        } else {
+            File pictures = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_PICTURES);
+            values.put(MediaStore.Images.Media.DATA,
+                    new File(pictures, file.getName()).getAbsolutePath());
+        }
+        ContentResolver resolver = context.getContentResolver();
+        Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) {
             return null;
         }
-        return BitmapFactory.decodeFile(file.getPath());
-    }
-
-    @MainThread
-    private void showEdited(@NonNull File file) {
-        if (mMedia != null) {
-            mMedia.setFile(file);
-        }
-        if (mShowResult != null) {
-            mShowResult.setEnabled(true);
-            mShowResult.setChecked(true);
-        }
-        showResult(true);
-        Context context = requireContext().getApplicationContext();
-        mExecutor.execute(() -> {
-            String summary = describe(context, Uri.fromFile(file));
-            mHandler.post(() -> {
-                if (file.equals(mEdited)) {
-                    setInfo(summary);
-                }
-            });
-        });
-    }
-
-    /** What a picture is: its format, size and metadata, as a line for the screen. */
-    @WorkerThread
-    @NonNull
-    private String describe(@NonNull Context context, @NonNull Uri uri) {
-        try {
-            MediaTags tags = MediaTags.open(context, uri);
-            int[] size = uprightSize(context, uri);
-            return getString(R.string.editor_info, formatName(tags.getFormat()), size[0], size[1],
-                    ViewerFragment.summary(context.getResources(), tags));
-        } catch (IOException | IllegalStateException e) {
-            Log.w(TAG, "Could not read " + uri, e);
-            return "";
-        }
-    }
-
-    /** A picture's width and height as seen, or zeros if it cannot be read. */
-    @WorkerThread
-    @NonNull
-    private static int[] uprightSize(@NonNull Context context, @NonNull Uri uri) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-            BitmapFactory.decodeStream(input, null, bounds);
-            int rotation = MediaTags.open(context, uri).getRotation();
-            return rotation % 180 == 0 ? new int[] {bounds.outWidth, bounds.outHeight}
-                    : new int[] {bounds.outHeight, bounds.outWidth};
+        try (InputStream in = new FileInputStream(file);
+                OutputStream out = resolver.openOutputStream(uri)) {
+            if (out == null) {
+                throw new IOException("No stream for " + uri);
+            }
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                out.write(buffer, 0, count);
+            }
+            return uri;
         } catch (IOException e) {
-            Log.w(TAG, "Could not read the size of " + uri, e);
-            return new int[] {0, 0};
+            Log.w(TAG, "Could not file " + file + " in the gallery", e);
+            resolver.delete(uri, null, null);
+            return null;
+        } finally {
+            if (!file.delete()) {
+                Log.w(TAG, "Could not delete " + file);
+            }
         }
     }
 
-    /** Shows the saved picture, or the one being edited with its drawing. */
-    @MainThread
-    private void showResult(boolean result) {
-        if (mMedia != null) {
-            mMedia.setVisibility(result ? View.VISIBLE : View.GONE);
+    /** Undo, Redo and Save, in the app bar. */
+    private final class EditorMenu implements MenuProvider {
+        @Override
+        public void onCreateMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
+            inflater.inflate(R.menu.editor, menu);
         }
-        if (mDrawing != null) {
-            mDrawing.setVisibility(result ? View.GONE : View.VISIBLE);
-        }
-        if (mOverlays != null) {
-            mOverlays.setVisibility(result ? View.GONE : View.VISIBLE);
-        }
-        if (mPreview != null) {
-            mPreview.setVisibility(result ? View.GONE : View.VISIBLE);
-        }
-    }
 
-    @MainThread
-    private void updateTurn() {
-        if (mTurnButton != null) {
-            mTurnButton.setText(getString(R.string.editor_turn_degrees, mTurn));
+        @Override
+        public void onPrepareMenu(@NonNull Menu menu) {
+            setEnabled(menu.findItem(R.id.editor_undo), mHistory.canUndo());
+            setEnabled(menu.findItem(R.id.editor_redo), mHistory.canRedo());
+            setEnabled(menu.findItem(R.id.editor_save), mPreview != null && !mSaving);
         }
-    }
 
-    @MainThread
-    private void setInfo(@NonNull String text) {
-        if (mInfo != null) {
-            mInfo.setText(text);
-            mInfo.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        /** Enables an item, and dims its icon while it is not. */
+        private void setEnabled(@NonNull MenuItem item, boolean enabled) {
+            item.setEnabled(enabled);
+            if (item.getIcon() != null) {
+                item.getIcon().mutate().setAlpha(enabled ? 255 : DISABLED_ICON_ALPHA);
+            }
         }
-    }
 
-    @MainThread
-    private void setBusy(boolean busy, @Nullable String message) {
-        if (mProgress != null) {
-            mProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
-        }
-        if (mMessage != null) {
-            mMessage.setText(message);
-            mMessage.setVisibility(message == null ? View.GONE : View.VISIBLE);
-        }
-    }
-
-    private static boolean isChecked(@Nullable CheckBox box) {
-        return box != null && box.isChecked();
-    }
-
-    /** The format a choice stands for. */
-    @VisibleForTesting
-    static int formatOf(int id) {
-        if (id == R.id.editor_format_jpeg) {
-            return PictureEditor.FORMAT_JPEG;
-        } else if (id == R.id.editor_format_png) {
-            return PictureEditor.FORMAT_PNG;
-        } else if (id == R.id.editor_format_webp) {
-            return PictureEditor.FORMAT_WEBP;
-        } else if (id == R.id.editor_format_heif) {
-            return PictureEditor.FORMAT_HEIF;
-        } else if (id == R.id.editor_format_avif) {
-            return PictureEditor.FORMAT_AVIF;
-        }
-        return PictureEditor.FORMAT_SAME;
-    }
-
-    /** What a choice does with a motion photo's clip. */
-    @VisibleForTesting
-    static int clipPolicyOf(int id) {
-        if (id == R.id.editor_clip_keep) {
-            return PictureEditor.MOTION_PHOTO_KEEP;
-        } else if (id == R.id.editor_clip_drop) {
-            return PictureEditor.MOTION_PHOTO_DROP;
-        }
-        return PictureEditor.MOTION_PHOTO_AUTO;
-    }
-
-    /** The file extension for a format, or none where it is not yet known. */
-    @VisibleForTesting
-    @NonNull
-    static String extensionOf(int format) {
-        switch (format) {
-            case PictureEditor.FORMAT_JPEG:
-                return ".jpg";
-            case PictureEditor.FORMAT_PNG:
-                return ".png";
-            case PictureEditor.FORMAT_WEBP:
-                return ".webp";
-            case PictureEditor.FORMAT_HEIF:
-                return ".heic";
-            case PictureEditor.FORMAT_AVIF:
-                return ".avif";
-            default:
-                return "";
-        }
-    }
-
-    /** What a format is called. */
-    @VisibleForTesting
-    @NonNull
-    static String formatName(int format) {
-        switch (format) {
-            case MediaTags.FORMAT_JPEG:
-                return "JPEG";
-            case MediaTags.FORMAT_PNG:
-                return "PNG";
-            case MediaTags.FORMAT_WEBP:
-                return "WebP";
-            case MediaTags.FORMAT_HEIF:
-                return "HEIF";
-            case MediaTags.FORMAT_AVIF:
-                return "AVIF";
-            case MediaTags.FORMAT_DNG:
-                return "DNG";
-            case MediaTags.FORMAT_GIF:
-                return "GIF";
-            default:
-                return "?";
+        @Override
+        public boolean onMenuItemSelected(@NonNull MenuItem item) {
+            if (item.getItemId() == R.id.editor_undo) {
+                mHistory.undo();
+            } else if (item.getItemId() == R.id.editor_redo) {
+                mHistory.redo();
+            } else if (item.getItemId() == R.id.editor_save) {
+                save();
+            } else {
+                return false;
+            }
+            return true;
         }
     }
 }

@@ -89,6 +89,16 @@ final class OverlayContent {
     }
 
     /**
+     * Lays out a text item's text at the size its height implies, for an item that was placed
+     * elsewhere, such as one restored or exported.
+     */
+    @NonNull
+    static OverlayContent text(@NonNull Overlay overlay) {
+        CharSequence text = overlay.getText();
+        return text(text == null ? "" : text, overlay.getTextColor(), overlay.getHeight() * 0.8f);
+    }
+
+    /**
      * Decodes a sticker: an animated PNG's frames, an animated GIF or WebP through the platform
      * from Android 9, a GIF's frames before that, or a still at no more than a longest side.
      *
@@ -98,6 +108,19 @@ final class OverlayContent {
     @Nullable
     static OverlayContent decode(@NonNull Context context, @NonNull Uri uri,
             @Nullable String mimeType, int maxDimension, long maxAnimationPixels) {
+        return decode(context, uri, mimeType, maxDimension, maxAnimationPixels, false);
+    }
+
+    /**
+     * Decodes a sticker as {@link #decode(Context, Uri, String, int, long)} does, or, if it is
+     * to be timed by the moment asked for, as a video export is, with a GIF's frames on every
+     * release: the platform's animation plays on its own clock. An animated WebP, whose frames
+     * only the platform reads, then shows still.
+     */
+    @WorkerThread
+    @Nullable
+    static OverlayContent decode(@NonNull Context context, @NonNull Uri uri,
+            @Nullable String mimeType, int maxDimension, long maxAnimationPixels, boolean timed) {
         byte[] data;
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
             if (input == null) {
@@ -113,7 +136,7 @@ final class OverlayContent {
             if (Animations.isPng(data)) {
                 animation = Animations.decodePng(data, maxAnimationPixels);
             } else if (Animations.isGif(data) || Animations.isAnimatedWebp(data)) {
-                if (Build.VERSION.SDK_INT >= 28) {
+                if (Build.VERSION.SDK_INT >= 28 && !timed) {
                     Drawable drawable = Platform.decodeOrNull(data, maxDimension);
                     if (drawable != null) {
                         return new OverlayContent(null, null, drawable, null, 0,
@@ -215,10 +238,15 @@ final class OverlayContent {
     }
 
     /**
-     * Draws the content over an item's own units: frames the library decoded at a moment of
-     * their animation, and the platform's animation at the frame it is on.
+     * Draws the content over an item's own units, as opaque as the paint: frames the library
+     * decoded at a moment of their animation, and the platform's animation at the frame it is
+     * on.
+     *
+     * <p>Any one thread at a time may draw it. A view draws its own on the main thread, and an
+     * export decodes its own, {@code timed}, so it holds no platform animation and is drawn on
+     * the export's thread.</p>
      */
-    @MainThread
+    @AnyThread
     void draw(@NonNull Canvas canvas, @NonNull Overlay overlay, long timeMillis,
             @NonNull Paint paint) {
         Bitmap bitmap = mAnimation != null ? mAnimation.bitmapAt(timeMillis) : mStill;
@@ -247,6 +275,7 @@ final class OverlayContent {
         if (overlay.getBackground() == Overlay.BACKGROUND_SOLID) {
             Paint block = new Paint(Paint.ANTI_ALIAS_FLAG);
             block.setColor(overlay.getBackgroundColor());
+            block.setAlpha(Color.alpha(overlay.getBackgroundColor()) * paint.getAlpha() / 255);
             float pad = mTextSize * 0.25f;
             canvas.drawRoundRect(new RectF(-pad, -pad / 2, mWidth + pad, mHeight + pad / 2),
                     pad, pad, block);
@@ -257,6 +286,7 @@ final class OverlayContent {
             textPaint.setStyle(Paint.Style.STROKE);
             textPaint.setStrokeWidth(mTextSize * 0.12f);
             textPaint.setColor(overlay.getBackgroundColor());
+            textPaint.setAlpha(Color.alpha(overlay.getBackgroundColor()) * paint.getAlpha() / 255);
             text.draw(canvas);
             textPaint.setStyle(style);
             textPaint.setColor(color);

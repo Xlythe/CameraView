@@ -2,6 +2,8 @@ package com.xlythe.view.camera.edit;
 
 import android.graphics.RectF;
 
+import androidx.annotation.FloatRange;
+import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -9,6 +11,11 @@ import androidx.annotation.Nullable;
 import com.xlythe.view.camera.TransformMath;
 
 import java.io.File;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * The changes to make to a video that has already been recorded. {@link VideoEditor} applies one.
@@ -20,6 +27,32 @@ public final class VideoEdits {
     /** The value of {@link #getOutputHeight()} when the recording's own height is to be kept. */
     public static final int UNSET_HEIGHT = -1;
 
+    /** The slowest {@link Builder#setSpeed speed}: a quarter of the recorded pace. */
+    public static final float MIN_SPEED = 0.25f;
+
+    /** The fastest {@link Builder#setSpeed speed}: four times the recorded pace. */
+    public static final float MAX_SPEED = 4f;
+
+    /** An effect on the recorded voice. */
+    @IntDef({VOICE_NONE, VOICE_ROBOT, VOICE_ECHO, VOICE_PHONE})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface Voice {}
+
+    /** The voice as it was recorded. The default. */
+    public static final int VOICE_NONE = 0;
+    /** A metallic robot, the voice ring modulated by a low hum. */
+    public static final int VOICE_ROBOT = 1;
+    /** The voice coming back a quarter of a second later, fainter each time. */
+    public static final int VOICE_ECHO = 2;
+    /** The narrow band of a phone call, without the voice's lows and highs. */
+    public static final int VOICE_PHONE = 3;
+
+    /** The lowest {@link Builder#setPitch pitch}: an octave down. */
+    public static final float MIN_PITCH = 0.5f;
+
+    /** The highest {@link Builder#setPitch pitch}: an octave up. */
+    public static final float MAX_PITCH = 2f;
+
     private final long mStartMs;
     private final long mEndMs;
     @Nullable private final RectF mCrop;
@@ -29,25 +62,46 @@ public final class VideoEdits {
     private final int mRotationDegrees;
     private final boolean mAudioRemoved;
     @Nullable private final File mAudioSource;
+    /** The recordings that follow this one, in order, which cannot be changed. */
+    @NonNull private final List<Clip> mClips;
+    /** How long each clip fades into the next, in milliseconds, or 0 to cut. */
+    private final long mCrossfadeMs;
+    /** How much faster than recorded the output plays, where 1 is the recorded pace. */
+    private final float mSpeed;
+    /** The music mixed under the recorded sound, or null. */
+    @Nullable private final File mBackgroundMusic;
+    /** How loud the music is, from 0 for silent to 1 for as loud as it was recorded. */
+    private final float mBackgroundMusicVolume;
+    /** The items drawn over the output, bottom first, which cannot be changed. */
+    @NonNull private final List<Overlay> mOverlays;
+    /** The size of the canvas the items are placed on, stretched over each frame. */
+    private final float mOverlayCanvasWidth;
+    private final float mOverlayCanvasHeight;
+    /** The effect on the recorded voice. */
+    @Voice private final int mVoice;
+    /** How much higher the recorded sound is pitched, where 1 leaves it alone. */
+    private final float mPitch;
 
-    private VideoEdits(long startMs,
-                       long endMs,
-                       @Nullable RectF crop,
-                       float scaleX,
-                       float scaleY,
-                       int outputHeight,
-                       int rotationDegrees,
-                       boolean audioRemoved,
-                       @Nullable File audioSource) {
-        this.mStartMs = startMs;
-        this.mEndMs = endMs;
-        this.mCrop = crop == null ? null : new RectF(crop);
-        this.mScaleX = scaleX;
-        this.mScaleY = scaleY;
-        this.mOutputHeight = outputHeight;
-        this.mRotationDegrees = rotationDegrees;
-        this.mAudioRemoved = audioRemoved;
-        this.mAudioSource = audioSource;
+    private VideoEdits(@NonNull Builder builder) {
+        this.mStartMs = builder.mStartMs;
+        this.mEndMs = builder.mEndMs;
+        this.mCrop = builder.mCrop == null ? null : new RectF(builder.mCrop);
+        this.mScaleX = builder.mScaleX;
+        this.mScaleY = builder.mScaleY;
+        this.mOutputHeight = builder.mOutputHeight;
+        this.mRotationDegrees = builder.mRotationDegrees;
+        this.mAudioRemoved = builder.mAudioRemoved;
+        this.mAudioSource = builder.mAudioSource;
+        this.mClips = Collections.unmodifiableList(new ArrayList<>(builder.mClips));
+        this.mCrossfadeMs = builder.mCrossfadeMs;
+        this.mSpeed = builder.mSpeed;
+        this.mBackgroundMusic = builder.mBackgroundMusic;
+        this.mBackgroundMusicVolume = builder.mBackgroundMusicVolume;
+        this.mOverlays = Collections.unmodifiableList(new ArrayList<>(builder.mOverlays));
+        this.mOverlayCanvasWidth = builder.mOverlayCanvasWidth;
+        this.mOverlayCanvasHeight = builder.mOverlayCanvasHeight;
+        this.mVoice = builder.mVoice;
+        this.mPitch = builder.mPitch;
     }
 
     /** Where the clip starts, in milliseconds from the start of the recording. */
@@ -100,6 +154,92 @@ public final class VideoEdits {
         return mAudioSource;
     }
 
+    /** The recordings joined after this one, in order; empty for this recording alone. */
+    @NonNull
+    public List<Clip> getClips() {
+        return mClips;
+    }
+
+    /** How long each clip fades into the next, in milliseconds, or 0 where each cuts. */
+    public long getCrossfadeMs() {
+        return mCrossfadeMs;
+    }
+
+    /** How much faster than recorded the output plays: 1 for the recorded pace. */
+    public float getSpeed() {
+        return mSpeed;
+    }
+
+    /** The music mixed under the recorded sound, or null for none. */
+    @Nullable
+    public File getBackgroundMusic() {
+        return mBackgroundMusic;
+    }
+
+    /** How loud the {@link #getBackgroundMusic() music} is, from 0 to 1. */
+    public float getBackgroundMusicVolume() {
+        return mBackgroundMusicVolume;
+    }
+
+    /** The items drawn over the output, bottom first; empty for none. */
+    @NonNull
+    public List<Overlay> getOverlays() {
+        return mOverlays;
+    }
+
+    /** The width of the canvas the {@link #getOverlays() items} are placed on, or 0. */
+    public float getOverlayCanvasWidth() {
+        return mOverlayCanvasWidth;
+    }
+
+    /** The height of the canvas the {@link #getOverlays() items} are placed on, or 0. */
+    public float getOverlayCanvasHeight() {
+        return mOverlayCanvasHeight;
+    }
+
+    /** The effect on the recorded voice: {@link #VOICE_NONE} for the voice as recorded. */
+    @Voice
+    public int getVoice() {
+        return mVoice;
+    }
+
+    /** How much higher the recorded sound is pitched: 1 for its own pitch, 2 an octave up. */
+    public float getPitch() {
+        return mPitch;
+    }
+
+    /** A recording joined after the first, and the part of it to keep. Clips are immutable. */
+    public static final class Clip {
+        /** The recording, which is never written to. */
+        @NonNull private final File mFile;
+        /** Where the part kept starts, in milliseconds from the start of the recording. */
+        private final long mStartMs;
+        /** Where it ends, or {@link #UNSET_TIME_MS} to run to the end of the recording. */
+        private final long mEndMs;
+
+        private Clip(@NonNull File file, long startMs, long endMs) {
+            mFile = file;
+            mStartMs = startMs;
+            mEndMs = endMs;
+        }
+
+        /** The recording, which is never written to. */
+        @NonNull
+        public File getFile() {
+            return mFile;
+        }
+
+        /** Where the part kept starts, in milliseconds from the start of the recording. */
+        public long getStartMs() {
+            return mStartMs;
+        }
+
+        /** Where the part kept ends, or {@link #UNSET_TIME_MS} to run to the end. */
+        public long getEndMs() {
+            return mEndMs;
+        }
+    }
+
     public static class Builder {
         private long mStartMs;
         private long mEndMs = UNSET_TIME_MS;
@@ -110,6 +250,16 @@ public final class VideoEdits {
         private int mRotationDegrees;
         private boolean mAudioRemoved;
         @Nullable private File mAudioSource;
+        @NonNull private final List<Clip> mClips = new ArrayList<>();
+        private long mCrossfadeMs;
+        private float mSpeed = 1f;
+        @Nullable private File mBackgroundMusic;
+        private float mBackgroundMusicVolume = 1f;
+        @NonNull private List<Overlay> mOverlays = Collections.emptyList();
+        private float mOverlayCanvasWidth;
+        private float mOverlayCanvasHeight;
+        @Voice private int mVoice = VOICE_NONE;
+        private float mPitch = 1f;
 
         /**
          * Keeps only the part of the recording between two timestamps.
@@ -168,15 +318,105 @@ public final class VideoEdits {
             return this;
         }
 
+        /**
+         * Joins part of another recording after the ones before it, so the output plays one,
+         * then the next. Every other edit applies to every clip: a crop, turn or scale to each
+         * frame, and a speed to each clip's pace.
+         *
+         * @param startMs where the part kept starts, in milliseconds from its start
+         * @param endMs where it ends, or {@link VideoEdits#UNSET_TIME_MS} to run to the end
+         */
+        public Builder addClip(@NonNull File file, @IntRange(from = 0) long startMs, long endMs) {
+            mClips.add(new Clip(file, startMs, endMs));
+            return this;
+        }
+
+        /**
+         * Fades each clip into the next over a time rather than cutting, both its picture and
+         * its sound, so the output is that much shorter at each join. 0, the default, cuts. A
+         * fade longer than half of a clip is shortened to that.
+         */
+        public Builder setCrossfadeMs(@IntRange(from = 0) long crossfadeMs) {
+            mCrossfadeMs = crossfadeMs;
+            return this;
+        }
+
+        /**
+         * Plays the output faster or slower than it was recorded, from {@link #MIN_SPEED} to
+         * {@link #MAX_SPEED}: 2 plays it in half the time. Voices keep their pitch.
+         */
+        public Builder setSpeed(@FloatRange(from = MIN_SPEED, to = MAX_SPEED) float speed) {
+            mSpeed = speed;
+            return this;
+        }
+
+        /**
+         * Mixes music under the recorded sound, at a volume from 0 to 1 of the music's own,
+         * looped to the length of the video as {@link #setAudioSource} loops a replacement.
+         * The recorded sound is kept at its own volume.
+         */
+        public Builder setBackgroundMusic(@Nullable File music,
+                @FloatRange(from = 0, to = 1) float volume) {
+            mBackgroundMusic = music;
+            mBackgroundMusicVolume = volume;
+            return this;
+        }
+
+        /**
+         * Draws items over every frame, such as an {@link OverlayView}'s, each shown for its own
+         * time range and moved by its {@link Keyframe}s, with times counted from the start of
+         * the output. The items are placed on a canvas of a size, such as the size the
+         * {@code OverlayView} was given, which is stretched over each frame of the output.
+         */
+        public Builder setOverlays(@NonNull List<Overlay> overlays, float canvasWidth,
+                float canvasHeight) {
+            mOverlays = new ArrayList<>(overlays);
+            mOverlayCanvasWidth = canvasWidth;
+            mOverlayCanvasHeight = canvasHeight;
+            return this;
+        }
+
+        /**
+         * Changes the recorded voice: a robot, an echo or a phone call. The sound keeps its
+         * length, so it stays in step with the picture.
+         */
+        public Builder setVoice(@Voice int voice) {
+            mVoice = voice;
+            return this;
+        }
+
+        /**
+         * Pitches the recorded sound higher or lower without changing its pace, from
+         * {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave down. It
+         * goes with a {@link #setVoice voice}, which is applied to the pitched sound.
+         */
+        public Builder setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
+            mPitch = pitch;
+            return this;
+        }
+
         public VideoEdits build() {
             if (mAudioRemoved && mAudioSource != null) {
                 throw new IllegalStateException("Cannot both remove the audio track and replace it");
             }
-            if (mStartMs < 0) {
-                throw new IllegalArgumentException("Clip cannot start before the recording does: " + mStartMs);
+            if (mBackgroundMusic != null && (mAudioRemoved || mAudioSource != null)) {
+                throw new IllegalStateException(
+                        "Music goes under the recorded sound, which is removed or replaced");
             }
-            if (mEndMs != UNSET_TIME_MS && mEndMs <= mStartMs) {
-                throw new IllegalArgumentException("Clip must end after it starts: " + mStartMs + " to " + mEndMs);
+            if ((mVoice != VOICE_NONE || mPitch != 1f) && (mAudioRemoved || mAudioSource != null)) {
+                throw new IllegalStateException(
+                        "A voice changes the recorded sound, which is removed or replaced");
+            }
+            if (mVoice < VOICE_NONE || mVoice > VOICE_PHONE) {
+                throw new IllegalArgumentException("No such voice: " + mVoice);
+            }
+            if (!(mPitch >= MIN_PITCH && mPitch <= MAX_PITCH)) {
+                throw new IllegalArgumentException("Pitch must be " + MIN_PITCH + " to " + MAX_PITCH
+                        + ": " + mPitch);
+            }
+            checkTimeRange(mStartMs, mEndMs);
+            for (Clip clip : mClips) {
+                checkTimeRange(clip.mStartMs, clip.mEndMs);
             }
             if (mCrop != null && !isWithinFrame(mCrop)) {
                 throw new IllegalArgumentException("Crop must be a non-empty fraction of the frame: " + mCrop);
@@ -187,9 +427,32 @@ public final class VideoEdits {
             if (mOutputHeight != UNSET_HEIGHT && mOutputHeight <= 0) {
                 throw new IllegalArgumentException("Output height must be positive: " + mOutputHeight);
             }
+            if (mCrossfadeMs < 0) {
+                throw new IllegalArgumentException("A crossfade cannot be negative: " + mCrossfadeMs);
+            }
+            if (!(mSpeed >= MIN_SPEED && mSpeed <= MAX_SPEED)) {
+                throw new IllegalArgumentException("Speed must be " + MIN_SPEED + " to " + MAX_SPEED
+                        + ": " + mSpeed);
+            }
+            if (!(mBackgroundMusicVolume >= 0f && mBackgroundMusicVolume <= 1f)) {
+                throw new IllegalArgumentException("Volume must be 0 to 1: " + mBackgroundMusicVolume);
+            }
+            if (!mOverlays.isEmpty()
+                    && (!isPositive(mOverlayCanvasWidth) || !isPositive(mOverlayCanvasHeight))) {
+                throw new IllegalArgumentException("Items need a canvas: " + mOverlayCanvasWidth
+                        + "x" + mOverlayCanvasHeight);
+            }
 
-            return new VideoEdits(mStartMs, mEndMs, mCrop, mScaleX, mScaleY, mOutputHeight,
-                    mRotationDegrees, mAudioRemoved, mAudioSource);
+            return new VideoEdits(this);
+        }
+
+        private static void checkTimeRange(long startMs, long endMs) {
+            if (startMs < 0) {
+                throw new IllegalArgumentException("Clip cannot start before the recording does: " + startMs);
+            }
+            if (endMs != UNSET_TIME_MS && endMs <= startMs) {
+                throw new IllegalArgumentException("Clip must end after it starts: " + startMs + " to " + endMs);
+            }
         }
 
         private static boolean isWithinFrame(@NonNull RectF crop) {

@@ -55,6 +55,20 @@
                 android:textColor="#FFFFFF"
                 android:visibility="gone" />
 
+            <!-- The speed of the next recording, shown by MainFragment where the camera can slow it -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/speed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="16dp"
+                android:contentDescription="@string/speed_description"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:visibility="gone"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
             <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or
                  record HDR video -->
             <CheckBox
@@ -67,6 +81,18 @@
                 android:buttonTint="#FFFFFF"
                 android:text="@string/hdr"
                 android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
+            <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR -->
+            <CheckBox
+                android:id="@+id/palm_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="96dp"
+                android:layout_marginEnd="16dp"
+                android:button="@drawable/palm_timer_toggle"
+                android:contentDescription="@string/palm_timer"
                 android:visibility="gone" />
 
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
