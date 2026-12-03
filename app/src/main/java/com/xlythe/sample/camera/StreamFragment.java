@@ -108,7 +108,7 @@ public class StreamFragment extends CameraFragment {
     /** Sends the stream with another voice, starting it again if it is running. */
     private void setVoice(@VideoStream.Voice int voice) {
         mVoice = voice;
-        if (Build.VERSION.SDK_INT < 18 || !mCameraView.isOpen()
+        if (!mCameraView.isOpen()
                 || ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA)
                         != PackageManager.PERMISSION_GRANTED
                 || ContextCompat.checkSelfPermission(requireContext(),
