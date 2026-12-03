@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraView;
@@ -31,6 +32,7 @@ import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
+import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
@@ -153,6 +155,13 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** Where preview frames go for a sweep, or null while none is running. */
     @Nullable private PreviewFrameListener mPreviewFrameListener;
+
+    /**
+     * Scans the preview frames for barcodes while the barcode scanner runs, or null. Typed as an
+     * Object because its class needs ML Kit and API 21, neither of which an app on the core build
+     * need have.
+     */
+    @Nullable private Object mBarcodeScanner;
 
     /** The surfaces handed out for streaming, each with the holder that feeds it. */
     private final Map<VideoRecorder.SurfaceProvider, LegacySurfaceHolder> mSurfaceProviders = new ArrayMap<>();
@@ -948,6 +957,11 @@ public class LegacyCameraModule extends ICameraModule {
     @MainThread
     @Override
     public void onPreviewFrameShown() {
+        SurfaceTexture texture = getSurfaceTexture();
+        if (texture != null) {
+            // The camera draws straight into the preview, and its frames are the recording's.
+            onCameraFrameShown(texture.getTimestamp());
+        }
         Runnable action = mOnPreviewFrame;
         if (action == null) {
             return;
@@ -1085,6 +1099,8 @@ public class LegacyCameraModule extends ICameraModule {
 
         try {
             mVideoRecorder.prepare();
+            // MediaRecorder takes the frames captured from when start() is called.
+            onRecorderStarted();
             mVideoRecorder.start();
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();
@@ -1101,6 +1117,7 @@ public class LegacyCameraModule extends ICameraModule {
      * on MediaRecorder's own thread.</p>
      */
     private void finishLimitedRecording() {
+        onRecorderStoppedItself();
         new Handler(Looper.getMainLooper()).post(() -> {
             if (isRecording()) {
                 stopRecording();
@@ -1112,6 +1129,8 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
+                // MediaRecorder keeps the frames captured until stop() is called.
+                onRecorderStopping();
                 mVideoRecorder.stop();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
@@ -1695,6 +1714,44 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * Scans the preview frames for barcodes, from the camera's own callback as a sweep reads them.
+     * A surface painted with them cannot be scanned: ML Kit aborts reading its planes.
+     *
+     * @return whether scanning started. False below API 21, and where ML Kit cannot scan.
+     */
+    @MainThread
+    @Override
+    protected boolean startBarcodeScanner(CameraView.BarcodeDetectorListener listener,
+            @Barcode.Format int format, @Barcode.Format int... formats) {
+        if (Build.VERSION.SDK_INT < 21 || listener == null || mBarcodeScanner != null) {
+            return false;
+        }
+        PreviewBarcodeScanner scanner;
+        try {
+            scanner = new PreviewBarcodeScanner(listener, format, formats);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for ML Kit's model.
+            Log.w(TAG, "Barcode scanning is unavailable on this device", error);
+            return false;
+        }
+        mBarcodeScanner = scanner;
+        setPreviewFrameListener(scanner);
+        return true;
+    }
+
+    @MainThread
+    @Override
+    protected void stopBarcodeScanner() {
+        Object scanner = mBarcodeScanner;
+        if (scanner == null || Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+        mBarcodeScanner = null;
+        setPreviewFrameListener(null);
+        ((PreviewBarcodeScanner) scanner).close();
+    }
+
+    /**
      * Delivers preview frames to a sweep. The camera's own callback is the only way to read its
      * frames, and a stream may want them at the same time, so both are fed from one callback.
      */
@@ -1780,7 +1837,8 @@ public class LegacyCameraModule extends ICameraModule {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), isUsingFrontFacingCamera(), isPreview);
     }
 
-    private int getSensorOrientation() {
+    @Override
+    protected int getSensorOrientation() {
         Camera.CameraInfo info = new Camera.CameraInfo();
         Camera.getCameraInfo(getActiveCamera(), info);
         return info.orientation;
