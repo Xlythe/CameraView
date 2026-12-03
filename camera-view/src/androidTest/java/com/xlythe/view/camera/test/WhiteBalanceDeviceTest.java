@@ -110,6 +110,7 @@ public final class WhiteBalanceDeviceTest {
             Log.i(TAG, String.format(Locale.US, "%s: blue to red %.3f for daylight, %.3f for"
                     + " tungsten", backend, daylight, tungsten));
             scenario.onActivity(activity -> activity.getCameraView().close());
+            assumeTheCameraRendersWhiteBalance(tungsten / daylight);
             assertTrue(String.format(Locale.US, "%s was no bluer for tungsten (%.3f) than"
                     + " daylight (%.3f)", backend, tungsten, daylight),
                     tungsten >= daylight * BLUER);
@@ -142,6 +143,7 @@ public final class WhiteBalanceDeviceTest {
                     + " green to magenta %.3f at tint 50, %.3f at -50", backend, cool, warm,
                     magenta, green));
             scenario.onActivity(activity -> activity.getCameraView().close());
+            assumeTheCameraRendersWhiteBalance(warm / cool);
             assertTrue(String.format(Locale.US, "%s was no bluer at 3000 K (%.3f) than 7000 K"
                     + " (%.3f)", backend, warm, cool), warm >= cool * BLUER);
             assertTrue(String.format(Locale.US, "%s was no greener at tint -50 (%.3f) than 50"
@@ -191,6 +193,17 @@ public final class WhiteBalanceDeviceTest {
         assertEquals(backend + "'s picture did not say its white balance was set", "1",
                 whiteBalance);
         assertTrue(!saved.get().exists() || saved.get().delete());
+    }
+
+    /**
+     * Skips on an emulator whose frames didn't change colour at all: its camera reports the white
+     * balance it was asked for but draws its scene the same whatever it is. A real camera that
+     * doesn't change colour fails.
+     */
+    private void assumeTheCameraRendersWhiteBalance(double change) {
+        Assume.assumeFalse(String.format(Locale.US, "the emulator's camera draws no white"
+                        + " balance (%.3f)", change),
+                DeviceState.isEmulator() && Math.abs(change - 1) < 0.03);
     }
 
     /** Opens the camera, and waits for it to say it has. */
