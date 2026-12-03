@@ -52,6 +52,10 @@
          show it -->
     <string name="hdr">HDR</string>
     <string name="motion_photo">Motion photo</string>
+    <!-- Starts the self-timer when a palm is raised -->
+    <string name="palm_timer">Palm timer</string>
+    <!-- The palm timer's model could not be downloaded or read, so the timer is off -->
+    <string name="palm_timer_unavailable">The palm timer could not start</string>
 
     <!-- The viewer before a file is picked -->
     <string name="viewer_empty">Take a picture, or open any picture, video or recording</string>
@@ -117,6 +121,19 @@
     <string name="editor_saved">Saved to the gallery</string>
     <!-- The picture could not be edited -->
     <string name="editor_failed">This picture could not be edited</string>
+    <!-- What the video editor shows, for accessibility services -->
+    <string name="video_editor_video">The video being edited</string>
+    <!-- Plays and pauses the video being edited -->
+    <string name="video_editor_play">Play</string>
+    <string name="video_editor_pause">Pause</string>
+    <!-- The video editor's timeline, to scrub through the video -->
+    <string name="video_editor_playhead">Playhead</string>
+    <!-- How a sticker arrives at its keyframe under the playhead -->
+    <string name="video_editor_ease_linear">Move evenly</string>
+    <string name="video_editor_ease_in_out">Ease in and out</string>
+    <string name="video_editor_ease_spring">Spring into place</string>
+    <!-- When a video could not be opened or saved -->
+    <string name="video_editor_failed">This video could not be edited</string>
     <!-- A zoom preset button, such as 0.6x or 2x -->
     <string name="zoom_preset">%1$sx</string>
     <!-- How far exposure compensation shifts the exposure, in stops, such as +0.7 EV -->

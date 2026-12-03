@@ -1,16 +1,19 @@
 package com.xlythe.view.camera;
 
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.app.Application;
+import android.os.Parcelable;
+import android.util.SparseArray;
 import android.view.View;
 
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.v2.FakeCamera2;
+import com.xlythe.view.camera.viewer.MediaView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,8 +39,8 @@ public class FrontVideoConfirmationTest {
 
     @Before
     public void setUp() {
-        // The confirmation starts its player before there is a surface to prepare it on, which
-        // a real MediaPlayer refuses with an exception VideoView expects.
+        // A player asked for before there is a surface to prepare it on is refused with an
+        // exception, as a real MediaPlayer refuses it, rather than failing the test.
         ShadowMediaPlayer.setCreateListener((player, shadow) -> shadow.setInvalidStateBehavior(
                 ShadowMediaPlayer.InvalidStateBehavior.EMULATE));
         context = RuntimeEnvironment.getApplication();
@@ -67,7 +70,7 @@ public class FrontVideoConfirmationTest {
 
         cameraView.showVideoConfirmation(recording("front.mp4"));
 
-        assertTrue(videoPreview().isMirrored());
+        assertEquals(-1f, videoPreview().getScaleX(), 0f);
     }
 
     /**
@@ -77,26 +80,39 @@ public class FrontVideoConfirmationTest {
      */
     @Test
     @Config(shadows = {ShadowCallbackCameraCaptureSession.class})
-    public void aFrontRecordingWrittenMirroredIsShownAsItIs() {
+    public void aFrontRecordingWrittenMirroredIsShownAsItIs() throws IOException {
         cameraView.toggleCamera();
         FakeCamera2.idleMainLooper();
         assertTrue(cameraView.isUsingFrontFacingCamera());
 
-        cameraView.startRecording(new File(context.getCacheDir(), "drawn.mp4"));
+        // On disk already, as a real recording would be, so a restore finds it.
+        cameraView.startRecording(recording("drawn.mp4"));
         FakeCamera2.idleMainLooper();
         assertTrue("the recording never started", cameraView.isRecording());
         cameraView.stopRecording();
         FakeCamera2.idleMainLooper();
 
         assertTrue("the confirmation never opened", videoPreview().getVisibility() == View.VISIBLE);
-        assertFalse(videoPreview().isMirrored());
+        assertEquals(1f, videoPreview().getScaleX(), 0f);
+
+        // A restored view's backend has made no recording to ask about, so it is told.
+        SparseArray<Parcelable> state = new SparseArray<>();
+        cameraView.setId(1);
+        cameraView.saveHierarchyState(state);
+        CameraView restored = new CameraView(context);
+        restored.setId(1);
+        restored.layout(0, 0, 1080, 1920);
+        restored.restoreHierarchyState(state);
+        assertTrue(restored.isVideoConfirmationPending());
+        assertTrue(restored.isUsingFrontFacingCamera());
+        assertEquals(1f, confirmationOf(restored).getScaleX(), 0f);
     }
 
     @Test
     public void aBackRecordingIsShownAsItIs() throws IOException {
         cameraView.showVideoConfirmation(recording("back.mp4"));
 
-        assertFalse(videoPreview().isMirrored());
+        assertEquals(1f, videoPreview().getScaleX(), 0f);
     }
 
     /** A file for the confirmation to open. */
@@ -108,12 +124,16 @@ public class FrontVideoConfirmationTest {
         return file;
     }
 
-    private VideoView videoPreview() {
-        for (int i = 0; i < cameraView.getChildCount(); i++) {
-            if (cameraView.getChildAt(i) instanceof VideoView) {
-                return (VideoView) cameraView.getChildAt(i);
+    private MediaView videoPreview() {
+        return confirmationOf(cameraView);
+    }
+
+    private static MediaView confirmationOf(CameraView view) {
+        for (int i = 0; i < view.getChildCount(); i++) {
+            if (view.getChildAt(i) instanceof MediaView) {
+                return (MediaView) view.getChildAt(i);
             }
         }
-        throw new AssertionError("CameraView has no video preview");
+        throw new AssertionError("CameraView has no confirmation view");
     }
 }
