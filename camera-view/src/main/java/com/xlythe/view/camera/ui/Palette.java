@@ -9,7 +9,6 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
-import androidx.annotation.VisibleForTesting;
 
 /**
  * The library's colours, taken from the theme: the highlight ({@code colorControlActivated})
@@ -22,10 +21,6 @@ import androidx.annotation.VisibleForTesting;
 public final class Palette {
     /** How far a line's core is mixed towards white, which makes it read as light. */
     public static final float CORE_WHITE = 0.4f;
-    /** The least saturation a theme colour needs to join the palette rather than read as grey. */
-    private static final float MIN_HUE_SATURATION = 0.15f;
-    /** The least brightness a theme colour needs to join the palette rather than read as black. */
-    private static final float MIN_HUE_VALUE = 0.2f;
     /** How far apart, summed over red, green and blue, two colours must be to count as two. */
     private static final int DISTINCT = 60;
     /** How far round the colour wheel the second colour is, when the theme has none of its own. */
@@ -156,31 +151,15 @@ public final class Palette {
     @RequiresApi(21)
     @ColorInt
     private static int second(@NonNull Context context, @ColorInt int highlight) {
-        return second(themeColor(context, android.R.attr.colorAccent, 0),
-                themeColor(context, android.R.attr.colorPrimary, 0), highlight);
-    }
-
-    /**
-     * The first of the theme's accent and primary colours that has a hue of its own and differs
-     * from the highlight, or 0 if neither does. A dark theme's grey primary would otherwise
-     * glow as a dark band.
-     */
-    @VisibleForTesting
-    @ColorInt
-    static int second(@ColorInt int accent, @ColorInt int primary, @ColorInt int highlight) {
-        for (int colour : new int[] {accent, primary}) {
-            if (colour != 0 && hasHue(colour) && distance(colour, highlight) > DISTINCT) {
-                return colour;
-            }
+        int accent = themeColor(context, android.R.attr.colorAccent, 0);
+        if (accent != 0 && distance(accent, highlight) > DISTINCT) {
+            return accent;
+        }
+        int primary = themeColor(context, android.R.attr.colorPrimary, 0);
+        if (primary != 0 && distance(primary, highlight) > DISTINCT) {
+            return primary;
         }
         return 0;
-    }
-
-    /** Whether a colour is saturated and bright enough to have a hue that reads as light. */
-    private static boolean hasHue(@ColorInt int colour) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(colour, hsv);
-        return hsv[1] >= MIN_HUE_SATURATION && hsv[2] >= MIN_HUE_VALUE;
     }
 
     /** How far apart two colours are, summed over red, green and blue. */
