@@ -76,11 +76,25 @@ final class MlKitEntities {
      * ML Kit's model for a locale, or null where it has none. ML Kit names its models by
      * language alone ("en", not "en-US"), so a tag with a region falls back to its language.
      */
-    @VisibleForTesting
     @Nullable
     static String model(@NonNull Locale locale) {
-        String model = EntityExtractorOptions.fromLanguageTag(locale.toLanguageTag());
-        return model != null ? model : EntityExtractorOptions.fromLanguageTag(locale.getLanguage());
+        return model(locale, EntityExtractorOptions::fromLanguageTag);
+    }
+
+    /** {@link #model(Locale)}, with ML Kit's lookup passed in: its own can't load off a device. */
+    @VisibleForTesting
+    @Nullable
+    static String model(@NonNull Locale locale, @NonNull ModelLookup lookup) {
+        String model = lookup.fromLanguageTag(locale.toLanguageTag());
+        return model != null ? model : lookup.fromLanguageTag(locale.getLanguage());
+    }
+
+    /** Names the model for a language tag, as {@link EntityExtractorOptions} does. */
+    @VisibleForTesting
+    interface ModelLookup {
+        /** The model for a tag, or null where there is none. */
+        @Nullable
+        String fromLanguageTag(@NonNull String tag);
     }
 
     /**
