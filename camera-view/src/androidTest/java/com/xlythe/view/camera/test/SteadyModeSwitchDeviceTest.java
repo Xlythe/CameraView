@@ -42,6 +42,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,8 +56,17 @@ import java.util.concurrent.atomic.AtomicReference;
  * far that moves a corner of the view, in pixels. It also samples the view's transform on every
  * frame across the switch, which says whether a change that does happen is a snap or a glide.</p>
  *
- * <p>Every screenshot waits for the session it is meant to show to draw, rather than for a time:
- * an emulator on a shared CI runner can take seconds to rebuild a session.</p>
+ * <p>Every screenshot waits for the session it is meant to show to draw, and for its exposure to
+ * settle, rather than for a time: an emulator on a shared CI runner can take seconds to rebuild a
+ * session, and a new session starts metering from scratch. One drawn overexposed, with most of
+ * the frame clipped white, cannot be lined up with anything.</p>
+ *
+ * <p>Each comparison is between moments rather than single screenshots, a few screenshots
+ * averaged, because the emulator's camera shakes its scene like a hand on every frame, by up to
+ * about a fifth of one of the scene's blocks each way: tens of pixels on a phone's screen. Two
+ * screenshots of the same session can be that far apart, which is past the return limit; the
+ * averages of several taken at uneven intervals are not. A crop the library changed moves every
+ * screenshot alike, and shows as before.</p>
  */
 @RunWith(Parameterized.class)
 public final class SteadyModeSwitchDeviceTest {
@@ -85,6 +95,28 @@ public final class SteadyModeSwitchDeviceTest {
 
     /** How long the transform must stay put to count as settled. */
     private static final long STEADY_MILLIS = 1_500;
+
+    /**
+     * How long each of the two stretches is whose average brightness is compared to decide that
+     * the exposure has settled. Long enough to average out the flicker of the emulator's shaking
+     * scene, which brings bright parts of it in and out of view a few times a second.
+     */
+    private static final long EXPOSURE_WINDOW_MILLIS = 1_000;
+
+    /**
+     * How far apart, out of 255, the two stretches' average brightness may be for the exposure to
+     * count as settled. A session still metering moves it by tens of levels a second.
+     */
+    private static final double EXPOSURE_TOLERANCE = 3;
+
+    /** How many screenshots make up a moment. */
+    private static final int SHOTS = 6;
+
+    /**
+     * The longest pause between a moment's screenshots. Pauses of random length keep the
+     * screenshots from falling in step with the scene's shake, which repeats a few times a second.
+     */
+    private static final long MAX_SHOT_GAP_MILLIS = 150;
 
     @Parameterized.Parameters(name = "{0} {1}")
     public static Collection<Object[]> parameters() {
@@ -132,10 +164,10 @@ public final class SteadyModeSwitchDeviceTest {
         File file = File.createTempFile("steady", ".mp4",
                 ApplicationProvider.getApplicationContext().getCacheDir());
         TransformSampler sampler = new TransformSampler();
-        Bitmap still;
-        Bitmap before;
-        Bitmap during;
-        Bitmap after;
+        Moment still;
+        Moment before;
+        Moment during;
+        Moment after;
         long startedAt;
         long stoppedAt;
         float[] recorded;
@@ -188,13 +220,15 @@ public final class SteadyModeSwitchDeviceTest {
             CameraView camera = held.get();
             assertNotNull(camera);
             Thread.sleep(SETTLE_MILLIS);
-            // A screenshot to measure how far the scene moves on its own before anything changes.
-            still = ShownFrames.onScreen(camera);
+            waitForSteadyExposure(camera, "opened");
+            // A moment to measure how far the scene moves on its own before anything changes.
+            still = Moment.of(camera);
             Thread.sleep(SETTLE_MILLIS);
 
             scenario.onActivity(activity -> sampler.start(activity.getCameraView()));
             float[] framed = sampler.latest();
-            before = ShownFrames.onScreen(camera);
+            waitForSteadyExposure(camera, "before");
+            before = Moment.of(camera);
             startedAt = SystemClock.uptimeMillis();
             scenario.onActivity(activity -> activity.getCameraView().startRecording(file));
             // A backend says it is recording before its new session is built, but writes nothing
@@ -202,7 +236,8 @@ public final class SteadyModeSwitchDeviceTest {
             waitUntil(() -> file.length() > 0 || !camera.isRecording());
             waitForFreshFrames(camera);
             sampler.waitUntilSteady();
-            during = ShownFrames.onScreen(camera);
+            waitForSteadyExposure(camera, "recording");
+            during = Moment.of(camera);
             recorded = sampler.latest();
             stoppedAt = SystemClock.uptimeMillis();
             scenario.onActivity(activity -> activity.getCameraView().stopRecording());
@@ -214,7 +249,8 @@ public final class SteadyModeSwitchDeviceTest {
             // Back where it was framed, which a slow emulator can take seconds over.
             waitUntil(() -> Arrays.equals(sampler.current(), framed));
             sampler.waitUntilSteady();
-            after = ShownFrames.onScreen(camera);
+            waitForSteadyExposure(camera, "after");
+            after = Moment.of(camera);
             steps = sampler.stepsBetween(startedAt, stoppedAt);
             scenario.onActivity(activity -> {
                 sampler.stop();
@@ -225,15 +261,15 @@ public final class SteadyModeSwitchDeviceTest {
         }
         boolean animated = animatorsRun();
 
-        save(before, "before");
-        save(during, "during");
-        save(after, "after");
+        save(before.first, "before");
+        save(during.first, "during");
+        save(after.first, "after");
         Zoom toVideo = Zoom.between(before, during);
         Zoom back = Zoom.between(before, after);
         Log.i(TAG, String.format(Locale.US, "%s %s view %dx%d: to video %s; back %s;"
                         + " the transform moved the corners %.1f px in %d steps, animators %s",
-                backend, shape, before.getWidth(), before.getHeight(), toVideo, back, change,
-                steps, animated ? "on" : "off"));
+                backend, shape, before.first.getWidth(), before.first.getHeight(), toVideo, back,
+                change, steps, animated ? "on" : "off"));
         sampler.report(startedAt, stoppedAt);
 
         // A camera facing a table or a wall sees too little to line two screenshots up by, and
@@ -241,7 +277,7 @@ public final class SteadyModeSwitchDeviceTest {
         // A scene that moves on its own, as the emulator's pre-29 fake camera shakes like a hand,
         // can't be lined up to within the limit even when nothing changes, and is judged the same way.
         Zoom drift = Zoom.between(still, before);
-        if (!Zoom.hasDetail(before)) {
+        if (!Zoom.hasDetail(before.first)) {
             Log.i(TAG, "The scene is too plain to compare screenshots of");
         } else if (DeviceState.isEmulator() && Build.VERSION.SDK_INT < 29) {
             // The fake camera before 29 shakes at random, so one quiet baseline proves nothing.
@@ -313,6 +349,52 @@ public final class SteadyModeSwitchDeviceTest {
             }
             return fresh[0] > FRESH_FRAMES;
         });
+    }
+
+    /**
+     * Waits for the preview's brightness to stop changing, which a session that has just started
+     * takes a second or two to do while it meters the scene: until the average brightness over the
+     * last stretch matches the stretch before it.
+     */
+    private static void waitForSteadyExposure(@NonNull CameraView camera, @NonNull String moment)
+            throws InterruptedException {
+        long startedAt = SystemClock.uptimeMillis();
+        long deadline = startedAt + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        List<Long> times = new ArrayList<>();
+        List<Double> means = new ArrayList<>();
+        while (SystemClock.uptimeMillis() < deadline) {
+            Bitmap shot = ShownFrames.onScreen(camera);
+            long now = SystemClock.uptimeMillis();
+            times.add(now);
+            means.add(Moment.meanBrightness(shot));
+            shot.recycle();
+            if (now - startedAt >= 2 * EXPOSURE_WINDOW_MILLIS) {
+                double latest = average(times, means, now - EXPOSURE_WINDOW_MILLIS, now);
+                double previous = average(times, means, now - 2 * EXPOSURE_WINDOW_MILLIS,
+                        now - EXPOSURE_WINDOW_MILLIS);
+                if (Math.abs(latest - previous) <= EXPOSURE_TOLERANCE) {
+                    Log.i(TAG, String.format(Locale.US, "Exposure %s settled at %.1f after %d ms",
+                            moment, latest, now - startedAt));
+                    return;
+                }
+            }
+            Thread.sleep(100);
+        }
+        Log.i(TAG, "Exposure " + moment + " never settled: " + means);
+    }
+
+    /** The average of the readings taken after one time, up to and including another. */
+    private static double average(@NonNull List<Long> times, @NonNull List<Double> readings,
+            long after, long until) {
+        double sum = 0;
+        int count = 0;
+        for (int i = 0; i < times.size(); i++) {
+            if (times.get(i) > after && times.get(i) <= until) {
+                sum += readings.get(i);
+                count++;
+            }
+        }
+        return count == 0 ? Double.NaN : sum / count;
     }
 
     /** Something to wait for. */
@@ -459,10 +541,72 @@ public final class SteadyModeSwitchDeviceTest {
         }
     }
 
-    /** The zoom about the centre, and the shift after it, that best maps one frame onto another. */
+    /**
+     * What the view showed over a moment: a few screenshots, each reduced to its brightness,
+     * averaged. The first is kept whole, for the record and to judge the scene's detail by.
+     */
+    static final class Moment {
+        /** The first screenshot, whole. */
+        final Bitmap first;
+
+        /** The average brightness, brought to a common mean and spread, at the reduced size. */
+        final float[] luma;
+
+        /** The reduced width and height of {@link #luma}. */
+        final int width;
+        final int height;
+
+        private Moment(@NonNull Bitmap first, @NonNull float[] luma, int width, int height) {
+            this.first = first;
+            this.luma = luma;
+            this.width = width;
+            this.height = height;
+        }
+
+        /** Takes the screenshots. */
+        @NonNull
+        static Moment of(@NonNull CameraView camera) throws InterruptedException {
+            Random gaps = new Random();
+            Bitmap first = ShownFrames.onScreen(camera);
+            int width = first.getWidth() / Zoom.REDUCTION;
+            int height = first.getHeight() / Zoom.REDUCTION;
+            float[] sum = Zoom.luma(first, width, height);
+            for (int i = 1; i < SHOTS; i++) {
+                Thread.sleep(gaps.nextInt((int) MAX_SHOT_GAP_MILLIS + 1));
+                Bitmap shot = ShownFrames.onScreen(camera);
+                float[] luma = Zoom.luma(shot, width, height);
+                shot.recycle();
+                for (int j = 0; j < sum.length; j++) {
+                    sum[j] += luma[j];
+                }
+            }
+            for (int j = 0; j < sum.length; j++) {
+                sum[j] /= SHOTS;
+            }
+            return new Moment(first, sum, width, height);
+        }
+
+        /** The mean brightness of a screenshot, out of 255. */
+        static double meanBrightness(@NonNull Bitmap frame) {
+            int width = frame.getWidth() / Zoom.REDUCTION;
+            int height = frame.getHeight() / Zoom.REDUCTION;
+            Bitmap small = Bitmap.createScaledBitmap(frame, width, height, true);
+            double sum = 0;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int pixel = small.getPixel(x, y);
+                    sum += 0.299 * Color.red(pixel) + 0.587 * Color.green(pixel)
+                            + 0.114 * Color.blue(pixel);
+                }
+            }
+            return sum / (width * height);
+        }
+    }
+
+    /** The zoom about the centre, and the shift after it, that best maps one moment on another. */
     static final class Zoom {
         /** Each frame is reduced by this much before being compared. */
-        private static final int REDUCTION = 6;
+        static final int REDUCTION = 6;
 
         /** The spread of brightness, out of 255, below which a frame is too plain to compare. */
         private static final double MIN_DETAIL = 8;
@@ -522,11 +666,14 @@ public final class SteadyModeSwitchDeviceTest {
 
         /** Searches zoom first, with no shift, then the shift at that zoom. */
         @NonNull
-        static Zoom between(@NonNull Bitmap from, @NonNull Bitmap to) {
-            int width = Math.min(from.getWidth(), to.getWidth()) / REDUCTION;
-            int height = Math.min(from.getHeight(), to.getHeight()) / REDUCTION;
-            float[] a = luma(from, width, height);
-            float[] b = luma(to, width, height);
+        static Zoom between(@NonNull Moment from, @NonNull Moment to) {
+            if (from.width != to.width || from.height != to.height) {
+                throw new AssertionError("the view changed size between screenshots");
+            }
+            int width = from.width;
+            int height = from.height;
+            float[] a = from.luma;
+            float[] b = to.luma;
             float bestScale = 1f;
             double best = Double.MAX_VALUE;
             for (int step = -120; step <= 180; step++) {
@@ -579,7 +726,7 @@ public final class SteadyModeSwitchDeviceTest {
         }
 
         @NonNull
-        private static float[] luma(@NonNull Bitmap bitmap, int width, int height) {
+        static float[] luma(@NonNull Bitmap bitmap, int width, int height) {
             Bitmap small = Bitmap.createScaledBitmap(bitmap, width, height, true);
             float[] luma = new float[width * height];
             double sum = 0;

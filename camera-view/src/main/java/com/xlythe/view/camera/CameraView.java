@@ -1872,6 +1872,8 @@ public class CameraView extends FrameLayout {
         mAmbientSensors.stop();
         finishZoomAnimation();
         mCameraModule.close();
+        // A recording the close ends keeps what was read until it is written.
+        mCameraModule.stopRecordingMotion();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
@@ -2215,6 +2217,8 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        // The sensors start first, so a backend whose recorder starts at once can say when.
+        mCameraModule.startRecordingMotion();
         mCameraModule.startRecording(file);
     }
 
@@ -2368,6 +2372,11 @@ public class CameraView extends FrameLayout {
         mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(listener, format, formats);
         if (mUsingModuleBarcodeScanner) {
             return true;
+        }
+        if (!mCameraModule.isFrameAnalysisSupported()) {
+            // The shared scanner reads frames from a surface, which this camera can only paint.
+            Log.w(TAG, "The " + getBackend() + " backend cannot scan barcodes on this device");
+            return false;
         }
         try {
             mBarcodeScanner = new BarcodeScanner(
@@ -3333,7 +3342,7 @@ public class CameraView extends FrameLayout {
     public void setGridEnabled(boolean enabled) {
         mGridEnabled = enabled;
         if (mGrid != null) {
-            mGrid.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            mGrid.setShown(enabled);
         }
     }
 
