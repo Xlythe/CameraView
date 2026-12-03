@@ -447,7 +447,7 @@ public final class HdrEffectSdrDeviceTest {
                         finished.countDown();
                     }
                 }));
-        camera.takePicture(file);
+        DeviceState.onMain(() -> camera.takePicture(file));
         assertTrue("the picture never reported",
                 finished.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
         assertNotNull("the picture failed", saved.get());

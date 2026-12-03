@@ -124,7 +124,8 @@ public final class FrameRenderThread {
         private final TextureTransform mTransform;
         /**
          * Whether this surface feeds an encoder, which takes its presentation times on the
-         * monotonic clock. See {@link GlMath#isOnRealtimeClock}.
+         * monotonic clock (see {@link GlMath#isOnRealtimeClock}) and loses a frame it is too
+         * busy to take rather than holding up the thread.
          */
         private final boolean mEncoder;
         /**
@@ -1036,8 +1037,24 @@ public final class FrameRenderThread {
             return;
         }
         try {
+            boolean created = false;
             if (output.mEglSurface == null) {
                 output.mEglSurface = createSurface(egl, output);
+                created = true;
+            }
+            // An encoder that falls behind loses frames rather than stalling this thread, which
+            // would stop the preview and leave the camera waiting on its buffers. The frames it
+            // does get keep their own times, so a lost frame is a gap in the recording. Set with
+            // the window current in the context that draws into it: the HLG one for an HLG window.
+            if (created && output.mEncoder) {
+                if (output.mHlg) {
+                    egl.makeCurrentHlg(output.mEglSurface);
+                } else {
+                    egl.makeCurrent(output.mEglSurface);
+                }
+                if (!egl.dropFramesTheReaderHasNotTaken()) {
+                    Log.w(TAG, "An encoder that falls behind will hold up the renderer");
+                }
             }
             FrameRenderer renderer = mRenderer;
             if (output.mHlg) {
