@@ -65,10 +65,9 @@ import java.util.concurrent.Executors;
  * and {@link #cancel} abandons a transcription and reports nothing. Start and cancel on the main
  * thread.</p>
  *
- * <p>Needs Android 13, where the recognizer first takes audio from a file, and a recognizer on
- * the device: {@link #isSupported} says whether both are there. From Android 14 each caption
- * starts with the word it begins with; before that, captions are placed within the few seconds
- * of the recording each was heard in.</p>
+ * <p>{@link #isSupported} says whether the device has a recognizer that can read a file. From
+ * Android 14 each caption starts with the word it begins with; before that, captions are placed
+ * within the few seconds of the recording each was heard in.</p>
  *
  * <p>The on-device recognizer is used where there is one. A device can have it without the
  * language, while its default recognizer has it, so then the default recognizer is used. Both
@@ -85,7 +84,7 @@ public final class SpeechTranscriber {
     @Retention(RetentionPolicy.SOURCE)
     public @interface Error {}
 
-    /** The device can't transcribe a file: it is older than Android 13 or has no recognizer. */
+    /** The device has no recognizer that can read a file. */
     public static final int ERROR_UNSUPPORTED = 1;
     /** The recording has no audio track that can be decoded. */
     public static final int ERROR_NO_AUDIO = 2;
@@ -241,14 +240,12 @@ public final class SpeechTranscriber {
     }
 
     /**
-     * Starts transcribing. The listener hears how it went. The recognizers check for the
-     * microphone permission even when they read a file, so without it the listener hears
-     * {@link #ERROR_PERMISSION}. On a device that can't transcribe,
-     * it hears {@link #ERROR_UNSUPPORTED}.
+     * Starts transcribing. The listener hears how it went.
      *
      * @throws IllegalStateException if this transcriber has already been started
      */
     @MainThread
+    @RequiresApi(33)
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void start() {
         if (mStarted) {

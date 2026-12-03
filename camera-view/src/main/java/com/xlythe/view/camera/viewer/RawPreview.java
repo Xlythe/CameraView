@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -19,6 +20,12 @@ import java.util.Set;
  * Android cannot decode: Canon's CR2 and CR3, Nikon's NEF, Sony's ARW, Fujifilm's RAF, Olympus's
  * ORF and Panasonic's RW2, and a DNG on a release before Android 7.0. Most cameras embed a
  * full-size preview; some embed only a smaller one.
+ *
+ * <p>A DNG 1.7 may keep its previews in JPEG XL, as Apple ProRAW and Samsung Expert RAW can, in
+ * strips or tiles that are each a JPEG XL codestream. Where the JPEG XL add-on is, such a preview
+ * is a candidate too, if it is a rendered picture (RGB or YCbCr). A reduced-resolution image in
+ * linear raw or CFA form, as Lightroom keeps beside an enhanced raw, is sensor data that needs
+ * developing, so it is not a preview.</p>
  */
 final class RawPreview {
     /** The charset of box and chunk names, by name, which every release has. */
@@ -32,6 +39,48 @@ final class RawPreview {
 
     /** The TIFF tag of an IFD's compression. */
     private static final int TAG_COMPRESSION = 0x0103;
+
+    /** The TIFF tag saying what an IFD's image is: bit 0 set for a reduced-resolution one. */
+    private static final int TAG_NEW_SUBFILE_TYPE = 0x00FE;
+
+    /** The TIFF tag of an image's width. */
+    private static final int TAG_IMAGE_WIDTH = 0x0100;
+
+    /** The TIFF tag of an image's height. */
+    private static final int TAG_IMAGE_LENGTH = 0x0101;
+
+    /** The TIFF tag of how an image's samples are read: RGB, YCbCr, CFA, linear raw. */
+    private static final int TAG_PHOTOMETRIC = 0x0106;
+
+    /** The TIFF tag of how many rows each strip holds. */
+    private static final int TAG_ROWS_PER_STRIP = 0x0116;
+
+    /** The TIFF tag of each tile's width. */
+    private static final int TAG_TILE_WIDTH = 0x0142;
+
+    /** The TIFF tag of each tile's height. */
+    private static final int TAG_TILE_LENGTH = 0x0143;
+
+    /** The TIFF tag of where each tile starts. */
+    private static final int TAG_TILE_OFFSETS = 0x0144;
+
+    /** The TIFF tag of each tile's length. */
+    private static final int TAG_TILE_BYTE_COUNTS = 0x0145;
+
+    /** DNG 1.7's compression for JPEG XL: each strip or tile is a JPEG XL codestream. */
+    static final int COMPRESSION_JPEG_XL = 52546;
+
+    /** The photometric interpretation of a rendered RGB picture. */
+    private static final int PHOTOMETRIC_RGB = 2;
+
+    /** The photometric interpretation of a rendered YCbCr picture. */
+    private static final int PHOTOMETRIC_YCBCR = 6;
+
+    /** NewSubFileType's bit for a reduced-resolution version of another image. */
+    private static final int SUBFILE_REDUCED = 1;
+
+    /** The most strips or tiles a JPEG XL preview may have, against a file that lies. */
+    private static final int MAX_PIECES = 4096;
 
     /** The TIFF tag of a single strip's offset. */
     private static final int TAG_STRIP_OFFSETS = 0x0111;
@@ -63,6 +112,9 @@ final class RawPreview {
     /** The TIFF type of a 16-bit unsigned number. */
     private static final int TYPE_SHORT = 3;
 
+    /** The TIFF type of a 32-bit unsigned number. */
+    private static final int TYPE_LONG = 4;
+
     /** The TIFF type of bytes with no type. */
     private static final int TYPE_UNDEFINED = 7;
 
@@ -78,12 +130,16 @@ final class RawPreview {
     /** Where Fujifilm's header says its JPEG is. */
     private static final int RAF_JPEG_OFFSET = 84;
 
-    /** An embedded JPEG: where it is, how long, and its size if known. */
+    /**
+     * An embedded preview: where it is, how long, and its size if known. A JPEG is one piece; a
+     * JPEG XL is the strips or tiles of its IFD, each a codestream, laid out left to right and
+     * then top to bottom.
+     */
     static final class Found {
-        /** Where it starts in the file. */
+        /** Where it starts in the file: its first piece, for a JPEG XL. */
         final long offset;
 
-        /** How many bytes it is. */
+        /** How many bytes it is, all its pieces together for a JPEG XL. */
         final long length;
 
         /** Its width, or 0 if its header could not be read. */
@@ -92,11 +148,50 @@ final class RawPreview {
         /** Its height, or 0. */
         final int height;
 
+        /** Whether its pieces are JPEG XL codestreams rather than one JPEG. */
+        final boolean jpegXl;
+
+        /** Where each piece starts; one entry for a JPEG. */
+        @NonNull
+        final long[] pieceOffsets;
+
+        /** How long each piece is. */
+        @NonNull
+        final long[] pieceLengths;
+
+        /** How wide each piece is: the tile width, or the image's width for strips. */
+        final int pieceWidth;
+
+        /** How tall each piece is: the tile length, or the rows in each strip. */
+        final int pieceHeight;
+
         Found(long offset, long length, int width, int height) {
             this.offset = offset;
             this.length = length;
             this.width = width;
             this.height = height;
+            this.jpegXl = false;
+            this.pieceOffsets = new long[] {offset};
+            this.pieceLengths = new long[] {length};
+            this.pieceWidth = width;
+            this.pieceHeight = height;
+        }
+
+        Found(@NonNull long[] pieceOffsets, @NonNull long[] pieceLengths, int width, int height,
+                int pieceWidth, int pieceHeight) {
+            long total = 0;
+            for (long length : pieceLengths) {
+                total += length;
+            }
+            this.offset = pieceOffsets[0];
+            this.length = total;
+            this.width = width;
+            this.height = height;
+            this.jpegXl = true;
+            this.pieceOffsets = pieceOffsets;
+            this.pieceLengths = pieceLengths;
+            this.pieceWidth = pieceWidth;
+            this.pieceHeight = pieceHeight;
         }
     }
 
@@ -113,16 +208,35 @@ final class RawPreview {
     /** The IFDs already walked. */
     private final Set<Long> mWalked = new HashSet<>();
 
-    private RawPreview(@NonNull FileChannel channel) throws IOException {
+    /** Whether JPEG XL previews are candidates, since something here can decode them. */
+    private final boolean mJpegXl;
+
+    /** Whether a main image (NewSubFileType 0) of the file is JPEG XL compressed. */
+    private boolean mJpegXlRaw;
+
+    private RawPreview(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
         mChannel = channel;
         mLength = channel.size();
+        mJpegXl = jpegXl;
     }
 
     /** The largest JPEG a raw file embeds, or null if it has none or is not a raw file. */
     @WorkerThread
     @Nullable
     static Found find(@NonNull FileChannel channel) throws IOException {
-        RawPreview search = new RawPreview(channel);
+        return find(channel, false);
+    }
+
+    /**
+     * The largest preview a raw file embeds, or null if it has none or is not a raw file.
+     *
+     * @param jpegXl whether JPEG XL previews count, which they do only where the JPEG XL add-on
+     *     can decode them
+     */
+    @WorkerThread
+    @Nullable
+    static Found find(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
+        RawPreview search = new RawPreview(channel, jpegXl);
         search.search();
         Found best = null;
         for (Found found : search.mFound) {
@@ -132,6 +246,17 @@ final class RawPreview {
             }
         }
         return best;
+    }
+
+    /**
+     * Whether a file is a DNG whose raw image is JPEG XL compressed, as ProRAW and Expert RAW
+     * can write: one no release of Android decodes, so only its previews can show it.
+     */
+    @WorkerThread
+    static boolean isJpegXlRaw(@NonNull FileChannel channel) throws IOException {
+        RawPreview search = new RawPreview(channel, false);
+        search.search();
+        return search.mJpegXlRaw;
     }
 
     private static long pixels(@NonNull Found found) {
@@ -173,6 +298,7 @@ final class RawPreview {
             long stripOffset = -1;
             long stripLength = -1;
             int compression = 0;
+            Image image = new Image();
             List<Long> next = new ArrayList<>();
             for (int i = 0; i < count * 12 && i + 12 <= entries.length; i += 12) {
                 int tag = u16(entries, i, little);
@@ -195,9 +321,38 @@ final class RawPreview {
                         break;
                     case TAG_STRIP_OFFSETS:
                         stripOffset = n == 1 ? value : -1;
+                        image.stripOffsets = i;
                         break;
                     case TAG_STRIP_BYTE_COUNTS:
                         stripLength = n == 1 ? value : -1;
+                        image.stripLengths = i;
+                        break;
+                    case TAG_TILE_OFFSETS:
+                        image.tileOffsets = i;
+                        break;
+                    case TAG_TILE_BYTE_COUNTS:
+                        image.tileLengths = i;
+                        break;
+                    case TAG_NEW_SUBFILE_TYPE:
+                        image.subfileType = value;
+                        break;
+                    case TAG_IMAGE_WIDTH:
+                        image.width = value;
+                        break;
+                    case TAG_IMAGE_LENGTH:
+                        image.height = value;
+                        break;
+                    case TAG_PHOTOMETRIC:
+                        image.photometric = (int) value;
+                        break;
+                    case TAG_ROWS_PER_STRIP:
+                        image.rowsPerStrip = value;
+                        break;
+                    case TAG_TILE_WIDTH:
+                        image.tileWidth = value;
+                        break;
+                    case TAG_TILE_LENGTH:
+                        image.tileHeight = value;
                         break;
                     case TAG_COMPRESSION:
                         compression = (int) value;
@@ -222,6 +377,13 @@ final class RawPreview {
                     || compression == 99)) {
                 consider(stripOffset, stripLength);
             }
+            if (compression == COMPRESSION_JPEG_XL) {
+                if (image.subfileType == 0) {
+                    mJpegXlRaw = true;
+                } else if (mJpegXl) {
+                    considerJpegXl(image, entries, little);
+                }
+            }
             if (depth < 4) {
                 for (long child : next) {
                     walk(child, little, depth + 1);
@@ -229,6 +391,113 @@ final class RawPreview {
             }
             ifd = entries.length >= count * 12 + 4 ? u32(entries, count * 12, little) : 0;
         }
+    }
+
+    /** What an IFD says of its image, as far as finding a JPEG XL preview needs. */
+    private static final class Image {
+        /** NewSubFileType: 0 for a main image, bit 0 set for a reduced-resolution one. */
+        long subfileType;
+
+        /** Its width in pixels. */
+        long width;
+
+        /** Its height in pixels. */
+        long height;
+
+        /** How its samples are read, as TIFF's PhotometricInterpretation. */
+        int photometric;
+
+        /** The rows in each strip, or 0 if it does not say. */
+        long rowsPerStrip;
+
+        /** Each tile's width, or 0 for an image in strips. */
+        long tileWidth;
+
+        /** Each tile's height, or 0 for an image in strips. */
+        long tileHeight;
+
+        /** Where its StripOffsets entry is among the IFD's entries, or -1 if it has none. */
+        int stripOffsets = -1;
+
+        /** Where its StripByteCounts entry is, or -1. */
+        int stripLengths = -1;
+
+        /** Where its TileOffsets entry is, or -1. */
+        int tileOffsets = -1;
+
+        /** Where its TileByteCounts entry is, or -1. */
+        int tileLengths = -1;
+    }
+
+    /**
+     * Keeps a JPEG XL preview: a reduced-resolution rendered picture whose every strip or tile
+     * lies inside the file, the first starting as a JPEG XL does.
+     */
+    private void considerJpegXl(@NonNull Image image, @NonNull byte[] entries, boolean little)
+            throws IOException {
+        if ((image.subfileType & SUBFILE_REDUCED) == 0
+                || (image.photometric != PHOTOMETRIC_RGB && image.photometric != PHOTOMETRIC_YCBCR)
+                || image.width <= 0 || image.height <= 0 || image.width > Integer.MAX_VALUE
+                || image.height > Integer.MAX_VALUE) {
+            return;
+        }
+        boolean tiled = image.tileOffsets >= 0;
+        int offsetsEntry = tiled ? image.tileOffsets : image.stripOffsets;
+        int lengthsEntry = tiled ? image.tileLengths : image.stripLengths;
+        long[] offsets = offsetsEntry < 0 ? null : arrayEntry(entries, offsetsEntry, little);
+        long[] lengths = lengthsEntry < 0 ? null : arrayEntry(entries, lengthsEntry, little);
+        long pieceWidth = tiled ? image.tileWidth : image.width;
+        long pieceHeight = tiled ? image.tileHeight
+                : image.rowsPerStrip > 0 ? Math.min(image.rowsPerStrip, image.height)
+                : image.height;
+        if (offsets == null || lengths == null || pieceWidth <= 0 || pieceHeight <= 0
+                || pieceWidth > Integer.MAX_VALUE || pieceHeight > Integer.MAX_VALUE) {
+            return;
+        }
+        long across = (image.width + pieceWidth - 1) / pieceWidth;
+        long down = (image.height + pieceHeight - 1) / pieceHeight;
+        if (across * down != offsets.length || offsets.length != lengths.length) {
+            return;
+        }
+        for (int i = 0; i < offsets.length; i++) {
+            if (offsets[i] <= 0 || lengths[i] < 2 || offsets[i] + lengths[i] > mLength) {
+                return;
+            }
+        }
+        byte[] head = read(offsets[0], 12);
+        boolean codestream = head.length >= 2 && (head[0] & 0xFF) == 0xFF && head[1] == 0x0A;
+        boolean container = head.length == 12 && head[3] == 0x0C
+                && startsWith(head, 4, "JXL ");
+        if (!codestream && !container) {
+            return;
+        }
+        mFound.add(new Found(offsets, lengths, (int) image.width, (int) image.height,
+                (int) pieceWidth, (int) pieceHeight));
+    }
+
+    /**
+     * The numbers of the SHORT or LONG array an IFD entry holds, inline or where it points, or
+     * null if it is neither type, holds too many, or runs past the end of the file.
+     */
+    @Nullable
+    private long[] arrayEntry(@NonNull byte[] entries, int entry, boolean little)
+            throws IOException {
+        int type = u16(entries, entry + 2, little);
+        long count = u32(entries, entry + 4, little);
+        int size = type == TYPE_SHORT ? 2 : type == TYPE_LONG ? 4 : 0;
+        if (size == 0 || count <= 0 || count > MAX_PIECES) {
+            return null;
+        }
+        byte[] bytes = size * count <= 4 ? Arrays.copyOfRange(entries, entry + 8, entry + 12)
+                : read(u32(entries, entry + 8, little), (int) (size * count));
+        if (bytes.length < size * count) {
+            return null;
+        }
+        long[] values = new long[(int) count];
+        for (int i = 0; i < count; i++) {
+            values[i] = size == 4 ? u32(bytes, i * 4, little) : u16(bytes, i * 2, little);
+        }
+        return values;
     }
 
     /** The offsets in an array of them, or the one offset given inline. */
