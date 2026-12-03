@@ -2,6 +2,7 @@ package com.xlythe.compose.camera
 
 import android.Manifest
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
@@ -24,6 +25,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
@@ -902,6 +904,29 @@ class CameraComposableTest {
         compose.waitForIdle()
         assertSame("leaving puts the renderer back too", renderer,
                 requireCameraView().frameRenderer)
+    }
+
+    /**
+     * A face mask goes through the controller. Without the landmarker's model, which a unit test
+     * does not have, it is refused and the caller's renderer stays, and null, which clears a
+     * mask, leaves the renderer too.
+     */
+    @Test
+    fun aRefusedFaceMaskLeavesTheRenderer() {
+        val renderer = FrameRenderer { false }
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(frameRenderer = renderer, controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+
+        assertFalse("no face model here", camera.applyFaceMask(mask))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        assertTrue("null clears, with or without a mask shown", camera.applyFaceMask(null))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
     }
 
     /** Face detection says whether the camera took the listener on. */

@@ -1,6 +1,7 @@
 package com.xlythe.compose.camera
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -13,6 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.gl.FaceMask
+import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
@@ -398,6 +401,32 @@ class CameraSettingsTest {
             // Robolectric runs no resetter for a shadow named in a test's own @Config.
             ShadowConcurrentCameraManager.reset()
         }
+    }
+
+    /**
+     * A face mask goes through the remembered controller to the camera. Without the landmarker's
+     * model, which a unit test does not have, it is refused and the renderer stays; null, which
+     * clears a mask, is taken, which only the camera answers.
+     */
+    @Test
+    fun aFaceMaskGoesThroughTheRememberedController() {
+        val renderer = FrameRenderer { false }
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(controller = controller, frameRenderer = renderer)
+        }
+        awaitUntil { controller.state != null }
+        val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+
+        assertFalse("no face model here", controller.applyFaceMask(mask))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        assertTrue("null clears, with or without a mask shown", controller.applyFaceMask(null))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+        assertFalse(requireCameraView().isShowingFaceMask)
     }
 
     /** A controller from elsewhere, such as a test's fake, still shows a camera run by settings. */
