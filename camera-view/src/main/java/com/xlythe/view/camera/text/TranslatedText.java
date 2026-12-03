@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.Build;
 import android.text.Layout;
@@ -114,6 +115,19 @@ public final class TranslatedText {
     public void draw(@NonNull Canvas canvas) {
         for (Replacement replacement : mReplacements) {
             replacement.draw(canvas);
+        }
+    }
+
+    /** Adds every block given text to a path, as the shape its corners make. */
+    @AnyThread
+    void addShapes(@NonNull Path path) {
+        for (Replacement replacement : mReplacements) {
+            float[] corners = replacement.mCorners;
+            path.moveTo(corners[0], corners[1]);
+            for (int i = 1; i < 4; i++) {
+                path.lineTo(corners[i * 2], corners[i * 2 + 1]);
+            }
+            path.close();
         }
     }
 
