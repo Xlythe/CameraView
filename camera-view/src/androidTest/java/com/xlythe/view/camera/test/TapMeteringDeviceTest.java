@@ -83,6 +83,13 @@ public final class TapMeteringDeviceTest {
     private static final double FOLLOWS = 0.5;
 
     /**
+     * The least the frame's brightness must move across the taps, out of 255, for the camera to
+     * count as following them. A camera that meters the whole frame whatever it's asked, as the
+     * emulators' do, moves it by a level or two, and noise that small can correlate with anything.
+     */
+    private static final double MOVES = 10;
+
+    /**
      * The order the middle cells are tapped in, across rows and columns, so that time doesn't run
      * along any of the turns or flips.
      */
@@ -207,7 +214,7 @@ public final class TapMeteringDeviceTest {
                             + " each tap %s; correlation %s best: %s", backend, lens, darkest,
                     lightest, Arrays.toString(round(measured)), log, TURNS[best]));
             Assume.assumeTrue(backend + "'s exposure doesn't follow a tap at all",
-                    correlations[best] <= -FOLLOWS);
+                    range(after) >= MOVES && correlations[best] <= -FOLLOWS);
             assertEquals(backend + " " + lens + " metered somewhere other than the tap",
                     TURNS[0], TURNS[best]);
         }
@@ -286,6 +293,17 @@ public final class TapMeteringDeviceTest {
             steady[ORDER[step]] = inOrder[step] - slope * (steps[step] - meanStep);
         }
         return steady;
+    }
+
+    /** How far apart the largest and the smallest value are. */
+    private static double range(@NonNull double[] values) {
+        double min = Double.MAX_VALUE;
+        double max = -Double.MAX_VALUE;
+        for (double value : values) {
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+        }
+        return max - min;
     }
 
     private static double correlation(@NonNull double[] a, @NonNull double[] b) {
