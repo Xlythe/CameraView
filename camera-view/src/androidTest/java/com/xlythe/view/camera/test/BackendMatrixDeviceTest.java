@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.test;
 
+import static com.xlythe.view.camera.test.DeviceState.onMain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -7,8 +8,13 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.hardware.Camera;
 import android.graphics.BitmapFactory;
+import android.graphics.Rect;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.os.Build;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
@@ -176,11 +182,68 @@ public final class BackendMatrixDeviceTest {
     public void theBackendOpensAndReportsItself() throws Exception {
         AtomicReference<CameraView.Backend> actual = new AtomicReference<>();
 
-        withOpenCamera(camera -> actual.set(camera.getBackend()));
+        withOpenCamera(camera -> actual.set(onMain(camera::getBackend)));
 
         assertNotNull(actual.get());
         assertTrue("asked for " + backend + " and got " + actual.get(),
                 actual.get() == backend || backend == CameraView.Backend.AUTO);
+    }
+
+    /**
+     * Asked for the front camera on a device without one, every backend opens the camera there is
+     * and says it is not the front one. CI's emulators have only a back camera; a device with a
+     * front camera skips.
+     */
+    @Test
+    public void aMissingFrontCameraOpensTheOneThereIs() throws Exception {
+        Assume.assumeFalse("this device has a front camera", hasAFrontCamera());
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CountDownLatch opened = new CountDownLatch(1);
+            AtomicReference<CameraView> held = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                // A view of its own, asked for the lens as it is made, as an app's layout asks:
+                // before CameraX can have listed the cameras.
+                CameraView camera = new CameraView(activity);
+                camera.setLensFacing(CameraView.LensFacing.FRONT);
+                activity.setContentView(camera);
+                held.set(camera);
+                camera.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override public void onCameraOpened() {
+                                opened.countDown();
+                            }
+
+                            @Override public void onCameraClosed() {}
+                        });
+                camera.open();
+            });
+
+            assertTrue(backend + " did not open the camera there is",
+                    opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            AtomicBoolean front = new AtomicBoolean(true);
+            AtomicReference<CameraView.LensFacing> facing = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                CameraView camera = held.get();
+                front.set(camera.isUsingFrontFacingCamera());
+                facing.set(camera.getLensFacing());
+                camera.close();
+            });
+            assertFalse(backend + " claims a front camera the device lacks", front.get());
+            assertEquals(CameraView.LensFacing.BACK, facing.get());
+        }
+    }
+
+    /** Whether any camera on the device faces the user, as the oldest API lists them. */
+    private static boolean hasAFrontCamera() {
+        for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A capture produces a file on every backend, which is the library's whole proposition. */
@@ -191,19 +254,21 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<File> captured = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
             });
-            camera.takePicture(file);
             assertTrue("the capture never reported on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
@@ -224,24 +289,28 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<File> captured = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            Assume.assumeTrue("this camera writes no Ultra HDR on " + backend,
-                    camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
-            camera.setShutterSoundEnabled(false);
-            camera.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
-            sleep(SETTLE_MILLIS);
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
-
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
-
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+            onMain(() -> {
+                Assume.assumeTrue("this camera writes no Ultra HDR on " + backend,
+                        camera.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR));
+                camera.setShutterSoundEnabled(false);
+                camera.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
             });
-            camera.takePicture(file);
+            sleep(SETTLE_MILLIS);
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
+
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
+
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
+            });
             assertTrue("the Ultra HDR capture never reported on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         });
@@ -263,7 +332,7 @@ public final class BackendMatrixDeviceTest {
         List<Long> saved = new ArrayList<>();
 
         withOpenCamera(camera -> {
-            camera.setShutterSoundEnabled(false);
+            onMain(() -> camera.setShutterSoundEnabled(false));
             sleep(SETTLE_MILLIS);
             for (int i = 0; i < WARM_UP_PICTURES + TIMED_PICTURES; i++) {
                 long[] millis = takeTimedPicture(camera);
@@ -288,26 +357,31 @@ public final class BackendMatrixDeviceTest {
         AtomicInteger shutters = new AtomicInteger();
         AtomicLong exposedAt = new AtomicLong();
         AtomicLong savedAt = new AtomicLong();
-        camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-            @Override public void onShutter() {
-                exposedAt.compareAndSet(0, SystemClock.elapsedRealtime());
-                shutters.incrementAndGet();
-            }
+        AtomicLong pressedAt = new AtomicLong();
+        File picture = temporaryFile(".jpg");
+        onMain(() -> {
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onShutter() {
+                    exposedAt.compareAndSet(0, SystemClock.elapsedRealtime());
+                    shutters.incrementAndGet();
+                }
 
-            @Override public void onImageConfirmation() {}
+                @Override public void onImageConfirmation() {}
 
-            @Override public void onImageCaptured(File file) {
-                savedAt.set(SystemClock.elapsedRealtime());
-                finished.countDown();
-            }
+                @Override public void onImageCaptured(File file) {
+                    savedAt.set(SystemClock.elapsedRealtime());
+                    finished.countDown();
+                }
 
-            @Override public void onFailure() {
-                finished.countDown();
-            }
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+
+            // Timed from the press itself, not from when this thread asked for it.
+            pressedAt.set(SystemClock.elapsedRealtime());
+            camera.takePicture(picture);
         });
-
-        long pressedAt = SystemClock.elapsedRealtime();
-        camera.takePicture(temporaryFile(".jpg"));
 
         assertTrue("the capture never reported on " + backend,
                 finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
@@ -315,7 +389,7 @@ public final class BackendMatrixDeviceTest {
         assertEquals("one shutter per picture on " + backend, 1, shutters.get());
         assertTrue("the shutter comes before the picture is saved",
                 exposedAt.get() <= savedAt.get());
-        return new long[] {exposedAt.get() - pressedAt, savedAt.get() - pressedAt};
+        return new long[] {exposedAt.get() - pressedAt.get(), savedAt.get() - pressedAt.get()};
     }
 
     /**
@@ -329,9 +403,11 @@ public final class BackendMatrixDeviceTest {
         AtomicLong millis = new AtomicLong();
 
         withOpenCamera(camera -> {
-            Assume.assumeTrue("this camera has no flash", camera.hasFlash());
-            camera.setShutterSoundEnabled(false);
-            camera.setFlash(CameraView.Flash.ON);
+            onMain(() -> {
+                Assume.assumeTrue("this camera has no flash", camera.hasFlash());
+                camera.setShutterSoundEnabled(false);
+                camera.setFlash(CameraView.Flash.ON);
+            });
             sleep(SETTLE_MILLIS);
             long[] taken = takeTimedPicture(camera);
             exposed.set(taken[0]);
@@ -364,19 +440,21 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<File> captured = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-                @Override public void onImageConfirmation() {}
+            onMain(() -> {
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
 
-                @Override public void onImageCaptured(File saved) {
-                    captured.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onImageCaptured(File saved) {
+                        captured.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.takePicture(file);
             });
-            camera.takePicture(file);
             // Resized while the capture is in flight, so the settle debounce expires during it.
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 ViewGroup.LayoutParams params = camera.getLayoutParams();
@@ -401,23 +479,25 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<File> recorded = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                @Override public void onVideoConfirmation() {}
+            onMain(() -> {
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
 
-                @Override public void onVideoCaptured(File saved) {
-                    recorded.set(saved);
-                    finished.countDown();
-                }
+                    @Override public void onVideoCaptured(File saved) {
+                        recorded.set(saved);
+                        finished.countDown();
+                    }
 
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.startRecording(file);
             });
-            camera.startRecording(file);
             // Seconds, not milliseconds: a real recording is seconds long, and an encoder behind
             // a software-rendered surface needs that long to produce anything at all.
             sleep(5_000);
-            camera.stopRecording();
+            onMain(camera::stopRecording);
             // Reporting is the contract the library owes, and it owes it either way.
             assertTrue("the recording never reported on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
@@ -449,13 +529,13 @@ public final class BackendMatrixDeviceTest {
 
         withOpenCamera(camera -> {
             Assume.assumeTrue(backend + " cannot analyze frames at all",
-                    camera.startFrameAnalysis(frame -> {
+                    onMain(() -> camera.startFrameAnalysis(frame -> {
                         size.set(new Size(frame.getWidth(), frame.getHeight()));
                         analyzed.countDown();
-                    }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480)))));
             assertTrue("no frames on " + backend,
                     analyzed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-            camera.stopFrameAnalysis();
+            onMain(camera::stopFrameAnalysis);
         });
 
         assertNotNull(size.get());
@@ -470,6 +550,9 @@ public final class BackendMatrixDeviceTest {
      * reader of YUV planes behind that was handed buffers it could not lock, and the process
      * aborted in {@code getPlanes()}. The analyzer reads every frame's planes, as a detector
      * does.</p>
+     *
+     * <p>CameraX reads the frames through an analysis of its own, which it never shares, so they
+     * keep coming while it records. Camera2 does once a recording carries its stream (#173).</p>
      */
     @Test
     public void frameAnalysisReadsEveryFrameThroughARecording() throws Exception {
@@ -477,35 +560,157 @@ public final class BackendMatrixDeviceTest {
         DeviceState.assumeTheBackendCanRecord(backend);
         File file = temporaryFile(".mp4");
         AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger whileRecording = new AtomicInteger();
         CountDownLatch finished = new CountDownLatch(1);
 
         withOpenCamera(camera -> {
             Assume.assumeTrue(backend + " cannot analyze frames at all",
-                    camera.startFrameAnalysis(frame -> {
+                    onMain(() -> camera.startFrameAnalysis(frame -> {
                         // Reading a plane is what fails on a buffer that cannot be locked.
+                        frame.getImage().getPlanes()[0].getBuffer().get(0);
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480)))));
+            awaitFrames(analyzed, 2);
+            onMain(() -> {
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
+
+                    @Override public void onVideoCaptured(File saved) {
+                        finished.countDown();
+                    }
+
+                    @Override public void onFailure() {
+                        finished.countDown();
+                    }
+                });
+                camera.startRecording(file);
+            });
+            awaitRecording(camera);
+            // Past the rebind, so the count is of frames from the recording's own bind.
+            sleep(500);
+            int atStart = analyzed.get();
+            sleep(2_500);
+            whileRecording.set(analyzed.get() - atStart);
+            onMain(camera::stopRecording);
+            assertTrue("the recording never reported on " + backend,
+                    finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            awaitFrames(analyzed, analyzed.get() + 2);
+            onMain(camera::stopFrameAnalysis);
+        });
+
+        Log.i(TAG, backend + " analyzed " + whileRecording.get() + " frames while recording");
+        if (backend == CameraView.Backend.CAMERA_X) {
+            assertTrue("frames stopped while " + backend + " recorded",
+                    whileRecording.get() >= 2);
+        }
+    }
+
+    /**
+     * Frame analysis carries on through a switch to the other lens and back asked for off the
+     * main thread, as it does through one asked for on it. On Camera2 it stopped once the switch
+     * came back to the back lens.
+     */
+    @Test
+    public void frameAnalysisSurvivesALensSwitchFromAnotherThread() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        AtomicInteger analyzed = new AtomicInteger();
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this device has no front camera",
+                    onMain(camera::hasFrontFacingCamera));
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    camera.startFrameAnalysis(frame -> {
                         frame.getImage().getPlanes()[0].getBuffer().get(0);
                         analyzed.incrementAndGet();
                     }, new FrameStream.Params().setMaxSize(new Size(640, 480))));
             awaitFrames(analyzed, 2);
-            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                @Override public void onVideoConfirmation() {}
-
-                @Override public void onVideoCaptured(File saved) {
-                    finished.countDown();
-                }
-
-                @Override public void onFailure() {
-                    finished.countDown();
-                }
-            });
-            camera.startRecording(file);
-            sleep(3_000);
-            camera.stopRecording();
-            assertTrue("the recording never reported on " + backend,
-                    finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            // This is the test's own thread, not the main one.
+            assertFalse(Looper.myLooper() == Looper.getMainLooper());
+            camera.toggleCamera();
+            awaitLens(camera, true);
             awaitFrames(analyzed, analyzed.get() + 2);
-            camera.stopFrameAnalysis();
+            camera.toggleCamera();
+            awaitLens(camera, false);
+            awaitFrames(analyzed, analyzed.get() + 10);
+            onMain(camera::stopFrameAnalysis);
         });
+    }
+
+    /**
+     * Frame analysis follows a lens switch: the frames after it say they come from the new lens,
+     * and from the old one again after switching back.
+     */
+    @Test
+    public void frameAnalysisFollowsALensSwitch() throws Exception {
+        DeviceState.assumeYuvBuffersWork();
+        AtomicInteger analyzed = new AtomicInteger();
+        AtomicInteger mirroredFrames = new AtomicInteger();
+        AtomicInteger rotation = new AtomicInteger(-1);
+
+        withOpenCamera(camera -> {
+            Assume.assumeTrue("this device has only one camera",
+                    onMain(camera::hasFrontFacingCamera));
+            Assume.assumeTrue(backend + " cannot analyze frames at all",
+                    onMain(() -> camera.startFrameAnalysis(frame -> {
+                        rotation.set(frame.getRotationDegrees());
+                        if (frame.isMirrored()) {
+                            mirroredFrames.incrementAndGet();
+                        }
+                        analyzed.incrementAndGet();
+                    }, new FrameStream.Params().setMaxSize(new Size(640, 480)))));
+            awaitFrames(analyzed, 2);
+            assertEquals("the back lens's frames are not mirrored on " + backend,
+                    0, mirroredFrames.get());
+            int backRotation = rotation.get();
+
+            // On the main thread, as an app switches lenses.
+            onMain(camera::toggleCamera);
+            awaitCount(mirroredFrames, 2, "mirrored frames after switching to the front lens");
+            int frontRotation = rotation.get();
+            Log.i(TAG, backend + " frame rotation: back " + backRotation + ", front "
+                    + frontRotation);
+
+            onMain(camera::toggleCamera);
+            // Past the switch, so every frame counted after is the back lens's.
+            sleep(1_500);
+            int mirroredBefore = mirroredFrames.get();
+            int analyzedBefore = analyzed.get();
+            awaitFrames(analyzed, analyzedBefore + 2);
+            assertEquals("the frames say they come from the back lens again on " + backend,
+                    mirroredBefore, mirroredFrames.get());
+            assertEquals("and turn as the back lens's did", backRotation, rotation.get());
+            onMain(camera::stopFrameAnalysis);
+        });
+    }
+
+    /** Waits for a counter to reach this many. */
+    private void awaitCount(AtomicInteger counter, int count, String what) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (counter.get() < count && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue("only " + counter.get() + " of " + count + " " + what + " on " + backend,
+                counter.get() >= count);
+    }
+
+    /** Waits for the camera to say it is recording. */
+    private void awaitRecording(CameraView camera) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (!onMain(camera::isRecording) && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertTrue(backend + " never started recording", onMain(camera::isRecording));
+    }
+
+    /** Waits for the camera to be open on the lens facing this way. */
+    private void awaitLens(CameraView camera, boolean front) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (!onMain(() -> camera.isUsingFrontFacingCamera() == front && camera.isOpen())
+                && SystemClock.uptimeMillis() < deadline) {
+            sleep(50);
+        }
+        assertEquals("the lens never switched on " + backend,
+                front, onMain(camera::isUsingFrontFacingCamera));
     }
 
     /** Waits for the analyzer to have counted this many frames. */
@@ -526,13 +731,13 @@ public final class BackendMatrixDeviceTest {
         AtomicInteger bytes = new AtomicInteger();
 
         withOpenCamera(camera -> {
-            VideoStream video = camera.stream(new VideoStream.Params.Builder()
+            VideoStream video = onMain(() -> camera.stream(new VideoStream.Params.Builder()
                     .setAudioEnabled(false)
                     .setMaxSize(new Size(640, 480))
                     .setBitRate(1_000_000)
                     .setIFrameInterval(1)
                     .setIsLossy(true)
-                    .build());
+                    .build()));
             held.set(video);
             Thread reader = new Thread(() -> {
                 byte[] chunk = new byte[8192];
@@ -568,19 +773,25 @@ public final class BackendMatrixDeviceTest {
         AtomicBoolean faces = new AtomicBoolean();
 
         withOpenCamera(camera -> {
-            maxZoom.set(camera.getMaxZoomLevel());
-            camera.setZoomLevel(maxZoom.get() / 2);
+            onMain(() -> {
+                maxZoom.set(camera.getMaxZoomLevel());
+                camera.setZoomLevel(maxZoom.get() / 2);
+            });
             sleep(500);
             // Away from the OFF the harness set, so a setter that did nothing would be
             // visible. Choosing a mode does not light anything; only a capture does, and this
             // test takes no picture.
-            camera.setFlash(CameraView.Flash.ON);
+            onMain(() -> camera.setFlash(CameraView.Flash.ON));
             sleep(200);
-            flash.set(camera.getFlash());
-            camera.setFlash(CameraView.Flash.OFF);
+            onMain(() -> {
+                flash.set(camera.getFlash());
+                camera.setFlash(CameraView.Flash.OFF);
+            });
             sleep(200);
-            flashAfterOff.set(camera.getFlash());
-            faces.set(camera.isFaceDetectionSupported());
+            onMain(() -> {
+                flashAfterOff.set(camera.getFlash());
+                faces.set(camera.isFaceDetectionSupported());
+            });
         });
 
         assertTrue("every backend scales zoom the same way on " + backend, maxZoom.get() > 0);
@@ -619,7 +830,8 @@ public final class BackendMatrixDeviceTest {
 
         withOpenCamera(camera -> {
             if (front) {
-                Assume.assumeTrue("this device has no front camera", camera.hasFrontFacingCamera());
+                Assume.assumeTrue("this device has no front camera",
+                        onMain(camera::hasFrontFacingCamera));
                 switchToTheFrontCamera(camera, backend);
             }
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
@@ -690,20 +902,21 @@ public final class BackendMatrixDeviceTest {
 
             if (DeviceState.canRecord(backend)) {
                 CountDownLatch recorded = new CountDownLatch(1);
-                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-                    @Override public void onVideoConfirmation() {}
-
-                    @Override public void onVideoCaptured(File saved) {
-                        recorded.countDown();
-                    }
-
-                    @Override public void onFailure() {
-                        recorded.countDown();
-                    }
-                });
                 File video = temporaryFile(".mp4");
-                InstrumentationRegistry.getInstrumentation().runOnMainSync(
-                        () -> camera.startRecording(video));
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
+
+                        @Override public void onVideoCaptured(File saved) {
+                            recorded.countDown();
+                        }
+
+                        @Override public void onFailure() {
+                            recorded.countDown();
+                        }
+                    });
+                    camera.startRecording(video);
+                });
                 sleep(2_000);
                 AtomicBoolean stillRecording = new AtomicBoolean();
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
@@ -711,8 +924,8 @@ public final class BackendMatrixDeviceTest {
                         refusals.put("during a recording", refusedCount(camera, directory));
                         stillRecording.set(camera.isRecording());
                     }
+                    camera.stopRecording();
                 });
-                camera.stopRecording();
                 assertTrue("the recording never reported on " + backend,
                         recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
                 if (refusals.containsKey("during a recording")) {
@@ -797,11 +1010,12 @@ public final class BackendMatrixDeviceTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(
                 () -> camera.setLensFacing(CameraView.LensFacing.FRONT));
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
-        while (!(camera.isUsingFrontFacingCamera() && camera.isOpen())
+        while (!onMain(() -> camera.isUsingFrontFacingCamera() && camera.isOpen())
                 && System.currentTimeMillis() < deadline) {
             sleep(100);
         }
-        assertTrue(which + " never reached the front camera", camera.isUsingFrontFacingCamera());
+        assertTrue(which + " never reached the front camera",
+                onMain(camera::isUsingFrontFacingCamera));
         // What a camera reports is read once it is configured, not as soon as it is chosen.
         sleep(2_000);
     }
@@ -841,26 +1055,31 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<String> offered = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            int exposure = camera.getMaxExposureCompensation() / 2;
-            if (camera.isExposureCompensationSupported()) {
-                camera.setExposureCompensation(exposure);
-            }
-            if (camera.isLowLightBoostSupported()) {
-                camera.setLowLightBoostEnabled(true);
-            }
-            // Stabilization last, because it rebuilds the session and what was set before it has
-            // to survive that, including a request the camera has not confirmed yet.
-            if (camera.isStabilizationSupported()) {
-                camera.setStabilizationEnabled(true);
-            }
+            int exposure = onMain(() -> {
+                int half = camera.getMaxExposureCompensation() / 2;
+                if (camera.isExposureCompensationSupported()) {
+                    camera.setExposureCompensation(half);
+                }
+                if (camera.isLowLightBoostSupported()) {
+                    camera.setLowLightBoostEnabled(true);
+                }
+                // Stabilization last, because it rebuilds the session and what was set before it
+                // has to survive that, including a request the camera has not confirmed yet.
+                if (camera.isStabilizationSupported()) {
+                    camera.setStabilizationEnabled(true);
+                }
+                return half;
+            });
             // Long enough for the rebuilt session to be configured and confirm the others.
             sleep(3_000);
-            offered.set("exposure=" + (camera.isExposureCompensationSupported() ? exposure : 0)
-                    + " stabilization=" + camera.isStabilizationSupported()
-                    + " lowLightBoost=" + camera.isLowLightBoostSupported());
-            accepted.set("exposure=" + camera.getExposureCompensation()
-                    + " stabilization=" + camera.isStabilizationEnabled()
-                    + " lowLightBoost=" + camera.isLowLightBoostEnabled());
+            onMain(() -> {
+                offered.set("exposure=" + (camera.isExposureCompensationSupported() ? exposure : 0)
+                        + " stabilization=" + camera.isStabilizationSupported()
+                        + " lowLightBoost=" + camera.isLowLightBoostSupported());
+                accepted.set("exposure=" + camera.getExposureCompensation()
+                        + " stabilization=" + camera.isStabilizationEnabled()
+                        + " lowLightBoost=" + camera.isLowLightBoostEnabled());
+            });
             Log.i(TAG, backend + " controls offered: " + offered.get());
 
             picture.set(takePicture(camera, temporaryFile(".jpg")));
@@ -889,14 +1108,16 @@ public final class BackendMatrixDeviceTest {
         AtomicReference<File> picture = new AtomicReference<>();
 
         withOpenCamera(camera -> {
-            Assume.assumeTrue("this camera has no flash to light", camera.hasFlash());
-            camera.setTorchEnabled(true);
+            onMain(() -> {
+                Assume.assumeTrue("this camera has no flash to light", camera.hasFlash());
+                camera.setTorchEnabled(true);
+            });
             sleep(500);
-            lit.set(camera.isTorchEnabled());
+            lit.set(onMain(camera::isTorchEnabled));
             try {
                 picture.set(takePicture(camera, temporaryFile(".jpg")));
             } finally {
-                camera.setTorchEnabled(false);
+                onMain(() -> camera.setTorchEnabled(false));
             }
         });
 
@@ -911,13 +1132,17 @@ public final class BackendMatrixDeviceTest {
         CameraView.setDefaultBackend(which);
         Map<CameraView.LensFacing, String> controls = new LinkedHashMap<>();
         withOpenCamera(camera -> {
-            Assume.assumeTrue(which + " cannot run here", camera.getBackend() == which);
-            controls.put(CameraView.LensFacing.BACK, describeControls(which, camera));
-            if (!camera.hasFrontFacingCamera()) {
+            boolean front = onMain(() -> {
+                Assume.assumeTrue(which + " cannot run here", camera.getBackend() == which);
+                controls.put(CameraView.LensFacing.BACK, describeControls(which, camera));
+                return camera.hasFrontFacingCamera();
+            });
+            if (!front) {
                 return;
             }
             switchToTheFrontCamera(camera, which);
-            controls.put(CameraView.LensFacing.FRONT, describeControls(which, camera));
+            controls.put(CameraView.LensFacing.FRONT,
+                    onMain(() -> describeControls(which, camera)));
         });
         return controls;
     }
@@ -938,19 +1163,21 @@ public final class BackendMatrixDeviceTest {
     private File takePicture(CameraView camera, File file) throws InterruptedException {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
-        camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-            @Override public void onImageConfirmation() {}
+        onMain(() -> {
+            camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                @Override public void onImageConfirmation() {}
 
-            @Override public void onImageCaptured(File saved) {
-                captured.set(saved);
-                finished.countDown();
-            }
+                @Override public void onImageCaptured(File saved) {
+                    captured.set(saved);
+                    finished.countDown();
+                }
 
-            @Override public void onFailure() {
-                finished.countDown();
-            }
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.takePicture(file);
         });
-        camera.takePicture(file);
         assertTrue("the capture never reported on " + backend,
                 finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         return captured.get();
@@ -960,21 +1187,23 @@ public final class BackendMatrixDeviceTest {
     private File record(CameraView camera, File file) throws InterruptedException {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> recorded = new AtomicReference<>();
-        camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
-            @Override public void onVideoConfirmation() {}
+        onMain(() -> {
+            camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                @Override public void onVideoConfirmation() {}
 
-            @Override public void onVideoCaptured(File saved) {
-                recorded.set(saved);
-                finished.countDown();
-            }
+                @Override public void onVideoCaptured(File saved) {
+                    recorded.set(saved);
+                    finished.countDown();
+                }
 
-            @Override public void onFailure() {
-                finished.countDown();
-            }
+                @Override public void onFailure() {
+                    finished.countDown();
+                }
+            });
+            camera.startRecording(file);
         });
-        camera.startRecording(file);
         sleep(4_000);
-        camera.stopRecording();
+        onMain(camera::stopRecording);
         assertTrue("the recording never reported on " + backend,
                 finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         return recorded.get();
@@ -997,6 +1226,7 @@ public final class BackendMatrixDeviceTest {
 
         withOpenCamera(camera -> {
             CountDownLatch changed = new CountDownLatch(1);
+            AtomicReference<Float> before = new AtomicReference<>();
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 range.set(new float[] {camera.getMinZoomRatio(), camera.getMaxZoomRatio()});
                 labelled.set(camera.getZoomPresets());
@@ -1015,10 +1245,11 @@ public final class BackendMatrixDeviceTest {
                         changed.countDown();
                     }
                 });
+                before.set(camera.getZoomRatio());
             });
             Log.i(TAG, backend + " zooms " + range.get()[0] + "x to " + range.get()[1]
                     + "x with presets " + labelled.get());
-            if (target.get() <= camera.getZoomRatio()) {
+            if (target.get() <= before.get()) {
                 return;
             }
 
@@ -1026,7 +1257,7 @@ public final class BackendMatrixDeviceTest {
                     () -> camera.setZoomRatio(target.get()));
             assertTrue("the zoom never reported reaching " + target.get() + "x on " + backend,
                     changed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-            zoomed.set(camera.getZoomRatio());
+            zoomed.set(onMain(camera::getZoomRatio));
             Log.i(TAG, backend + " asked for " + target.get() + "x and reads "
                     + zoomed.get() + "x");
         });
@@ -1049,6 +1280,54 @@ public final class BackendMatrixDeviceTest {
             assertEquals("the zoom reads back as asked on " + backend,
                     target.get(), zoomed.get(), ZOOM_TOLERANCE * target.get());
         }
+    }
+
+    /**
+     * The angle of view every backend reports is the one the lens's own calibration gives, where
+     * the back camera publishes one: it is what places anything drawn over the preview by
+     * bearing, a sweep's guide among them. The old camera API reports the angle the vendor's
+     * shim chose, which is only logged.
+     */
+    @Test
+    public void theAngleOfViewComesFromTheLensCalibration() throws Exception {
+        AtomicReference<float[]> reported = new AtomicReference<>();
+        withOpenCamera(camera -> InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                () -> reported.set(new float[] {camera.getHorizontalFieldOfView(),
+                        camera.getVerticalFieldOfView(), camera.getZoomRatio()})));
+        float across = reported.get()[0];
+        float down = reported.get()[1];
+        Log.i(TAG, backend + " on " + Build.MODEL + " sees " + across + " by " + down
+                + " degrees at " + reported.get()[2] + "x");
+        assertTrue("no angle of view on " + backend, across > 0f && down > 0f);
+        if (backend == CameraView.Backend.LEGACY || Build.VERSION.SDK_INT < 23
+                || Math.abs(reported.get()[2] - 1f) > 0.01f) {
+            return;
+        }
+        CameraManager manager = ApplicationProvider.getApplicationContext()
+                .getSystemService(CameraManager.class);
+        CameraCharacteristics back = null;
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
+            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                back = characteristics;
+                break;
+            }
+        }
+        assertNotNull(back);
+        float[] intrinsics = back.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+        Rect active = back.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (intrinsics == null || active == null || intrinsics[0] <= 0f) {
+            Log.i(TAG, "The back camera publishes no calibration to compare with");
+            return;
+        }
+        double expectedAcross = Math.toDegrees(
+                2 * Math.atan(active.width() / (2.0 * intrinsics[0])));
+        double expectedDown = Math.toDegrees(
+                2 * Math.atan(active.height() / (2.0 * intrinsics[1])));
+        Log.i(TAG, "The calibration says " + expectedAcross + " by " + expectedDown);
+        assertEquals(backend + " across", expectedAcross, across, 0.1);
+        assertEquals(backend + " down", expectedDown, down, 0.1);
     }
 
     /** What a test does with an open camera. */

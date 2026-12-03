@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.pano;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 /**
  * One frame kept from a sweep for stitching: how it was taken, and where it ends up pointing once
@@ -44,6 +45,9 @@ final class StitchFrame {
     /** The lens's falloff towards the corners, as {@link Vignetting} fits it; none at first. */
     double[] vignetting = Vignetting.NONE;
 
+    /** How the frame is bent against parallax, as {@link MeshAligner} finds; null for none. */
+    @Nullable FrameMesh mesh;
+
     StitchFrame(@NonNull CameraPose pose, long timeMillis) {
         this.width = pose.width;
         this.height = pose.height;
@@ -56,6 +60,30 @@ final class StitchFrame {
                 pose.right[2], pose.down[2], pose.forward[2]};
         this.toWorld = sensorToWorld.clone();
         this.timeMillis = timeMillis;
+    }
+
+    /**
+     * The pixel of the frame that shows a world direction, as continuous coordinates from its
+     * top left corner, bent by its mesh.
+     *
+     * @param toCamera the transpose of {@link #toWorld}, which a caller drawing many pixels has
+     * @param scratch two doubles of scratch
+     * @return false when the direction is behind the camera
+     */
+    boolean pixel(@NonNull double[] toCamera, double east, double north, double up,
+            @NonNull double[] out, @NonNull double[] scratch) {
+        double x = toCamera[0] * east + toCamera[1] * north + toCamera[2] * up;
+        double y = toCamera[3] * east + toCamera[4] * north + toCamera[5] * up;
+        double z = toCamera[6] * east + toCamera[7] * north + toCamera[8] * up;
+        if (z <= 1e-6) {
+            return false;
+        }
+        out[0] = width / 2.0 + focal * x / z;
+        out[1] = height / 2.0 + focal * y / z;
+        if (mesh != null) {
+            mesh.source(out[0], out[1], out, scratch);
+        }
+        return true;
     }
 
     /** The world direction the lens looks along, once aligned. */

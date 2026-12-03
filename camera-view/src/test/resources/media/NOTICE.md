@@ -1,6 +1,6 @@
 # Test media
 
-Real-world files the metadata tests read, each unchanged from its source but for `rawpixls_canon_eos7dmk2_jxl_crop.dng`, a cut-down copy of a larger file, and `rawpixls_canon_eos7dmk2_jxl_cfa_crop.dng`, made from that copy. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
+Real-world files the metadata tests read, each unchanged from its source but for `cameraview_s25_dngcreator_crop.dng`, a crop of a larger capture, `rawpixls_canon_eos7dmk2_jxl_crop.dng`, a cut-down copy of a larger file, and `rawpixls_canon_eos7dmk2_jxl_cfa_crop.dng`, made from that copy. Every one is under a licence that allows it to be copied and redistributed; its source, licence and authors are below.
 
 | File | Source | Licence | Authors |
 |---|---|---|---|
@@ -95,6 +95,7 @@ Real-world files the metadata tests read, each unchanged from its source but for
 | `androidx_bear_vorbis_with_large_metadata.ogg` | https://raw.githubusercontent.com/androidx/media/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/test_data/src/test/assets/media/ogg/bear_vorbis_with_large_metadata.ogg | Apache-2.0 | The Android Open Source Project (androidx/media test data) |
 | `wavinfo_adm_test_bwf.wav` | https://raw.githubusercontent.com/iluvcapra/wavinfo/d7612f2fdfb8c01dea8e13385651528f1853a875/tests/test_files/adm/test_bwf.wav | MIT (wavinfo repo licence; recorder test files) | Jamie Hardt (iluvcapra/wavinfo) |
 | `chromium_colour_header_only.webm` | https://chromium.googlesource.com/chromium/src/+/7fada60b3bf162c09d03470e4093524204ad7b53/media/test/data/colour.webm | BSD-3-Clause (Chromium; media/test/data) | The Chromium Authors |
+| `cameraview_s25_dngcreator_crop.dng` | A RAW capture by this project's device tests on a Galaxy S25 Ultra (SM-S938U1), Camera2 through Android's DngCreator, cut to a 448x336 centre crop, still larger than the 256 KB the Exif reader reads ahead: every tag kept, with the size tags, strips, ActiveArea, DefaultCropSize and GainMap areas made to fit the crop | Apache-2.0 (this repository's) | CameraView contributors |
 | `libjxl_sunset_logo.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/sunset_logo/input.jxl | BSD-3-Clause (libjxl/conformance); the picture itself CC0, per the test case's `source` | the JPEG XL Project Authors; picture by Jon Sneyers |
 | `libjxl_bench_oriented_brg.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/bench_oriented_brg/input.jxl | BSD-3-Clause (libjxl/conformance) | the JPEG XL Project Authors |
 | `libjxl_alpha_premultiplied.jxl` | https://raw.githubusercontent.com/libjxl/conformance/b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/alpha_premultiplied/input.jxl | BSD-3-Clause (libjxl/conformance) | the JPEG XL Project Authors |

@@ -1,5 +1,8 @@
 package com.xlythe.view.camera.viewer;
 
+import static com.xlythe.view.camera.ImageViewPlacement.VIEW_HEIGHT;
+import static com.xlythe.view.camera.ImageViewPlacement.VIEW_WIDTH;
+import static com.xlythe.view.camera.ImageViewPlacement.assertPlaced;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -14,13 +17,18 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
 import android.os.Build;
+import com.xlythe.view.camera.PlaybackSession;
+import android.view.KeyEvent;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -33,9 +41,11 @@ import android.widget.ImageView;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ApplicationProvider;
 
+import com.xlythe.view.camera.ImageViewPlacement;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MediaTestFiles;
 import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -49,6 +59,7 @@ import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodecList;
 import org.robolectric.shadows.ShadowMediaExtractor;
+import org.robolectric.shadows.ShadowMediaMetadataRetriever;
 import org.robolectric.shadows.ShadowMediaPlayer;
 import org.robolectric.shadows.util.DataSource;
 
@@ -383,6 +394,46 @@ public class MediaViewTest {
         assertFalse(mView.hasFailed());
     }
 
+    /**
+     * A recording answers the playback keys while the view has focus, and the media keys of a
+     * headset or remote through a session from its first play.
+     */
+    @Test
+    public void aRecordingAnswersThePlaybackKeys() throws IOException {
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+        assertTrue(mView.isFocusable());
+
+        assertFalse(mView.isPlaying());
+        boolean answered = pressKey(KeyEvent.KEYCODE_SPACE);
+        assertTrue("Space plays: answered=" + answered + " content=" + mView.getContentView()
+                + " session=" + mView.getPlaybackSession(), mView.isPlaying());
+        assertTrue(pressKey(KeyEvent.KEYCODE_M));
+        assertTrue("M mutes", mView.isMuted());
+        assertTrue(pressKey(KeyEvent.KEYCODE_L));
+        assertTrue(pressKey(KeyEvent.KEYCODE_K));
+        assertFalse("K pauses", mView.isPlaying());
+        assertFalse("other keys pass through", pressKey(KeyEvent.KEYCODE_A));
+
+        PlaybackSession session = mView.getPlaybackSession();
+        assertNotNull("the first play claimed the media keys", session);
+        session.getCallback().onPlay();
+        assertTrue(mView.isPlaying());
+        session.getCallback().onPause();
+        assertFalse(mView.isPlaying());
+    }
+
+    /** Presses and lets go of a key, returning whether the view answered it. */
+    private boolean pressKey(int keyCode) {
+        long now = SystemClock.uptimeMillis();
+        boolean down = mView.onKeyDown(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        boolean up = mView.onKeyUp(keyCode,
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+        return down && up;
+    }
+
     /** A motion photo whose clip no decoder here takes stays on its still when held. */
     @Test
     @Config(sdk = 30)
@@ -619,6 +670,271 @@ public class MediaViewTest {
         assertFalse(other.isHoldingHdr());
     }
 
+    /**
+     * Every scale type is taken and handed to what shows: a picture, a motion photo's still, a
+     * cover, a video and an animation each take it on, set before they show or while they do.
+     */
+    @Test
+    public void everyScaleTypeReachesWhatShows() throws IOException {
+        assertEquals(ImageView.ScaleType.FIT_CENTER, mView.getScaleType());
+        byte[] clip = MediaTestFiles.mp4Clip(500);
+        byte[] motionPhoto = MediaTestFiles.concat(
+                jpeg(64, 48, MediaTestFiles.motionPhotoXmp(clip.length)), clip);
+        ImageView.ScaleType[] types = ImageView.ScaleType.values();
+        for (int i = 0; i < types.length; i++) {
+            ImageView.ScaleType type = types[i];
+            ImageView.ScaleType next = types[(i + 1) % types.length];
+            mView.setScaleType(type);
+            assertEquals(type, mView.getScaleType());
+
+            show(file(jpeg(64, 32, null), ".jpg"));
+            assertEquals(MediaView.PICTURE, mView.getMediaType());
+            LargeImageView picture = (LargeImageView) mView.getContentView();
+            assertEquals(type, picture.getScaleType());
+            mView.setScaleType(next);
+            assertEquals(next, picture.getScaleType());
+            mView.setScaleType(type);
+
+            show(file(motionPhoto, ".jpg"));
+            assertEquals(MediaView.MOTION_PHOTO, mView.getMediaType());
+            assertEquals(type, ((LargeImageView) mView.getContentView()).getScaleType());
+
+            show(file(MediaTestFiles.mp3WithCover(jpeg(20, 10, null)), ".mp3"));
+            ImageView cover = (ImageView) mView.getContentView();
+            assertEquals(type, cover.getScaleType());
+            mView.setScaleType(next);
+            assertEquals(next, cover.getScaleType());
+            mView.setScaleType(type);
+
+            show(file(MediaTestFiles.movie(), ".mp4"));
+            VideoView video = (VideoView) mView.getContentView();
+            assertEquals(type, video.getScaleType());
+            mView.setScaleType(next);
+            assertEquals(next, video.getScaleType());
+            mView.setScaleType(type);
+
+            show(file(ApngDecoderTest.everyOperation(), ".png"));
+            AnimationView animation = (AnimationView) mView.getContentView();
+            assertEquals(type, animation.getScaleType());
+            mView.setScaleType(next);
+            assertEquals(next, animation.getScaleType());
+        }
+    }
+
+    /** Sound with no cover shows the library's icon at its own size, whatever the scale type. */
+    @Test
+    public void theIconForSoundIsNotScaled() throws IOException {
+        mView.setScaleType(ImageView.ScaleType.FIT_XY);
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        assertEquals(ImageView.ScaleType.CENTER_INSIDE,
+                ((ImageView) mView.getContentView()).getScaleType());
+    }
+
+    /**
+     * A picture and a motion photo's still open where ImageView puts a picture of their size,
+     * for every scale type, landscape in a portrait view.
+     */
+    @Test
+    public void aPictureOpensWhereImageViewWouldPutIt() throws IOException {
+        portrait();
+        byte[] clip = MediaTestFiles.mp4Clip(500);
+        File picture = file(jpeg(640, 480, null), ".jpg");
+        File motionPhoto = file(MediaTestFiles.concat(
+                jpeg(640, 480, MediaTestFiles.motionPhotoXmp(clip.length)), clip), ".jpg");
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            mView.setScaleType(type);
+            for (File file : new File[] {picture, motionPhoto}) {
+                show(file);
+                portrait();
+                LargeImageView still = (LargeImageView) mView.getContentView();
+                awaitOpened(still);
+                Viewport viewport = still.mViewport;
+                RectF placed = new RectF(viewport.getX(), viewport.getY(),
+                        viewport.getX() + 640 * viewport.getScaleX(),
+                        viewport.getY() + 480 * viewport.getScaleY());
+                assertPlaced(type + " " + mView.getMediaType(),
+                        ImageViewPlacement.of(type, 640, 480, VIEW_WIDTH, VIEW_HEIGHT), placed,
+                        1e-2f);
+            }
+        }
+    }
+
+    /** An animation is drawn where ImageView puts a picture of its size, for every scale type. */
+    @Test
+    public void anAnimationIsDrawnWhereImageViewWouldPutIt() throws IOException {
+        portrait();
+        show(file(ApngDecoderTest.apng(64, 48, 0, null,
+                new ApngDecoderTest.FrameSpec(0, 0, 64, 48, Color.RED, 1, 10, 0, 0),
+                new ApngDecoderTest.FrameSpec(0, 0, 64, 48, Color.BLUE, 1, 10, 0, 0)), ".png"));
+        assertEquals(MediaView.ANIMATION, mView.getMediaType());
+        portrait();
+        AnimationView animation = (AnimationView) mView.getContentView();
+        Canvas canvas = new Canvas(Bitmap.createBitmap(VIEW_WIDTH, VIEW_HEIGHT,
+                Bitmap.Config.ARGB_8888));
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            mView.setScaleType(type);
+            animation.draw(canvas);
+            assertPlaced(type.toString(), ImageViewPlacement.of(type, 64, 48, VIEW_WIDTH,
+                    VIEW_HEIGHT), animation.getDrawnBounds(), 1e-3f);
+        }
+    }
+
+    /**
+     * Before its still opens, a motion photo's clip lands where ImageView puts a picture of its
+     * size; once it has, it covers the still wherever the still shows, whatever the two's
+     * resolutions.
+     */
+    @Test
+    public void aClipIsPlacedOverItsStill() {
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            for (int[] size : new int[][] {{640, 480}, {64, 48}, {1001, 333}}) {
+                assertPlaced(type + " " + size[0] + "x" + size[1],
+                        ImageViewPlacement.of(type, size[0], size[1], VIEW_WIDTH, VIEW_HEIGHT),
+                        clipPlaced(MediaView.clipTransform(size[0], size[1], VIEW_WIDTH,
+                                VIEW_HEIGHT, type, null, null)), 1e-2f);
+            }
+            // A 4032 x 3024 still with a 1440 x 1080 clip, the clip over the still.
+            RectF still = ImageViewPlacement.of(type, 4032, 3024, VIEW_WIDTH, VIEW_HEIGHT);
+            assertPlaced(type + " over its still", still, clipPlaced(MediaView.clipTransform(
+                    1440, 1080, VIEW_WIDTH, VIEW_HEIGHT, type, new int[] {4032, 3024}, still)),
+                    1e-2f);
+        }
+    }
+
+    /**
+     * Held, a motion photo plays its clip over its still where the scale type put the still:
+     * here a still four times the clip's size, which CENTER and MATRIX show by its pixels.
+     */
+    @Test
+    @Config(shadows = {ShadowAvailableTextureView.class})
+    public void aHeldClipPlaysOverItsStill() throws IOException {
+        // The clip's player never finishes preparing, so the clip stays up however long the
+        // test takes; where it is placed does not wait on its player.
+        ShadowMediaPlayer.setMediaInfoProvider(source -> new ShadowMediaPlayer.MediaInfo(4000, -1));
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(SOURCE),
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "160");
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(SOURCE),
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "120");
+        portrait();
+        byte[] clip = MediaTestFiles.mp4Clip(500);
+        File motionPhoto = file(MediaTestFiles.concat(
+                jpeg(640, 480, MediaTestFiles.motionPhotoXmp(clip.length)), clip), ".jpg");
+        File other = file(jpeg(64, 48, null), ".jpg");
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            mView.setScaleType(type);
+            show(other);
+            show(motionPhoto);
+            assertEquals(MediaView.MOTION_PHOTO, mView.getMediaType());
+            portrait();
+            awaitOpened((LargeImageView) mView.getContentView());
+            assertTrue(mView.performLongClick());
+            ShadowLooper.idleMainLooper();
+            portrait();
+            ShadowLooper.idleMainLooper();
+            TextureView texture = clipView();
+            assertPlaced(type.toString(),
+                    ImageViewPlacement.of(type, 640, 480, VIEW_WIDTH, VIEW_HEIGHT),
+                    clipPlaced(texture.getTransform(new Matrix())), 1e-2f);
+            long now = SystemClock.uptimeMillis();
+            mView.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 1, 1,
+                    0));
+        }
+        ShadowMediaMetadataRetriever.reset();
+    }
+
+    /** Where a clip lands in the portrait view: stretched over it, then moved by a transform. */
+    private static RectF clipPlaced(Matrix transform) {
+        RectF placed = new RectF(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+        transform.mapRect(placed);
+        return placed;
+    }
+
+    /** The view a held motion photo's clip plays in. */
+    private TextureView clipView() {
+        for (int i = 0; i < mView.getChildCount(); i++) {
+            if (mView.getChildAt(i) instanceof TextureView) {
+                return (TextureView) mView.getChildAt(i);
+            }
+        }
+        throw new AssertionError("No clip is playing");
+    }
+
+    /** android:scaleType takes every value it has, as ImageView reads them. */
+    @Test
+    public void readsEveryScaleTypeFromALayout() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String[] names = {"matrix", "fitXY", "fitStart", "fitCenter", "fitEnd", "center",
+                "centerCrop", "centerInside"};
+        for (String name : names) {
+            MediaView view = new MediaView(context, Robolectric.buildAttributeSet()
+                    .addAttribute(android.R.attr.scaleType, name)
+                    .build());
+            ImageView image = new ImageView(context, Robolectric.buildAttributeSet()
+                    .addAttribute(android.R.attr.scaleType, name)
+                    .build());
+            assertEquals(name, image.getScaleType(), view.getScaleType());
+        }
+    }
+
+    /** Sizes the view as a phone held upright shows media, and lays out what it shows. */
+    private void portrait() {
+        mView.setLayoutParams(new FrameLayout.LayoutParams(VIEW_WIDTH, VIEW_HEIGHT));
+        mView.measure(View.MeasureSpec.makeMeasureSpec(VIEW_WIDTH, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(VIEW_HEIGHT, View.MeasureSpec.EXACTLY));
+        mView.layout(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+    }
+
+    /** Waits for a picture, which opens on a thread of its own, to be placed. */
+    private static void awaitOpened(LargeImageView view) {
+        long deadline = System.currentTimeMillis() + 30_000;
+        while (!view.mViewport.isReady()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("The picture never opened");
+            }
+            ShadowLooper.idleMainLooper();
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    /** A video loops, set before it shows or while it does. */
+    @Test
+    public void aVideoCanLoop() throws IOException {
+        assertFalse(mView.isLooping());
+        mView.setLooping(true);
+        show(file(MediaTestFiles.movie(), ".mp4"));
+        VideoView video = (VideoView) mView.getContentView();
+        assertTrue(video.isLooping());
+
+        mView.setLooping(false);
+        assertFalse(mView.isLooping());
+        assertFalse(video.isLooping());
+    }
+
+    /** Sound plays at the volume asked for, kept between 0 and 1, then or once it is ready. */
+    @Test
+    public void soundPlaysAtTheVolumeAskedFor() throws IOException {
+        ShadowMediaPlayer[] created = new ShadowMediaPlayer[1];
+        ShadowMediaPlayer.setCreateListener((player, shadow) -> created[0] = shadow);
+        assertEquals(1f, mView.getVolume(), 0f);
+        mView.setVolume(0.3f);
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+        assertEquals(0.3f, created[0].getLeftVolume(), 1e-6f);
+        assertEquals(0.3f, created[0].getRightVolume(), 1e-6f);
+
+        mView.setVolume(2f);
+        assertEquals(1f, mView.getVolume(), 0f);
+        assertEquals(1f, created[0].getLeftVolume(), 1e-6f);
+        mView.setVolume(-1f);
+        assertEquals(0f, mView.getVolume(), 0f);
+        assertEquals(0f, created[0].getRightVolume(), 1e-6f);
+    }
+
     @SuppressWarnings("deprecation")
     private static void turnHdrOff(MediaView view) {
         view.setHdrEnabled(false);
@@ -651,6 +967,9 @@ public class MediaViewTest {
                 .addAttribute(com.xlythe.view.camera.R.attr.mediaProgressHeight, "4dp")
                 .addAttribute(com.xlythe.view.camera.R.attr.audioPlaceholder, "@null")
                 .addAttribute(com.xlythe.view.camera.R.attr.errorPlaceholder, "@null")
+                .addAttribute(android.R.attr.scaleType, "centerCrop")
+                .addAttribute(com.xlythe.view.camera.R.attr.mediaLooping, "true")
+                .addAttribute(com.xlythe.view.camera.R.attr.mediaVolume, "0.25")
                 .build();
         MediaView view = new MediaView(context, attributes);
         // @null takes the library's icons away; unset, they stay.
@@ -661,6 +980,9 @@ public class MediaViewTest {
         assertFalse(view.isHoldToPlayEnabled());
         assertFalse(view.isProgressVisible());
         assertTrue(view.isGyroscopeEnabled());
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.getScaleType());
+        assertTrue(view.isLooping());
+        assertEquals(0.25f, view.getVolume(), 1e-6f);
     }
 
     @Test
