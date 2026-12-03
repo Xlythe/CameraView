@@ -792,6 +792,11 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
+The voice a stream sends can be changed as it is spoken, into a robot, an echo or a phone call,
+the same voices a video export offers. It keeps its timing, so it stays in step with the picture.
+```java
+new VideoStream.Params.Builder().setVoice(VideoStream.VOICE_ROBOT).build();
+```
 In Compose, pass the same parameters to `cameraController.stream(params)`.
 
 

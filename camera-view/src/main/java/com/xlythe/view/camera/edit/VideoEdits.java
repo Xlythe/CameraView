@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoStream;
 
 import java.io.File;
 import java.lang.annotation.Retention;
@@ -38,14 +39,16 @@ public final class VideoEdits {
     @Retention(RetentionPolicy.SOURCE)
     public @interface Voice {}
 
+    // The same values as a stream's voices, from them, so the two cannot drift apart.
+
     /** The voice as it was recorded. The default. */
-    public static final int VOICE_NONE = 0;
+    public static final int VOICE_NONE = VideoStream.VOICE_NONE;
     /** A metallic robot, the voice ring modulated by a low hum. */
-    public static final int VOICE_ROBOT = 1;
+    public static final int VOICE_ROBOT = VideoStream.VOICE_ROBOT;
     /** The voice coming back a quarter of a second later, fainter each time. */
-    public static final int VOICE_ECHO = 2;
+    public static final int VOICE_ECHO = VideoStream.VOICE_ECHO;
     /** The narrow band of a phone call, without the voice's lows and highs. */
-    public static final int VOICE_PHONE = 3;
+    public static final int VOICE_PHONE = VideoStream.VOICE_PHONE;
 
     /** The lowest {@link Builder#setPitch pitch}: an octave down. */
     public static final float MIN_PITCH = 0.5f;
