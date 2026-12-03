@@ -298,7 +298,7 @@ public class CameraViewStateTest {
         AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(listener(new AtomicReference<>(), failures));
 
-        cameraView.onImageFailed();
+        cameraView.onImageFailed(new CameraError.Unknown("test"));
 
         assertEquals(1, failures.get());
     }

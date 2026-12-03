@@ -39,6 +39,7 @@ import androidx.annotation.NonNull;
 import androidx.camera.core.ImageCapture;
 
 import com.xlythe.view.camera.Burst;
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
@@ -355,7 +356,7 @@ public class CameraXHarnessTest {
         File video = File.createTempFile("harness", ".mp4");
         video.deleteOnExit();
 
-        module.onRecordingFinalized(video, false /* success */);
+        module.onRecordingFinalized(video, new CameraError.Unknown("test"));
         FakeCameraXHost.idle();
 
         assertTrue("the caller hears how the recording ended", heard.get());

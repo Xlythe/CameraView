@@ -646,12 +646,34 @@ public abstract class ICameraModule {
         });
     }
 
+    /**
+     * Reports a picture that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onImageFailed(CameraError)}.
+     */
+    @Deprecated
     public void onImageFailed() {
+        onImageFailed(new CameraError.Unknown("The picture failed"));
+    }
+
+    /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onImageFailed(@NonNull CameraError error) {
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null) {
             motionPhotos.fail();
         }
-        mView.onImageFailed();
+        mView.onImageFailed(error);
+    }
+
+    /**
+     * The error for a capture asked of a camera that is not open: the missing camera permission,
+     * why the camera failed, or that the capture was called off while it is closed or opening.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError notOpenError(@NonNull String message) {
+        return mView.notOpenError(message);
     }
 
     /** Called as a picture is exposed: the click plays, and the listener hears of it. */
@@ -1152,11 +1174,38 @@ public abstract class ICameraModule {
         return new SimpleDateFormat("yyyy", Locale.US).format(new Date(timestamp));
     }
 
+    /**
+     * Reports a recording that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onVideoFailed(CameraError)}.
+     */
+    @Deprecated
     public void onVideoFailed() {
+        onVideoFailed(new CameraError.Unknown("The recording failed"));
+    }
+
+    /** Reports a recording that failed, and why. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onVideoFailed(@NonNull CameraError error) {
         if (mMotion != null) {
             mMotion.discard();
         }
-        mView.onVideoFailed();
+        mView.onVideoFailed(error);
+    }
+
+    /**
+     * The error for a recorder that could not be prepared or started: the missing microphone
+     * permission, if it is missing, since a recorder asked for sound refuses without it; then the
+     * volume, if it is full; then the cause.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError recordingError(@NonNull String message, @Nullable File file,
+            @Nullable Throwable cause) {
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) {
+            return new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO, cause);
+        }
+        return CameraErrors.writeFailed(message, file, cause);
     }
 
     protected void onCameraError(Throwable error) {
