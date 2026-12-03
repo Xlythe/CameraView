@@ -644,6 +644,9 @@ public class CameraView extends FrameLayout {
     /** Follows the ambient sensors while the camera is open, for the backend to record. */
     private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
+    /** Follows which way the device points while the camera is open, for captures to record. */
+    private final CameraAttitude mCameraAttitude = new CameraAttitude(getContext());
+
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
@@ -1775,6 +1778,12 @@ public class CameraView extends FrameLayout {
         return mAmbientSensors;
     }
 
+    /** Read by {@link ICameraModule} for the way a capture's lens pointed. */
+    @NonNull
+    CameraAttitude getCameraAttitude() {
+        return mCameraAttitude;
+    }
+
     @MainThread
     protected void onOpen() {
         if (postedToMainThread("onOpen", () -> onOpen())) {
@@ -1786,6 +1795,7 @@ public class CameraView extends FrameLayout {
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
         mAmbientSensors.start();
+        mCameraAttitude.start();
     }
 
     /**
@@ -1816,6 +1826,7 @@ public class CameraView extends FrameLayout {
         stopFrameAnalysis();
         mLocationTracker.stop();
         mAmbientSensors.stop();
+        mCameraAttitude.stop();
         finishZoomAnimation();
         mCameraModule.close();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
@@ -1886,6 +1897,7 @@ public class CameraView extends FrameLayout {
             mCameraModule.pause();
         }
 
+        mCameraModule.noteCaptureStarting(file);
         mCameraModule.takePicture(file);
     }
 
@@ -2161,6 +2173,7 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        mCameraModule.noteCaptureStarting(file);
         mCameraModule.startRecording(file);
     }
 
