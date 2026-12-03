@@ -107,7 +107,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates, isManualFocusSupported,
+minimumFocusDistance and isFocusDistanceCalibrated.
 
 Pass onZoomChanged to hear the zoom ratio whenever it changes, a pinch included, so that buttons
 for zoomPresets can follow it. Writing it back into zoomRatio is safe, and animateZoom eases over
@@ -314,6 +315,19 @@ unsupported request is logged and dropped rather than applied.
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
+
+Focuses by hand at a distance in diopters (one over the distance in metres), from 0, infinity, to
+getMinimumFocusDistance(), the closest the lens focuses, as a pro camera's focus ring does. Focus
+peaking marks the edges in focus over the preview, in the theme's colorAccent or the
+focusPeakingColor attribute, on every camera and with autofocus too.
+```java
+if (mCameraView.isManualFocusSupported()) {
+  mCameraView.setFocusDistance(mCameraView.getMinimumFocusDistance() / 2);
+}
+mCameraView.setFocusPeakingEnabled(true);
+// Back to autofocus
+mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
+```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.

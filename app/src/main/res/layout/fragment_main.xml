@@ -96,6 +96,38 @@
             android:contentDescription="@string/palm_timer"
             android:visibility="gone" />
 
+        <!-- Manual focus, shown by MainFragment where the lens can be told where to focus -->
+        <LinearLayout
+            android:id="@+id/focus_control"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_above="@+id/exposure_control"
+            android:layout_centerHorizontal="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <!-- Focuses by hand, with peaking marking what is in focus -->
+            <CheckBox
+                android:id="@+id/manual_focus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/manual_focus"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <!-- From infinity at the left to the closest the lens focuses at the right -->
+            <SeekBar
+                android:id="@+id/focus_slider"
+                android:layout_width="200dp"
+                android:layout_height="48dp"
+                android:contentDescription="@string/focus_distance_description"
+                android:max="100"
+                android:visibility="gone" />
+
+        </LinearLayout>
+
         <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
         <LinearLayout
             android:id="@+id/exposure_control"

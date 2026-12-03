@@ -67,6 +67,18 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private TextView mExposureValue;
 
+    /** The manual focus row, shown only where the lens can be told where to focus. */
+    @Nullable
+    private View mFocusControl;
+
+    /** Focuses by hand, with peaking on, while checked. */
+    @Nullable
+    private CheckBox mManualFocus;
+
+    /** Picks the focus distance, from infinity at 0 to the closest at its maximum. */
+    @Nullable
+    private SeekBar mFocusSlider;
+
     /** Takes a DNG beside each JPEG, shown only where the camera can. */
     @Nullable
     private CheckBox mRaw;
@@ -123,6 +135,9 @@ public class MainFragment extends CameraFragment {
         mExposureControl = view.findViewById(R.id.exposure_control);
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
+        mFocusControl = view.findViewById(R.id.focus_control);
+        mManualFocus = view.findViewById(R.id.manual_focus);
+        mFocusSlider = view.findViewById(R.id.focus_slider);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
@@ -221,6 +236,34 @@ public class MainFragment extends CameraFragment {
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
+        mManualFocus.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView == null || mFocusSlider == null) {
+                return;
+            }
+            mFocusSlider.setVisibility(checked ? View.VISIBLE : View.GONE);
+            cameraView.setFocusPeakingEnabled(checked);
+            cameraView.setFocusDistance(checked
+                    ? focusDistance(mFocusSlider.getProgress(), mFocusSlider.getMax(),
+                            cameraView.getMinimumFocusDistance())
+                    : CameraView.FOCUS_DISTANCE_AUTO);
+        });
+        mFocusSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                CameraView cameraView = mCameraView;
+                if (fromUser && cameraView != null) {
+                    cameraView.setFocusDistance(focusDistance(progress, seekBar.getMax(),
+                            cameraView.getMinimumFocusDistance()));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
         Button burst = view.findViewById(R.id.burst);
         burst.setOnTouchListener((button, event) -> onBurstTouched(burst, event));
     }
@@ -280,6 +323,9 @@ public class MainFragment extends CameraFragment {
         mExposureControl = null;
         mExposureSlider = null;
         mExposureValue = null;
+        mFocusControl = null;
+        mManualFocus = null;
+        mFocusSlider = null;
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
@@ -301,6 +347,7 @@ public class MainFragment extends CameraFragment {
         }
         showZoomPresets();
         showExposureControl();
+        showFocusControl();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -311,9 +358,10 @@ public class MainFragment extends CameraFragment {
     protected void onToggle() {
         super.onToggle();
         // The presets belong to the lens, and the other one may have different stops. So may its
-        // exposure range and step.
+        // exposure range and step, and whether its lens can be focused by hand.
         showZoomPresets();
         showExposureControl();
+        showFocusControl();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -460,6 +508,31 @@ public class MainFragment extends CameraFragment {
         if (mExposureValue != null) {
             mExposureValue.setText(formatExposure(requireContext(), index, step));
         }
+    }
+
+    /** Shows the manual focus row where the lens can be focused by hand, and hides it elsewhere. */
+    @MainThread
+    private void showFocusControl() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mFocusControl == null || mManualFocus == null) {
+            return;
+        }
+        boolean supported = cameraView.isManualFocusSupported();
+        mFocusControl.setVisibility(supported ? View.VISIBLE : View.GONE);
+        if (!supported) {
+            // A lens that can't be focused by hand focuses itself, peaking and all.
+            mManualFocus.setChecked(false);
+        }
+    }
+
+    /**
+     * A slider's position as a focus distance in diopters: linear in diopters, which is how a lens
+     * moves, so the near end gets most of the travel as it does on a real focus ring.
+     */
+    @AnyThread
+    @VisibleForTesting
+    static float focusDistance(int progress, int max, float closest) {
+        return max <= 0 ? 0f : closest * progress / max;
     }
 
     /**
