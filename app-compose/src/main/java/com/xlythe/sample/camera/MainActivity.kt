@@ -97,6 +97,7 @@ import com.xlythe.view.camera.CaptureResult
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.CameraController
 import com.xlythe.compose.camera.CameraState
+import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.Permissions
@@ -390,6 +391,10 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         else -> PictureFormat.JPEG
                     },
                     motionPhotoEnabled = motionPhoto,
+                    // A swipe up or down, or two taps, switches cameras, as in Samsung's camera
+                    // and Instagram.
+                    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
+                    onGesture = { cameraController.value?.toggleCamera() },
                     slowMotionFrameRate = slowMotion,
                     state = cameraState,
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
