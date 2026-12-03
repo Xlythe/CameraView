@@ -212,6 +212,12 @@ final class MotionRecorder implements SensorEventListener {
     /** How many of {@link #mFrames} are in use. Guarded by this recorder. */
     private int mFrameCount;
 
+    /**
+     * How long the sensor took to read out the last frame heard of, in nanoseconds, or 0 until
+     * a backend says. Guarded by this recorder.
+     */
+    private long mReadoutNs;
+
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
 
@@ -266,9 +272,19 @@ final class MotionRecorder implements SensorEventListener {
         @NonNull
         final long[] frames;
 
+        /** How long the sensor took to read a frame out, in nanoseconds, or 0 if not said. */
+        final long readoutNs;
+
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
                 long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
                 @NonNull long[] frames) {
+            this(firstFrameNs, lastFrameNs, stopNs, framesShown, earliestNs, timeScale,
+                    uprightTurn, mirrored, frames, 0);
+        }
+
+        Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
+                long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
+                @NonNull long[] frames, long readoutNs) {
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
             this.stopNs = stopNs;
@@ -278,6 +294,7 @@ final class MotionRecorder implements SensorEventListener {
             this.uprightTurn = uprightTurn;
             this.mirrored = mirrored;
             this.frames = frames;
+            this.readoutNs = readoutNs;
         }
     }
 
@@ -314,6 +331,7 @@ final class MotionRecorder implements SensorEventListener {
         mRecorderStoppedItself = false;
         mLastFrameNs = -1;
         mFrameCount = 0;
+        mReadoutNs = 0;
         if (mSensorManager == null) {
             return;
         }
@@ -416,6 +434,7 @@ final class MotionRecorder implements SensorEventListener {
         mRecorderStoppedItself = false;
         mLastFrameNs = -1;
         mFrameCount = 0;
+        mReadoutNs = 0;
     }
 
     /**
@@ -513,7 +532,18 @@ final class MotionRecorder implements SensorEventListener {
         Arrays.sort(frames);
         return new Anchors(getStartNs(), stopKnown ? mLastFrameNs : -1,
                 stopKnown ? mRecorderStopNs : -1, mFramesShown, mStartNs, mTimeScale,
-                mUprightTurn, mFront && frontMirrored, frames);
+                mUprightTurn, mFront && frontMirrored, frames, mReadoutNs);
+    }
+
+    /**
+     * Notes how long the sensor took to read a frame out, from its first row to its last, as
+     * the camera reports it for each frame while recording.
+     */
+    @AnyThread
+    synchronized void onReadout(long readoutNs) {
+        if (mRecorderStartNs >= 0 && readoutNs > 0) {
+            mReadoutNs = readoutNs;
+        }
     }
 
     /**
@@ -584,11 +614,31 @@ final class MotionRecorder implements SensorEventListener {
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
                     + anchors.timeScale + "x, or the first frame after the recorder started, "
                     + anchors.firstFrameNs + " ns");
-            return write(video, readings, firstFrameNs, anchors.timeScale, pictureTurn);
+            boolean written = write(video, readings, firstFrameNs, anchors.timeScale,
+                    pictureTurn);
+            if (written) {
+                describeReadout(video, anchors.readoutNs, pictureTurn);
+            }
+            return written;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
         }
+    }
+
+    /**
+     * Writes beside the track how the sensor read each frame out: how long it took, and which
+     * way across the stored picture, which the stored picture's turn from the sensor's says.
+     */
+    @WorkerThread
+    private static void describeReadout(@NonNull File video, long readoutNs, int pictureTurn) {
+        VideoMetadata.Builder readout = new VideoMetadata.Builder()
+                .setLibraryKey(VideoMetadata.KEY_PICTURE_TURN, pictureTurn);
+        long readoutUs = Math.round(readoutNs / 1000.0);
+        if (readoutUs > 0) {
+            readout.set(VideoMetadata.Tag.CAMERA_FRAME_READOUT_TIME, Long.toString(readoutUs));
+        }
+        VideoMetadata.write(video, readout);
     }
 
     @Override

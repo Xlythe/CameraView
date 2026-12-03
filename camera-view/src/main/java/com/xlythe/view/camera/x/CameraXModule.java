@@ -4093,6 +4093,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             @NonNull CaptureRequest request, long timestamp, long frameNumber) {
                         onCameraFrame(timestamp);
                     }
+
+                    @WorkerThread
+                    @Override public void onCaptureCompleted(
+                            @NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+                        Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+                        if (skew != null) {
+                            onFrameReadout(skew);
+                        }
+                    }
                 });
     }
 
