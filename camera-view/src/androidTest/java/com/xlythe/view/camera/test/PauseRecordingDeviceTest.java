@@ -68,6 +68,12 @@ public final class PauseRecordingDeviceTest {
     /** How many times one recording is paused. */
     private static final int PAUSES = 3;
 
+    /**
+     * How long the pause before a stop lasts, beyond the time the recording took to start.
+     * Counted in the file, it would outrun that start and the largest gap between frames together.
+     */
+    private static final long STOP_PAUSE_MILLIS = 3_000;
+
     /** The instrumentation argument that keeps the recordings, on an emulator's synthetic scene. */
     private static final String KEEP_ARGUMENT = "keepRecordings";
 
@@ -141,14 +147,14 @@ public final class PauseRecordingDeviceTest {
     public void threePausesLeaveOneContinuousFile() throws Exception {
         File file = newFile();
         Recording recording = new Recording();
+        long startMillis;
         long recordedMillis = 0;
         long pausedMillis = 0;
         try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
             CameraView camera = recording.camera;
             boolean supported = onMain(camera::isRecordingPauseSupported);
             Assume.assumeTrue(backend + " cannot pause a recording on this device", supported);
-            onMain(() -> camera.startRecording(file));
-            awaitFirstBytes(camera, file);
+            startMillis = startRecording(camera, file);
             long origin = SystemClock.uptimeMillis();
             for (int i = 0; i < PAUSES; i++) {
                 recordedMillis += hold(RECORD_MILLIS);
@@ -176,8 +182,8 @@ public final class PauseRecordingDeviceTest {
         keep(saved, "three-pauses");
 
         Tracks tracks = Tracks.of(saved);
-        Log.i(TAG, String.format(Locale.US, "%s: recorded %d ms, paused %d ms; %s", backend,
-                recordedMillis, pausedMillis, tracks));
+        Log.i(TAG, String.format(Locale.US, "%s: started in %d ms, recorded %d ms, paused %d ms;"
+                + " %s", backend, startMillis, recordedMillis, pausedMillis, tracks));
         Log.i(TAG, backend + " pauses and resumes at " + recording.marks);
         assertTrue(backend + " recorded no frames", tracks.video.size() > 1);
         assertTrue(backend + " recorded no sound", tracks.audio.size() > 1);
@@ -196,12 +202,15 @@ public final class PauseRecordingDeviceTest {
             assertTrue(backend + " picture and sound drifted apart: " + tracks,
                     drift <= MAX_DRIFT_US);
         }
-        // Longer than the stretches recorded would be a pause in the file; recording starts a
-        // moment after the request, so the file can be a little shorter than them.
+        // Longer than the stretches recorded would be a pause in the file. The first stretch can
+        // run longer by the time the recording took to start, since the file starts at its first
+        // frame; recording starts a moment after the request, so the file can be a little
+        // shorter than them.
         long durationMillis = tracks.end(tracks.video) / 1000;
-        assertTrue(backend + " is " + durationMillis + " ms long after " + recordedMillis
-                        + " ms recorded and " + pausedMillis + " ms paused",
-                durationMillis < recordedMillis + PAUSE_MILLIS / 2
+        assertTrue(backend + " is " + durationMillis + " ms long after starting in " + startMillis
+                        + " ms, " + recordedMillis + " ms recorded and " + pausedMillis
+                        + " ms paused",
+                durationMillis < startMillis + recordedMillis + PAUSE_MILLIS / 2
                         && durationMillis > recordedMillis - RECORD_MILLIS);
     }
 
@@ -210,16 +219,16 @@ public final class PauseRecordingDeviceTest {
     public void aRecordingStoppedWhilePausedIsFinished() throws Exception {
         File file = newFile();
         Recording recording = new Recording();
+        long startMillis;
         long recordedMillis;
         try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
             CameraView camera = recording.camera;
             Assume.assumeTrue(backend + " cannot pause a recording on this device",
                     onMain(camera::isRecordingPauseSupported));
-            onMain(() -> camera.startRecording(file));
-            awaitFirstBytes(camera, file);
+            startMillis = startRecording(camera, file);
             recordedMillis = hold(RECORD_MILLIS);
             onMain(camera::pauseRecording);
-            hold(PAUSE_MILLIS);
+            hold(startMillis + STOP_PAUSE_MILLIS);
             onMain(camera::stopRecording);
             assertTrue("the recording never reported on " + backend,
                     recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
@@ -229,12 +238,16 @@ public final class PauseRecordingDeviceTest {
         }
         File saved = recording.saved.get();
         assertNotNull(backend + " reported a failure for a recording stopped while paused", saved);
+        keep(saved, "stopped-while-paused");
         Tracks tracks = Tracks.of(saved);
-        Log.i(TAG, backend + ": stopped while paused after " + recordedMillis + " ms; " + tracks);
+        Log.i(TAG, backend + ": stopped while paused after starting in " + startMillis
+                + " ms and recording " + recordedMillis + " ms; " + tracks);
+        // The file starts at its first frame, so it can run longer than what was recorded by the
+        // time the recording took to start. The pause counted in it would add more than that.
         long durationMillis = tracks.end(tracks.video) / 1000;
-        assertTrue(backend + " is " + durationMillis + " ms long after " + recordedMillis
-                        + " ms recorded and a pause", durationMillis < recordedMillis
-                        + PAUSE_MILLIS / 2);
+        assertTrue(backend + " is " + durationMillis + " ms long after starting in " + startMillis
+                        + " ms, " + recordedMillis + " ms recorded and a pause",
+                durationMillis < startMillis + recordedMillis + PAUSE_MILLIS / 2);
     }
 
     /**
@@ -384,6 +397,21 @@ public final class PauseRecordingDeviceTest {
         assertTrue("the camera never opened on " + backend + " "
                         + DeviceState.whyTheCameraMightNotOpen(),
                 recording.opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    /**
+     * Starts recording and waits for the first bytes, returning how long that took in
+     * milliseconds. The file starts at its first frame, which comes between the request and the
+     * first bytes: CameraX writes nothing until that frame is encoded and both tracks are added,
+     * which took up to 2.5 s on an emulator. So the file can hold up to this much more than the
+     * time held after its first bytes.
+     */
+    private long startRecording(@NonNull CameraView camera, @NonNull File file)
+            throws InterruptedException {
+        long asked = SystemClock.uptimeMillis();
+        onMain(() -> camera.startRecording(file));
+        awaitFirstBytes(camera, file);
+        return SystemClock.uptimeMillis() - asked;
     }
 
     /**
