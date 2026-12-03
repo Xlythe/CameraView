@@ -50,6 +50,7 @@ public class BurstMotionTest {
         module = new LegacyCameraModule(new CameraView(context));
         history = module.motionHistory();
         history.hold();
+        module.noteBurstCamera();
         start = SystemClock.elapsedRealtimeNanos();
     }
 
