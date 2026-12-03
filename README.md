@@ -41,6 +41,7 @@ The following permissions are required in your AndroidManfiest.xml
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 <uses-permission android:name="android.permission.VIBRATE" />
+<uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
 ```
@@ -807,7 +808,9 @@ boolean hdr = tags.getGainMap() != MediaTags.GAIN_MAP_NONE;
 original.copyTo(MediaTags.open(edited));
 ```
 Every video also records how the camera moved: its gyroscope and accelerometer readings, as the
-Camera Motion Metadata track Street View reads, each on the video's own clock.
+Camera Motion Metadata track Street View reads, each on the video's own clock. An app that declares
+`HIGH_SAMPLING_RATE_SENSORS` has them read as fast as the sensors go, rather than 200 times a
+second.
 ```java
 for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
     if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
