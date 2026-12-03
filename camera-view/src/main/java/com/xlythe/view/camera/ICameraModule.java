@@ -864,14 +864,14 @@ public abstract class ICameraModule {
 
     /**
      * How much longer the next recording shows a moment than it took: a slow-motion recording's
-     * capture rate over the rate it plays at, and 1 for any other.
+     * capture rate over the rate it plays at, one over a time-lapse's speed, and 1 for any other.
      */
     private double recordingTimeScale() {
         int frameRate = getSlowMotionFrameRate();
-        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
-            return 1;
+        if (frameRate > 0 && Build.VERSION.SDK_INT >= 21) {
+            return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
         }
-        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+        return 1d / getTimeLapseSpeed();
     }
 
     /**

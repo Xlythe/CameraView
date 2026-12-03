@@ -10,6 +10,7 @@ import android.content.Context;
 import android.media.MediaRecorder;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
@@ -25,6 +26,7 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * Who keeps a Camera2 time-lapse's frames, and what the recorder is told.
@@ -146,6 +148,30 @@ public class TimeLapseRecordingTest {
         module.setTimeLapseSpeed(10);
 
         assertNull("the recording under way keeps every frame", recordingTimeLapse());
+    }
+
+    /**
+     * A time-lapse shows a moment for a speed's worth less time than it took, so the motion
+     * recorded with it is spread over that much less of the movie.
+     */
+    @Test
+    public void aTimeLapsesMotionIsTimedAtItsSpeed() throws ReflectiveOperationException {
+        module.setTimeLapseSpeed(10);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        Method startMotion = ICameraModule.class.getDeclaredMethod("startRecordingMotion");
+        startMotion.setAccessible(true);
+        startMotion.invoke(module);
+
+        Object motion = field(ICameraModule.class, module, "mMotion");
+        try {
+            assertEquals(0.1, (double) field(motion.getClass(), motion, "mTimeScale"), 1e-9);
+        } finally {
+            Method discard = motion.getClass().getDeclaredMethod("discard");
+            discard.setAccessible(true);
+            discard.invoke(motion);
+        }
     }
 
     /** The session the module is recording through. */
