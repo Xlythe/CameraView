@@ -29,10 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
@@ -635,7 +635,6 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
-    @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
         val view = getView()
@@ -643,17 +642,15 @@ private class CameraControllerImpl(
             Log.e(TAG, "View not available for enterBarcodeScanner")
             return
         }
-        val requested = if (formats.isNotEmpty()) {
-            formats
+        // The view takes its first format apart from the rest. The formats are passed on as the
+        // caller gave them, so they keep their @Barcode.Format, with QR codes for none.
+        val entered = if (formats.isEmpty()) {
+            view.enterBarcodeScanner({ barcodes -> listener(barcodes) }, Barcode.Format.QR_CODE)
         } else {
-            intArrayOf(Barcode.Format.QR_CODE)
+            view.enterBarcodeScanner({ barcodes -> listener(barcodes) }, formats[0],
+                *formats.copyOfRange(1, formats.size))
         }
-        val rest = if (requested.size > 1) {
-            requested.sliceArray(1 until requested.size)
-        } else {
-            IntArray(0)
-        }
-        if (!view.enterBarcodeScanner({ barcodes -> listener(barcodes) }, requested[0], *rest)) {
+        if (!entered) {
             Log.w(TAG, "Barcode scanning is unavailable on this device")
         }
     }

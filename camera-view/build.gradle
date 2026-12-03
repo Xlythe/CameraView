@@ -226,6 +226,7 @@ def rangedModules = [
         'androidx.camera:camera-video',
         'androidx.activity:activity-compose',
         'androidx.lifecycle:lifecycle-runtime-ktx',
+        'androidx.lifecycle:lifecycle-runtime-compose',
         'androidx.media3:media3-transformer',
         'androidx.media3:media3-effect',
 ] as Set
@@ -287,6 +288,8 @@ dependencies {
         api 'androidx.camera:camera-video:[1.7.0,)'
         api 'androidx.activity:activity-compose:[1.13.0,)'
         api 'androidx.lifecycle:lifecycle-runtime-ktx:[2.11.1,)'
+        // Named for LocalLifecycleOwner, which Compose UI moved here; it already came with it.
+        api 'androidx.lifecycle:lifecycle-runtime-compose:[2.11.1,)'
         api 'androidx.media3:media3-transformer:[1.11.1,)'
         api 'androidx.media3:media3-effect:[1.11.1,)'
     }
