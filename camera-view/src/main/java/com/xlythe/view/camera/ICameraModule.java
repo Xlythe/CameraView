@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -78,6 +79,15 @@ public abstract class ICameraModule {
     private boolean mStabilizationEnabled;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
+    /** The white balance preset asked for. See {@link CameraView#setWhiteBalance}. */
+    private CameraView.WhiteBalance mWhiteBalance = CameraView.WhiteBalance.AUTO;
+    /**
+     * The colour temperature asked for, in kelvin, or {@link CameraView#COLOR_TEMPERATURE_AUTO}
+     * for the preset. See {@link CameraView#setColorTemperature}.
+     */
+    private int mColorTemperature = CameraView.COLOR_TEMPERATURE_AUTO;
+    /** The tint asked for with a colour temperature, from -50 to 50. */
+    private int mColorTint;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
     /** Whether continuous torch illumination is requested. */
@@ -1097,6 +1107,86 @@ public abstract class ICameraModule {
     public synchronized boolean isExposureCompensationSupported() {
         return false;
     }
+
+    /** Asks for a white balance preset. See {@link CameraView#setWhiteBalance}. */
+    @MainThread
+    public void setWhiteBalance(@NonNull CameraView.WhiteBalance whiteBalance) {
+        if (mWhiteBalance != whiteBalance) {
+            mWhiteBalance = whiteBalance;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The white balance preset asked for, whether or not the camera offers it. */
+    @MainThread
+    @NonNull
+    public CameraView.WhiteBalance getWhiteBalance() {
+        return mWhiteBalance;
+    }
+
+    /** The presets the open camera offers, which always include auto. */
+    @MainThread
+    @NonNull
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        return EnumSet.of(CameraView.WhiteBalance.AUTO);
+    }
+
+    /**
+     * Asks for a colour temperature, or {@link CameraView#COLOR_TEMPERATURE_AUTO} for the preset.
+     * See {@link CameraView#setColorTemperature}.
+     */
+    @MainThread
+    public void setColorTemperature(int kelvin) {
+        int temperature = Math.max(CameraView.COLOR_TEMPERATURE_AUTO, kelvin);
+        if (mColorTemperature != temperature) {
+            mColorTemperature = temperature;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The colour temperature asked for, as given, or 0 for the preset. */
+    @MainThread
+    public int getColorTemperature() {
+        return mColorTemperature;
+    }
+
+    /** Asks for a tint to a colour temperature, held to -50 to 50. */
+    @MainThread
+    public void setColorTint(int tint) {
+        int clamped = Math.max(-50, Math.min(50, tint));
+        if (mColorTint != clamped) {
+            mColorTint = clamped;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The tint asked for with a colour temperature. */
+    @MainThread
+    public int getColorTint() {
+        return mColorTint;
+    }
+
+    /** Whether the open camera balances white for a colour temperature of the app's. */
+    @MainThread
+    public boolean isColorTemperatureSupported() {
+        return false;
+    }
+
+    /** The warmest light the open camera balances for, in kelvin, or 0 where it can't. */
+    @MainThread
+    public int getMinColorTemperature() {
+        return 0;
+    }
+
+    /** The coolest light the open camera balances for, in kelvin, or 0 where it can't. */
+    @MainThread
+    public int getMaxColorTemperature() {
+        return 0;
+    }
+
+    /** Called when the preset, the colour temperature or the tint changes, to apply it. */
+    @MainThread
+    protected void onWhiteBalanceChanged() {}
 
     /**
      * Holds auto-exposure and auto white balance where they have settled, or lets them run again.

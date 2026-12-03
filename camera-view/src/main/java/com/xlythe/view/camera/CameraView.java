@@ -169,6 +169,12 @@ public class CameraView extends FrameLayout {
     public static final int INDEFINITE_VIDEO_DURATION = -1;
     public static final int INDEFINITE_VIDEO_SIZE = -1;
 
+    /**
+     * The colour temperature that leaves white balance to the preset from
+     * {@link #setWhiteBalance}. See {@link #setColorTemperature}.
+     */
+    public static final int COLOR_TEMPERATURE_AUTO = 0;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -255,6 +261,12 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_STABILIZATION = "stabilization";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
+    /** Saved-state key for the white balance preset. */
+    private static final String EXTRA_WHITE_BALANCE = "white_balance";
+    /** Saved-state key for the colour temperature. */
+    private static final String EXTRA_COLOR_TEMPERATURE = "color_temperature";
+    /** Saved-state key for the colour tint. */
+    private static final String EXTRA_COLOR_TINT = "color_tint";
     /** Saved-state key for torch state. */
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
@@ -327,6 +339,41 @@ public class CameraView extends FrameLayout {
         static Quality fromId(int id) {
             for (Quality q : values()) {
                 if (q.id == id) return q;
+            }
+            throw new IllegalArgumentException();
+        }
+    }
+
+    /**
+     * The kind of light the camera balances white for. See {@link #setWhiteBalance}.
+     */
+    public enum WhiteBalance {
+        /** The camera judges the light itself. */
+        AUTO(0),
+        /** Direct sunlight, about 5500 K. */
+        DAYLIGHT(1),
+        /** An overcast sky, about 6500 K. */
+        CLOUDY(2),
+        /** Open shade under a clear sky, about 7500 K. */
+        SHADE(3),
+        /** The light after sunset, which is warm and low. */
+        TWILIGHT(4),
+        /** Household and studio bulbs, about 2800 K. */
+        TUNGSTEN(5),
+        /** Cool white fluorescent tubes, about 4000 K. */
+        FLUORESCENT(6),
+        /** Warm white fluorescent tubes, about 3000 K. */
+        WARM_FLUORESCENT(7);
+
+        private final int id;
+
+        WhiteBalance(int id) {
+            this.id = id;
+        }
+
+        static WhiteBalance fromId(int id) {
+            for (WhiteBalance whiteBalance : values()) {
+                if (whiteBalance.id == id) return whiteBalance;
             }
             throw new IllegalArgumentException();
         }
@@ -954,6 +1001,9 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
+        state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
+        state.putInt(EXTRA_COLOR_TEMPERATURE, getColorTemperature());
+        state.putInt(EXTRA_COLOR_TINT, getColorTint());
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
@@ -1002,6 +1052,10 @@ public class CameraView extends FrameLayout {
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
+            setWhiteBalance(WhiteBalance.fromId(
+                    state.getInt(EXTRA_WHITE_BALANCE, WhiteBalance.AUTO.id)));
+            setColorTemperature(state.getInt(EXTRA_COLOR_TEMPERATURE));
+            setColorTint(state.getInt(EXTRA_COLOR_TINT));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
@@ -3647,6 +3701,132 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isExposureCompensationSupported() {
         return mCameraModule.isExposureCompensationSupported();
+    }
+
+    /**
+     * Balances white for a kind of light, or with {@link WhiteBalance#AUTO}, the default, leaves
+     * it to the camera. It applies to the preview, to pictures and to recordings alike.
+     *
+     * <p>A colour temperature from {@link #setColorTemperature} takes the place of the preset
+     * while it is set. A camera that doesn't offer the preset, as
+     * {@link #getSupportedWhiteBalances()} says, balances white itself, and the next camera that
+     * offers it applies it.</p>
+     *
+     * <p>It is kept from before the camera opens and across a lens switch, and saved with the
+     * view's state.</p>
+     */
+    @MainThread
+    public void setWhiteBalance(@NonNull WhiteBalance whiteBalance) {
+        if (postedToMainThread("setWhiteBalance", () -> setWhiteBalance(whiteBalance))) {
+            return;
+        }
+        mCameraModule.setWhiteBalance(whiteBalance);
+    }
+
+    /**
+     * Returns the white balance preset asked for, whether or not the active camera offers it.
+     * See {@link #setWhiteBalance}.
+     */
+    @MainThread
+    @NonNull
+    public WhiteBalance getWhiteBalance() {
+        return mCameraModule.getWhiteBalance();
+    }
+
+    /**
+     * Returns the white balance presets the active camera offers, which always include
+     * {@link WhiteBalance#AUTO}. Read it once the camera has opened, and again after a lens
+     * switch.
+     */
+    @MainThread
+    @NonNull
+    public Set<WhiteBalance> getSupportedWhiteBalances() {
+        return mCameraModule.getSupportedWhiteBalances();
+    }
+
+    /**
+     * Balances white for light of a colour temperature, in kelvin, as a pro camera's K setting
+     * does: about 2800 K for household bulbs, 5500 K for daylight and 7500 K for shade. The
+     * camera's own white balance is off while it is set, and {@link #COLOR_TEMPERATURE_AUTO} hands
+     * white balance back to the preset from {@link #setWhiteBalance}.
+     *
+     * <p>A lower temperature makes the picture bluer, to make up for warm light, and a higher one
+     * makes it warmer. The active camera takes temperatures from
+     * {@link #getMinColorTemperature()} to {@link #getMaxColorTemperature()}, and one outside
+     * them at the nearer end. Where {@link #isColorTemperatureSupported()} is false, the camera
+     * balances white by the preset, and the next camera that can applies the temperature.</p>
+     *
+     * <p>It is kept from before the camera opens and across a lens switch, and saved with the
+     * view's state.</p>
+     *
+     * @param kelvin the colour temperature of the light, or {@link #COLOR_TEMPERATURE_AUTO}
+     */
+    @MainThread
+    public void setColorTemperature(@IntRange(from = 0) int kelvin) {
+        if (postedToMainThread("setColorTemperature", () -> setColorTemperature(kelvin))) {
+            return;
+        }
+        mCameraModule.setColorTemperature(kelvin);
+    }
+
+    /**
+     * Returns the colour temperature asked for, in kelvin, as it was given, or
+     * {@link #COLOR_TEMPERATURE_AUTO}. See {@link #setColorTemperature}.
+     */
+    @MainThread
+    public int getColorTemperature() {
+        return mCameraModule.getColorTemperature();
+    }
+
+    /**
+     * Returns the lowest colour temperature the active camera balances white for, in kelvin, or 0
+     * where {@link #isColorTemperatureSupported()} is false.
+     */
+    @MainThread
+    public int getMinColorTemperature() {
+        return mCameraModule.getMinColorTemperature();
+    }
+
+    /**
+     * Returns the highest colour temperature the active camera balances white for, in kelvin, or
+     * 0 where {@link #isColorTemperatureSupported()} is false.
+     */
+    @MainThread
+    public int getMaxColorTemperature() {
+        return mCameraModule.getMaxColorTemperature();
+    }
+
+    /**
+     * Returns whether the active camera balances white for a colour temperature from
+     * {@link #setColorTemperature}. Cameras on one device can differ, so read it once the camera
+     * has opened, and again after a lens switch.
+     */
+    @MainThread
+    public boolean isColorTemperatureSupported() {
+        return mCameraModule.isColorTemperatureSupported();
+    }
+
+    /**
+     * Tints a colour temperature from {@link #setColorTemperature} towards green or magenta, as a
+     * photo editor's tint does, for light that is off a black body's, such as a fluorescent
+     * tube's: from -50, the greenest, to 50, the most magenta. 0, the default, is none, and a tint
+     * outside the range is taken at the nearer end. 50 balances for light 0.01 D_uv greener than a
+     * black body's, as Camera2 defines it.
+     *
+     * <p>It applies only with a colour temperature, and is kept and saved as that is.</p>
+     */
+    @MainThread
+    public void setColorTint(@IntRange(from = -50, to = 50) int tint) {
+        if (postedToMainThread("setColorTint", () -> setColorTint(tint))) {
+            return;
+        }
+        mCameraModule.setColorTint(tint);
+    }
+
+    /** Returns the tint to a colour temperature, from -50 to 50. See {@link #setColorTint}. */
+    @MainThread
+    public int getColorTint() {
+        return mCameraModule.getColorTint();
     }
 
     /**
