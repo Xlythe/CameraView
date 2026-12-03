@@ -390,6 +390,7 @@ public class LegacyCaptureTest {
 
     /** A recording pauses and resumes through the view, into the same recorder. */
     @Test
+    @Config(sdk = 37)
     public void aRecordingPausesAndResumesIntoTheSameRecorder() throws IOException {
         cameraView.open();
         idle();
@@ -419,8 +420,35 @@ public class LegacyCaptureTest {
         idle();
     }
 
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause: it carries on, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertFalse(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+    }
+
     /** A recording stopped while paused is delivered, and the next one starts unpaused. */
     @Test
+    @Config(sdk = 37)
     public void aRecordingStoppedWhilePausedIsDelivered() throws IOException {
         AtomicReference<File> captured = new AtomicReference<>();
         cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {

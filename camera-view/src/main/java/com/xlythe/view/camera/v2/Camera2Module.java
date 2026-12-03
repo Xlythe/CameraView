@@ -3478,17 +3478,22 @@ public class Camera2Module extends ICameraModule {
         return mIsRecording;
     }
 
-    /** MediaRecorder pauses from API 24. */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
+    /**
+     * MediaRecorder pauses from API 24, but until API 30 it resumes with the sound it had queued
+     * before the pause still to encode. Stamped from before the pause, that sound lands behind
+     * what was already written, the file's writer gives up on it, and stop() fails: the
+     * recording is lost. So a recording pauses here from API 30.
+     */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
     public boolean isRecordingPauseSupported() {
-        return Build.VERSION.SDK_INT >= 24;
+        return Build.VERSION.SDK_INT >= 30;
     }
 
     @MainThread
     @Override
     public void pauseRecording() {
-        if (Build.VERSION.SDK_INT < 24) {
+        if (!isRecordingPauseSupported()) {
             return;
         }
         mRecordingPaused = true;

@@ -2240,7 +2240,7 @@ public class CameraView extends FrameLayout {
 
     /**
      * Returns whether a recording on this camera can be paused and resumed into the same file.
-     * Every camera can from API 24. Before then some cannot, and one that cannot carries on
+     * Every camera can from API 30. Before then some cannot, and one that cannot carries on
      * recording when asked to pause.
      */
     @MainThread
