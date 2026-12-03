@@ -378,21 +378,19 @@ interface CameraController {
 
     /**
      * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
-     * frameRenderer, until [exitFaceMask]. Faces are found by MediaPipe's face landmarker, which
-     * the app adds along with its model; see [FaceMask].
+     * frameRenderer, or with null stops painting it and draws through the frameRenderer again.
+     * Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see [FaceMask].
      *
-     * @return whether it started. Returns false, changing nothing, while [startFrameAnalysis],
-     *     the barcode scanner or a background replacement is running, since they read the same
-     *     frames. False also on a camera that cannot draw frames, which
-     *     [CameraState.isFrameEffectSupported] says in advance, below API 24, and where MediaPipe
-     *     or the mask's model is missing.
-     * @throws IllegalStateException if the camera is not open
+     * @return whether the mask is now as asked: true once null clears it. Returns false,
+     *     changing nothing, while [startFrameAnalysis], the barcode scanner or a background
+     *     replacement is running, since they read the same frames. False also on a camera that
+     *     cannot draw frames, which [CameraState.isFrameEffectSupported] says in advance, below
+     *     API 24, and where MediaPipe or the mask's model is missing.
+     * @throws IllegalStateException if a mask is given while the camera is not open
      */
     @RequiresPermission(Manifest.permission.CAMERA)
-    fun enterFaceMask(mask: FaceMask): Boolean = false
-
-    /** Stops painting the face mask, and draws through [Camera]'s frameRenderer again. */
-    fun exitFaceMask() {}
+    fun applyFaceMask(mask: FaceMask?): Boolean = false
 
     /**
      * Hands the camera a key, as a phone's camera app hears them: the camera key, Space, Enter
@@ -740,30 +738,20 @@ private class CameraControllerImpl(
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
-    override fun enterFaceMask(mask: FaceMask): Boolean {
+    override fun applyFaceMask(mask: FaceMask?): Boolean {
         val view = getView()
         if (view == null) {
-            Log.e(TAG, "View not available for enterFaceMask")
+            Log.e(TAG, "View not available for applyFaceMask")
             return false
         }
-        val started = view.enterFaceMask(mask)
-        if (!started) {
-            // A refusal can clear the view's renderer, which was the caller's.
+        val applied = view.applyFaceMask(mask)
+        if (mask == null || !applied) {
+            // A cleared mask hands the frames back to the caller's renderer, and a refusal can
+            // clear the view's renderer, which was the caller's.
             frameEffects.restore(view)
         }
         onCameraStateChanged()
-        return started
-    }
-
-    override fun exitFaceMask() {
-        val view = getView()
-        if (view == null) {
-            Log.e(TAG, "View not available for exitFaceMask")
-            return
-        }
-        view.exitFaceMask()
-        frameEffects.restore(view)
-        onCameraStateChanged()
+        return applied
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

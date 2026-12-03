@@ -83,7 +83,7 @@ public class FaceMaskCameraViewTest {
 
     @After
     public void tearDown() {
-        cameraView.exitFaceMask();
+        cameraView.applyFaceMask(null);
         ReflectionHelpers.setField(cameraView, "mReplacingBackground", false);
         cameraView.close();
         idle();
@@ -92,7 +92,7 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void theMaskDrawsInPlaceOfTheRendererAndItsTrackerGetsTheFrames() {
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
 
         assertTrue(cameraView.isShowingFaceMask());
         assertSame(mask, cameraView.getFrameRenderer());
@@ -105,7 +105,7 @@ public class FaceMaskCameraViewTest {
         cameraView.useRealTrackers = true;
 
         assertFalse("no face_landmarker.task in the test assets",
-                cameraView.enterFaceMask(mask));
+                cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.isShowingFaceMask());
         assertSame("the caller's renderer is left alone", renderer,
@@ -114,10 +114,10 @@ public class FaceMaskCameraViewTest {
     }
 
     @Test
-    public void leavingStopsTheFramesAndReleasesTheModel() {
-        assertTrue(cameraView.enterFaceMask(mask));
+    public void aNullMaskStopsTheFramesAndReleasesTheModel() {
+        assertTrue(cameraView.applyFaceMask(mask));
 
-        cameraView.exitFaceMask();
+        cameraView.applyFaceMask(null);
 
         assertFalse(cameraView.isShowingFaceMask());
         assertNull(cameraView.getFrameRenderer());
@@ -126,11 +126,41 @@ public class FaceMaskCameraViewTest {
     }
 
     @Test
+    public void clearingWithNoMaskShownChangesNothing() {
+        assertTrue(cameraView.applyFaceMask(null));
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertSame("the caller's renderer is left alone", renderer,
+                cameraView.getFrameRenderer());
+        assertTrue("no model was loaded", cameraView.trackers.isEmpty());
+    }
+
+    @Test
+    public void aMaskIsClearedWhileTheCameraIsClosed() {
+        assertTrue(cameraView.applyFaceMask(mask));
+        cameraView.close();
+        idle();
+
+        assertTrue(cameraView.applyFaceMask(null));
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertEquals("the model is released", 1, cameraView.landmarkers.get(0).closes);
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void aMaskNeedsTheCameraOpen() {
+        cameraView.close();
+        idle();
+
+        cameraView.applyFaceMask(mask);
+    }
+
+    @Test
     public void aSecondMaskReplacesTheFirst() {
         FaceMask second = new FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
 
-        assertTrue(cameraView.enterFaceMask(second));
+        assertTrue(cameraView.applyFaceMask(second));
 
         assertSame(second, cameraView.getFrameRenderer());
         assertEquals("the first model is released", 1, cameraView.landmarkers.get(0).closes);
@@ -139,7 +169,7 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void theMaskAndItsModelLastAcrossAClose() {
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
 
         cameraView.close();
         idle();
@@ -164,14 +194,14 @@ public class FaceMaskCameraViewTest {
     }
 
     @Test
-    public void leavingAfterAReopenStopsTheFramesAndReleasesTheModel() {
-        assertTrue(cameraView.enterFaceMask(mask));
+    public void clearingAfterAReopenStopsTheFramesAndReleasesTheModel() {
+        assertTrue(cameraView.applyFaceMask(mask));
         cameraView.close();
         idle();
         cameraView.open();
         idle();
 
-        cameraView.exitFaceMask();
+        cameraView.applyFaceMask(null);
 
         assertNull(faceStream());
         assertNull(faceTracker());
@@ -185,7 +215,7 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void aLensSwitchFindsFacesThroughAStreamOfItsOwn() {
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
         FrameStream back = faceStream();
 
         cameraView.toggleCamera();
@@ -204,7 +234,7 @@ public class FaceMaskCameraViewTest {
     public void refusedWhileFramesAreAnalyzed() {
         assertTrue(cameraView.startFrameAnalysis(frame -> {}));
 
-        assertFalse(cameraView.enterFaceMask(mask));
+        assertFalse(cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.isShowingFaceMask());
         assertSame(renderer, cameraView.getFrameRenderer());
@@ -216,7 +246,7 @@ public class FaceMaskCameraViewTest {
     public void refusedWhileTheBackgroundIsReplaced() {
         ReflectionHelpers.setField(cameraView, "mReplacingBackground", true);
 
-        assertFalse(cameraView.enterFaceMask(mask));
+        assertFalse(cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.isShowingFaceMask());
         assertTrue("no model was loaded", cameraView.trackers.isEmpty());
@@ -224,7 +254,7 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void theOtherFrameReadersAreRefusedWhileTheMaskIsShown() {
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.startFrameAnalysis(frame -> {}));
         assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
@@ -237,7 +267,7 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void aPictureWaitsForTheFacesWhileTheMaskIsShown() {
-        assertTrue(cameraView.enterFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(mask));
         assertTrue(cameraView.isShowingFaceMask());
 
         mask.setFaces(FaceMeshFixtures.none(1_000L));

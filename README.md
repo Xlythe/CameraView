@@ -602,19 +602,19 @@ behind a subject in colour, or darkened behind a clean one.
 replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
 ```
 
-enterFaceMask paints a texture onto every face the camera sees, wrapped over a 3D mesh of the face
-so it follows the face as it turns, in place of any frame renderer. Paint the texture over
-MediaPipe's canonical face mesh layout (`canonical_face_model_uv_visualization.png`); transparent
-parts leave the face as it is. Faces are found by MediaPipe's face landmarker: add
-`com.google.mediapipe:tasks-vision` to your dependencies and Google's `face_landmarker.task` model
-to your assets. It needs API 24, and like background replacement it takes the frames an analyzer
-would.
+applyFaceMask paints a texture onto every face the camera sees, wrapped over a 3D mesh of the face
+so it follows the face as it turns, in place of any frame renderer, and null takes it off again.
+Paint the texture over MediaPipe's canonical face mesh layout
+(`canonical_face_model_uv_visualization.png`); transparent parts leave the face as it is. Faces are
+found by MediaPipe's face landmarker: add `com.google.mediapipe:tasks-vision` to your dependencies
+and Google's `face_landmarker.task` model to your assets. It needs API 24, and like background
+replacement it takes the frames an analyzer would.
 ```java
 FaceMask mask = new FaceMask(texture);
 mask.setBlendMode(FaceMask.BLEND_MULTIPLY); // face paint; BLEND_NORMAL covers, BLEND_SCREEN glows
 mask.setModel("models/face_landmarker.task"); // if not at assets/face_landmarker.task
-mCameraView.enterFaceMask(mask);
-mCameraView.exitFaceMask();
+mCameraView.applyFaceMask(mask);
+mCameraView.applyFaceMask(null);
 ```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
@@ -891,7 +891,7 @@ scanner would.
 ```java
 new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).build();
 ```
-setFaceMask paints a face mask onto the faces in a picture already taken, as enterFaceMask does
+setFaceMask paints a face mask onto the faces in a picture already taken, as applyFaceMask does
 live. It needs MediaPipe and the model too, and the editor reports onFailure without them.
 ```java
 new PictureEdits.Builder().setFaceMask(mask).build();

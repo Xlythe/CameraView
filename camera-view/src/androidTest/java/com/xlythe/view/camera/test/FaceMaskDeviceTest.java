@@ -180,13 +180,13 @@ public final class FaceMaskDeviceTest {
         withOpenCamera((scenario, camera) -> {
             AtomicBoolean started = new AtomicBoolean();
             scenario.onActivity(activity -> started.set(
-                    activity.getCameraView().enterFaceMask(mask)));
+                    activity.getCameraView().applyFaceMask(mask)));
             assertTrue("the face mask would not start", started.get());
             Thread.sleep(SETTLE_MILLIS);
             captured.set(takePicture(camera));
             scenario.onActivity(activity -> {
                 assertTrue(activity.getCameraView().isShowingFaceMask());
-                activity.getCameraView().exitFaceMask();
+                activity.getCameraView().applyFaceMask(null);
             });
         });
         assertNotNull("the picture failed while the mask was on", captured.get());
@@ -243,7 +243,7 @@ public final class FaceMaskDeviceTest {
         withOpenCamera((scenario, camera) -> {
             AtomicBoolean started = new AtomicBoolean();
             scenario.onActivity(activity -> started.set(activity.getCameraView()
-                    .enterFaceMask(mask)));
+                    .applyFaceMask(mask)));
             assertTrue("the mask started", started.get());
             film(camera, "live-face-" + backend, LIVE_FILM_MILLIS, lit);
 
@@ -497,7 +497,7 @@ public final class FaceMaskDeviceTest {
             } finally {
                 scenario.onActivity(activity -> {
                     CameraView view = activity.getCameraView();
-                    view.exitFaceMask();
+                    view.applyFaceMask(null);
                     view.stopFrameAnalysis();
                     view.setFrameRenderer(null);
                     view.close();

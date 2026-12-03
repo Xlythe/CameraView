@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Paints a texture onto every face the camera sees, following the face as it turns, in the
- * preview, the recording and the pictures. Start it with
- * {@link com.xlythe.view.camera.CameraView#enterFaceMask}, and put it on a picture already taken
+ * preview, the recording and the pictures. Put it on the camera with
+ * {@link com.xlythe.view.camera.CameraView#applyFaceMask}, and on a picture already taken
  * with {@link com.xlythe.view.camera.edit.PictureEdits.Builder#setFaceMask}.
  *
  * <p>The texture is wrapped over a 3D mesh of the face, so it is painted the way MediaPipe's
