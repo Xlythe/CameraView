@@ -1139,6 +1139,11 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed();
             }
             mVideoRecorder = null;
+            // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
+            // scene's preview fall to 5 fps until the camera reopens.
+            if (mCamera != null) {
+                applyPreviewFpsRange(mCamera);
+            }
             // A recording turns off the camera's preview callback and leaves it off once stopped,
             // though it is still set on this side, so nothing reading preview frames would get
             // another until the camera reopened. Setting it again turns it back on.
