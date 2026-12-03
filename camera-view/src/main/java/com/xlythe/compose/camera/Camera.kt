@@ -942,6 +942,8 @@ private fun Extension.toCameraView() = when (this) {
  * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
  * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
  *  file was filed.
+ * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
+ *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -962,6 +964,7 @@ fun Camera(
     onVideoCaptureFailed: () -> Unit = {},
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -992,7 +995,7 @@ fun Camera(
         flash = settings.flash,
         lensFacing = settings.lensFacing,
         pinchToZoom = settings.pinchToZoom,
-        gestures = emptySet(),
+        gestures = settings.gestures,
         maxVideoDuration = settings.maxVideoDuration,
         maxVideoSize = settings.maxVideoSize,
         imageConfirmationEnabled = settings.imageConfirmationEnabled,
@@ -1029,7 +1032,7 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
-        onGesture = {},
+        onGesture = onGesture,
         onZoomChanged = { ratio ->
             // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
             // ratio as the view's own and does not push it back.

@@ -94,6 +94,7 @@ import com.xlythe.view.camera.Barcode
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
+import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.Permissions
@@ -272,7 +273,10 @@ private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
     // Hoisted and saved, so the lens, zoom, picture format and motion photo survive a rotation.
-    val settings = rememberCameraSettings()
+    val settings = rememberCameraSettings {
+        // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
+        gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+    }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
@@ -370,6 +374,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     settings = settings,
                     controller = cameraController,
                     modifier = Modifier.fillMaxSize(),
+                    onGesture = { cameraController.toggleCamera() },
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
                         uiStatusText = "Saved: $uri"

@@ -65,14 +65,14 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
 [back, front], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
-imageConfirmationEnabled [boolean], videoConfirmationEnabled [boolean],
-matchPreviewAspectRatioEnabled [boolean], zoomRatio [minZoomRatio to maxZoomRatio, or null to leave
-the zoom to pinchToZoom], animateZoom [boolean], shutterSoundEnabled [boolean], shutterSound
-[raw resource], pictureQuality [1 to 100], colorSpace [srgb, displayP3],
-pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation [minExposureCompensation to
-maxExposureCompensation, in steps of exposureCompensationStep EV], torchEnabled [boolean],
-dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
-stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
+gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
+videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
+[minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
+shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
+[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation
+[minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
+torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
+auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean] and
 levelEnabled [boolean]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
@@ -352,7 +352,7 @@ mCameraView.requestFocus();
 In Compose, hand the controller the keys the camera's container hears.
 ```kotlin
 Box(Modifier.focusRequester(focus).onKeyEvent {
-    cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true
+    cameraController.dispatchKeyEvent(it.nativeKeyEvent)
 }.focusable()) {
     Camera(controller = cameraController)
 }
@@ -508,12 +508,13 @@ mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
 mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
 mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
 ```
-In Compose, pass the gestures and onGesture to Camera.
+In Compose, put the gestures in the settings and pass onGesture to Camera.
 ```kotlin
+settings.gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
 Camera(
+    settings = settings,
     controller = cameraController,
-    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
-    onGesture = { cameraController.value?.toggleCamera() },
+    onGesture = { cameraController.toggleCamera() },
 )
 ```
 

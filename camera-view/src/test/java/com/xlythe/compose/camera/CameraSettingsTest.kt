@@ -1,6 +1,10 @@
 package com.xlythe.compose.camera
 
 import android.Manifest
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -25,12 +29,15 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
+import java.lang.reflect.Array as ReflectArray
+import java.lang.reflect.Modifier
 
 /**
  * Hoisted camera settings: saved across a recreation, pushed to the camera when they change, and
@@ -91,6 +98,7 @@ class CameraSettingsTest {
             slowMotionFrameRate = 120
             gridEnabled = true
             levelEnabled = true
+            gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -124,6 +132,7 @@ class CameraSettingsTest {
         assertEquals(120, after.slowMotionFrameRate)
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
+        assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -138,6 +147,7 @@ class CameraSettingsTest {
         assertNull(settings!!.zoomRatio)
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
+        assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -161,6 +171,41 @@ class CameraSettingsTest {
 
         assertFalse(requireCameraView().isGridEnabled)
         assertTrue(requireCameraView().isLevelEnabled)
+    }
+
+    /**
+     * The gestures in the settings reach the camera, and one finished on the preview comes back
+     * through onGesture, where switching the lens is the controller's toggleCamera.
+     */
+    @Test
+    fun aGestureInTheSettingsIsReported() {
+        val settings = CameraSettings().apply { gestures = setOf(Gesture.SWIPE_VERTICAL) }
+        val heard = mutableListOf<Gesture>()
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = settings, controller = controller, onGesture = { gesture ->
+                heard.add(gesture)
+                controller.toggleCamera()
+            })
+        }
+        awaitUntil { controller.state != null }
+        val camera = requireCameraView()
+        assertTrue(camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        assertFalse(camera.isGestureEnabled(CameraView.Gesture.DOUBLE_TAP))
+
+        swipeUp(camera)
+
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+        assertEquals(LensFacing.FRONT, settings.lensFacing)
+        assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
+
+        settings.gestures = emptySet()
+        compose.waitForIdle()
+        assertFalse("a gesture taken out of the settings is turned off",
+                camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
     }
 
     /** A setting changed after the camera shows reaches the camera. */
@@ -326,6 +371,67 @@ class CameraSettingsTest {
 
         assertEquals(CameraView.Flash.ON, requireCameraView().flash)
         assertNull(fake.state)
+    }
+
+    /**
+     * Every member of [CameraController] reaches the camera the remembered controller is bound
+     * to, so a member added to the interface with a default body cannot answer for itself here.
+     */
+    @Test
+    fun theRememberedControllerForwardsEveryMember() {
+        val camera = Mockito.mock(CameraController::class.java)
+        val hoisted = HoistedCameraController()
+        hoisted.bound.value = camera
+        val members = CameraController::class.java.methods.filter { member ->
+            !Modifier.isStatic(member.modifiers) && !member.isSynthetic &&
+                // What the camera can do is published to the controller, not asked of it.
+                member.name != "getState"
+        }
+
+        for (member in members) {
+            member.invoke(hoisted, *member.parameterTypes.map(::standIn).toTypedArray())
+        }
+
+        val forwarded = Mockito.mockingDetails(camera).invocations
+            .map { it.method.name to it.method.parameterTypes.toList() }
+            .toSet()
+        for (member in members) {
+            assertTrue("${member.name} is not forwarded",
+                member.name to member.parameterTypes.toList() in forwarded)
+        }
+    }
+
+    /** An argument of [type] for a call whose arguments the test does not read. */
+    private fun standIn(type: Class<*>): Any = when {
+        // The primitive's zero, read out of a new array of one.
+        type.isPrimitive -> ReflectArray.get(ReflectArray.newInstance(type, 1), 0)!!
+        type.isArray -> ReflectArray.newInstance(type.componentType!!, 0)
+        type.isEnum -> type.enumConstants!!.first()
+        type == File::class.java -> File("unused")
+        type == Rect::class.java -> Rect()
+        type == KeyEvent::class.java -> KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAMERA)
+        else -> Mockito.mock(type)
+    }
+
+    /**
+     * A swipe 400 pixels up, as a finger draws one: past a tenth of any height the view can have
+     * in this window, and handed straight to the view, so wherever it was laid out.
+     */
+    private fun swipeUp(camera: CameraView) {
+        val down = SystemClock.uptimeMillis()
+        val x = 100f
+        val fromY = 450f
+        val toY = 50f
+        val events = listOf(
+            MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, fromY, 0),
+            MotionEvent.obtain(down, down + 50, MotionEvent.ACTION_MOVE, x, (fromY + toY) / 2, 0),
+            MotionEvent.obtain(down, down + 100, MotionEvent.ACTION_UP, x, toY, 0),
+        )
+        for (event in events) {
+            camera.onTouchEvent(event)
+            event.recycle()
+        }
+        compose.waitForIdle()
     }
 
     /** A controller to delegate a fake to, never bound to a camera. */

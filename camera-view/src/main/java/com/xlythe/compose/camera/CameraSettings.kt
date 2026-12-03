@@ -45,6 +45,12 @@ class CameraSettings {
     /** Whether the user can pinch the preview to zoom, which writes [zoomRatio]. */
     var pinchToZoom by mutableStateOf(true)
 
+    /**
+     * The gestures on the preview reported to [Camera]'s onGesture, none by default. Each that is
+     * left out leaves the touches it would use to tap-to-focus and [pinchToZoom].
+     */
+    var gestures by mutableStateOf<Set<Gesture>>(emptySet())
+
     /** The longest a recording may run, in milliseconds, or null for no limit. */
     var maxVideoDuration by mutableStateOf<Long?>(null)
 
@@ -141,6 +147,7 @@ class CameraSettings {
                     it.pictureQuality, it.stabilizationEnabled, it.lowLightBoostEnabled,
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
+                    ArrayList(it.gestures.map { gesture -> gesture.name }),
                 )
             },
             restore = { saved ->
@@ -171,6 +178,8 @@ class CameraSettings {
                     slowMotionFrameRate = saved[23] as Int
                     gridEnabled = saved[24] as Boolean
                     levelEnabled = saved[25] as Boolean
+                    gestures = (saved[26] as List<*>)
+                        .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                 }
             },
         )
