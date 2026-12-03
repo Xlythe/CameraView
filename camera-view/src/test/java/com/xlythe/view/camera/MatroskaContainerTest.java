@@ -294,15 +294,40 @@ public class MatroskaContainerTest {
     }
 
     @Test
-    public void readsFromAFileAndNeverWrites() throws IOException {
+    public void writesASegmentNothingFindsByPosition() throws IOException {
         File file = File.createTempFile("matroska", ".webm");
         file.deleteOnExit();
         Files.write(file.toPath(), sphericalWebm());
         MediaTags tags = MediaTags.open(file);
         assertEquals("Lake", tags.getTitle());
-        assertFalse(tags.setTitle("New"));
-        assertFalse(tags.setCaptureTime(0));
-        assertTrue(tags.isReadOnly());
+        assertFalse(tags.isReadOnly());
+        assertTrue(tags.setTitle("New"));
+        assertTrue(tags.setCaptureTime(0));
         tags.save();
+        MediaTags after = MediaTags.open(file);
+        assertEquals("New", after.getTitle());
+        assertEquals(0, after.getCaptureTime());
+        assertEquals("Ana", after.getAuthor());
+        assertEquals("CC0", after.getCopyright());
+        assertNotNull(after.getSphericalVideo());
+        assertArrayEquals(new int[] {1920, 1920}, after.getVideoSize());
+    }
+
+    @Test
+    public void tagsForATrackAreNotTheFiles() throws IOException {
+        byte[] track = element(MatroskaContainer.ID_TAG,
+                element(MatroskaContainer.ID_TARGETS,
+                        uint(MatroskaContainer.ID_TAG_TRACK_UID, 7)),
+                simpleTag("ENCODER", "H.264"), simpleTag("TITLE", "Video"));
+        byte[] whole = element(MatroskaContainer.ID_TAG,
+                element(MatroskaContainer.ID_TARGETS,
+                        uint(MatroskaContainer.ID_TAG_TRACK_UID, 0)),
+                simpleTag("ARTIST", "Ana"));
+        MediaTags tags = MediaTags.read(concat(header("webm"), element(
+                MatroskaContainer.ID_SEGMENT, element(MatroskaContainer.ID_TAGS, track,
+                        whole))));
+        assertNull(tags.getSoftware());
+        assertNull(tags.getTitle());
+        assertEquals("Ana", tags.getAuthor());
     }
 }

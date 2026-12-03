@@ -338,6 +338,60 @@ public class VideoViewLifecycleTest {
         assertFalse(videoView.isPlaying());
     }
 
+    /**
+     * Asked to seek while the file is still being prepared, the view keeps the moment and shows
+     * it once the file is ready. Seeking the player itself then would put it in its error state.
+     */
+    @Test
+    public void aSeekWhilePreparingIsShownOncePrepared() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+
+        videoView.seekTo(2, TimeUnit.SECONDS);
+        idle();
+        assertEquals(0, failures.get());
+        assertEquals("the player is left to prepare", ShadowMediaPlayer.State.PREPARING,
+                stateOfThePlayer());
+
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+        idle();
+
+        assertEquals(0, failures.get());
+        assertTrue(videoView.isPrepared());
+        assertEquals(2_000, videoView.getMediaPlayer().getCurrentPosition());
+        assertFalse("showing a moment is not playing", videoView.isPlaying());
+        assertNotEquals(ShadowMediaPlayer.State.STARTED, stateOfThePlayer());
+    }
+
+    /** Of several seeks asked for while preparing, the last is the one shown. */
+    @Test
+    public void theLatestSeekWhilePreparingWins() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+
+        videoView.seekTo(1, TimeUnit.SECONDS);
+        videoView.seekTo(3_500_000, TimeUnit.MICROSECONDS);
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+        idle();
+
+        assertEquals(0, failures.get());
+        assertEquals(3_500, videoView.getMediaPlayer().getCurrentPosition());
+    }
+
+    /** Once the file is prepared, a seek goes straight to the player. */
+    @Test
+    public void aSeekOncePreparedIsImmediate() {
+        AtomicInteger failures = givenASlowFileThatReportsFailures();
+        ShadowLooper.idleMainLooper(1_000, TimeUnit.MILLISECONDS);
+        idle();
+        assertTrue(videoView.isPrepared());
+
+        videoView.seekTo(4_000, TimeUnit.MILLISECONDS);
+        idle();
+
+        assertEquals(0, failures.get());
+        assertEquals(4_000, videoView.getMediaPlayer().getCurrentPosition());
+        assertFalse(videoView.isPlaying());
+    }
+
     /** A play asked for before the view went away is not carried to the player made after it. */
     @Test
     public void aPlayAskedForBeforeDetachingIsForgotten() {

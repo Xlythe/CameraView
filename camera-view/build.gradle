@@ -60,6 +60,7 @@ android {
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
+        sourceSets.androidTest.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
     }
 
     // The device tests read the same freely licensed media the unit tests do.
@@ -213,6 +214,7 @@ def rangedModules = [
         'androidx.annotation:annotation',
         'androidx.exifinterface:exifinterface',
         'com.google.mlkit:barcode-scanning',
+        'com.google.mlkit:face-detection',
         'com.google.mediapipe:tasks-vision',
         'com.google.guava:guava',
         'androidx.camera:camera-core',
@@ -228,7 +230,8 @@ def rangedModules = [
 configurations.configureEach {
     resolutionStrategy.componentSelection.all { selection ->
         def candidate = selection.candidate
-        if ("${candidate.group}:${candidate.module}" in rangedModules
+        // toString(): a GString hashes differently from a String, so the set never matches it.
+        if ("${candidate.group}:${candidate.module}".toString() in rangedModules
                 && candidate.version ==~ /(?i).*[.-](alpha|beta|rc|dev|snapshot|eap)\d*([.-].*)?/) {
             selection.reject('a pre-release')
         }
@@ -285,9 +288,15 @@ dependencies {
         api 'androidx.media3:media3-transformer:[1.11.1,)'
         api 'androidx.media3:media3-effect:[1.11.1,)'
     }
-    // MediaPipe's vision tasks drive the face mask's mesh. Optional in both builds, as ML Kit is
-    // in the core one: the app adds it, with the model, and the API that needs it reports itself
-    // unavailable without it. Nothing of MediaPipe's appears in this library's own API.
+    // SmileDetector's face detection is the app's to add in either build, as the bundled model or
+    // as Play services' play-services-mlkit-face-detection, which share these classes; the
+    // detector reports itself unavailable without one.
+    compileOnly 'com.google.mlkit:face-detection:[16.1.7,)'
+    testImplementation 'com.google.mlkit:face-detection:[16.1.7,)'
+    // MediaPipe's vision tasks drive PalmDetector's gesture recognizer. Optional in both builds,
+    // as ML Kit is in the core one: the app adds it, with the model, and the API that needs it
+    // reports itself unavailable without it. Nothing of MediaPipe's appears in this library's own
+    // API.
     compileOnly 'com.google.mediapipe:tasks-vision:[1.2.3,)'
     testImplementation 'com.google.mediapipe:tasks-vision:[1.2.3,)'
     if (!coreOnly) {
