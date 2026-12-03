@@ -240,7 +240,8 @@ final class FocusPeaking extends View {
     @MainThread
     private void stopWorker() {
         if (mWorkerThread != null) {
-            mWorkerThread.quitSafely();
+            // Anything still queued would be dropped on its return anyway.
+            mWorkerThread.quit();
             mWorkerThread = null;
             mWorker = null;
         }
