@@ -77,7 +77,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -94,8 +93,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
 import com.xlythe.compose.camera.Camera
-import com.xlythe.compose.camera.CameraController
-import com.xlythe.compose.camera.CameraState
+import com.xlythe.compose.camera.rememberCameraController
+import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
@@ -280,27 +279,32 @@ private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
-    val cameraState = remember { mutableStateOf<CameraState?>(null) }
+    // Hoisted and saved, so the lens, zoom, picture format and motion photo survive a rotation.
+    val settings = rememberCameraSettings {
+        // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
+        gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+    }
+    val cameraController = rememberCameraController()
+    val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
-    var raw by remember { mutableStateOf(false) }
-    val rawSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
+    val rawSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
     // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
-    var hdr by remember { mutableStateOf(false) }
-    val hdrSupported = cameraState.value?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
     // Pictures with the moments around the shutter, where the camera can take them.
-    var motionPhoto by remember { mutableStateOf(false) }
-    val motionPhotoSupported = cameraState.value?.isMotionPhotoSupported == true
-    // How many times faster than real time the next recording plays back; 1 records normally.
-    var timeLapseSpeed by remember { mutableIntStateOf(TIME_LAPSE_SPEEDS[0]) }
-    // The frame rate the next recording is taken at for slow motion, where the camera can; 0
-    // records normally.
-    var slowMotionFrameRate by remember { mutableIntStateOf(0) }
-    val slowMotionFrameRates = cameraState.value?.supportedSlowMotionFrameRates.orEmpty()
-    // A lens that cannot keep the rate records at normal speed.
-    val slowMotion = slowMotionFrameRate.takeIf { it in slowMotionFrameRates } ?: 0
-    val recording = cameraState.value?.isRecording == true
+    val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
+    // The frame rates the next recording can be taken at for slow motion, where the camera can.
+    val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
+    // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
+    // so a rate brought back after a rotation is not dropped before the camera can say.
+    LaunchedEffect(cameraState?.supportedSlowMotionFrameRates) {
+        val rates = cameraState?.supportedSlowMotionFrameRates ?: return@LaunchedEffect
+        if (settings.slowMotionFrameRate !in rates) {
+            settings.slowMotionFrameRate = 0
+        }
+    }
+    val slowMotion = settings.slowMotionFrameRate
+    val recording = cameraState?.isRecording == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -319,7 +323,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val burstInteractions = remember { MutableInteractionSource() }
     val burstPressed by burstInteractions.collectIsPressedAsState()
     LaunchedEffect(burstPressed) {
-        val controller = cameraController.value ?: return@LaunchedEffect
+        val controller = cameraController
         if (!burstPressed) {
             controller.stopBurst()
             return@LaunchedEffect
@@ -360,8 +364,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             // The volume keys take pictures here, as in a phone's camera app, and held they
             // record. Keys reach whatever holds the focus, so the camera takes it.
             val cameraFocus = remember { FocusRequester() }
-            LaunchedEffect(cameraController.value) {
-                cameraController.value?.setVolumeKeysEnabled(true)
+            LaunchedEffect(cameraController) {
+                cameraController.setVolumeKeysEnabled(true)
                 cameraFocus.requestFocus()
             }
             Box(
@@ -370,25 +374,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
                     .focusRequester(cameraFocus)
-                    .onKeyEvent { cameraController.value?.dispatchKeyEvent(it.nativeKeyEvent) == true }
+                    .onKeyEvent { cameraController.dispatchKeyEvent(it.nativeKeyEvent) }
                     .focusable()
             ) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
+                    settings = settings,
                     controller = cameraController,
-                    pictureFormat = when {
-                        hdr && hdrSupported -> PictureFormat.ULTRA_HDR
-                        raw && rawSupported -> PictureFormat.RAW_JPEG
-                        else -> PictureFormat.JPEG
-                    },
-                    motionPhotoEnabled = motionPhoto,
-                    timeLapseSpeed = timeLapseSpeed,
-                    // A swipe up or down, or two taps, switches cameras, as in Samsung's camera
-                    // and Instagram.
-                    gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP),
-                    onGesture = { cameraController.value?.toggleCamera() },
-                    slowMotionFrameRate = slowMotion,
-                    state = cameraState,
+                    modifier = Modifier.fillMaxSize(),
+                    onGesture = { cameraController.toggleCamera() },
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
                         uiStatusText = "Saved: $uri"
@@ -408,7 +401,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 Button(
-                    onClick = { cameraController.value?.toggleCamera() },
+                    onClick = { cameraController.toggleCamera() },
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -423,7 +416,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 // Held rather than tapped, so it reports presses instead of clicks.
                 FilledTonalIconButton(
                     onClick = {},
-                    enabled = cameraController.value != null,
+                    enabled = cameraState != null,
                     interactionSource = burstInteractions
                 ) {
                     Icon(Icons.Default.BurstMode, contentDescription = "Burst")
@@ -431,10 +424,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 
                 FilledTonalIconButton(
                     onClick = {
-                        val controller = cameraController.value ?: return@FilledTonalIconButton
-                        if (recording) controller.stopRecording() else controller.startRecording()
+                        if (recording) cameraController.stopRecording() else cameraController.startRecording()
                     },
-                    enabled = cameraController.value != null
+                    enabled = cameraState != null
                 ) {
                     Icon(
                         if (recording) Icons.Default.Stop else Icons.Default.Videocam,
@@ -445,9 +437,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 Button(
                     onClick = {
                         uiStatusText = "Capturing..."
-                        cameraController.value?.takePicture()
+                        cameraController.takePicture()
                     },
-                    enabled = cameraController.value != null,
+                    enabled = cameraState != null,
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -466,13 +458,23 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             ) {
                 if (rawSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = raw, onCheckedChange = { raw = it; if (it) hdr = false })
+                        Checkbox(
+                            checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
+                            onCheckedChange = {
+                                settings.pictureFormat =
+                                    if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                            })
                         Text("RAW", color = Color.White)
                     }
                 }
                 if (hdrSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = hdr, onCheckedChange = { hdr = it; if (it) raw = false })
+                        Checkbox(
+                            checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                            onCheckedChange = {
+                                settings.pictureFormat =
+                                    if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                            })
                         Text("HDR", color = Color.White)
                     }
                 }
@@ -483,12 +485,13 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     onClick = {
                         if (slowMotion != 0) {
                             val next = slowMotionFrameRates.indexOf(slowMotion) + 1
-                            slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
+                            settings.slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
                         } else {
-                            val next = TIME_LAPSE_SPEEDS.firstOrNull { it > timeLapseSpeed }
-                            timeLapseSpeed = next ?: TIME_LAPSE_SPEEDS[0]
-                            // A rate the lens lost stays behind otherwise, and comes back with it.
-                            slowMotionFrameRate = if (next == null) slowMotionFrameRates.firstOrNull() ?: 0 else 0
+                            val next = TIME_LAPSE_SPEEDS.firstOrNull { it > settings.timeLapseSpeed }
+                            settings.timeLapseSpeed = next ?: TIME_LAPSE_SPEEDS[0]
+                            if (next == null) {
+                                settings.slowMotionFrameRate = slowMotionFrameRates.firstOrNull() ?: 0
+                            }
                         }
                     },
                     enabled = !recording
@@ -500,14 +503,16 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        if (slowMotion != 0) "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x" else "${timeLapseSpeed}x",
+                        if (slowMotion != 0) "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x" else "${settings.timeLapseSpeed}x",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
                 if (motionPhotoSupported) {
-                    IconToggleButton(checked = motionPhoto, onCheckedChange = { motionPhoto = it }) {
+                    IconToggleButton(
+                        checked = settings.motionPhotoEnabled,
+                        onCheckedChange = { settings.motionPhotoEnabled = it }) {
                         Icon(
-                            if (motionPhoto) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
+                            if (settings.motionPhotoEnabled) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
                             contentDescription = "Motion photo",
                             tint = Color.White
                         )
@@ -537,7 +542,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 @Composable
 fun StreamDemoScreen() {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     val videoController = remember { mutableStateOf<VideoController?>(null) }
     var videoStream by remember { mutableStateOf<VideoStream?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -559,13 +564,13 @@ fun StreamDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
+                    modifier = Modifier.fillMaxSize(),
                     onCameraOpened = {
                         // The picture-in-picture player is on this device, so these are the
                         // receiver's capabilities; its audio plays back out of this device's
                         // speaker, which is what echo cancellation removes from the microphone.
-                        videoStream = cameraController.value?.stream(
+                        videoStream = cameraController.stream(
                             VideoStream.Params.Builder()
                                 .setPlaybackCapabilities(VideoStream.getPlaybackCapabilities())
                                 .setEchoCancellationEnabled(true)
@@ -606,7 +611,7 @@ fun StreamDemoScreen() {
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun ResizingDemoScreen() {
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     var isResized by remember { mutableStateOf(false) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -634,8 +639,8 @@ fun ResizingDemoScreen() {
                     .clip(RoundedCornerShape(cornerRadius))
             ) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
-                    controller = cameraController
+                    controller = cameraController,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -665,8 +670,8 @@ fun ResizingDemoScreen() {
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun PanoramaDemoScreen() {
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
-    val cameraState = remember { mutableStateOf<CameraState?>(null) }
+    val cameraController = rememberCameraController()
+    val cameraState = cameraController.state
     var hasRequiredPermissions by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(PanoramaMode.PANORAMA) }
     var status by remember { mutableStateOf("Turn on the spot; for a photosphere, hold the circle on each dot") }
@@ -677,7 +682,7 @@ fun PanoramaDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(Permissions.REQUIRED_PERMISSIONS) }
 
-    val sweeping = cameraState.value?.isCapturingPanorama == true
+    val sweeping = cameraState?.isCapturingPanorama == true
     // Aiming straight up lays the phone face down, which turns the screen off on a phone that
     // watches for it, and with it the camera.
     val view = LocalView.current
@@ -703,9 +708,8 @@ fun PanoramaDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
                     controller = cameraController,
-                    state = cameraState
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -728,7 +732,7 @@ fun PanoramaDemoScreen() {
 
                 Button(
                     onClick = {
-                        val controller = cameraController.value ?: return@Button
+                        val controller = cameraController
                         if (sweeping) {
                             controller.stopPanorama()
                             return@Button
@@ -742,7 +746,7 @@ fun PanoramaDemoScreen() {
                             status = "This device cannot report which way it is pointing"
                         }
                     },
-                    enabled = cameraState.value != null,
+                    enabled = cameraState != null,
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -763,7 +767,7 @@ fun PanoramaDemoScreen() {
 @Composable
 fun QrCodeDemoScreen() {
     val context = LocalContext.current
-    val cameraController = remember { mutableStateOf<CameraController?>(null) }
+    val cameraController = rememberCameraController()
     var detectedBarcodes by remember { mutableStateOf<List<Barcode>>(emptyList()) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -774,15 +778,19 @@ fun QrCodeDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
 
-    LaunchedEffect(cameraController.value) {
-        cameraController.value?.enterBarcodeScanner(
-            listener = { barcodes -> detectedBarcodes = barcodes },
-            com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
-        )
+    // The scanner reads the camera's frames, so it starts once the camera is open.
+    val cameraOpen = cameraController.state != null
+    LaunchedEffect(cameraOpen) {
+        if (cameraOpen) {
+            cameraController.enterBarcodeScanner(
+                listener = { barcodes -> detectedBarcodes = barcodes },
+                com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
+            )
+        }
     }
 
     DisposableEffect(Unit) {
-        onDispose { cameraController.value?.exitBarcodeScanner() }
+        onDispose { cameraController.exitBarcodeScanner() }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -803,8 +811,8 @@ fun QrCodeDemoScreen() {
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
                 Camera(
-                    modifier = Modifier.fillMaxSize(),
-                    controller = cameraController
+                    controller = cameraController,
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 if (detectedBarcodes.isNotEmpty()) {

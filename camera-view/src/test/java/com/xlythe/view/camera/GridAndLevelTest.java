@@ -69,6 +69,26 @@ public class GridAndLevelTest {
         assertTrue(restored.isGridEnabled());
         assertEquals(View.VISIBLE, child(restored, PreviewGrid.class).getVisibility());
         camera.setGridEnabled(false);
+        // It fades out first, with the language's fade.
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(View.GONE, grid.getVisibility());
+    }
+
+    /** The grid fades in and out, rather than blinking on and off. */
+    @Test
+    public void theGridFadesInAndOut() {
+        PreviewGrid grid = new PreviewGrid(context);
+        grid.setVisibility(View.GONE);
+
+        grid.setShown(true);
+        assertEquals(View.VISIBLE, grid.getVisibility());
+        assertEquals("transparent as it starts", 0f, grid.getAlpha(), 0.01f);
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals("then opaque", 1f, grid.getAlpha(), 0.01f);
+
+        grid.setShown(false);
+        assertEquals("still there as it fades", View.VISIBLE, grid.getVisibility());
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
         assertEquals(View.GONE, grid.getVisibility());
     }
 

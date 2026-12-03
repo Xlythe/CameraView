@@ -288,6 +288,12 @@ abstract class MediaContainer {
         return null;
     }
 
+    /** Where a recording's camera motion samples are, or null if it has none. */
+    @Nullable
+    CameraMotionTrack.Table cameraMotion() {
+        return null;
+    }
+
     /** Settings a camera recorded with a still, or a recording's capture frame rate, or null. */
     @Nullable
     MediaTags.CaptureSettings captureSettings() {
