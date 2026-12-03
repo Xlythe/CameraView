@@ -7,9 +7,9 @@ import static org.junit.Assert.assertTrue;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -100,7 +100,15 @@ public final class TextEntitiesDeviceTest {
         List<TextEntity> entities = extract("Open studio on Saturday, June 6, 2026 at 4 pm",
                 Locale.US);
 
-        TextEntity date = only(entities, TextEntity.TYPE_DATE_TIME);
+        // ML Kit reads the weekday on its own as well; the date is the one with the day in it.
+        TextEntity date = null;
+        for (TextEntity entity : entities) {
+            if (entity.getType() == TextEntity.TYPE_DATE_TIME
+                    && entity.getText().contains("June 6")) {
+                date = entity;
+            }
+        }
+        assertNotNull("the date in " + entities, date);
         Calendar expected = Calendar.getInstance();
         expected.clear();
         expected.set(2026, Calendar.JUNE, 6, 16, 0);
@@ -122,12 +130,11 @@ public final class TextEntitiesDeviceTest {
         List<TextEntity> entities = extract(card.getText(), Locale.US);
         Intent contact = TextIntents.newContact(card, entities, picture)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Assume.assumeTrue("no contacts app",
-                contact.resolveActivity(context.getPackageManager()) != null);
 
-        context.startActivity(contact);
+        open(context, contact, "no contacts app");
 
-        assertNotNull("the contacts app should show the name", awaitText(NAME));
+        // Contacts apps split the name into first and last.
+        assertNotNull("the contacts app should show the name", awaitText("Castellane"));
         assertNotNull("the contacts app should show the number", awaitText("555-0142"));
     }
 
@@ -138,13 +145,23 @@ public final class TextEntitiesDeviceTest {
         List<TextEntity> entities = extract("Call " + PHONE + " to book", Locale.US);
         Intent dial = TextIntents.forEntity(only(entities, TextEntity.TYPE_PHONE))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Assume.assumeTrue("no dialer", context.getPackageManager()
-                .hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
-                && dial.resolveActivity(context.getPackageManager()) != null);
 
-        context.startActivity(dial);
+        open(context, dial, "no dialer");
 
         assertNotNull("the dialer should show the number", awaitText("555"));
+    }
+
+    /**
+     * Opens an intent, skipping the test where nothing handles it. Not asked of the package
+     * manager first, which from API 30 sees only the apps this one declares it looks for.
+     */
+    private static void open(@NonNull Context context, @NonNull Intent intent,
+            @NonNull String missing) {
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException none) {
+            Assume.assumeTrue(missing, false);
+        }
     }
 
     /** The one entity of a type, failing on none or several. */
