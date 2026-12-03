@@ -99,6 +99,9 @@ class CameraSettingsTest {
             gridEnabled = true
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+            whiteBalance = WhiteBalance.TUNGSTEN
+            colorTemperature = 5600
+            colorTint = -12
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -133,6 +136,32 @@ class CameraSettingsTest {
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
+        assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
+        assertEquals(5600, after.colorTemperature)
+        assertEquals(-12, after.colorTint)
+    }
+
+    /** The white balance reaches the camera, and a null temperature hands it back to the preset. */
+    @Test
+    fun theWhiteBalanceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.WhiteBalance.AUTO, requireCameraView().whiteBalance)
+
+        settings.whiteBalance = WhiteBalance.DAYLIGHT
+        settings.colorTemperature = 3200
+        settings.colorTint = 20
+        compose.waitForIdle()
+
+        assertEquals(CameraView.WhiteBalance.DAYLIGHT, requireCameraView().whiteBalance)
+        assertEquals(3200, requireCameraView().colorTemperature)
+        assertEquals(20, requireCameraView().colorTint)
+
+        settings.colorTemperature = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, requireCameraView().colorTemperature)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -148,6 +177,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
+        assertNull(settings!!.colorTemperature)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

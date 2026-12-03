@@ -1070,6 +1070,9 @@ fun Camera(
         shutterSound = settings.shutterSound,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        whiteBalance = settings.whiteBalance,
+        colorTemperature = settings.colorTemperature,
+        colorTint = settings.colorTint,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1688,6 +1691,9 @@ private fun CameraImpl(
     @RawRes shutterSound: Int,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    whiteBalance: WhiteBalance = WhiteBalance.AUTO,
+    colorTemperature: Int? = null,
+    colorTint: Int = 0,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1945,6 +1951,16 @@ private fun CameraImpl(
         view.shutterSound = shutterSound
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        if (view.whiteBalance != whiteBalance.toCameraView()) {
+            view.whiteBalance = whiteBalance.toCameraView()
+        }
+        val kelvin = colorTemperature ?: CameraView.COLOR_TEMPERATURE_AUTO
+        if (view.colorTemperature != kelvin) {
+            view.colorTemperature = kelvin
+        }
+        if (view.colorTint != colorTint) {
+            view.colorTint = colorTint
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

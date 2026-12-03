@@ -131,6 +131,27 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * The kind of light white is balanced for, one of [CameraState.supportedWhiteBalances], or
+     * [WhiteBalance.AUTO] to leave it to the camera. [colorTemperature] takes its place while set.
+     */
+    var whiteBalance by mutableStateOf(WhiteBalance.AUTO)
+
+    /**
+     * The colour temperature of the light, in kelvin, from [CameraState.minColorTemperature] to
+     * [CameraState.maxColorTemperature], or null to balance by [whiteBalance]. A camera without
+     * [CameraState.isColorTemperatureSupported] ignores it.
+     */
+    var colorTemperature by mutableStateOf<Int?>(null)
+
+    /**
+     * How far [colorTemperature] is tinted, from -50, the greenest, to 50, the most magenta. 0 is
+     * none.
+     */
+    @get:IntRange(from = -50, to = 50)
+    @setparam:IntRange(from = -50, to = 50)
+    var colorTint by mutableIntStateOf(0)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -148,6 +169,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.whiteBalance.name, it.colorTemperature, it.colorTint,
                 )
             },
             restore = { saved ->
@@ -180,6 +202,9 @@ class CameraSettings {
                     levelEnabled = saved[25] as Boolean
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
+                    whiteBalance = WhiteBalance.valueOf(saved[27] as String)
+                    colorTemperature = saved[28] as Int?
+                    colorTint = saved[29] as Int
                 }
             },
         )
