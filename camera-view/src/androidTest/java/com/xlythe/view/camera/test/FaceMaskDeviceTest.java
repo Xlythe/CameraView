@@ -203,7 +203,7 @@ public final class FaceMaskDeviceTest {
         AtomicReference<File> captured = new AtomicReference<>();
         AtomicReference<Bitmap> shown = new AtomicReference<>();
         withOpenCamera((scenario, camera) -> {
-            // Set as the renderer, not entered, so the tracker's empty frames do not take the
+            // Set as the renderer, not applied, so the tracker's empty frames do not take the
             // hand-made face off.
             scenario.onActivity(activity -> activity.getCameraView().setFrameRenderer(mask));
             mask.setFaces(face);
