@@ -84,7 +84,7 @@ public final class FaceMaskDeviceTest {
     private static final long SETTLE_MILLIS = 1_500;
     /** The mask's colour, opaque green, which the emulator's scene has none of. */
     private static final int GREEN = 0xFF00FF00;
-    /** The live mask's colour, magenta light, which the portrait's scene has none of. */
+    /** The live mask's colour, magenta light, which the live face's scene has none of. */
     private static final int MAGENTA = 0xFFFF00FF;
     /** How long the live face is filmed: the camera's video runs 12 s, then loops. */
     private static final long LIVE_FILM_MILLIS = 13_000;
@@ -225,9 +225,8 @@ public final class FaceMaskDeviceTest {
     }
 
     /**
-     * A real face, live: the emulator's camera plays a video of MediaPipe's sample portrait that
-     * slides in, turns a little and slides out (run with {@code -e liveFace true}; elsewhere it is
-     * skipped). The mask comes onto the face once it is found and goes once it leaves, on the
+     * A face, live: the emulator's camera plays a video of a face that slides in, turns and
+     * slides out (run with {@code -e liveFace true}; elsewhere it is skipped). The mask comes onto the face once it is found and goes once it leaves, on the
      * preview and in a picture, and again after the camera closes and opens. A frame every
      * 100 ms is kept in Pictures/live-face-BACKEND for the proof's video.
      */
@@ -324,7 +323,7 @@ public final class FaceMaskDeviceTest {
 
     /**
      * How many pixels, on a sparse grid, are lit by the mask: magenta screened over skin keeps the
-     * skin's green and raises its red and blue to full, which nothing in the portrait's scene is.
+     * skin's green and raises its red and blue to full, which nothing in the live face's scene is.
      */
     private static int litPixels(@NonNull Bitmap bitmap) {
         int count = 0;
