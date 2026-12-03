@@ -58,6 +58,19 @@
 
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- What is being said, and what it means, while captions are on -->
+        <TextView
+            android:id="@+id/live_caption_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_above="@+id/bottom_bar"
+            android:layout_marginBottom="167dp"
+            android:background="#80000000"
+            android:padding="12dp"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
         <!-- Bottom Control Bar -->
         <LinearLayout
             android:id="@+id/bottom_bar"
@@ -72,6 +85,12 @@
                 android:layout_width="50dp"
                 android:layout_height="50dp"
                 android:buttonTint="#FFFFFF" />
+
+            <CheckBox
+                android:id="@+id/live_captions"
+                style="@style/ViewerChoice"
+                android:layout_marginStart="16dp"
+                android:text="@string/stream_captions" />
 
         </LinearLayout>
 

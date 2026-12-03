@@ -1,0 +1,203 @@
+package com.xlythe.compose.camera
+
+import androidx.annotation.IntRange
+import androidx.annotation.RawRes
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import com.xlythe.view.camera.ICameraModule
+
+/**
+ * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
+ * survives a rotation and process death. Each property is one of the requests the parameters of
+ * the older [Camera] overloads made, with the same meaning and the same default.
+ *
+ * The camera writes back what it changes itself: a pinch sets [zoomRatio], and
+ * [CameraController.toggleCamera] sets [lensFacing]. So these stay the one source of truth, and a
+ * recomposition never undoes a pinch or a lens switch.
+ *
+ * What the camera can do in answer is [CameraController.state], which is not saved: it comes from
+ * the camera each time it opens.
+ *
+ * ```
+ * val settings = rememberCameraSettings { lensFacing = LensFacing.FRONT }
+ * Camera(settings = settings, controller = rememberCameraController())
+ * IconButton(onClick = { settings.flash = Flash.ON }) { ... }
+ * ```
+ */
+@Stable
+class CameraSettings {
+    /** The quality for image and video outputs. */
+    var quality by mutableStateOf(Quality.HIGH)
+
+    /** The active flash strategy. */
+    var flash by mutableStateOf(Flash.AUTO)
+
+    /** Which camera, front or back, to use. [CameraController.toggleCamera] switches it. */
+    var lensFacing by mutableStateOf(LensFacing.BACK)
+
+    /** Whether the user can pinch the preview to zoom, which writes [zoomRatio]. */
+    var pinchToZoom by mutableStateOf(true)
+
+    /**
+     * The gestures on the preview reported to [Camera]'s onGesture, none by default. Each that is
+     * left out leaves the touches it would use to tap-to-focus and [pinchToZoom].
+     */
+    var gestures by mutableStateOf<Set<Gesture>>(emptySet())
+
+    /** The longest a recording may run, in milliseconds, or null for no limit. */
+    var maxVideoDuration by mutableStateOf<Long?>(null)
+
+    /** The largest a recording may grow, in bytes, or null for no limit. */
+    var maxVideoSize by mutableStateOf<Long?>(null)
+
+    /** Whether a picture shows for confirmation before it is saved. */
+    var imageConfirmationEnabled by mutableStateOf(false)
+
+    /** Whether a video shows for confirmation before it is saved. */
+    var videoConfirmationEnabled by mutableStateOf(false)
+
+    /** Whether pictures and videos try to match the preview's aspect ratio. */
+    var matchPreviewAspectRatioEnabled by mutableStateOf(true)
+
+    /**
+     * The zoom in the camera's own terms, where 1 is the main lens, from
+     * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
+     * A pinch writes the ratio it reaches here.
+     */
+    var zoomRatio by mutableStateOf<Float?>(null)
+
+    /** Whether a new [zoomRatio] eases over rather than jumping, as a zoom button's tap does. */
+    var animateZoom by mutableStateOf(false)
+
+    /**
+     * How far auto-exposure is biased, as an index of [CameraState.exposureCompensationStep] EV,
+     * from [CameraState.minExposureCompensation] to [CameraState.maxExposureCompensation].
+     */
+    var exposureCompensation by mutableIntStateOf(0)
+
+    /** Whether the flash is lit as a steady light, on a camera with [CameraState.hasFlash]. */
+    var torchEnabled by mutableStateOf(false)
+
+    /** The range of colours pictures are recorded in. */
+    var colorSpace by mutableStateOf(ColorSpace.SRGB)
+
+    /** The file a picture is written as. */
+    var pictureFormat by mutableStateOf(PictureFormat.JPEG)
+
+    /** The dynamic range videos are recorded in. */
+    var dynamicRange by mutableStateOf(DynamicRange.SDR)
+
+    /** An optional vendor photo-processing extension. */
+    var extension by mutableStateOf(Extension.NONE)
+
+    /** How hard a still is compressed, from 1 to 100. */
+    var pictureQuality by mutableIntStateOf(ICameraModule.DEFAULT_PICTURE_QUALITY)
+
+    /** Whether the preview and video are steadied, on a camera that can. */
+    var stabilizationEnabled by mutableStateOf(false)
+
+    /** Whether the preview and recordings are brightened in the dark, on a camera that can. */
+    var lowLightBoostEnabled by mutableStateOf(false)
+
+    /** Whether each picture is a motion photo, on a camera that can take one. */
+    var motionPhotoEnabled by mutableStateOf(false)
+
+    /**
+     * How many frames a second a recording is taken at for slow motion, one of
+     * [CameraState.supportedSlowMotionFrameRates], or 0 to record at normal speed.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var slowMotionFrameRate by mutableIntStateOf(0)
+
+    /** Whether the platform's click and recording tones play, where the law does not require them. */
+    var shutterSoundEnabled by mutableStateOf(true)
+
+    /** A raw resource played in place of the platform's click, or 0 for the click. */
+    @get:RawRes
+    @setparam:RawRes
+    var shutterSound by mutableIntStateOf(0)
+
+    /** Whether a grid over the preview divides what the user sees of it into thirds. */
+    var gridEnabled by mutableStateOf(false)
+
+    /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
+    var levelEnabled by mutableStateOf(false)
+
+    /**
+     * Whether the codes [CameraController.enterBarcodeScanner] finds are highlighted, and the
+     * chosen one lifted out of the scene until [CameraController.dismissBarcode] puts it back.
+     */
+    var barcodeHighlightEnabled by mutableStateOf(false)
+
+    companion object {
+        /**
+         * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
+         * process death. Enums are saved by name, which outlasts a change in their order.
+         */
+        val Saver: Saver<CameraSettings, *> = listSaver(
+            save = {
+                listOf(
+                    it.quality.name, it.flash.name, it.lensFacing.name, it.pinchToZoom,
+                    it.maxVideoDuration, it.maxVideoSize, it.imageConfirmationEnabled,
+                    it.videoConfirmationEnabled, it.matchPreviewAspectRatioEnabled, it.zoomRatio,
+                    it.animateZoom, it.exposureCompensation, it.torchEnabled, it.colorSpace.name,
+                    it.pictureFormat.name, it.dynamicRange.name, it.extension.name,
+                    it.pictureQuality, it.stabilizationEnabled, it.lowLightBoostEnabled,
+                    it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
+                    it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
+                    ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.barcodeHighlightEnabled,
+                )
+            },
+            restore = { saved ->
+                CameraSettings().apply {
+                    quality = Quality.valueOf(saved[0] as String)
+                    flash = Flash.valueOf(saved[1] as String)
+                    lensFacing = LensFacing.valueOf(saved[2] as String)
+                    pinchToZoom = saved[3] as Boolean
+                    maxVideoDuration = saved[4] as Long?
+                    maxVideoSize = saved[5] as Long?
+                    imageConfirmationEnabled = saved[6] as Boolean
+                    videoConfirmationEnabled = saved[7] as Boolean
+                    matchPreviewAspectRatioEnabled = saved[8] as Boolean
+                    zoomRatio = saved[9] as Float?
+                    animateZoom = saved[10] as Boolean
+                    exposureCompensation = saved[11] as Int
+                    torchEnabled = saved[12] as Boolean
+                    colorSpace = ColorSpace.valueOf(saved[13] as String)
+                    pictureFormat = PictureFormat.valueOf(saved[14] as String)
+                    dynamicRange = DynamicRange.valueOf(saved[15] as String)
+                    extension = Extension.valueOf(saved[16] as String)
+                    pictureQuality = saved[17] as Int
+                    stabilizationEnabled = saved[18] as Boolean
+                    lowLightBoostEnabled = saved[19] as Boolean
+                    motionPhotoEnabled = saved[20] as Boolean
+                    shutterSoundEnabled = saved[21] as Boolean
+                    shutterSound = saved[22] as Int
+                    slowMotionFrameRate = saved[23] as Int
+                    gridEnabled = saved[24] as Boolean
+                    levelEnabled = saved[25] as Boolean
+                    gestures = (saved[26] as List<*>)
+                        .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
+                    barcodeHighlightEnabled = saved[27] as Boolean
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Remembers [CameraSettings] across recompositions, rotations and process death. [init] sets the
+ * first values, and runs only when the settings are made, not when they are restored.
+ */
+@Composable
+fun rememberCameraSettings(init: CameraSettings.() -> Unit = {}): CameraSettings =
+    rememberSaveable(saver = CameraSettings.Saver) { CameraSettings().apply(init) }

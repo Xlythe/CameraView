@@ -134,10 +134,14 @@ public class RawPreviewJpegXlTest {
     }
 
     @Test
-    public void theRealFileOpensFromItsJpegWithOrWithoutTheAddOn() throws IOException {
+    public void theRealFileOpensFromItsJpegWithoutAnAddOnThatDevelops() throws IOException {
         Context context = ApplicationProvider.getApplicationContext();
         for (boolean addOn : new boolean[] {false, true}) {
-            MediaTestFiles.useFakeJpegXl(addOn);
+            if (addOn) {
+                MediaTestFiles.useOldFakeJpegXl();
+            } else {
+                MediaTestFiles.useFakeJpegXl(false);
+            }
             File preview = ImageSources.rawPreview(context, ImageLocation.of(
                     file(JxlDngFiles.real())));
             assertNotNull(preview);
