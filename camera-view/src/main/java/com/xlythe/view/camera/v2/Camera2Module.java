@@ -51,6 +51,7 @@ import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
@@ -3891,6 +3892,21 @@ public class Camera2Module extends ICameraModule {
         CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
         Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
         return orientation == null ? 0 : orientation;
+    }
+
+    @Nullable
+    @Override
+    protected LensGeometry getLensGeometry() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null) {
+            return null;
+        }
+        return LensGeometry.ofCamera2(
+                characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE),
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                getZoomRatio());
     }
 
     @Override

@@ -76,6 +76,14 @@ public final class VideoMetadata {
     private static final long MAX_MOOV_BYTES = 64L * 1024 * 1024;
 
     /** QuickTime's well-known data types, which say how a keyed value's bytes are read. */
+    /**
+     * The key that says whether a recording's picture is stored mirrored left to right, as a
+     * front camera's preview shows it (1), or as the lens saw it (0). Only this library writes
+     * and reads it: the old camera API stores a front camera's picture as the lens saw it, while
+     * the others store it mirrored, and the video editor steadies each the right way round.
+     */
+    static final String KEY_MIRRORED = "com.xlythe.camera.mirrored";
+
     private static final int TYPE_UTF8 = 1;
     private static final int TYPE_JPEG = 13;
     private static final int TYPE_PNG = 14;
@@ -188,7 +196,17 @@ public final class VideoMetadata {
         /** The Android release that recorded the file. */
         ANDROID_VERSION(null, "com.android.version"),
         /** The frame rate a slow-motion recording was captured at, before it plays back slower. */
-        CAPTURE_FPS(null, "com.android.capture.fps", TYPE_FLOAT32);
+        CAPTURE_FPS(null, "com.android.capture.fps", TYPE_FLOAT32),
+
+        // Keys Apple's cameras write about the camera that recorded the file.
+        /** Which camera recorded the file: "Back" or "Front". */
+        CAMERA_IDENTIFIER(null, "com.apple.quicktime.camera.identifier"),
+        /**
+         * The focal length the recorded picture has in 35 mm terms, in whole millimetres: the
+         * one that would give a 36 by 24 mm frame the same diagonal field of view.
+         */
+        CAMERA_FOCAL_LENGTH_35MM(null, "com.apple.quicktime.camera.focal_length.35mm_equivalent",
+                TYPE_SIGNED);
 
         /** The three characters after the ©, or null for a field with no user-data box. */
         @Nullable private final String mKey;
@@ -233,6 +251,9 @@ public final class VideoMetadata {
 
         /** The cover image, already encoded, or null to leave the file's as it is. */
         @Nullable private byte[] mArtwork;
+
+        /** Keys only this library reads, with their values already typed, in the order set. */
+        private final Map<String, byte[]> mLibraryKeys = new LinkedHashMap<>();
 
         /**
          * Sets a field. Null or empty leaves it as it is in the file. A field that holds a
@@ -281,6 +302,16 @@ public final class VideoMetadata {
             return this;
         }
 
+        /**
+         * Sets a key that only this library reads, such as {@link #KEY_MIRRORED}, to a whole
+         * number.
+         */
+        @NonNull
+        Builder setLibraryKey(@NonNull String key, int value) {
+            mLibraryKeys.put(key, typed(TYPE_SIGNED, ByteBuffer.allocate(4).putInt(value).array()));
+            return this;
+        }
+
         @NonNull
         @VisibleForTesting
         Map<Tag, String> fields() {
@@ -300,11 +331,12 @@ public final class VideoMetadata {
             if (mArtwork != null) {
                 metadata.put(KEY_ARTWORK, typed(imageType(mArtwork), mArtwork));
             }
+            metadata.putAll(mLibraryKeys);
             return metadata;
         }
 
         boolean isEmpty() {
-            return mFields.isEmpty() && mArtwork == null;
+            return mFields.isEmpty() && mArtwork == null && mLibraryKeys.isEmpty();
         }
     }
 
@@ -341,6 +373,59 @@ public final class VideoMetadata {
             return field == null ? null : textOf(field);
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Unable to read " + tag + " from " + file, error);
+            return null;
+        }
+    }
+
+    /**
+     * Reads a key that only this library writes, as text, or null when the file has none or is
+     * not an MP4. Read as the other fields are, on any thread.
+     */
+    @Nullable
+    static String readLibraryKey(@NonNull File file, @NonNull String key) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long[] moovBox = findMoov(raf);
+            if (moovBox == null) {
+                return null;
+            }
+            byte[] data = findMetadata(readBox(raf, moovBox[0], moovBox[1]), key);
+            return data == null ? null : valueOf(data);
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Unable to read " + key + " from " + file, error);
+            return null;
+        }
+    }
+
+    /**
+     * The width and height a recording's video track says it shows, or null when the file has
+     * no video track or is not an MP4. Read as the other fields are, on the thread the recording
+     * is handed over on.
+     */
+    @Nullable
+    static int[] videoSize(@NonNull File file) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long[] moovBox = findMoov(raf);
+            if (moovBox == null) {
+                return null;
+            }
+            byte[] moov = readBox(raf, moovBox[0], moovBox[1]);
+            for (IsoBoxes.Box trak : IsoBoxes.children(moov, HEADER, moov.length)) {
+                IsoBoxes.Box hdlr = "trak".equals(trak.type)
+                        ? IsoBoxes.path(moov, trak, "mdia", "hdlr") : null;
+                IsoBoxes.Box tkhd = hdlr == null ? null : IsoBoxes.path(moov, trak, "tkhd");
+                if (tkhd == null || hdlr.dataSize() < 12 || !"vide".equals(
+                        Bytes.fourCc(moov, (int) hdlr.data() + 8))) {
+                    continue;
+                }
+                // The width and height end the track header, as 16.16 fixed point.
+                int end = (int) tkhd.end();
+                int width = (int) (Bytes.u32(moov, end - 8) >> 16);
+                int height = (int) (Bytes.u32(moov, end - 4) >> 16);
+                return width > 0 && height > 0 ? new int[] {width, height} : null;
+            }
+            return null;
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Unable to read the video size of " + file, error);
             return null;
         }
     }
@@ -779,6 +864,9 @@ public final class VideoMetadata {
                     throw new IllegalArgumentException(tag + " holds 0 to 255, not " + value);
                 }
                 return typed(TYPE_UNSIGNED, new byte[] {(byte) number});
+            case TYPE_SIGNED:
+                return typed(TYPE_SIGNED,
+                        ByteBuffer.allocate(4).putInt(Integer.parseInt(value.trim())).array());
             default:
                 return typed(TYPE_UTF8, value.getBytes(UTF_8));
         }
