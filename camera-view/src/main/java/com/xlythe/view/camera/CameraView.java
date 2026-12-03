@@ -50,6 +50,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
@@ -67,6 +68,8 @@ import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -699,9 +702,17 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private FaceMask mFaceMask;
-    /** Finds the faces for {@link #mFaceMask}, held while it is shown, or null. */
+    /**
+     * Finds the faces for {@link #mFaceMask}, held while it is shown, or null while there is no
+     * mask or its model is still loading.
+     */
     @Nullable
     private FaceTracker mFaceTracker;
+    /**
+     * Counts the masks put on and taken off, so a model that finishes loading for a mask since
+     * taken off or replaced is released rather than used.
+     */
+    private int mFaceMaskGeneration;
 
     /** The caller's own frame analyzer, if one is running. */
     @Nullable
@@ -1795,7 +1806,7 @@ public class CameraView extends FrameLayout {
         mCameraModule.open();
         resumeBackgroundReplacement();
         FaceMask mask = mFaceMask;
-        if (mask != null) {
+        if (mask != null && mFaceTracker != null) {
             // The backend hands the tracker frames again as it opens.
             mask.setTrackedByCamera(true);
         }
@@ -2470,8 +2481,11 @@ public class CameraView extends FrameLayout {
      * other, and replaces a mask already shown; with null the camera's own frames show again.
      *
      * <p>Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
-     * see {@link FaceMask}. The model is loaded here, which takes a moment, and stays loaded,
-     * the camera open or closed, until the mask is cleared with null.</p>
+     * see {@link FaceMask}. The model takes a moment to load, which it does off the main thread:
+     * the mask draws the camera's frames meanwhile, and the faces once it finds them. The model
+     * stays loaded, the camera open or closed, until the mask is cleared with null. A model that
+     * MediaPipe refuses takes the mask off again, which {@link #isShowingFaceMask()} then
+     * says.</p>
      *
      * @param mask the mask to paint, or null to clear the one shown
      * @return whether the mask is now as asked: true once null clears it. Returns false,
@@ -2479,7 +2493,7 @@ public class CameraView extends FrameLayout {
      *     a sweep or a background replacement is running, since they read the same frames. False
      *     also where frames cannot be drawn, which {@link #isFrameEffectSupported()} says in
      *     advance; below API 24; when the app does not include MediaPipe's
-     *     {@code com.google.mediapipe:tasks-vision}; and when the mask's model cannot be read.
+     *     {@code com.google.mediapipe:tasks-vision}; and when the mask's model is missing.
      * @throws IllegalStateException if a mask is given while the camera is not open
      */
     @MainThread
@@ -2506,27 +2520,85 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Face masks need API 24 and MediaPipe's tasks-vision library");
             return false;
         }
+        if (!hasFaceModel(mask)) {
+            Log.w(TAG, "The face mask's model is missing");
+            return false;
+        }
         if (postedToMainThread("applyFaceMask", () -> applyFaceMask(mask))) {
             return true;
         }
-        FaceTracker tracker = createFaceTracker(mask);
-        if (tracker == null) {
-            return false;
-        }
         clearFaceMask();
         setFrameRenderer(mask);
-        if (!mCameraModule.startFaceTracking(tracker)) {
-            tracker.close();
-            setFrameRenderer(null);
-            return false;
-        }
         mFaceMask = mask;
-        mFaceTracker = tracker;
         // Comes and goes in the library's motion, which the system's animation scale times.
         mask.setDurationScale(Motion.durationScale(getContext()));
-        // A picture then waits, within a bound, for the faces found at its own moment.
-        mask.setTrackedByCamera(true);
+        int generation = ++mFaceMaskGeneration;
+        loadInBackground(() -> loadFaceTracker(mask, generation));
         return true;
+    }
+
+    /**
+     * Whether the mask's model is there, which is quick to ask, where reading it is too slow for
+     * the main thread.
+     */
+    private boolean hasFaceModel(@NonNull FaceMask mask) {
+        File file = mask.getModelFile();
+        if (file != null) {
+            return file.isFile();
+        }
+        String asset = mask.getModelAsset();
+        try (InputStream ignored = getContext().getAssets().open(
+                asset == null ? FaceMask.DEFAULT_MODEL_ASSET : asset)) {
+            return true;
+        } catch (IOException missing) {
+            return false;
+        }
+    }
+
+    /** Runs a model's load on a thread of its own. */
+    @VisibleForTesting
+    void loadInBackground(@NonNull Runnable load) {
+        new Thread(load, "CameraView-FaceModel").start();
+    }
+
+    /** Loads the mask's model, then hands the tracker to the main thread. */
+    @WorkerThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void loadFaceTracker(@NonNull FaceMask mask, int generation) {
+        FaceTracker tracker = Build.VERSION.SDK_INT >= 21 ? createFaceTracker(mask) : null;
+        mHandler.post(() -> onFaceTrackerLoaded(generation, tracker));
+    }
+
+    /**
+     * Starts the tracker a mask's model loaded into, or releases it if the mask has since been
+     * taken off or replaced. A model that would not load takes the mask off.
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void onFaceTrackerLoaded(int generation, @Nullable FaceTracker tracker) {
+        if (generation != mFaceMaskGeneration) {
+            if (Build.VERSION.SDK_INT >= 21 && tracker != null) {
+                tracker.close();
+            }
+            return;
+        }
+        if (tracker == null) {
+            Log.w(TAG, "The face model would not load, so the face mask is taken off");
+            clearFaceMask();
+            return;
+        }
+        mFaceTracker = tracker;
+        // A camera closed meanwhile hands the tracker frames once it opens again.
+        if (!mCameraModule.startFaceTracking(tracker)) {
+            Log.w(TAG, "The face tracker would not start, so the face mask is taken off");
+            clearFaceMask();
+            return;
+        }
+        // A picture then waits, within a bound, for the faces found at its own moment.
+        FaceMask mask = mFaceMask;
+        if (mask != null) {
+            mask.setTrackedByCamera(true);
+        }
     }
 
     /**
@@ -2547,13 +2619,14 @@ public class CameraView extends FrameLayout {
             return;
         }
         mFaceMask = null;
+        mFaceMaskGeneration++;
         mCameraModule.stopFaceTracking();
         closeFaceTracker();
         mask.setTrackedByCamera(false);
         setFrameRenderer(null);
     }
 
-    /** Whether a face mask is being shown. */
+    /** Whether a face mask is on, its model loaded or still loading. */
     @MainThread
     public boolean isShowingFaceMask() {
         return mFaceMask != null;

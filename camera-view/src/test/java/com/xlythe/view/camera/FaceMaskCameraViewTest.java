@@ -38,6 +38,9 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -47,7 +50,8 @@ import java.util.List;
  * analyzer would, so it and the other frame readers refuse each other, and it lasts across the
  * camera closing and opening again and a lens switch, with a fresh model each time the camera
  * opens. MediaPipe's model does not run off a device, so the view is given trackers whose
- * landmarker is a stand-in.
+ * landmarker is a stand-in, and it loads them in place rather than on a thread of their own,
+ * unless a test holds the load back.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
@@ -64,7 +68,7 @@ public class FaceMaskCameraViewTest {
     private final FrameRenderer renderer = frame -> false;
 
     @Before
-    public void setUp() {
+    public void setUp() throws IOException {
         ShadowCallbackCameraCaptureSession.reset();
         ShadowInjectableImageReader.reset();
         ShadowFrameSurfaceTexture.reset();
@@ -79,6 +83,13 @@ public class FaceMaskCameraViewTest {
         idle();
         assertTrue("the fake camera should open", cameraView.isOpen());
         cameraView.setFrameRenderer(renderer);
+        // A model file to be found: the stand-in trackers never read it.
+        File model = File.createTempFile("face_landmarker", ".task");
+        model.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(model)) {
+            out.write(new byte[] {1, 2, 3, 4});
+        }
+        mask.setModel(model);
     }
 
     @After
@@ -102,10 +113,10 @@ public class FaceMaskCameraViewTest {
 
     @Test
     public void withoutAModelNothingChanges() {
-        cameraView.useRealTrackers = true;
+        FaceMask unmodelled = new FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
 
         assertFalse("no face_landmarker.task in the test assets",
-                cameraView.applyFaceMask(mask));
+                cameraView.applyFaceMask(unmodelled));
 
         assertFalse(cameraView.isShowingFaceMask());
         assertSame("the caller's renderer is left alone", renderer,
@@ -123,6 +134,90 @@ public class FaceMaskCameraViewTest {
         assertNull(cameraView.getFrameRenderer());
         assertNull(faceStream());
         assertEquals(1, cameraView.landmarkers.get(0).closes);
+    }
+
+    @Test
+    public void aModelMediaPipeRefusesTakesTheMaskOff() {
+        cameraView.useRealTrackers = true;
+
+        assertTrue("the model file is there", cameraView.applyFaceMask(mask));
+
+        assertFalse("but it is no model, so the mask comes off once it loads",
+                cameraView.isShowingFaceMask());
+        assertNull(cameraView.getFrameRenderer());
+        assertNull(faceStream());
+    }
+
+    @Test
+    public void theModelLoadsOffTheMainThreadWhileTheMaskDrawsTheFrames() {
+        cameraView.heldLoads = new ArrayList<>();
+
+        assertTrue(cameraView.applyFaceMask(mask));
+
+        assertTrue(cameraView.isShowingFaceMask());
+        assertSame("the mask draws the frames meanwhile", mask, cameraView.getFrameRenderer());
+        assertTrue("nothing is loaded on the caller's thread", cameraView.trackers.isEmpty());
+        assertNull(faceStream());
+
+        cameraView.heldLoads.remove(0).run();
+        idle();
+
+        assertNotNull("the camera hands the loaded tracker frames", faceStream());
+        assertSame(cameraView.trackers.get(0), faceTracker());
+    }
+
+    @Test
+    public void aMaskTakenOffWhileItsModelLoadsReleasesTheModel() {
+        cameraView.heldLoads = new ArrayList<>();
+        assertTrue(cameraView.applyFaceMask(mask));
+
+        assertTrue(cameraView.applyFaceMask(null));
+        cameraView.heldLoads.remove(0).run();
+        idle();
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertNull(faceStream());
+        assertEquals("the late model is released", 1, cameraView.landmarkers.get(0).closes);
+    }
+
+    @Test
+    public void aMaskReplacedWhileItsModelLoadsGivesWayToTheSecond() {
+        FaceMask second = new FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
+        second.setModel(mask.getModelFile());
+        cameraView.heldLoads = new ArrayList<>();
+        assertTrue(cameraView.applyFaceMask(mask));
+        assertTrue(cameraView.applyFaceMask(second));
+
+        // The second's model loads first, then the first's.
+        cameraView.heldLoads.remove(1).run();
+        cameraView.heldLoads.remove(0).run();
+        idle();
+
+        assertSame(second, cameraView.getFrameRenderer());
+        assertSame("the second's tracker", cameraView.trackers.get(0), faceTracker());
+        assertEquals(0, cameraView.landmarkers.get(0).closes);
+        assertEquals("the first's model is released", 1, cameraView.landmarkers.get(1).closes);
+    }
+
+    @Test
+    public void aModelLoadedWhileTheCameraIsClosedStartsWhenItOpens() {
+        cameraView.heldLoads = new ArrayList<>();
+        assertTrue(cameraView.applyFaceMask(mask));
+        cameraView.close();
+        idle();
+
+        cameraView.heldLoads.remove(0).run();
+        idle();
+        assertTrue(cameraView.isShowingFaceMask());
+        assertSame("the camera holds the tracker for its next open", cameraView.trackers.get(0),
+                faceTracker());
+
+        cameraView.open();
+        idle();
+
+        assertNotNull("handed frames once open", faceStream());
+        assertSame(cameraView.trackers.get(0), faceTracker());
+        assertEquals(0, cameraView.landmarkers.get(0).closes);
     }
 
     @Test
@@ -158,6 +253,7 @@ public class FaceMaskCameraViewTest {
     @Test
     public void aSecondMaskReplacesTheFirst() {
         FaceMask second = new FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
+        second.setModel(mask.getModelFile());
         assertTrue(cameraView.applyFaceMask(mask));
 
         assertTrue(cameraView.applyFaceMask(second));
@@ -303,9 +399,23 @@ public class FaceMaskCameraViewTest {
         final List<CountingLandmarker> landmarkers = new ArrayList<>();
         /** Whether to load the real model instead, which the test assets do not have. */
         boolean useRealTrackers;
+        /** Loads a test holds back to run when it chooses; null runs each in place. */
+        @Nullable
+        List<Runnable> heldLoads;
 
         MaskedCameraView(Context context) {
             super(context);
+        }
+
+        @Override
+        void loadInBackground(@NonNull Runnable load) {
+            if (heldLoads != null) {
+                heldLoads.add(load);
+            } else {
+                // The load, and the start it posts to the main thread, before the call returns.
+                load.run();
+                idle();
+            }
         }
 
         @Nullable

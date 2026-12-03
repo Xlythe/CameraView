@@ -405,7 +405,8 @@ interface CameraController {
      * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
      * frameRenderer, or with null stops painting it and draws through the frameRenderer again.
      * Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
-     * see [FaceMask].
+     * see [FaceMask]. The model loads off the main thread, so faces are masked a moment after the
+     * call, and a model MediaPipe refuses takes the mask off again.
      *
      * @return whether the mask is now as asked: true once null clears it. Returns false,
      *     changing nothing, while [startFrameAnalysis], the barcode scanner or a background

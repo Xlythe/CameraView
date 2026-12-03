@@ -686,8 +686,9 @@ so it follows the face as it turns, in place of any frame renderer, and null tak
 Paint the texture over MediaPipe's canonical face mesh layout
 (`canonical_face_model_uv_visualization.png`); transparent parts leave the face as it is. Faces are
 found by MediaPipe's face landmarker: add `com.google.mediapipe:tasks-vision` to your dependencies
-and Google's `face_landmarker.task` model to your assets. It needs API 24, and like background
-replacement it takes the frames an analyzer would.
+and Google's `face_landmarker.task` model to your assets. The model loads off the main thread, so
+faces are masked a moment after the call. It needs API 24, and like background replacement it takes
+the frames an analyzer would.
 ```java
 FaceMask mask = new FaceMask(texture);
 mask.setBlendMode(FaceMask.BLEND_MULTIPLY); // face paint; BLEND_NORMAL covers, BLEND_SCREEN glows
