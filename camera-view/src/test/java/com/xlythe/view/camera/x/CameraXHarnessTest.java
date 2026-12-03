@@ -9,12 +9,15 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.ColorSpace;
+import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
+import android.media.FakeImage;
+import android.media.ImageReader;
 import android.os.Build;
 import android.util.Range;
 import android.util.Rational;
@@ -37,18 +40,26 @@ import androidx.camera.core.ImageCapture;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
+import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.shadow.TextureViewResizes;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -76,15 +87,17 @@ import org.robolectric.util.ReflectionHelpers;
  * fails before any of this library's code runs. Both are covered against the Camera2 backend
  * instead.</p>
  *
- * <p>That rules out {@code startRecording}, {@code attachSurface} and {@code detachSurface} from
- * this harness specifically - each one binds a second output and dies in the GL initializer
- * before reaching anything worth asserting. They are exercised on hardware by the device
- * matrix, which runs all three backends.</p>
+ * <p>That rules out {@code startRecording}, and {@code attachSurface} and {@code detachSurface}
+ * for an encoder's stream, from this harness specifically - each one binds a second output and
+ * dies in the GL initializer before reaching anything worth asserting. They are exercised on
+ * hardware by the device matrix, which runs all three backends. A frame stream is the exception:
+ * CameraX's own analysis reads its frames, which needs no GL.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
         shadows = {ShadowAnnouncingCameraManager.class, ShadowListingCamcorderProfile.class,
-                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class})
+                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class,
+                ShadowInjectableImageReader.class, ShadowFrameSurfaceTexture.class})
 public class CameraXHarnessTest {
     /** The back camera's exposure range. */
     private static final Range<Integer> BACK_EXPOSURE_RANGE = new Range<>(-12, 12);
@@ -95,6 +108,7 @@ public class CameraXHarnessTest {
     public void resetShadows() {
         // Robolectric runs no resetter for a shadow named in a test's own @Config.
         ShadowConfigurableCameraDevice.reset();
+        ShadowFrameSurfaceTexture.reset();
     }
 
     @Test
@@ -103,6 +117,7 @@ public class CameraXHarnessTest {
         // the shipped shadow's behaviour that the rest of this harness was written against.
         ShadowCallbackCameraCaptureSession.reset();
         ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
+        ShadowInjectableImageReader.reset();
         FakeCameraXHost host = new FakeCameraXHost();
         // Only the back camera can compensate, so the steps below that run on the front camera
         // still see one that declines.
@@ -130,6 +145,7 @@ public class CameraXHarnessTest {
             assertTrue("CameraX should bind against the shadowed camera service",
                     FakeCameraXHost.awaitBind(module));
             assertNotNull(module.getLifecycle());
+            exercisePreviewBufferAcrossAResize(host);
 
             // Capabilities come from the camera that was actually bound. The fake back camera
             // advertises a flash unit, and a front camera is registered alongside it.
@@ -166,7 +182,9 @@ public class CameraXHarnessTest {
             exerciseFrameEffectFallback(module);
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
+            exerciseFrameStreamThroughAnalysis(module);
             exerciseRebinds(module);
+            exerciseUnchangedSettings(module);
             exerciseCapture(module);
             exerciseBurst(module);
             exerciseLensToggle(module);
@@ -247,6 +265,24 @@ public class CameraXHarnessTest {
 
         assertTrue("the caller hears how the recording ended", heard.get());
         assertEquals(Lifecycle.State.DESTROYED, module.getLifecycle().getCurrentState());
+    }
+
+    /**
+     * A resize leaves the preview's buffers at the resolution CameraX asked for, rather than the
+     * view's size TextureView resets them to. CameraX reads that size when it configures the
+     * session, so a resize as the camera opens would otherwise decide the preview stream's size.
+     */
+    private static void exercisePreviewBufferAcrossAResize(FakeCameraXHost host) {
+        SurfaceTexture texture = host.getCameraView().getSurfaceTexture();
+        assertTrue("the preview's surface request sizes its buffers", FakeCameraXHost.await(
+                () -> ShadowFrameSurfaceTexture.bufferSizeOf(texture) != null));
+        Size requested = ShadowFrameSurfaceTexture.bufferSizeOf(texture);
+        // No output is this size, so buffers at it can only come from the resize.
+        Size resized = new Size(1037, 1871);
+
+        TextureViewResizes.resize(host.getCameraView(), texture, resized);
+
+        assertEquals(requested, ShadowFrameSurfaceTexture.bufferSizeOf(texture));
     }
 
     /**
@@ -414,6 +450,93 @@ public class CameraXHarnessTest {
         assertTrue("stopping closes the analyzer", analyzer.closed);
         assertNull(ReflectionHelpers.getField(module, "mImageAnalysis"));
         assertNotNull(ReflectionHelpers.getField(module, "mImageCapture"));
+    }
+
+    /**
+     * A frame stream is read by CameraX's own analysis rather than bound as a second Preview, so
+     * a recording can run beside it without CameraX drawing its frames through GL - which is also
+     * why this harness, which has no GL, can bind it at all. A frame CameraX analyzes reaches the
+     * stream's analyzer labelled as the stream's surface would label it: the sensor's rotation,
+     * and whether the lens is mirrored. A lens switch rebinds the analysis for the new lens, and
+     * closing the stream lets it go.
+     */
+    private static void exerciseFrameStreamThroughAnalysis(CameraXModule module) throws Exception {
+        assertTrue("the harness starts on the front camera", module.isUsingFrontFacingCamera());
+        List<FrameStream.Frame> frames = new ArrayList<>();
+        FrameStream stream = FrameStream.forLibrary(module.getCanvas(),
+                new FrameStream.Params().setMaxSize(new Size(640, 480)), frame -> {
+                    synchronized (frames) {
+                        frames.add(frame);
+                        frames.notifyAll();
+                    }
+                });
+        stream.start();
+        try {
+            assertTrue("the stream's analysis has to bind", FakeCameraXHost.await(() ->
+                    ReflectionHelpers.getField(module, "mStreamAnalysis") != null
+                            && module.isCameraBoundForTesting()));
+            assertNotNull("a still is bound beside it",
+                    ReflectionHelpers.getField(module, "mImageCapture"));
+            Map<?, ?> streamPreviews =
+                    ReflectionHelpers.getField(module, "mBoundStreamPreviews");
+            assertTrue("and nothing is bound as a second Preview", streamPreviews.isEmpty());
+
+            FrameStream.Frame front = analyzeOne(frames);
+            assertEquals("the front sensor's rotation", 270, front.getRotationDegrees());
+            assertTrue("a front camera's frames are mirrored", front.isMirrored());
+            // The cap picks the size as it does for a stream's Preview: the largest in the view's
+            // shape within it, or else the smallest above it. The view is 16:9, and the fake
+            // camera's smallest 16:9 size is 1280x720.
+            assertEquals("the size the stream's cap picks",
+                    new Size(1280, 720), new Size(front.getWidth(), front.getHeight()));
+
+            Object before = ReflectionHelpers.getField(module, "mStreamAnalysis");
+            module.toggleCamera();
+            assertTrue("the analysis rebinds for the new lens", FakeCameraXHost.await(() -> {
+                Object after = ReflectionHelpers.getField(module, "mStreamAnalysis");
+                return after != null && after != before && module.isCameraBoundForTesting();
+            }));
+            FrameStream.Frame back = analyzeOne(frames);
+            assertEquals("the back sensor's rotation", 90, back.getRotationDegrees());
+            assertFalse(back.isMirrored());
+            module.toggleCamera();
+            assertTrue(FakeCameraXHost.awaitBind(module));
+            assertTrue(module.isUsingFrontFacingCamera());
+        } finally {
+            stream.close();
+        }
+        assertTrue("closing the stream lets its analysis go", FakeCameraXHost.await(() ->
+                ReflectionHelpers.getField(module, "mStreamAnalysis") == null));
+        assertTrue("and the camera stays bound", module.isCameraBoundForTesting());
+    }
+
+    /**
+     * Hands CameraX's analysis reader a frame and waits for the stream's analyzer to have it.
+     * Offered until one lands, since CameraX sends one frame at a time and drops any that arrive
+     * while the last is still with the stream.
+     */
+    private static FrameStream.Frame analyzeOne(List<FrameStream.Frame> frames)
+            throws InterruptedException {
+        int seen;
+        synchronized (frames) {
+            seen = frames.size();
+        }
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
+        while (System.currentTimeMillis() < deadline) {
+            ImageReader reader = ShadowInjectableImageReader.latestReader(ImageFormat.YUV_420_888);
+            if (reader != null) {
+                ShadowInjectableImageReader.offerImage(
+                        reader, FakeImage.yuv(reader.getWidth(), reader.getHeight()));
+            }
+            FakeCameraXHost.idle();
+            synchronized (frames) {
+                if (frames.size() > seen) {
+                    return frames.get(frames.size() - 1);
+                }
+                frames.wait(50);
+            }
+        }
+        throw new AssertionError("no frame reached the stream through CameraX's analysis");
     }
 
     /** An analyzer that drops every frame and remembers what it was told. */
@@ -822,6 +945,53 @@ public class CameraXHarnessTest {
         FakeCameraXHost.idle();
         Thread.sleep(20);
         FakeCameraXHost.idle();
+    }
+
+    /**
+     * A setting given the value it already has leaves the camera bound as it is, setter by
+     * setter: a rebind stalls the preview, and an app restoring its settings in onResume sets
+     * them all (#239). A change still rebinds.
+     */
+    private static void exerciseUnchangedSettings(CameraXModule module) {
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        List<String> rebound = new ArrayList<>();
+        reboundBy(module, "quality", () -> module.setQuality(module.getQuality()), rebound);
+        reboundBy(module, "aspect ratio", () -> module.setMatchPreviewAspectRatio(
+                module.isMatchPreviewAspectRatioEnabled()), rebound);
+        reboundBy(module, "dynamic range",
+                () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
+                rebound);
+        reboundBy(module, "stabilization",
+                () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
+        assertEquals("settings given their own value rebound the camera",
+                Collections.emptyList(), rebound);
+
+        long generation = module.bindGenerationForTesting();
+        CameraView.Quality other = module.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.HIGH : CameraView.Quality.LOW;
+        module.setQuality(other);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed quality rebinds", module.bindGenerationForTesting() > generation);
+        generation = module.bindGenerationForTesting();
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertTrue("a changed aspect ratio rebinds",
+                module.bindGenerationForTesting() > generation);
+        module.setMatchPreviewAspectRatio(!module.isMatchPreviewAspectRatioEnabled());
+        assertTrue(FakeCameraXHost.awaitBind(module));
+    }
+
+    /** Sets a setting and, if that bound the camera again, adds its name to the list. */
+    private static void reboundBy(CameraXModule module, String setting, Runnable set,
+            List<String> rebound) {
+        long generation = module.bindGenerationForTesting();
+        set.run();
+        FakeCameraXHost.idle();
+        assertTrue("unbound by the " + setting, FakeCameraXHost.awaitBind(module));
+        if (module.bindGenerationForTesting() != generation) {
+            rebound.add(setting);
+        }
     }
 
     /** Anything that changes the bound configuration has to survive a rebind. */

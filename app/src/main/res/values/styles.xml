@@ -28,6 +28,11 @@
         <item name="tint">?attr/colorControlNormal</item>
     </style>
 
+    <!-- A tool that stays on, shown in the theme's activated colour while it is. -->
+    <style name="EditorTool.Toggle">
+        <item name="tint">@color/editor_tool_tint</item>
+    </style>
+
     <style name="TextAppearance.App.Headline6" parent="TextAppearance.MaterialComponents.Subtitle1">
         <item name="android:textColor">#FFFFFF</item>
     </style>

@@ -82,7 +82,8 @@ public class Camera2ModuleTest {
 
         switchingModule.toggleCamera();
 
-        Mockito.verify(backDevice).close();
+        // Closed on a thread of its own, which a device that blocks cannot hold the caller on.
+        Mockito.verify(backDevice, Mockito.timeout(5_000)).close();
         Mockito.verify(cameraManager, Mockito.never()).openCamera(eq("front"),
                 any(CameraDevice.StateCallback.class), any(Handler.class));
         callback.getValue().onClosed(backDevice);
@@ -243,5 +244,15 @@ public class Camera2ModuleTest {
                 new Size(1920, 1080), new Size(3840, 2160), new Size(3000, 2000)}));
         assertNull(Camera2Module.largestOf(new Size[0]));
         assertNull(Camera2Module.largestOf(null));
+    }
+
+    /** The platform lists no cameras as streaming together before API 30. */
+    @Test
+    @Config(sdk = 29)
+    public void belowAndroid11NoOtherLensIsPromised() {
+        FakeCamera2.addBackAndFrontCameras(context);
+
+        assertFalse(module.canStreamWith(CameraView.LensFacing.FRONT));
+        module.close();
     }
 }
