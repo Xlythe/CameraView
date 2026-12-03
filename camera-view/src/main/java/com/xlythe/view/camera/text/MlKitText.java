@@ -137,8 +137,12 @@ public final class MlKitText {
                 lines.add(line(line, frame, toTarget));
                 confidence += line.getConfidence();
             }
+            // A block gives no angle of its own; its lines run the way it does.
+            float angle = block.getLines().isEmpty() ? Float.NaN
+                    : block.getLines().get(0).getAngle();
             blocks.add(new RecognizedText.Block(block.getText(),
-                    corners(block.getCornerPoints(), block.getBoundingBox(), frame, toTarget),
+                    corners(block.getCornerPoints(), block.getBoundingBox(), angle, frame,
+                            toTarget),
                     lines.isEmpty() ? 0 : confidence / lines.size(),
                     language(block.getRecognizedLanguage()), lines));
         }
@@ -200,12 +204,14 @@ public final class MlKitText {
                 cursor = end;
             }
             words.add(new RecognizedText.Word(word,
-                    corners(element.getCornerPoints(), element.getBoundingBox(), frame, toTarget),
+                    corners(element.getCornerPoints(), element.getBoundingBox(),
+                            element.getAngle(), frame, toTarget),
                     element.getConfidence(), language(element.getRecognizedLanguage()),
                     start, end));
         }
         return new RecognizedText.Line(text,
-                corners(line.getCornerPoints(), line.getBoundingBox(), frame, toTarget),
+                corners(line.getCornerPoints(), line.getBoundingBox(), line.getAngle(), frame,
+                        toTarget),
                 line.getConfidence(), language(line.getRecognizedLanguage()), words);
     }
 
@@ -215,12 +221,16 @@ public final class MlKitText {
      *
      * <p>For a frame read with a rotation, ML Kit gives the box in the upright frame but the
      * corners in the frame as the camera wrote it. Corners that don't sit on the box are turned
-     * upright, and where they still don't, the box stands in for them.</p>
+     * upright, and where they still don't, the box stands in for them. Which corner ML Kit puts
+     * first there flips as the text crosses a quarter turn from the written frame's up, so they
+     * are then put in order by the text's angle, which it gives in the written frame too.</p>
+     *
+     * @param angle the text's angle in the frame as written, in degrees, or NaN for none
      */
     @VisibleForTesting
     @NonNull
-    static float[] corners(@Nullable Point[] points, @Nullable Rect bounds, @NonNull Frame frame,
-            @NonNull Matrix toTarget) {
+    static float[] corners(@Nullable Point[] points, @Nullable Rect bounds, float angle,
+            @NonNull Frame frame, @NonNull Matrix toTarget) {
         float[] corners = new float[8];
         if (points != null && points.length == 4) {
             for (int i = 0; i < 4; i++) {
@@ -233,11 +243,43 @@ public final class MlKitText {
                     corners = boxCorners(bounds);
                 }
             }
+            if (frame.rotation != 0 && !Float.isNaN(angle)) {
+                startWhereTheTextStarts(corners, angle + frame.rotation);
+            }
         } else if (bounds != null) {
             corners = boxCorners(bounds);
         }
         toTarget.mapPoints(corners);
         return corners;
+    }
+
+    /**
+     * Turns the order of four corners, keeping their winding, so that the first edge runs the
+     * way the text does: from its top left to its top right.
+     *
+     * @param angle the way the text runs, in degrees clockwise from across
+     */
+    private static void startWhereTheTextStarts(@NonNull float[] corners, float angle) {
+        int first = 0;
+        double nearest = Double.MAX_VALUE;
+        for (int i = 0; i < 4; i++) {
+            int next = (i + 1) % 4;
+            double edge = Math.toDegrees(Math.atan2(corners[next * 2 + 1] - corners[i * 2 + 1],
+                    corners[next * 2] - corners[i * 2]));
+            double off = Math.abs(((edge - angle) % 360 + 540) % 360 - 180);
+            if (off < nearest) {
+                nearest = off;
+                first = i;
+            }
+        }
+        if (first != 0) {
+            float[] turned = new float[8];
+            for (int i = 0; i < 4; i++) {
+                turned[i * 2] = corners[((i + first) % 4) * 2];
+                turned[i * 2 + 1] = corners[((i + first) % 4) * 2 + 1];
+            }
+            System.arraycopy(turned, 0, corners, 0, 8);
+        }
     }
 
     /** A box's corners: top left, top right, bottom right, bottom left. */
