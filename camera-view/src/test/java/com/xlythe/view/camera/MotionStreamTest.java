@@ -30,6 +30,7 @@ import org.robolectric.shadows.ShadowSensorManager;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -154,12 +155,14 @@ public class MotionStreamTest {
     }
 
     @Test
-    public void theLensShiftsAreInFocalLengths() {
+    public void theLensShiftsAreInFocalLengths() throws InterruptedException {
         MotionStream stream = MotionAccess.startMotionStream(module, heard::add);
 
         stream.onLensShifts(new long[] {5_000, 6_000}, new float[] {30, -6},
                 new float[] {-15, 3}, 3000, 1500);
 
+        // Handed out on the sensors' own thread, as every sample is.
+        awaitHeard(2);
         assertEquals(2, heard.size());
         assertEquals(MotionStream.Sample.TYPE_LENS_SHIFT, heard.get(0).getType());
         assertEquals("on the camera's clock already", 5_000,
@@ -168,6 +171,7 @@ public class MotionStreamTest {
         assertArrayEquals(new float[] {-0.002f, 0.002f}, heard.get(1).getValues(), 1e-7f);
 
         stream.onLensShifts(new long[] {7_000}, new float[] {1}, new float[] {1}, 0, 1500);
+        awaitSensorThread();
         assertEquals("not without a focal length", 2, heard.size());
         stream.close();
         stream.onLensShifts(new long[] {8_000}, new float[] {1}, new float[] {1}, 3000, 1500);
@@ -186,6 +190,20 @@ public class MotionStreamTest {
         assertTrue(heard.isEmpty());
         assertTrue("a device with a gyroscope has a sensor to stream",
                 MotionHistory.hasSensors(context));
+    }
+
+    /** Waits up to two seconds for the listener to have heard a number of samples. */
+    private void awaitHeard(int count) throws InterruptedException {
+        for (int i = 0; i < 200 && heard.size() < count; i++) {
+            Thread.sleep(10);
+        }
+    }
+
+    /** Waits for what was posted to the sensors' thread so far to have run. */
+    private void awaitSensorThread() throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        module.motionHistory().post(done::countDown);
+        assertTrue(done.await(2, TimeUnit.SECONDS));
     }
 
     private static MotionHistory.Reading reading(int type, long timeNs, float[] values) {

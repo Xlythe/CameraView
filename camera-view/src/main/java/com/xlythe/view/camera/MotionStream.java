@@ -222,21 +222,42 @@ public final class MotionStream {
     /**
      * Hands out how far optical stabilisation moved the lens's optical centre, as the camera
      * measured it with a frame: each shift in the lens's pixels, along the frame's x and y, at
-     * its moment on the camera's clock, which the frames are stamped on too.
+     * its moment on the camera's clock, which the frames are stamped on too. They are handed out
+     * on the sensors' own thread, as every sample is, whichever thread the camera reports on.
      *
      * @param focalX the lens's focal length along x, in its pixels
      * @param focalY its focal length along y
      */
-    @WorkerThread
+    @AnyThread
     void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
             @NonNull float[] yShifts, float focalX, float focalY) {
         if (!mRunning || !(focalX > 0) || !(focalY > 0)) {
             return;
         }
         int count = Math.min(timestampsNs.length, Math.min(xShifts.length, yShifts.length));
+        Sample[] samples = new Sample[count];
         for (int i = 0; i < count; i++) {
-            deliver(new Sample(Sample.TYPE_LENS_SHIFT, timestampsNs[i],
-                    new float[] {xShifts[i] / focalX, yShifts[i] / focalY}));
+            samples[i] = new Sample(Sample.TYPE_LENS_SHIFT, timestampsNs[i],
+                    new float[] {xShifts[i] / focalX, yShifts[i] / focalY});
+        }
+        mHistory.post(new Delivery(samples));
+    }
+
+    /** Hands samples out on the sensors' own thread. */
+    private final class Delivery implements Runnable {
+        /** The samples, in the order the camera measured them. */
+        @NonNull private final Sample[] mSamples;
+
+        Delivery(@NonNull Sample[] samples) {
+            mSamples = samples;
+        }
+
+        @WorkerThread
+        @Override
+        public void run() {
+            for (Sample sample : mSamples) {
+                deliver(sample);
+            }
         }
     }
 

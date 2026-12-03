@@ -5,10 +5,10 @@ import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.params.OisSample;
 import android.os.Build;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
-import androidx.annotation.WorkerThread;
 
 /**
  * Hands a module the lens shifts a Camera2 capture result carries: how far optical
@@ -28,7 +28,7 @@ public final class LensShifts {
      * sensor the frame's picture was cut from. A result that does not say that part cannot be
      * mapped onto the video's pixels, so its shifts are left out.
      */
-    @WorkerThread
+    @AnyThread
     public static void report(@NonNull ICameraModule module, @NonNull CaptureResult result) {
         OisSample[] samples = result.get(CaptureResult.STATISTICS_OIS_SAMPLES);
         if (samples == null || samples.length == 0) {

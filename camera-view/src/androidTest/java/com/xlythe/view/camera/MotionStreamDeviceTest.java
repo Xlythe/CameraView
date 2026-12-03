@@ -9,6 +9,8 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
 import android.util.Log;
@@ -43,9 +45,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The live motion stream beside frame analysis on each backend: samples arrive, on the clock the
- * frames are stamped with, gravity points up the upright frame, and each analyzed frame's lens
- * calibration puts its optical centre near its middle. The old camera API has no frames to
- * analyze, so it streams motion alone.
+ * frames are stamped with; gravity, read by the test itself in the device's axes, comes out along
+ * the back camera's lens the other way, and where the device stands upright, up the upright
+ * frame; and each analyzed frame's lens calibration puts its optical centre near its middle. The
+ * old camera API has no frames to analyze, so it streams motion alone.
  */
 @RunWith(Parameterized.class)
 public final class MotionStreamDeviceTest {
@@ -104,6 +107,25 @@ public final class MotionStreamDeviceTest {
         List<long[]> frames = new CopyOnWriteArrayList<>();
         AtomicReference<LensCalibration> calibration = new AtomicReference<>();
         AtomicReference<Size> calibratedSize = new AtomicReference<>();
+        // Gravity as the device reads it, summed, and how many readings: x, y, z and count.
+        double[] device = new double[4];
+        SensorManager sensors = (SensorManager) ApplicationProvider.getApplicationContext()
+                .getSystemService(Context.SENSOR_SERVICE);
+        SensorEventListener deviceReadings = new SensorEventListener() {
+            @Override public void onSensorChanged(SensorEvent event) {
+                synchronized (device) {
+                    for (int i = 0; i < 3; i++) {
+                        device[i] += event.values[i];
+                    }
+                    device[3]++;
+                }
+            }
+
+            @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        };
+        sensors.registerListener(deviceReadings,
+                sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
+                SensorManager.SENSOR_DELAY_GAME);
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
@@ -129,7 +151,14 @@ public final class MotionStreamDeviceTest {
                     camera.stopMotionStream();
                 });
                 scenario.onActivity(activity -> activity.getCameraView().close());
+                sensors.unregisterListener(deviceReadings);
             }
+        }
+        float[] deviceGravity;
+        synchronized (device) {
+            assertTrue("the test read no gravity of its own", device[3] > 0);
+            deviceGravity = new float[] {(float) (device[0] / device[3]),
+                    (float) (device[1] / device[3]), (float) (device[2] / device[3])};
         }
 
         List<Long> accelerometerTimes = new ArrayList<>();
@@ -153,6 +182,9 @@ public final class MotionStreamDeviceTest {
         double magnitude = Math.sqrt(gravity[0] * gravity[0] + gravity[1] * gravity[1]
                 + gravity[2] * gravity[2]);
         assertEquals("gravity's size on " + backend, 9.81, magnitude, 1.5);
+        // The back camera looks out of the back of the device: its z is the device's -z.
+        assertEquals(backend + ": gravity along the lens", -deviceGravity[2], gravity[2], 1.0);
+        boolean standing = Math.abs(deviceGravity[2]) < 0.5 * magnitude;
         String clock = "no frames";
         String upright = "no frames";
         if (analyzes) {
@@ -166,13 +198,16 @@ public final class MotionStreamDeviceTest {
             }
             clock = "frames within " + worst / 1_000_000 + " ms of a sample";
             assertTrue(backend + ": " + clock, worst < CLOCK_TOLERANCE_NS);
-            // Turned upright as the frame turns, gravity's reaction points up the picture.
+            // Turned upright as the frame turns, gravity's reaction points up the picture, where
+            // the device stands rather than lies flat.
             int rotation = (int) frames.get(0)[1];
             float[] up = uprightVector(gravity[0], gravity[1], rotation);
             upright = String.format(Locale.US, "upright (%.2f, %.2f) at %d degrees", up[0],
                     up[1], rotation);
-            assertTrue(backend + ": the accelerometer reads " + upright + ", not up the picture",
-                    up[1] < -0.8 * magnitude);
+            if (standing) {
+                assertTrue(backend + ": the accelerometer reads " + upright
+                        + ", not up the picture", up[1] < -0.8 * magnitude);
+            }
             LensCalibration lens = calibration.get();
             assertNotNull("no frame was calibrated on " + backend, lens);
             float[] k = lens.getIntrinsics();
@@ -187,9 +222,12 @@ public final class MotionStreamDeviceTest {
         }
         Log.i(TAG, String.format(Locale.US,
                 "%s API %d %s: %d accelerometer and %d gyroscope samples, %d frames, gravity "
-                        + "(%.2f, %.2f, %.2f), %s, %s",
+                        + "(%.2f, %.2f, %.2f) in the frame and (%.2f, %.2f, %.2f) on the "
+                        + "device, %s, %s%s",
                 Build.MODEL, Build.VERSION.SDK_INT, backend, accelerometerTimes.size(), gyroscope,
-                frames.size(), gravity[0], gravity[1], gravity[2], clock, upright));
+                frames.size(), gravity[0], gravity[1], gravity[2], deviceGravity[0],
+                deviceGravity[1], deviceGravity[2], clock, upright,
+                standing ? "" : " (lying flat, so not checked)"));
     }
 
     /** How far a time is from the nearest of some sorted times. */

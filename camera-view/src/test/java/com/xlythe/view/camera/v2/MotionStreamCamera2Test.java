@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -14,6 +15,8 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.hardware.camera2.params.OisSample;
 import android.media.Image;
 import android.util.Size;
@@ -35,6 +38,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.SensorBuilder;
+import org.robolectric.shadows.ShadowSensorManager;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -59,6 +64,11 @@ public class MotionStreamCamera2Test {
     public void setUp() {
         ShadowCallbackCameraCaptureSession.reset();
         context = RuntimeEnvironment.getApplication();
+        // The stream hands every sample out on the sensors' thread, which runs only with a sensor.
+        ShadowSensorManager.reset();
+        shadowOf((SensorManager) context.getSystemService(
+                Context.SENSOR_SERVICE)).addSensor(
+                SensorBuilder.newBuilder().setType(Sensor.TYPE_GYROSCOPE).build());
         FakeCamera2.addBackAndFrontCameras(context);
         cameraView = FakeCamera2.laidOutCameraView(context, 1080, 1920);
         module = new Camera2Module(cameraView);
@@ -127,9 +137,14 @@ public class MotionStreamCamera2Test {
         FakeCamera2.idleMainLooper();
 
         MotionStream.Sample shift = null;
-        for (MotionStream.Sample sample : heard) {
-            if (sample.getType() == MotionStream.Sample.TYPE_LENS_SHIFT) {
-                shift = sample;
+        for (int i = 0; i < 200 && shift == null; i++) {
+            for (MotionStream.Sample sample : heard) {
+                if (sample.getType() == MotionStream.Sample.TYPE_LENS_SHIFT) {
+                    shift = sample;
+                }
+            }
+            if (shift == null) {
+                sleep();
             }
         }
         assertNotNull(shift);
@@ -182,6 +197,15 @@ public class MotionStreamCamera2Test {
                     .getCameraCharacteristics(FakeCamera2.BACK_ID);
         } catch (Exception e) {
             throw new AssertionError(e);
+        }
+    }
+
+    /** Gives the sensors' thread 10 ms to hand out what was posted to it. */
+    private static void sleep() {
+        try {
+            Thread.sleep(10);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

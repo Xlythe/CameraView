@@ -93,6 +93,10 @@ final class MotionHistory implements SensorEventListener {
     @Nullable
     private HandlerThread mThread;
 
+    /** Runs work on {@link #mThread}, while held. Guarded by this. */
+    @Nullable
+    private Handler mHandler;
+
     /** How many hold the sensors. Guarded by this. */
     private int mHolders;
 
@@ -131,6 +135,7 @@ final class MotionHistory implements SensorEventListener {
         mThread = new HandlerThread(TAG);
         mThread.start();
         Handler handler = new Handler(mThread.getLooper());
+        mHandler = handler;
         boolean fullRate = MotionRecorder.mayReadAtFullRate(mContext);
         if (gyroscope != null) {
             mSensorManager.registerListener(this, gyroscope,
@@ -162,6 +167,7 @@ final class MotionHistory implements SensorEventListener {
                 mThread.quit();
             }
             mThread = null;
+            mHandler = null;
         }
         mNext = 0;
         mCount = 0;
@@ -190,6 +196,17 @@ final class MotionHistory implements SensorEventListener {
     static long toCameraClock(long elapsedNs, boolean cameraRealtime, long elapsedNowNs,
             long monotonicNowNs) {
         return cameraRealtime ? elapsedNs : elapsedNs - (elapsedNowNs - monotonicNowNs);
+    }
+
+    /**
+     * Runs work on the sensors' own thread, after the readings already there, while anything
+     * holds the sensors; otherwise drops it.
+     */
+    @AnyThread
+    synchronized void post(@NonNull Runnable work) {
+        if (mHandler != null) {
+            mHandler.post(work);
+        }
     }
 
     /** Whether the device has a gyroscope or an accelerometer to read. */
