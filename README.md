@@ -839,6 +839,14 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
 String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
 String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
 ```
+Where the camera reports how far optical stabilisation moved its lens, every video records that
+too, on the same clock, in pixels of the picture the video stores.
+```java
+for (MediaTags.LensShiftSample shift : tags.getLensShiftSamples()) {
+    long timeUs = shift.getTime(TimeUnit.MICROSECONDS);
+    float x = shift.getX();   // to the right; getY() is down
+}
+```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
 tags.setExifTag(0xA4F0, Exif.TYPE_ASCII, "A tag from a later standard");

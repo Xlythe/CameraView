@@ -909,22 +909,27 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        List<MotionRecorder.Reading> motion = mMotion == null || file == null
-                ? null : mMotion.takeReadings();
-        if (motion == null || motion.isEmpty()) {
+        MotionRecorder recorder = mMotion;
+        List<MotionRecorder.Reading> motion = recorder == null || file == null
+                ? null : recorder.takeReadings();
+        List<MotionRecorder.LensShift> shifts = recorder == null || file == null
+                ? null : recorder.takeLensShifts();
+        if ((motion == null || motion.isEmpty()) && (shifts == null || shifts.isEmpty())) {
             videoConfirmation(file).run();
             return;
         }
-        // The motion track is written off the thread the recording ended on, before the ambient
-        // conditions, and the view hears of the video once its file is finished. Where the track
-        // is timed from is read on the main thread's next turn: frames captured before the stop
-        // can still be queued there behind it, and the last of them is the video's last.
-        MotionRecorder recorder = mMotion;
+        // The motion tracks are written off the thread the recording ended on, before the
+        // ambient conditions, and the view hears of the video once its file is finished. Where
+        // the tracks are timed from is read on the main thread's next turn: frames captured
+        // before the stop can still be queued there behind it, and the last of them is the
+        // video's last.
         Runnable confirmation = videoConfirmation(file);
         new Handler(Looper.getMainLooper()).post(() -> {
             MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
             MOTION_WRITER.execute(() -> {
-                MotionRecorder.writeQuietly(file, motion, anchors);
+                MotionRecorder.writeQuietly(file, motion == null
+                        ? Collections.emptyList() : motion, shifts == null
+                        ? Collections.emptyList() : shifts, anchors);
                 onMainThread(confirmation);
             });
         });
@@ -1090,6 +1095,26 @@ public abstract class ICameraModule {
         MotionRecorder motion = mMotion;
         if (motion != null) {
             motion.onReadout(readoutNs);
+        }
+    }
+
+    /**
+     * Notes how far optical stabilisation moved the lens's optical centre while the camera
+     * captured a frame, as a camera that reports it says with each frame while recording: each
+     * shift in pixels of the sensor's active array, along its rows and down its columns, at the
+     * moment it was measured, on the camera's clock.
+     *
+     * @param regionWidth the width of the part of the active array the frame's picture was cut
+     *     from, in its pixels
+     * @param regionHeight that part's height
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts, float regionWidth, float regionHeight) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onLensShifts(timestampsNs, xShifts, yShifts, regionWidth, regionHeight);
         }
     }
 

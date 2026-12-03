@@ -25,6 +25,7 @@ import android.util.Size;
 import android.view.Surface;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -309,6 +310,7 @@ class VideoSession extends PictureSession {
         }
         applyZoom(builder);
         applyStabilization(builder);
+        applyOisData(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
@@ -392,6 +394,9 @@ class VideoSession extends PictureSession {
                 Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
                 if (skew != null) {
                     getModule().onFrameReadout(skew);
+                }
+                if (Build.VERSION.SDK_INT >= 28) {
+                    LensShifts.report(getModule(), result);
                 }
                 if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
