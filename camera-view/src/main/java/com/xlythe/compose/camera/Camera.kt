@@ -116,6 +116,26 @@ enum class KeyHoldAction {
     BURST
 }
 
+/** The kind of light the camera balances white for. See [CameraState.supportedWhiteBalances]. */
+enum class WhiteBalance {
+    /** The camera judges the light itself. */
+    AUTO,
+    /** Direct sunlight, about 5500 K. */
+    DAYLIGHT,
+    /** An overcast sky, about 6500 K. */
+    CLOUDY,
+    /** Open shade under a clear sky, about 7500 K. */
+    SHADE,
+    /** The light after sunset, which is warm and low. */
+    TWILIGHT,
+    /** Household and studio bulbs, about 2800 K. */
+    TUNGSTEN,
+    /** Cool white fluorescent tubes, about 4000 K. */
+    FLUORESCENT,
+    /** Warm white fluorescent tubes, about 3000 K. */
+    WARM_FLUORESCENT
+}
+
 /** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
 enum class Extension {
     NONE,
@@ -210,7 +230,21 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** The white balance presets this camera offers, which always include [WhiteBalance.AUTO]. */
+    val supportedWhiteBalances: Set<WhiteBalance> = emptySet(),
+    /** Whether this camera balances white for a colour temperature of the app's. */
+    val isColorTemperatureSupported: Boolean = false,
+    /**
+     * The lowest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val minColorTemperature: Int = 0,
+    /**
+     * The highest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val maxColorTemperature: Int = 0
 )
 
 interface CameraController {
@@ -829,8 +863,25 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        supportedWhiteBalances = supported(WhiteBalance.entries) {
+            supportedWhiteBalances.contains(it.toCameraView())
+        },
+        isColorTemperatureSupported = isColorTemperatureSupported,
+        minColorTemperature = minColorTemperature,
+        maxColorTemperature = maxColorTemperature
     )
+}
+
+private fun WhiteBalance.toCameraView() = when (this) {
+    WhiteBalance.AUTO -> CameraView.WhiteBalance.AUTO
+    WhiteBalance.DAYLIGHT -> CameraView.WhiteBalance.DAYLIGHT
+    WhiteBalance.CLOUDY -> CameraView.WhiteBalance.CLOUDY
+    WhiteBalance.SHADE -> CameraView.WhiteBalance.SHADE
+    WhiteBalance.TWILIGHT -> CameraView.WhiteBalance.TWILIGHT
+    WhiteBalance.TUNGSTEN -> CameraView.WhiteBalance.TUNGSTEN
+    WhiteBalance.FLUORESCENT -> CameraView.WhiteBalance.FLUORESCENT
+    WhiteBalance.WARM_FLUORESCENT -> CameraView.WhiteBalance.WARM_FLUORESCENT
 }
 
 private fun Quality.toCameraView() = when (this) {
