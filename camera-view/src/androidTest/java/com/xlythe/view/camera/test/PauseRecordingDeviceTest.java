@@ -186,16 +186,8 @@ public final class PauseRecordingDeviceTest {
         assertTrue(backend + " left a hole in the sound: " + tracks,
                 tracks.largestGap(tracks.audio) <= MAX_GAP_US);
         long drift = Math.abs(tracks.end(tracks.video) - tracks.end(tracks.audio));
-        if (backend == CameraView.Backend.CAMERA_X && tracks.isAmr()) {
-            // CameraX loses about a tenth of a second of AMR audio at each resume and closes the
-            // gap, which sets the sound ahead of the picture; with AAC it stays in sync. That is
-            // CameraX's to fix, so for this one case the drift is logged rather than asserted.
-            Log.w(TAG, "CameraX recorded " + tracks.audioMime + ", whose sound ended " + drift
-                    + " us from the picture");
-        } else {
-            assertTrue(backend + " picture and sound drifted apart: " + tracks,
-                    drift <= MAX_DRIFT_US);
-        }
+        assertTrue(backend + " picture and sound drifted apart: " + tracks,
+                drift <= MAX_DRIFT_US);
         // Longer than the stretches recorded would be a pause in the file; recording starts a
         // moment after the request, so the file can be a little shorter than them.
         long durationMillis = tracks.end(tracks.video) / 1000;
@@ -452,12 +444,6 @@ public final class PauseRecordingDeviceTest {
             }
             extractor.unselectTrack(track);
             Collections.sort(times);
-        }
-
-        /** Whether the sound is AMR, narrow or wide band. */
-        boolean isAmr() {
-            return MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(audioMime)
-                    || MediaFormat.MIMETYPE_AUDIO_AMR_WB.equals(audioMime);
         }
 
         /** The longest gap between two neighbouring samples, in microseconds. */
