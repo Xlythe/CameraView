@@ -1634,6 +1634,17 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The turn without the front camera's mirroring taken off, as the other backends report it.
+     * The preview's turn here is the one {@link Camera#setDisplayOrientation} takes, which for a
+     * front camera runs the other way to make up for the mirror; mapped through it, a tap on a
+     * front camera landed half a turn from the finger.
+     */
+    @Override
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation(false /* isPreview */);
+    }
+
+    /**
      * The angle of view, which this API reports itself.
      *
      * <p>Camera.Parameters gives the angle for the lens wide open, with no account of zoom, so

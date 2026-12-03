@@ -4151,7 +4151,7 @@ public class CameraView extends FrameLayout {
     /** The area a camera should focus or meter on for a touch at this point on the view. */
     private Rect meteringArea(float x, float y, float coefficient) {
         return TransformMath.meteringArea(x, y, getWidth(), getHeight(),
-                getRelativeCameraOrientation(), coefficient);
+                mCameraModule.getAreaOrientation(), coefficient);
     }
 
     /**
