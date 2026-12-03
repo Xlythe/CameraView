@@ -168,11 +168,22 @@ public class MediaTagsUriTest {
     }
 
     @Test
-    public void aFormatThisNeverWritesIsReadOnlyBehindAnyUri() throws IOException {
-        Files.write(sFile.toPath(), MatroskaContainerTest.sphericalWebm());
+    public void aFormatKeptInASidecarIsReadOnlyBehindAnyUri() throws IOException {
+        // A camera's own raw format: no sidecar can be found beside a Uri.
+        Files.write(sFile.toPath(), MediaTagsWriteTest.rawWithMakerNote());
         MediaTags tags = MediaTags.open(mContext, uri(WRITABLE));
         assertTrue(tags.isReadOnly());
-        assertFalse(tags.setTitle("Lake"));
+        assertFalse(tags.setTitle("Heron"));
+    }
+
+    @Test
+    public void matroskaIsWrittenBehindAWritableUri() throws IOException {
+        Files.write(sFile.toPath(), MatroskaContainerTest.sphericalWebm());
+        MediaTags tags = MediaTags.open(mContext, uri(WRITABLE));
+        assertFalse(tags.isReadOnly());
+        assertTrue(tags.setTitle("Lake at dawn"));
+        tags.save();
+        assertEquals("Lake at dawn", MediaTags.open(sFile).getTitle());
     }
 
     @Test

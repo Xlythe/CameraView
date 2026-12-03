@@ -13,6 +13,7 @@ import androidx.exifinterface.media.ExifInterface;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
@@ -59,6 +60,23 @@ final class ShownFrames {
             screen.recycle();
         }
         return shown;
+    }
+
+    /**
+     * Keeps a frame as a PNG in the app's external files, under {@code frames}, for a person to
+     * look at after the run. Not keeping it fails nothing.
+     */
+    static void save(@NonNull Bitmap frame, @NonNull String name) {
+        File directory = new File(InstrumentationRegistry.getInstrumentation().getTargetContext()
+                .getExternalFilesDir(null), "frames");
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            return;
+        }
+        try (FileOutputStream out = new FileOutputStream(new File(directory, name + ".png"))) {
+            frame.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } catch (IOException e) {
+            android.util.Log.w("ShownFrames", "Unable to keep " + name, e);
+        }
     }
 
     /**

@@ -7,8 +7,6 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.graphics.Bitmap;
 import android.util.Log;
-import android.view.View;
-import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.test.core.app.ActivityScenario;
@@ -16,7 +14,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
-import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.viewer.MediaView;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -237,8 +235,9 @@ public final class FrontRecordingMirrorDeviceTest {
 
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
-                VideoView confirmation = videoConfirmation(view);
-                recording.confirmationMirrored = confirmation.isMirrored();
+                MediaView confirmation = ConfirmationDeviceTest.confirmationOf(view);
+                // The confirmation turns its view round to show an unmirrored file mirrored.
+                recording.confirmationMirrored = confirmation.getScaleX() < 0;
                 recording.glRuns = view.isFrameEffectSupported();
                 view.setVideoConfirmationEnabled(false);
                 view.close();
@@ -248,17 +247,5 @@ public final class FrontRecordingMirrorDeviceTest {
         recording.frame = ShownFrames.ofRecording(file, COMPARED_AT_MILLIS * 1_000);
         Assume.assumeTrue("no frame could be decoded from the recording", recording.frame != null);
         return recording;
-    }
-
-    /** The player CameraView shows a recording in while it waits to be confirmed. */
-    @NonNull
-    private static VideoView videoConfirmation(@NonNull ViewGroup camera) {
-        for (int i = 0; i < camera.getChildCount(); i++) {
-            View child = camera.getChildAt(i);
-            if (child instanceof VideoView && child.getVisibility() == View.VISIBLE) {
-                return (VideoView) child;
-            }
-        }
-        throw new AssertionError("the recording was never offered for confirmation");
     }
 }

@@ -20,6 +20,7 @@ import android.util.Size;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
@@ -193,6 +194,37 @@ public class SlowMotionRecordingTest {
 
         assertTrue("expected onFailure", failed.get());
         assertFalse(module.isRecording());
+    }
+
+    /** Beside another camera there is no high-speed session to be had, so slow motion fails. */
+    @Test
+    @Config(sdk = 37, shadows = ShadowConcurrentCameraManager.class)
+    public void besideAnotherCameraSlowMotionFailsTheRecording() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(BACK, FRONT);
+        publishHighSpeed(BACK);
+        FakeCamera2.TestCameraView frontView = FakeCamera2.laidOutCameraView(context, 360, 480);
+        Camera2Module front = new Camera2Module(frontView);
+        front.setLensFacing(CameraView.LensFacing.FRONT);
+        try {
+            module.open();
+            FakeCamera2.idleMainLooper();
+            front.open();
+            FakeCamera2.idleMainLooper();
+            assertTrue(module.isBesideOtherCameras());
+            module.setSlowMotionFrameRate(240);
+
+            module.startRecording(output);
+            FakeCamera2.idleMainLooper();
+
+            assertTrue("expected onFailure", failed.get());
+            assertFalse(module.isRecording());
+        } finally {
+            front.close();
+            FakeCamera2.idleMainLooper();
+            frontView.release();
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset();
+        }
     }
 
     /** Back at 0, recordings are ordinary again, with their pictures. */

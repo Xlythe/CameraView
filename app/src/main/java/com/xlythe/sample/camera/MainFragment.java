@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.Button;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -81,6 +82,14 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mMotionPhoto;
 
+    /** Turns the palm timer on and off, shown only where the timer can run. */
+    @Nullable
+    private CheckBox mPalmTimerToggle;
+
+    /** Starts the self-timer on a raised palm while it is on; null while there is no view. */
+    @Nullable
+    private PalmTimer mPalmTimer;
+
     /** Shows the speed the next recording plays at, and steps it on a tap. */
     @Nullable
     private Button mSpeed;
@@ -117,6 +126,7 @@ public class MainFragment extends CameraFragment {
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
+        mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
@@ -140,6 +150,28 @@ public class MainFragment extends CameraFragment {
                 cameraView.setMotionPhotoEnabled(checked);
             }
         });
+        // A raised palm starts the self-timer, as in Samsung's camera. Off until it is turned on,
+        // and offered only where the palm detector can run.
+        mPalmTimer = new PalmTimer(requireContext(), mCameraView, new PalmTimer.Listener() {
+            @Override
+            public void onPalm() {
+                startSelfTimer();
+            }
+
+            @Override
+            public void onUnavailable() {
+                if (mPalmTimerToggle != null) {
+                    mPalmTimerToggle.setChecked(false);
+                }
+                report(getString(R.string.palm_timer_unavailable));
+            }
+        });
+        mPalmTimerToggle.setVisibility(PalmTimer.isOffered() ? View.VISIBLE : View.GONE);
+        mPalmTimerToggle.setOnCheckedChangeListener((button, checked) -> {
+            if (mPalmTimer != null) {
+                mPalmTimer.setEnabled(checked);
+            }
+        });
         // Holding capture records, so a slow-motion video is made by holding it below 1x.
         mSpeed.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
@@ -161,6 +193,16 @@ public class MainFragment extends CameraFragment {
         // Heard for a pinch as well as for a tap on a preset, so the highlight follows the zoom
         // however it got there.
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
+        // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
+        // Through the toggle, so that it shows which lens is in use.
+        CompoundButton toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
+        mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
+        mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+        mCameraView.setOnGestureListener(gesture -> {
+            if (toggle != null && toggle.getVisibility() == View.VISIBLE) {
+                toggle.toggle();
+            }
+        });
         mExposureSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -241,6 +283,11 @@ public class MainFragment extends CameraFragment {
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
+        if (mPalmTimer != null) {
+            mPalmTimer.release();
+            mPalmTimer = null;
+        }
+        mPalmTimerToggle = null;
         mSpeed = null;
         mViewLast = null;
         super.onDestroyView();
@@ -249,6 +296,9 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onCameraOpened() {
         super.onCameraOpened();
+        if (mPalmTimer != null) {
+            mPalmTimer.onCameraOpened();
+        }
         showZoomPresets();
         showExposureControl();
         showRaw();
@@ -268,6 +318,20 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+    }
+
+    /**
+     * Starts the self-timer a raised palm asks for. The picture is taken the way the shutter
+     * button takes it; until the view can count a capture down, it is taken at once.
+     */
+    @MainThread
+    private void startSelfTimer() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || !cameraView.isOpen()) {
+            return;
+        }
+        cameraView.takePicture();
+        onTakePicture();
     }
 
     /**
