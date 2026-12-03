@@ -1097,6 +1097,31 @@ public abstract class ICameraModule {
 
     public abstract boolean isUsingFrontFacingCamera();
 
+    /**
+     * Which way the camera in use faces. A backend that can open a camera plugged into the device
+     * overrides this to report {@link CameraView.LensFacing#EXTERNAL} for one.
+     */
+    @NonNull
+    public CameraView.LensFacing getLensFacing() {
+        return isUsingFrontFacingCamera() ? CameraView.LensFacing.FRONT : CameraView.LensFacing.BACK;
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. A backend that can open a camera
+     * plugged into the device overrides this; otherwise there is never an external one.
+     */
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return hasFrontFacingCamera();
+            case BACK:
+                return true;
+            case EXTERNAL:
+            default:
+                return false;
+        }
+    }
+
     public abstract void focus(Rect focus, Rect metering);
 
     /**

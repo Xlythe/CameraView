@@ -27,6 +27,7 @@
         <attr name="lensFacing" format="enum">
             <enum name="back" value="0"/>
             <enum name="front" value="1"/>
+            <enum name="external" value="2"/>
         </attr>
         <attr name="dynamicRange" format="enum">
             <enum name="sdr" value="0"/>

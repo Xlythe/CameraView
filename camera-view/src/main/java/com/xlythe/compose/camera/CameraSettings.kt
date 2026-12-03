@@ -40,7 +40,10 @@ class CameraSettings {
     /** The active flash strategy. */
     var flash by mutableStateOf(Flash.AUTO)
 
-    /** Which camera, front or back, to use. [CameraController.toggleCamera] switches it. */
+    /**
+     * Which camera, front, back or one plugged in, to use. [CameraController.toggleCamera]
+     * switches between front and back.
+     */
     var lensFacing by mutableStateOf(LensFacing.BACK)
 
     /** Whether the user can pinch the preview to zoom, which writes [zoomRatio]. */

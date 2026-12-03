@@ -128,6 +128,10 @@ internal class HoistedCameraController : CameraController {
             if (current.lensFacing == LensFacing.BACK) LensFacing.FRONT else LensFacing.BACK
     }
 
+    /** Knows of no camera while no camera shows this controller. */
+    override fun hasCamera(lensFacing: LensFacing): Boolean =
+        bound.value?.hasCamera(lensFacing) ?: false
+
     /** Promises no second camera while no camera shows this controller. */
     override fun canStreamWith(other: LensFacing): Boolean =
         bound.value?.canStreamWith(other) ?: false
