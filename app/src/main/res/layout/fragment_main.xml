@@ -87,6 +87,21 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
+        <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR or in their
+             place where they are hidden -->
+        <CheckBox
+            android:id="@+id/palm_timer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/hdr"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:button="@drawable/palm_timer_toggle"
+            android:contentDescription="@string/palm_timer"
+            android:visibility="gone" />
+
         <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
         <LinearLayout
             android:id="@+id/exposure_control"
