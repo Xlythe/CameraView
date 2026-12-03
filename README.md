@@ -435,7 +435,8 @@ Add the model for each script you read to your own dependencies:
 TextRecognizer.isAvailable says which are there. The text comes in blocks, lines and words, each
 with its four corners in the camera view's coordinates. A TextSelectionView laid over the camera
 view at the same size lets the user long-press a word, drag the handles and copy from the
-platform's own toolbar; pause the camera first, so the words hold still.
+platform's own toolbar. Stop recognising once the text is in, so the words hold still while the
+user selects.
 ```java
 mCameraView.enterTextRecognizer(text -> mSelectionView.setText(text),
         TextRecognizer.SCRIPT_LATIN);
