@@ -23,9 +23,10 @@ import java.util.Set;
  *
  * <p>A DNG 1.7 may keep its previews in JPEG XL, as Apple ProRAW and Samsung Expert RAW can, in
  * strips or tiles that are each a JPEG XL codestream. Where the JPEG XL add-on is, such a preview
- * is a candidate too, if it is a rendered picture (RGB or YCbCr). A reduced-resolution image in
- * linear raw or CFA form, as Lightroom keeps beside an enhanced raw, is sensor data that needs
- * developing, so it is not a preview.</p>
+ * is a candidate too, if it is a rendered picture (RGB or YCbCr). A JPEG XL image in linear raw
+ * form, the main image or a reduced-resolution one as Lightroom keeps beside an enhanced raw, is
+ * sensor data: it is a candidate only where the add-on can develop it, and it is chosen over the
+ * rendered previews only when it is larger than all of them.</p>
  */
 final class RawPreview {
     /** The charset of box and chunk names, by name, which every release has. */
@@ -75,6 +76,12 @@ final class RawPreview {
 
     /** The photometric interpretation of a rendered YCbCr picture. */
     private static final int PHOTOMETRIC_YCBCR = 6;
+
+    /** DNG's photometric interpretation of demosaiced sensor data, which needs developing. */
+    private static final int PHOTOMETRIC_LINEAR_RAW = 34892;
+
+    /** The TIFF tag of how many samples each pixel has. */
+    private static final int TAG_SAMPLES_PER_PIXEL = 0x0115;
 
     /** NewSubFileType's bit for a reduced-resolution version of another image. */
     private static final int SUBFILE_REDUCED = 1;
@@ -165,6 +172,12 @@ final class RawPreview {
         /** How tall each piece is: the tile length, or the rows in each strip. */
         final int pieceHeight;
 
+        /** Whether it is a linear raw, which is developed rather than decoded. */
+        final boolean linearRaw;
+
+        /** Where its IFD starts, for a JPEG XL one, whose tags say how to develop it; or 0. */
+        final long ifd;
+
         Found(long offset, long length, int width, int height) {
             this.offset = offset;
             this.length = length;
@@ -175,10 +188,12 @@ final class RawPreview {
             this.pieceLengths = new long[] {length};
             this.pieceWidth = width;
             this.pieceHeight = height;
+            this.linearRaw = false;
+            this.ifd = 0;
         }
 
         Found(@NonNull long[] pieceOffsets, @NonNull long[] pieceLengths, int width, int height,
-                int pieceWidth, int pieceHeight) {
+                int pieceWidth, int pieceHeight, boolean linearRaw, long ifd) {
             long total = 0;
             for (long length : pieceLengths) {
                 total += length;
@@ -192,6 +207,8 @@ final class RawPreview {
             this.pieceLengths = pieceLengths;
             this.pieceWidth = pieceWidth;
             this.pieceHeight = pieceHeight;
+            this.linearRaw = linearRaw;
+            this.ifd = ifd;
         }
     }
 
@@ -211,13 +228,18 @@ final class RawPreview {
     /** Whether JPEG XL previews are candidates, since something here can decode them. */
     private final boolean mJpegXl;
 
+    /** Whether JPEG XL linear raws are candidates, since something here can develop them. */
+    private final boolean mDevelop;
+
     /** Whether a main image (NewSubFileType 0) of the file is JPEG XL compressed. */
     private boolean mJpegXlRaw;
 
-    private RawPreview(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
+    private RawPreview(@NonNull FileChannel channel, boolean jpegXl, boolean develop)
+            throws IOException {
         mChannel = channel;
         mLength = channel.size();
         mJpegXl = jpegXl;
+        mDevelop = develop;
     }
 
     /** The largest JPEG a raw file embeds, or null if it has none or is not a raw file. */
@@ -236,16 +258,38 @@ final class RawPreview {
     @WorkerThread
     @Nullable
     static Found find(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
-        RawPreview search = new RawPreview(channel, jpegXl);
+        return find(channel, jpegXl, false);
+    }
+
+    /**
+     * The largest preview a raw file embeds, or a JPEG XL linear raw to develop where one is
+     * larger than every rendered preview; or null if it has neither or is not a raw file.
+     *
+     * @param jpegXl whether JPEG XL previews count
+     * @param develop whether JPEG XL linear raws count, which they do only where the add-on can
+     *     develop them
+     */
+    @WorkerThread
+    @Nullable
+    static Found find(@NonNull FileChannel channel, boolean jpegXl, boolean develop)
+            throws IOException {
+        RawPreview search = new RawPreview(channel, jpegXl, develop);
         search.search();
         Found best = null;
+        Found raw = null;
         for (Found found : search.mFound) {
-            if (best == null || pixels(found) > pixels(best)
+            if (found.linearRaw) {
+                if (raw == null || pixels(found) > pixels(raw)) {
+                    raw = found;
+                }
+            } else if (best == null || pixels(found) > pixels(best)
                     || (pixels(found) == pixels(best) && found.length > best.length)) {
                 best = found;
             }
         }
-        return best;
+        // A rendered preview is the camera's own look, so a raw must be larger to be worth
+        // developing.
+        return raw != null && (best == null || pixels(raw) > pixels(best)) ? raw : best;
     }
 
     /**
@@ -254,7 +298,7 @@ final class RawPreview {
      */
     @WorkerThread
     static boolean isJpegXlRaw(@NonNull FileChannel channel) throws IOException {
-        RawPreview search = new RawPreview(channel, false);
+        RawPreview search = new RawPreview(channel, false, false);
         search.search();
         return search.mJpegXlRaw;
     }
@@ -345,6 +389,9 @@ final class RawPreview {
                     case TAG_PHOTOMETRIC:
                         image.photometric = (int) value;
                         break;
+                    case TAG_SAMPLES_PER_PIXEL:
+                        image.samplesPerPixel = value;
+                        break;
                     case TAG_ROWS_PER_STRIP:
                         image.rowsPerStrip = value;
                         break;
@@ -380,8 +427,13 @@ final class RawPreview {
             if (compression == COMPRESSION_JPEG_XL) {
                 if (image.subfileType == 0) {
                     mJpegXlRaw = true;
-                } else if (mJpegXl) {
-                    considerJpegXl(image, entries, little);
+                }
+                if (image.photometric == PHOTOMETRIC_LINEAR_RAW) {
+                    if (mDevelop) {
+                        considerLinearRaw(image, entries, little, ifd);
+                    }
+                } else if (mJpegXl && image.subfileType != 0) {
+                    considerJpegXl(image, entries, little, ifd);
                 }
             }
             if (depth < 4) {
@@ -406,6 +458,9 @@ final class RawPreview {
 
         /** How its samples are read, as TIFF's PhotometricInterpretation. */
         int photometric;
+
+        /** How many samples each pixel has. TIFF's default is 1. */
+        long samplesPerPixel = 1;
 
         /** The rows in each strip, or 0 if it does not say. */
         long rowsPerStrip;
@@ -433,11 +488,36 @@ final class RawPreview {
      * Keeps a JPEG XL preview: a reduced-resolution rendered picture whose every strip or tile
      * lies inside the file, the first starting as a JPEG XL does.
      */
-    private void considerJpegXl(@NonNull Image image, @NonNull byte[] entries, boolean little)
-            throws IOException {
-        if ((image.subfileType & SUBFILE_REDUCED) == 0
-                || (image.photometric != PHOTOMETRIC_RGB && image.photometric != PHOTOMETRIC_YCBCR)
-                || image.width <= 0 || image.height <= 0 || image.width > Integer.MAX_VALUE
+    private void considerJpegXl(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            long ifd) throws IOException {
+        if ((image.subfileType & SUBFILE_REDUCED) == 0 || (image.photometric != PHOTOMETRIC_RGB
+                && image.photometric != PHOTOMETRIC_YCBCR)) {
+            return;
+        }
+        considerPieces(image, entries, little, false, ifd);
+    }
+
+    /**
+     * Keeps a JPEG XL linear raw to develop: the main image or a reduced-resolution one, of
+     * three samples a pixel, in strips or tiles as a preview's are. An enhanced or other image
+     * isn't one.
+     */
+    private void considerLinearRaw(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            long ifd) throws IOException {
+        if ((image.subfileType != 0 && image.subfileType != SUBFILE_REDUCED)
+                || image.samplesPerPixel != 3) {
+            return;
+        }
+        considerPieces(image, entries, little, true, ifd);
+    }
+
+    /**
+     * Keeps a JPEG XL image whose every strip or tile lies inside the file, the first starting
+     * as a JPEG XL does.
+     */
+    private void considerPieces(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            boolean linearRaw, long ifd) throws IOException {
+        if (image.width <= 0 || image.height <= 0 || image.width > Integer.MAX_VALUE
                 || image.height > Integer.MAX_VALUE) {
             return;
         }
@@ -472,7 +552,7 @@ final class RawPreview {
             return;
         }
         mFound.add(new Found(offsets, lengths, (int) image.width, (int) image.height,
-                (int) pieceWidth, (int) pieceHeight));
+                (int) pieceWidth, (int) pieceHeight, linearRaw, ifd));
     }
 
     /**

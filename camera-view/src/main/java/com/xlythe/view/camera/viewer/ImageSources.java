@@ -67,6 +67,22 @@ final class ImageSources {
     /** The largest sample size worth trying before deciding a picture cannot be decoded. */
     private static final int MAX_SAMPLE_SIZE = 64;
 
+    /** A raw file's preview to show, and how to develop it if it is a linear raw. */
+    private static final class Chosen {
+        /** The preview, or the linear raw. */
+        @NonNull
+        final RawPreview.Found found;
+
+        /** How to develop it, for a linear raw; null for a preview. */
+        @Nullable
+        final float[] recipe;
+
+        Chosen(@NonNull RawPreview.Found found, @Nullable float[] recipe) {
+            this.found = found;
+            this.recipe = recipe;
+        }
+    }
+
     /** Opens pictures; the viewers take another in tests, to stand in for huge ones. */
     interface Opener {
         /** As {@link ImageSources#open}. */
@@ -111,8 +127,8 @@ final class ImageSources {
         }
         if (isJpegXlRaw(context, location)) {
             // No release of Android decodes a DNG's JPEG XL raw image, so its preview stands
-            // in for it. Said here rather than left to the platform's decoders, which some test
-            // environments let decode anything.
+            // in for it, or the add-on develops it. Said here rather than left to the platform's
+            // decoders, which some test environments let decode anything.
             File preview = rawPreview(context, location);
             if (preview == null) {
                 throw new IOException(location + " has no preview this device can decode");
@@ -217,15 +233,38 @@ final class ImageSources {
             throws IOException {
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
-            RawPreview.Found found = RawPreview.find(input.getChannel(), JpegXl.isAvailable());
-            return found == null ? null : new int[] {found.width, found.height, 0};
+            Chosen chosen = choose(input.getChannel());
+            return chosen == null ? null : new int[] {chosen.found.width, chosen.found.height, 0};
         }
+    }
+
+    /**
+     * What a raw file shows: its largest preview this device can decode, or one of its JPEG XL
+     * linear raws, developed, where that is larger and the add-on develops raws. A linear raw
+     * whose tags ask for something the development doesn't do gives way to the previews.
+     */
+    @WorkerThread
+    @Nullable
+    private static Chosen choose(@NonNull FileChannel channel) throws IOException {
+        boolean jpegXl = JpegXl.isAvailable();
+        RawPreview.Found found = RawPreview.find(channel, jpegXl,
+                jpegXl && JpegXl.canDevelopLinearRaws());
+        if (found != null && found.linearRaw) {
+            try {
+                return new Chosen(found, LinearRaws.recipe(channel, found));
+            } catch (IOException e) {
+                Log.d(TAG, "A linear raw isn't developed, so a preview stands in", e);
+                found = RawPreview.find(channel, jpegXl, false);
+            }
+        }
+        return found == null ? null : new Chosen(found, null);
     }
 
     /**
      * The largest preview a raw file embeds, copied to the cache as a JPEG, or null if it embeds
      * none this device can decode or is not a raw file. A JPEG is copied as it is. A DNG's JPEG
-     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG.
+     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG; so
+     * is a JPEG XL linear raw, developed, where it is larger than every preview.
      */
     @VisibleForTesting
     @WorkerThread
@@ -243,15 +282,15 @@ final class ImageSources {
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
             FileChannel channel = input.getChannel();
-            RawPreview.Found found = RawPreview.find(channel, JpegXl.isAvailable());
-            if (found == null) {
+            Chosen chosen = choose(channel);
+            if (chosen == null) {
                 return null;
             }
             File partial = new File(directory, copy.getName() + ".partial");
-            if (found.jpegXl) {
-                writeJpegXl(channel, found, partial, location);
+            if (chosen.found.jpegXl) {
+                writeJpegXl(channel, chosen, partial, location);
             } else {
-                copyJpeg(channel, found, partial, location);
+                copyJpeg(channel, chosen.found, partial, location);
             }
             if (!partial.renameTo(copy)) {
                 throw new IOException("Unable to keep the preview of " + location);
@@ -280,19 +319,21 @@ final class ImageSources {
     }
 
     /**
-     * Writes a JPEG XL preview as a JPEG, at full size if it is no more than
-     * {@link #MAX_COPY_PIXELS}, and otherwise at the largest power-of-two fraction that is. A
-     * decode that runs out of memory is tried again at half the size.
+     * Writes a JPEG XL preview, or a developed linear raw, as a JPEG, at full size if it is no
+     * more than {@link #MAX_COPY_PIXELS}, and otherwise at the largest power-of-two fraction that
+     * is. A decode that runs out of memory is tried again at half the size.
      */
     @WorkerThread
-    private static void writeJpegXl(@NonNull FileChannel channel,
-            @NonNull RawPreview.Found preview, @NonNull File partial,
-            @NonNull ImageLocation location) throws IOException {
+    private static void writeJpegXl(@NonNull FileChannel channel, @NonNull Chosen chosen,
+            @NonNull File partial, @NonNull ImageLocation location) throws IOException {
+        RawPreview.Found preview = chosen.found;
         int sampleSize = Tiles.sampleSizeWithin(preview.width, preview.height, MAX_COPY_PIXELS);
         for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
             Bitmap whole;
             try {
-                whole = JxlTiles.decode(channel, preview, sampleSize);
+                whole = chosen.recipe != null
+                        ? JxlTiles.develop(channel, preview, chosen.recipe, sampleSize)
+                        : JxlTiles.decode(channel, preview, sampleSize);
             } catch (OutOfMemoryError e) {
                 Log.w(TAG, "Out of memory decoding the preview of " + location + " at 1/"
                         + sampleSize, e);

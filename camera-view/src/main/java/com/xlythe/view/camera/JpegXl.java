@@ -53,10 +53,19 @@ public final class JpegXl {
         @NonNull
         final Method decompress;
 
-        Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress) {
+        /**
+         * JxlCodec.developLinearRaw(byte[], float[], int), or null for an add-on from before it
+         * developed raws, which then shows a raw file's previews alone.
+         */
+        @Nullable
+        final Method developLinearRaw;
+
+        Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress,
+                @Nullable Method developLinearRaw) {
             this.getInfo = getInfo;
             this.decode = decode;
             this.decompress = decompress;
+            this.developLinearRaw = developLinearRaw;
         }
     }
 
@@ -90,7 +99,9 @@ public final class JpegXl {
                 if (Boolean.TRUE.equals(codec.getMethod("isAvailable").invoke(null))) {
                     sCodec = new Codec(codec.getMethod("getInfo", byte[].class),
                             codec.getMethod("decode", byte[].class, int.class, boolean.class),
-                            codec.getMethod("decompress", byte[].class));
+                            codec.getMethod("decompress", byte[].class),
+                            optionalMethod(codec, "developLinearRaw", byte[].class,
+                                    float[].class, int.class));
                 }
             } catch (Exception | LinkageError missing) {
                 // Not ReflectiveOperationException, which is API 19: a handler for a class the
@@ -99,6 +110,17 @@ public final class JpegXl {
             }
         }
         return sCodec;
+    }
+
+    /** One of the add-on's methods, or null if its release does not have it. */
+    @Nullable
+    private static Method optionalMethod(@NonNull Class<?> codec, @NonNull String name,
+            @NonNull Class<?>... parameters) {
+        try {
+            return codec.getMethod(name, parameters);
+        } catch (NoSuchMethodException older) {
+            return null;
+        }
     }
 
     /** Uses a class in place of the add-on's decoder, or the add-on again for null. */
@@ -134,6 +156,30 @@ public final class JpegXl {
     public static Bitmap decode(@NonNull byte[] file, int sampleSize, boolean hdr) {
         Codec codec = codec();
         return codec == null ? null : (Bitmap) call(codec.decode, file, sampleSize, hdr);
+    }
+
+    /** Whether the add-on is here and develops a DNG's JPEG XL linear raws. */
+    @AnyThread
+    public static boolean canDevelopLinearRaws() {
+        Codec codec = codec();
+        return codec != null && codec.developLinearRaw != null;
+    }
+
+    /**
+     * Develops one strip or tile of a DNG's JPEG XL linear raw into an sRGB picture, keeping
+     * every sampleSize-th pixel across and down.
+     *
+     * @param recipe the numbers to develop it with, as the add-on lays them out
+     * @return the developed picture, or null if it cannot be developed or the add-on does not
+     *     develop raws
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull byte[] tile, @NonNull float[] recipe,
+            int sampleSize) {
+        Codec codec = codec();
+        return codec == null || codec.developLinearRaw == null ? null
+                : (Bitmap) call(codec.developLinearRaw, tile, recipe, sampleSize);
     }
 
     /** Whether flags from {@link #getInfo} say the picture is HDR. */
