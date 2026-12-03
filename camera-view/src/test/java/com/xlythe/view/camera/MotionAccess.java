@@ -10,9 +10,10 @@ import java.util.List;
 public final class MotionAccess {
     private MotionAccess() {}
 
-    /** Holds the module's motion history, as a burst does. */
+    /** Holds the module's motion history and notes its camera, as a burst does. */
     public static void hold(ICameraModule module) {
         module.motionHistory().hold();
+        module.noteBurstCamera();
     }
 
     /** Lets go of the module's motion history. */

@@ -667,6 +667,7 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onBurstShutter() {
+        noteBurstCamera();
         BurstSound sound = mBurstSound;
         if (sound != null) {
             sound.onPictureExposed();
@@ -699,7 +700,28 @@ public abstract class ICameraModule {
         history.hold();
         burst.whenFinished(history::release);
         burst.setFinisher(this::pictureMotionWriter);
+        noteBurstCamera();
         startBurst(burst);
+    }
+
+    /**
+     * The camera a burst is taken through, as its pictures are exposed: its sensor orientation,
+     * whether it faces the same way as the screen (1) or not (0), and how far its picture turns
+     * clockwise to stand upright, unmirrored, with the screen as it is. Asked on the main thread,
+     * as the burst starts and as each picture is exposed, and read as the camera reports each
+     * picture's exposure, from any thread.
+     */
+    @Nullable
+    private volatile int[] mBurstCamera;
+
+    /** Notes the camera a burst is taken through, and how the screen is turned now. */
+    @MainThread
+    void noteBurstCamera() {
+        boolean front = isUsingFrontFacingCamera();
+        int sensorOrientation = getSensorOrientation();
+        mBurstCamera = new int[] {sensorOrientation, front ? 1 : 0,
+                getRelativeImageOrientation(getDisplayRotation(), sensorOrientation, front,
+                        false)};
     }
 
     /** The most burst pictures whose exposure is kept until written: more than are in flight. */
@@ -800,11 +822,12 @@ public abstract class ICameraModule {
     /** Keeps how a burst picture was exposed, and through which camera, until it is written. */
     @AnyThread
     private void noteExposure(@NonNull File file, long startNs, long exposureNs, long skewNs) {
-        boolean front = isUsingFrontFacingCamera();
-        int sensorOrientation = getSensorOrientation();
-        PictureExposure exposure = new PictureExposure(startNs, exposureNs, skewNs,
-                sensorOrientation, front, getRelativeImageOrientation(getDisplayRotation(),
-                        sensorOrientation, front, false));
+        int[] camera = mBurstCamera;
+        if (camera == null) {
+            return;
+        }
+        PictureExposure exposure = new PictureExposure(startNs, exposureNs, skewNs, camera[0],
+                camera[1] != 0, camera[2]);
         synchronized (mExposures) {
             mExposures.remove(file);
             mExposures.put(file, exposure);
