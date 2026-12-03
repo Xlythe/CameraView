@@ -70,6 +70,9 @@ final class ImageSources {
     /** How hard to compress a copy. High: it stands in for the picture at full detail. */
     private static final int COPY_QUALITY = 95;
 
+    /** The TIFF tag of which way up the picture is, as an Exif orientation. */
+    private static final int TAG_ORIENTATION = 0x0112;
+
     /** The largest sample size worth trying before deciding a picture cannot be decoded. */
     private static final int MAX_SAMPLE_SIZE = 64;
 
@@ -243,7 +246,7 @@ final class ImageSources {
                 if (!isTiledRaw(chosen.found)) {
                     File preview = previewCopy(context, location, channel,
                             choices.subList(i, choices.size()));
-                    return openPreview(context, location, preview);
+                    return openPreview(context, channel, preview);
                 }
                 DecoderRegionSource overview;
                 try {
@@ -257,7 +260,7 @@ final class ImageSources {
                     continue;
                 }
                 RawPreview.Found raw = chosen.found;
-                int orientation = orientation(context, location, null);
+                int orientation = orientation(channel, null);
                 RegionSource scaled = new ScaledRegionSource(overview, raw.width, raw.height);
                 int sampleSize = Tiles.floorPowerOfTwo(
                         Math.round((double) raw.width / overview.getWidth()));
@@ -320,29 +323,34 @@ final class ImageSources {
      */
     @WorkerThread
     @NonNull
-    private static Opened openPreview(@NonNull Context context, @NonNull ImageLocation location,
+    private static Opened openPreview(@NonNull Context context, @NonNull FileChannel channel,
             @NonNull File preview) throws IOException {
         return new Opened(DecoderRegionSource.open(ImageLocation.of(preview)
-                .openDescriptor(context)), orientation(context, location, preview), null);
+                .openDescriptor(context)), orientation(channel, preview), null);
     }
 
     /**
-     * Which way up a raw file is, as an Exif orientation: as it says, or as its embedded JPEG
-     * says when it does not.
+     * Which way up a raw file is, as an Exif orientation: as IFD0's Orientation says, or as its
+     * embedded JPEG says when it says nothing. IFD0 is read here rather than by the platform's
+     * Exif reader, which buffers its way through a large file to reach IFDs written after its
+     * image data, and runs out of memory doing so.
      */
     @WorkerThread
-    private static int orientation(@NonNull Context context, @NonNull ImageLocation location,
-            @Nullable File preview) {
+    private static int orientation(@NonNull FileChannel channel, @Nullable File preview) {
         try {
-            MediaTags tags = location.openTags(context);
-            if (preview != null && tags.getRotation() == 0 && !tags.isMirrored()) {
-                tags = MediaTags.open(preview);
+            double[] orientation = LinearRaws.ifd0(channel).numbers(TAG_ORIENTATION);
+            if (orientation != null && orientation.length == 1 && orientation[0] >= 1
+                    && orientation[0] <= 8 && orientation[0] != ExifInterface.ORIENTATION_NORMAL) {
+                return (int) orientation[0];
             }
-            return Orientation.exifOrientation(tags.getRotation(), tags.isMirrored());
+            if (preview != null) {
+                MediaTags tags = MediaTags.open(preview);
+                return Orientation.exifOrientation(tags.getRotation(), tags.isMirrored());
+            }
         } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "Unable to read the metadata of " + location, e);
-            return ExifInterface.ORIENTATION_NORMAL;
+            Log.w(TAG, "Unable to read a raw file's orientation", e);
         }
+        return ExifInterface.ORIENTATION_NORMAL;
     }
 
     /** Whether a picture is a DNG whose raw image is JPEG XL compressed. */

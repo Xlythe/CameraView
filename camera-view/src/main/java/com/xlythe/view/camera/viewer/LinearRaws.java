@@ -197,6 +197,15 @@ final class LinearRaws {
         return recipe;
     }
 
+    /** A TIFF's IFD0. */
+    @WorkerThread
+    @NonNull
+    static Ifd ifd0(@NonNull FileChannel channel) throws IOException {
+        byte[] head = read(channel, 0, 8);
+        boolean little = head[0] == 'I';
+        return new Ifd(channel, little, u32(head, 4, little));
+    }
+
     /** A DNG's IFD0, which holds the camera's profile, and the IFD at an offset. */
     @WorkerThread
     @NonNull
