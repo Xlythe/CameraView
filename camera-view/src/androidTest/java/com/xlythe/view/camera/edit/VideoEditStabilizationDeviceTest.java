@@ -72,12 +72,22 @@ public final class VideoEditStabilizationDeviceTest {
     /** How long an export may take. */
     private static final long EXPORT_TIMEOUT_SECONDS = 300;
 
-    /** Where the balloons are in the first frame, from its top left. */
-    private static final float[] MAGENTA_BALLOON = {210, 86};
-    private static final float[] GREEN_BALLOON = {440, 112};
+    /**
+     * Where the balloons are in the first frame, from its top left: far apart, so the angle of the
+     * line through them is measured to well under the roll.
+     */
+    private static final float[] MAGENTA_BALLOON = {130, 86};
+    private static final float[] GREEN_BALLOON = {530, 112};
 
     /** The balloons' radius, in pixels. */
-    private static final float BALLOON = 15;
+    private static final float BALLOON = 17;
+
+    /**
+     * The formats the shaky recording is tried in, in turn, until one is written that this process
+     * decodes: some emulators' own H.264 decoder fails in an app's process.
+     */
+    private static final String[] FORMATS = {"video/av01",
+            MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC};
 
     private Context mContext;
 
@@ -94,7 +104,19 @@ public final class VideoEditStabilizationDeviceTest {
     @Test
     public void aVideoWithNoMotionTrackIsSteadiedFromItsFrames() throws Exception {
         File shaky = new File(mKept, "shaky.mp4");
-        assumeTrue("an H.264 encoder at " + WIDTH + "x" + HEIGHT, writeShaky(shaky));
+        String why = "no encoder at " + WIDTH + "x" + HEIGHT;
+        boolean written = false;
+        for (String mime : FORMATS) {
+            if (writeShaky(shaky, mime)) {
+                why = VideoEditSyntheticRecording.whyNotDecodable(shaky);
+                if (why == null) {
+                    written = true;
+                    Log.i(TAG, "shaky.mp4 is " + mime);
+                    break;
+                }
+            }
+        }
+        assumeTrue(why, written);
 
         File steadied = export(shaky, new VideoEdits.Builder().setStabilized(true)
                 .setStabilizedFromFrames(true).build(), "steadied.mp4");
@@ -123,7 +145,7 @@ public final class VideoEditStabilizationDeviceTest {
     /**
      * Where the camera's picture is at a frame, from the first: {shift x, shift y, roll, scale},
      * as {@link FrameShake} measures it. The camera pans right slowly, shakes by up to about 9
-     * pixels and rolls by up to 0.8°.
+     * pixels and rolls by up to 1.2°.
      */
     @NonNull
     private static double[] cameraAt(int frame) {
@@ -131,18 +153,17 @@ public final class VideoEditStabilizationDeviceTest {
         double x = -0.6 * frame + 6 * Math.sin(2 * Math.PI * 3.1 * t)
                 + 3 * Math.sin(2 * Math.PI * 6.7 * t + 1);
         double y = 5 * Math.sin(2 * Math.PI * 4.3 * t + 0.5);
-        double roll = Math.toRadians(0.8) * Math.sin(2 * Math.PI * 2.3 * t);
+        double roll = Math.toRadians(1.2) * Math.sin(2 * Math.PI * 2.3 * t);
         return new double[] {x, y, roll, 1};
     }
 
     /**
-     * Writes the shaky recording with the device's own encoder.
+     * Writes the shaky recording with the device's own encoder for a type.
      *
      * @return false if the device has no encoder for it
      */
-    private boolean writeShaky(@NonNull File file) throws IOException {
-        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH,
-                HEIGHT);
+    private boolean writeShaky(@NonNull File file, @NonNull String mime) throws IOException {
+        MediaFormat format = MediaFormat.createVideoFormat(mime, WIDTH, HEIGHT);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
         format.setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000);
@@ -443,7 +464,8 @@ public final class VideoEditStabilizationDeviceTest {
             }
         }
         assertNotNull("a video track in " + file, format);
-        MediaCodec codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+        MediaCodec codec = MediaCodec.createByCodecName(
+                softwareDecoder(format.getString(MediaFormat.KEY_MIME)));
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
         codec.configure(format, null, null, 0);
@@ -515,6 +537,27 @@ public final class VideoEditStabilizationDeviceTest {
         }
         motion.pan = Math.hypot(third[0] - second[0], third[1] - second[1]);
         return motion;
+    }
+
+    /**
+     * A software decoder for a type, which decodes in this process on every emulator, where some
+     * emulators' own decoders do not.
+     */
+    @NonNull
+    private static String softwareDecoder(@NonNull String mime) {
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .getCodecInfos()) {
+            if (info.isEncoder() || !(info.getName().startsWith("c2.android.")
+                    || info.getName().startsWith("OMX.google."))) {
+                continue;
+            }
+            for (String type : info.getSupportedTypes()) {
+                if (type.equalsIgnoreCase(mime)) {
+                    return info.getName();
+                }
+            }
+        }
+        throw new AssertionError("No software decoder for " + mime);
     }
 
     /**
