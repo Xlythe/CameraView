@@ -315,6 +315,22 @@ exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
+Exposes at an ISO and for a time of your own, as a camera app's pro mode does. Set both for a
+manual exposure, or one, and the other keeps the exposure the camera last metered. A time longer
+than a preview frame is the picture's: the preview makes up the light with ISO.
+```java
+if (mCameraView.isManualExposureSupported()) {
+  mCameraView.setIso(400);
+  mCameraView.setExposureTime(1, TimeUnit.SECONDS);
+}
+mCameraView.setIso(CameraView.ISO_AUTO);
+```
+Reports what the camera exposes at as it frames, at most four times a second, for a readout.
+```java
+mCameraView.setOnCameraReadingsListener(readings ->
+    show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
+```
+
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
