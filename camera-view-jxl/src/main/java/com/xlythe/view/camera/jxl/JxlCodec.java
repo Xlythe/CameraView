@@ -74,6 +74,34 @@ public final class JxlCodec {
     /** The most pixels a bitmap is made with: 4 GB of RGBA_F16 is beyond any device. */
     private static final long MAX_PIXELS = 1L << 28;
 
+    /**
+     * Where a development recipe's per-plane scales start: three numbers that, with the offsets,
+     * map a decoded sample (1 at the codestream's largest value) to 0 at the black level and 1 at
+     * the white level.
+     */
+    private static final int RECIPE_SCALE = 0;
+
+    /** Where a recipe's three per-plane offsets start. */
+    private static final int RECIPE_OFFSET = 3;
+
+    /**
+     * Where a recipe's polynomials start: one per plane, as OpcodeList2's MapPolynomial gives
+     * them, of {@code POLYNOMIAL_TERMS} coefficients each, the constant first.
+     */
+    private static final int RECIPE_POLYNOMIALS = 6;
+
+    /** How many coefficients each polynomial has: MapPolynomial's highest degree is 8. */
+    private static final int POLYNOMIAL_TERMS = 9;
+
+    /** Where a recipe's 3x3 matrix from the camera's colours to linear sRGB starts, by rows. */
+    private static final int RECIPE_MATRIX = RECIPE_POLYNOMIALS + 3 * POLYNOMIAL_TERMS;
+
+    /**
+     * Where a recipe's tone table starts. It fills the rest of the recipe: evenly spaced values
+     * from linear 0 to 1, each the tone curve's output in sRGB's encoding.
+     */
+    private static final int RECIPE_TONE = RECIPE_MATRIX + 9;
+
     /** Whether the native library loaded, or null before it is first asked for. */
     @Nullable
     private static Boolean sLoaded;
@@ -140,6 +168,54 @@ public final class JxlCodec {
     }
 
     /**
+     * Develops one strip or tile of a DNG's JPEG XL linear raw into an sRGB picture.
+     *
+     * <p>Its samples are decoded as they were stored, without colour management, since a raw's
+     * codestream labels camera data with a colour space it is not in. Each pixel's planes then go
+     * through the black and white levels and the polynomials, the three together through the
+     * matrix, and each colour through the tone table.</p>
+     *
+     * @param tile one strip or tile: a JPEG XL codestream of three colour channels
+     * @param recipe the numbers to develop it with: per-plane scales and offsets, three
+     *     polynomials, a matrix and a tone table, in that order
+     * @param sampleSize how many pixels across and down each developed one stands for
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull byte[] tile, @NonNull float[] recipe,
+            int sampleSize) {
+        int[] info = getInfo(tile);
+        if (info == null || sampleSize < 1 || recipe.length < RECIPE_TONE + 2) {
+            return null;
+        }
+        int width = (info[0] + sampleSize - 1) / sampleSize;
+        int height = (info[1] + sampleSize - 1) / sampleSize;
+        if ((long) width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        if (!nativeDevelopLinear(tile, recipe, bitmap, sampleSize)) {
+            bitmap.recycle();
+            return null;
+        }
+        return bitmap;
+    }
+
+    /**
+     * The samples of one strip or tile of a linear raw, decoded as {@link #developLinearRaw}
+     * decodes them, for the device tests to check its development against a reference.
+     *
+     * @return three floats a pixel, row by row, or null if it cannot be decoded
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @Nullable
+    static float[] decodeLinearSamples(@NonNull byte[] tile) {
+        return isAvailable() ? nativeDecodeLinear(tile) : null;
+    }
+
+    /**
      * Decompresses a Brotli stream, as a JPEG XL brob box holds the box it stands for.
      *
      * @return the contents, or null if they are not Brotli or would be too large
@@ -195,6 +271,12 @@ public final class JxlCodec {
 
     private static native boolean nativeDecode(@NonNull byte[] file, @NonNull Bitmap bitmap,
             @Target int target, int sampleSize);
+
+    private static native boolean nativeDevelopLinear(@NonNull byte[] tile,
+            @NonNull float[] recipe, @NonNull Bitmap bitmap, int sampleSize);
+
+    @Nullable
+    private static native float[] nativeDecodeLinear(@NonNull byte[] tile);
 
     @Nullable
     private static native byte[] nativeDecompress(@NonNull byte[] brotli, int maxBytes);

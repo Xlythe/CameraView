@@ -21,8 +21,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.PreviewOnlyAddOn;
 import com.xlythe.view.camera.edit.PictureEditor;
 import com.xlythe.view.camera.edit.PictureEdits;
+import com.xlythe.view.camera.viewer.LinearRawProbe;
 import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
@@ -36,8 +38,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,7 +51,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * libjxl on a device, through the add-on: libjxl's own test files decode upright at their size,
  * HDR into an HDR bitmap where the release has one, and the same after MediaTags rewrites their
- * metadata; MediaView shows one and PictureEditor reads one.
+ * metadata; MediaView shows one and PictureEditor reads one; a DNG's JPEG XL linear raw develops
+ * close to Lightroom's own preview of it.
  */
 @RunWith(AndroidJUnit4.class)
 public class JxlDeviceTest {
@@ -70,6 +76,18 @@ public class JxlDeviceTest {
 
     /** Where screenshots go, to be pulled from the device. */
     private static final String SCREENSHOTS = "jxl-screenshots";
+
+    /**
+     * Where a developed raw, the samples it was developed from and the timings go, to be pulled
+     * from the device and checked against the host's numpy reference.
+     */
+    private static final String DEVELOP = "jxl-develop";
+
+    /** Where the fixture's 1024x683 JPEG preview, Lightroom's rendering, starts and how long. */
+    private static final int[] LIGHTROOM_PREVIEW = {297170, 43513};
+
+    /** How long the last picture {@link #show} showed took to report loaded, in milliseconds. */
+    private long mLoadMillis;
 
     private Context mContext;
     private File mFolder;
@@ -348,6 +366,152 @@ public class JxlDeviceTest {
                 "mediaview-jxl-dng.png"));
     }
 
+    /**
+     * The fixture's 2048x1365 linear raw, its 24 Lightroom tiles decoded by real libjxl and
+     * developed by the native recipe, comes out close to Lightroom's own JPEG preview of the
+     * picture, compared as the means of 32-pixel blocks of the preview, loosely: Lightroom adds
+     * its profile's tables, its own curve and the photographer's edits. The developed picture is
+     * kept losslessly, with the decoded samples behind it, for the host's numpy reference to check
+     * pixel by pixel.
+     */
+    @Test
+    public void aLinearRawDevelopsCloseToLightroomsPreview() throws IOException {
+        File dng = copy(DNG);
+        long start = SystemClock.elapsedRealtime();
+        Bitmap developed = LinearRawProbe.develop(dng, 1);
+        long developMillis = SystemClock.elapsedRealtime() - start;
+        assertEquals(2048, developed.getWidth());
+        assertEquals(1365, developed.getHeight());
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        try (OutputStream out = new FileOutputStream(new File(folder, "developed.png"))) {
+            developed.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+
+        // The samples, as the development decodes them, laid together as its tiles are.
+        int[] size = LinearRawProbe.size(dng);
+        byte[][] pieces = LinearRawProbe.pieces(dng);
+        start = SystemClock.elapsedRealtime();
+        ByteBuffer samples = ByteBuffer.allocate(size[0] * size[1] * 3 * 4)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        int across = (size[0] + size[2] - 1) / size[2];
+        for (int i = 0; i < pieces.length; i++) {
+            float[] piece = JxlCodec.decodeLinearSamples(pieces[i]);
+            assertNotNull("piece " + i, piece);
+            assertEquals(size[2] * size[3] * 3, piece.length);
+            int left = (i % across) * size[2];
+            int top = (i / across) * size[3];
+            for (int y = 0; y < size[3] && top + y < size[1]; y++) {
+                for (int x = 0; x < size[2] && left + x < size[0]; x++) {
+                    for (int c = 0; c < 3; c++) {
+                        samples.putFloat((((top + y) * size[0] + left + x) * 3 + c) * 4,
+                                piece[(y * size[2] + x) * 3 + c]);
+                    }
+                }
+            }
+        }
+        long sampleMillis = SystemClock.elapsedRealtime() - start;
+        try (OutputStream out = new FileOutputStream(new File(folder, "samples.f32"))) {
+            out.write(samples.array());
+        }
+
+        byte[] file = asset(DNG);
+        Bitmap lightroom = BitmapFactory.decodeByteArray(file, LIGHTROOM_PREVIEW[0],
+                LIGHTROOM_PREVIEW[1]);
+        assertEquals(1024, lightroom.getWidth());
+        double[] meanDifference = new double[3];
+        double largest = 0;
+        int blocks = 0;
+        for (int row = 0; row < 683 / 32; row++) {
+            for (int column = 0; column < 1024 / 32; column++) {
+                double[] ours = blockMean(developed, column * 64, row * 64, 64);
+                double[] theirs = blockMean(lightroom, column * 32, row * 32, 32);
+                for (int c = 0; c < 3; c++) {
+                    meanDifference[c] += Math.abs(ours[c] - theirs[c]);
+                    largest = Math.max(largest, Math.abs(ours[c] - theirs[c]));
+                }
+                blocks++;
+            }
+        }
+        String comparison = "";
+        for (int c = 0; c < 3; c++) {
+            meanDifference[c] /= blocks;
+            comparison += String.format(Locale.US, " %.2f", meanDifference[c]);
+            // The host's reference differs from Lightroom by 6.4, 4.8 and 4.9 levels.
+            assertTrue("channel " + c + " differs by " + meanDifference[c],
+                    meanDifference[c] < 12);
+        }
+        assertTrue("a block differs by " + largest, largest < 40);
+
+        // The whole copy a viewer opens: the development and its JPEG, against copying the JPEG
+        // preview, as an add-on that doesn't develop does.
+        start = SystemClock.elapsedRealtime();
+        assertNotNull(LinearRawProbe.rawPreview(mContext, file("developed.dng", file)));
+        long copyMillis = SystemClock.elapsedRealtime() - start;
+        PreviewOnlyAddOn.use(true);
+        long previewMillis;
+        try {
+            start = SystemClock.elapsedRealtime();
+            assertNotNull(LinearRawProbe.rawPreview(mContext, file("preview.dng", file)));
+            previewMillis = SystemClock.elapsedRealtime() - start;
+        } finally {
+            PreviewOnlyAddOn.use(false);
+        }
+        String timings = "develop 2048x1365 (24 tiles): " + developMillis + " ms\n"
+                + "decode samples only: " + sampleMillis + " ms\n"
+                + "viewer copy, developed and written as a JPEG: " + copyMillis + " ms\n"
+                + "viewer copy, the JPEG preview copied: " + previewMillis + " ms\n"
+                + "mean block difference from Lightroom's preview (R G B):" + comparison
+                + "; largest " + String.format(Locale.US, "%.1f", largest) + "\n";
+        try (OutputStream out = new FileOutputStream(new File(folder, "timings.txt"))) {
+            out.write(timings.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * A DNG whose main image is a JPEG XL linear raw, as ProRAW's is, larger than its JPEG
+     * preview: an add-on that only decodes shows the 1024x683 preview, and one that develops shows
+     * the raw developed at 2048x1365.
+     */
+    @Test
+    public void mediaViewShowsADevelopedLinearRaw() throws Exception {
+        byte[] shaped = linearRawMain();
+        PreviewOnlyAddOn.use(true);
+        long before;
+        try {
+            assertEquals(MediaView.PICTURE, show(file("linear-raw-before.dng", shaped),
+                    "mediaview-linear-raw-before.png"));
+            before = mLoadMillis;
+        } finally {
+            PreviewOnlyAddOn.use(false);
+        }
+        assertEquals(MediaView.PICTURE, show(file("linear-raw-after.dng", shaped),
+                "mediaview-linear-raw-after.png"));
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        String timings = "MediaView loaded, preview only: " + before + " ms\n"
+                + "MediaView loaded, developed: " + mLoadMillis + " ms\n";
+        try (OutputStream out = new FileOutputStream(new File(folder, "mediaview-timings.txt"))) {
+            out.write(timings.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /** The mean colour of a square of a bitmap, clipped to it. */
+    private static double[] blockMean(Bitmap bitmap, int left, int top, int side) {
+        double[] sum = new double[3];
+        int count = 0;
+        for (int y = top; y < Math.min(top + side, bitmap.getHeight()); y++) {
+            for (int x = left; x < Math.min(left + side, bitmap.getWidth()); x++) {
+                int color = bitmap.getPixel(x, y);
+                sum[0] += Color.red(color);
+                sum[1] += Color.green(color);
+                sum[2] += Color.blue(color);
+                count++;
+            }
+        }
+        return new double[] {sum[0] / count, sum[1] / count, sum[2] / count};
+    }
+
     /** Shows a file in MediaView, keeps a screenshot, and says what it was shown as. */
     private int show(File file, String screenshot) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
@@ -372,7 +536,9 @@ public class JxlDeviceTest {
                 });
                 view.setFile(file);
             });
+            long start = SystemClock.elapsedRealtime();
             assertTrue(done.await(20, TimeUnit.SECONDS));
+            mLoadMillis = SystemClock.elapsedRealtime() - start;
             assertFalse(failed.get());
             // The picture's tiles decode after it reports loaded.
             SystemClock.sleep(1500);
@@ -525,10 +691,22 @@ public class JxlDeviceTest {
      * marked JPEG. Each change is one value in an IFD entry.
      */
     private static byte[] proRawShaped() throws IOException {
-        byte[] file = asset(DNG);
         // {IFD offset, tag, value}: NewSubFileType 254, Compression 259, Photometric 262.
-        int[][] changes = {{159978, 254, 1}, {163076, 254, 0}, {163652, 259, 1},
-                {164056, 262, 2}, {164774, 262, 2}, {165316, 262, 2}};
+        return changed(new int[][] {{159978, 254, 1}, {163076, 254, 0}, {163652, 259, 1},
+                {164056, 262, 2}, {164774, 262, 2}, {165316, 262, 2}});
+    }
+
+    /**
+     * The Lightroom DNG with its 2048x1365 JPEG XL linear raw as the main image, as ProRAW keeps
+     * its linear raw, and its CFA raw a reduced-resolution one. Its JPEG preview stays.
+     */
+    private static byte[] linearRawMain() throws IOException {
+        return changed(new int[][] {{159978, 254, 1}, {164056, 254, 0}});
+    }
+
+    /** The Lightroom DNG with inline IFD values changed, each {IFD offset, tag, value}. */
+    private static byte[] changed(int[][] changes) throws IOException {
+        byte[] file = asset(DNG);
         for (int[] change : changes) {
             int count = (file[change[0]] & 0xFF) | (file[change[0] + 1] & 0xFF) << 8;
             boolean found = false;

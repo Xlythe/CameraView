@@ -11,7 +11,8 @@ import java.util.Arrays;
  * Stands in for the JPEG XL add-on, whose decoder is native code that a JVM cannot load. It
  * reads a picture's size and orientation from its real header, as libjxl does, and decodes it
  * as four coloured quarters of its upright size: red, green, blue and yellow, from the top left.
- * Its Brotli reads only stored meta-blocks, which is what the tests write.
+ * It develops a linear raw's tile as four quarters too: cyan, magenta, white and black. Its
+ * Brotli reads only stored meta-blocks, which is what the tests write.
  */
 public final class FakeJxlCodec {
     private FakeJxlCodec() {}
@@ -31,6 +32,11 @@ public final class FakeJxlCodec {
     }
 
     public static Bitmap decode(byte[] file, int sampleSize, boolean hdr) {
+        return quarters(file, sampleSize, Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW);
+    }
+
+    /** A picture's upright size at a sample size, in four quarters of the given colours. */
+    private static Bitmap quarters(byte[] file, int sampleSize, int... colors) {
         int[] info = getInfo(file);
         if (info == null) {
             return null;
@@ -40,13 +46,19 @@ public final class FakeJxlCodec {
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         Paint paint = new Paint();
-        int[] colors = {Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW};
         for (int i = 0; i < 4; i++) {
             paint.setColor(colors[i]);
             canvas.drawRect(i % 2 == 0 ? 0 : width / 2f, i < 2 ? 0 : height / 2f,
                     i % 2 == 0 ? width / 2f : width, i < 2 ? height / 2f : height, paint);
         }
         return bitmap;
+    }
+
+    public static Bitmap developLinearRaw(byte[] tile, float[] recipe, int sampleSize) {
+        if (recipe.length < 44) {
+            return null;
+        }
+        return quarters(tile, sampleSize, Color.CYAN, Color.MAGENTA, Color.WHITE, Color.BLACK);
     }
 
     public static byte[] decompress(byte[] brotli) {
