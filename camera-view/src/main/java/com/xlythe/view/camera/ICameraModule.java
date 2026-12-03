@@ -1358,19 +1358,19 @@ public abstract class ICameraModule {
             return null;
         }
         FrameCalibration.Frame frame;
-        long deadline = SystemClock.uptimeMillis() + FRAME_DETAILS_WAIT_MS;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FRAME_DETAILS_WAIT_MS);
         synchronized (mFrameDetails) {
             while ((frame = frameDetails(timestampNs)) == null
                     // A camera that says nothing of its frames is not waited for, nor one that
                     // has said something of a later frame and so has passed this one by.
                     && mNewestFrameDetailsNs != Long.MIN_VALUE
                     && mNewestFrameDetailsNs < timestampNs) {
-                long left = deadline - SystemClock.uptimeMillis();
-                if (left <= 0) {
+                long leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+                if (leftMs <= 0) {
                     break;
                 }
                 try {
-                    mFrameDetails.wait(left);
+                    mFrameDetails.wait(leftMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
