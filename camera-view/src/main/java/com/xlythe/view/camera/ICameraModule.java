@@ -1227,7 +1227,7 @@ public abstract class ICameraModule {
     protected final void onCaptureReadings(int iso, long exposureTimeNanos, float focusDistance,
             int colorTemperature) {
         long now = SystemClock.uptimeMillis();
-        if (now - mLastReadingsMillis < READINGS_INTERVAL_MILLIS) {
+        if (mLastReadings != null && now - mLastReadingsMillis < READINGS_INTERVAL_MILLIS) {
             return;
         }
         CameraReadings readings =
