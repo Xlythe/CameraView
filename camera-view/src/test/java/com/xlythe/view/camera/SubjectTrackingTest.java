@@ -229,6 +229,33 @@ public class SubjectTrackingTest {
         assertFalse(subjectTracking().isReadingFrames());
     }
 
+    /** A plugged-in camera coming back changes lens as a toggle does, and loses the subject. */
+    @Test
+    public void aCameraComingBackLosesTheSubject() throws Exception {
+        openWithAreas("auto,continuous-picture", "auto");
+        listen();
+        Scene scene = new Scene(frameWidth, frameHeight);
+        scene.subjectX = frameWidth / 2f;
+        scene.subjectY = frameHeight / 2f;
+        float[] tap = onView(scene.subjectX, scene.subjectY);
+        tap(tap[0], tap[1]);
+        deliver(scene);
+        assertEquals(1, tracked.size());
+        // The app asked for the front camera, which has just come back.
+        ReflectionHelpers.setField(cameraView, "mRequestedLensFacing",
+                CameraView.LensFacing.FRONT);
+        Camera.CameraInfo front = new Camera.CameraInfo();
+        front.facing = Camera.CameraInfo.CAMERA_FACING_FRONT;
+        front.orientation = 270;
+        ShadowCamera.addCameraInfo(1, front);
+
+        ((CameraView) cameraView).onCamerasChanged();
+        idle();
+
+        assertEquals("a lens change loses the subject", 1, lost);
+        assertFalse(subjectTracking().isReadingFrames());
+    }
+
     @Test
     public void aCameraWithoutAreasCannotTrack() {
         openWithAreas("auto", null);
