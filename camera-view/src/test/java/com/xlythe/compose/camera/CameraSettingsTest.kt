@@ -99,6 +99,7 @@ class CameraSettingsTest {
             gridEnabled = true
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+            captureDelayMillis = 10_000L
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -133,6 +134,7 @@ class CameraSettingsTest {
         assertEquals(true, after.gridEnabled)
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
+        assertEquals(10_000L, after.captureDelayMillis)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -148,6 +150,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoDuration)
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
+        assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -206,6 +209,42 @@ class CameraSettingsTest {
                 camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
         swipeUp(camera)
         assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+    }
+
+    /**
+     * The delay in the settings reaches the camera. A picture through the remembered controller
+     * counts down, telling onCountdown, and the controller's cancelCapture stops it, telling
+     * onCountdownCancelled.
+     */
+    @Test
+    fun aDelayedPictureCountsDownAndTheControllerCancelsIt() {
+        val settings = CameraSettings().apply { captureDelayMillis = 3_000L }
+        val counted = mutableListOf<Long>()
+        var cancelled = 0
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(
+                settings = settings,
+                controller = controller,
+                onCountdown = { counted.add(it) },
+                onCountdownCancelled = { cancelled++ },
+            )
+        }
+        awaitUntil { controller.state != null }
+        assertEquals(3_000L, requireCameraView().captureDelay)
+
+        compose.runOnUiThread { controller.takePicture(File("delayed.jpg")) }
+        compose.waitForIdle()
+        assertEquals(3_000L, counted.first())
+
+        compose.runOnUiThread { controller.cancelCapture() }
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
+
+        settings.captureDelayMillis = 0L
+        compose.waitForIdle()
+        assertEquals(0L, requireCameraView().captureDelay)
     }
 
     /** A setting changed after the camera shows reaches the camera. */

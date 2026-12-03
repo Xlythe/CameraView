@@ -265,8 +265,8 @@ interface CameraController {
     fun stopBurst()
 
     /**
-     * Cancels a picture or recording counting down to [Camera]'s captureDelayMillis, which then
-     * calls onCountdownCancelled. Does nothing when nothing is counting down.
+     * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
+     * then calls [Camera]'s onCountdownCancelled. Does nothing when nothing is counting down.
      */
     fun cancelCapture() {}
 
@@ -510,6 +510,15 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for stopBurst")
     }
 
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     override fun startRecording() {
         val view = getView()
@@ -540,15 +549,6 @@ private class CameraControllerImpl(
         }
         view.stopRecording()
         onCameraStateChanged()
-    }
-
-    override fun cancelCapture() {
-        val view = getView()
-        if (view == null) {
-            Log.e(TAG, "View not available for cancelCapture")
-            return
-        }
-        view.cancelCapture()
     }
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
@@ -959,6 +959,9 @@ private fun Extension.toCameraView() = when (this) {
  *  file was filed.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
+ * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
+ *  counting down and then once a second, with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -980,6 +983,8 @@ fun Camera(
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1032,9 +1037,9 @@ fun Camera(
         slowMotionFrameRate = settings.slowMotionFrameRate,
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
-        captureDelayMillis = 0,
-        onCountdown = {},
-        onCountdownCancelled = {},
+        captureDelayMillis = settings.captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         controller = bound,
@@ -1129,13 +1134,6 @@ fun Camera(
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
- * @param captureDelayMillis Delays every picture and recording by this long, counting down on
- *  screen as a self-timer does: a large number each second for the last ten, and every five
- *  seconds before that. 0 takes them at once. A tap on the preview,
- *  [CameraController.cancelCapture], or the camera closing cancels the count.
- * @param onCountdown Called as a delayed capture starts counting down and then once a second,
- *  with how long is left.
- * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
  * @param gridEnabled Draws a grid over the preview, two lines each way dividing what the user sees
  *  of it into thirds, in the theme's colorControlNormal.
  * @param levelEnabled Shows a level over the preview: a ring with a line along the horizon and a
@@ -1198,9 +1196,6 @@ fun Camera(
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
-    captureDelayMillis: Long = 0,
-    onCountdown: (remainingMillis: Long) -> Unit = {},
-    onCountdownCancelled: () -> Unit = {},
     gridEnabled: Boolean = false,
     levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
@@ -1250,9 +1245,9 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
-        captureDelayMillis = captureDelayMillis,
-        onCountdown = onCountdown,
-        onCountdownCancelled = onCountdownCancelled,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1308,9 +1303,6 @@ fun Camera(
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
-    captureDelayMillis: Long = 0,
-    onCountdown: (remainingMillis: Long) -> Unit = {},
-    onCountdownCancelled: () -> Unit = {},
     gridEnabled: Boolean = false,
     levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
@@ -1357,9 +1349,6 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
-        captureDelayMillis = captureDelayMillis,
-        onCountdown = onCountdown,
-        onCountdownCancelled = onCountdownCancelled,
         frameRenderer = frameRenderer,
         cameraTextureProvider = cameraTextureProvider,
         gridEnabled = gridEnabled,
@@ -1383,8 +1372,7 @@ fun Camera(
 }
 
 @Deprecated(
-    "Kept for binary compatibility. The overload with captureDelayMillis, gridEnabled and " +
-        "levelEnabled replaces it.",
+    "Kept for binary compatibility. The overload with gridEnabled and levelEnabled replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
 @RequiresPermission(Manifest.permission.CAMERA)
