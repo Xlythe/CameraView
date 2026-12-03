@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
@@ -91,6 +92,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Whether the file now playing was prepared, so a later error is told from failing to open. */
     private boolean mPreparedFile;
+    /**
+     * Where the file is to show once it is prepared, in milliseconds from its start, asked for
+     * with {@link #seekTo} before then; or {@link #NO_SEEK} to show its first frame.
+     */
+    private long mPendingSeekMs = NO_SEEK;
     /** The volume asked for with {@link #setVolume}, which unmuting goes back to. */
     private float mVolume = 1f;
     /** Whether M has silenced the sound. */
@@ -137,6 +143,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * event rather than an exception.
      */
     private static final int INVALID_OPERATION = -38;
+
+    /** What {@link #mPendingSeekMs} holds while no seek waits for the file to be prepared. */
+    private static final long NO_SEEK = -1;
 
     // ---------- File ----------
 
@@ -615,7 +624,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                     return;
                 }
                 mPreparedFile = true;
-                seekToFirstFrame();
+                long pendingSeekMs = mPendingSeekMs;
+                mPendingSeekMs = NO_SEEK;
+                if (pendingSeekMs == NO_SEEK) {
+                    seekToFirstFrame();
+                } else {
+                    showFrame(pendingSeekMs);
+                }
                 if (mIsPlaying) {
                     playFile();
                 }
@@ -745,8 +760,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
         closePreparingInputStream();
-        // Whatever plays next is prepared first.
+        // Whatever plays next is prepared first, from its start unless it is asked otherwise.
         mPreparedFile = false;
+        mPendingSeekMs = NO_SEEK;
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
@@ -848,21 +864,65 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             // Preparing shows the first frame itself, and the player cannot seek until then.
             return;
         }
-        ensureMediaPlayer();
+        showFrame(1);
+    }
 
+    /**
+     * Shows a moment of the file or uri, from its start, such as where an editor's playhead is:
+     * the frame at that moment from Android 8, and the sync frame before it on older versions. A
+     * playing video plays on from there.
+     *
+     * <p>It can be asked as soon as the file is set. Asked before the file is prepared, the latest
+     * moment asked for is kept and shown once it is, because the player cannot seek until then. A
+     * stream, which plays live, cannot seek, and is left where it is.</p>
+     */
+    @UiThread
+    public void seekTo(long time, @NonNull TimeUnit unit) {
+        if (DEBUG) Log.d(TAG, "seekTo(" + time + " " + unit + ")");
+        if (mInputType != InputType.FILE) {
+            return;
+        }
+        long timeMs = Math.max(0, unit.toMillis(time));
+        if (!mPreparedFile) {
+            mPendingSeekMs = timeMs;
+            return;
+        }
+        ensureMediaPlayer();
+        try {
+            seekPlayer(Objects.requireNonNull(mMediaPlayer), timeMs);
+        } catch (IllegalStateException e) {
+            if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /**
+     * Shows a prepared file's frame at a moment: started, so its surface is drawn, and paused
+     * again once the seek lands unless the video is to play.
+     */
+    private void showFrame(long timeMs) {
+        ensureMediaPlayer();
         try {
             Objects.requireNonNull(mMediaPlayer).setOnSeekCompleteListener(mediaPlayer -> {
                 if (DEBUG) Log.d(TAG, "Seek completed");
-                mMediaPlayer.setOnSeekCompleteListener(null);
+                mediaPlayer.setOnSeekCompleteListener(null);
                 if (!mIsPlaying) {
                     mediaPlayer.pause();
                 }
             });
             mMediaPlayer.start();
-            mMediaPlayer.seekTo(1);
+            seekPlayer(mMediaPlayer, timeMs);
             mMediaPlayer.setLooping(isLooping());
         } catch (IllegalStateException e) {
             if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /** Seeks a player to a moment: to its exact frame where the platform can. */
+    private static void seekPlayer(@NonNull MediaPlayer player, long timeMs) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            player.seekTo(timeMs, MediaPlayer.SEEK_CLOSEST);
+        } else {
+            player.seekTo((int) Math.min(Integer.MAX_VALUE, timeMs));
         }
     }
 
