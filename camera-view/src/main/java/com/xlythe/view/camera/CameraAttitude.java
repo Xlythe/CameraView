@@ -73,7 +73,7 @@ final class CameraAttitude implements SensorEventListener {
     /** Whether {@link #mField} holds a reading. Guarded by this. */
     private boolean mHasField;
 
-    /** How accurate the magnetometer says its field is, as SensorManager's statuses. */
+    /** How accurate the magnetometer says its field is, a SensorManager status. Guarded by this. */
     private int mFieldAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
 
     /** Whether the camera is open, so that a reading queued before a stop is dropped. */
