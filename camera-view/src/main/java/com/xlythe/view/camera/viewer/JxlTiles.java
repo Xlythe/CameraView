@@ -98,7 +98,7 @@ final class JxlTiles {
 
     /**
      * Develops a JPEG XL CFA raw's part shown into an sRGB bitmap at a fraction of its size,
-     * keeping every sampleSize-th pixel from that part's top left.
+     * each pixel the mean of its block, the blocks counted from that part's top left.
      *
      * @param recipe how to develop it, from {@link CfaRaws#recipe}
      * @throws IOException if a piece cannot be read, or the raw developed, which includes the
