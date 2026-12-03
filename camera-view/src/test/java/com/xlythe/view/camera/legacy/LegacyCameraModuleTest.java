@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.Matrix;
@@ -12,6 +13,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.os.Looper;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -33,6 +35,7 @@ import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -347,8 +350,8 @@ public class LegacyCameraModuleTest {
     }
 
     /**
-     * Holding exposure for a sweep reaches the camera's parameters, for whichever of the two
-     * locks the camera has, and so does letting go.
+     * Holding exposure for a sweep reaches the camera's parameters once a newly opened camera has
+     * had time to settle, for whichever of the two locks the camera has, and so does letting go.
      */
     @Test
     public void exposureLockReachesTheCamera_whereItCanHold() throws Exception {
@@ -361,6 +364,10 @@ public class LegacyCameraModuleTest {
         ShadowLog.reset();
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
+        assertFalse("not held before the camera has settled",
+                openCamera().getParameters().getAutoExposureLock());
+        shadowOf(Looper.getMainLooper())
+                .idleFor(Duration.ofMillis(LegacyCameraModule.SETTLE_MILLIS));
         assertTrue(openCamera().getParameters().getAutoExposureLock());
         boolean said = false;
         for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {

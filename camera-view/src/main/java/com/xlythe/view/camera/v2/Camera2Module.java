@@ -2740,9 +2740,13 @@ public class Camera2Module extends ICameraModule {
         mHandler.postDelayed(mSettleTimeout, SETTLE_TIMEOUT_MILLIS);
     }
 
-    /** Whether the repeating request needs results until the session's controls have settled. */
+    /**
+     * Whether the repeating request needs results for a hold that waits on the session's controls
+     * to settle. With nothing held, the preview asks for no results, as before there were holds.
+     */
     boolean wantsSettleResults() {
-        return !mAutoExposureSettled || !mAutoWhiteBalanceSettled
+        return (holdsAutoExposure() && !mAutoExposureSettled)
+                || (holdsAutoWhiteBalance() && !mAutoWhiteBalanceSettled)
                 || (holdsFocus() && !mFocusTriggered);
     }
 

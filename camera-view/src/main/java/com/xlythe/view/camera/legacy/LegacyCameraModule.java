@@ -180,7 +180,8 @@ public class LegacyCameraModule extends ICameraModule {
      * How long an opened camera's auto-exposure and white balance run before a hold keeps them.
      * This API says nothing of when they settle.
      */
-    private static final long SETTLE_MILLIS = 1000;
+    @VisibleForTesting
+    static final long SETTLE_MILLIS = 1000;
 
     /**
      * Whether the open camera has had time to settle, so that a hold keeps a settled exposure
