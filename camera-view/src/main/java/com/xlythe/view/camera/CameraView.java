@@ -371,7 +371,12 @@ public class CameraView extends FrameLayout {
      * Adjusts which camera to use.
      */
     public enum LensFacing {
-        BACK(0), FRONT(1);
+        BACK(0), FRONT(1),
+        /**
+         * A camera plugged into the device, such as a USB webcam, on a device whose firmware
+         * offers one to apps. {@link #hasCamera} says whether one is plugged in now.
+         */
+        EXTERNAL(2);
 
         private final int id;
 
@@ -686,6 +691,19 @@ public class CameraView extends FrameLayout {
 
     @Nullable
     private OnCameraStateChangedListener mOnCameraStateChangedListener;
+
+    /**
+     * The lens the app last asked for with {@link #setLensFacing}, or null once
+     * {@link #toggleCamera()} has picked one instead. Kept while that lens is unplugged, so the
+     * camera goes back to it when it is plugged in again.
+     */
+    @Nullable
+    private LensFacing mRequestedLensFacing;
+
+    /** Notices cameras being plugged in or out while the camera is open; null below API 21. */
+    @Nullable
+    private final CameraPlugWatcher mPlugWatcher = Build.VERSION.SDK_INT >= 21
+            ? new CameraPlugWatcher(getContext(), this::onCamerasChanged) : null;
 
     /** The burst being taken, or null when none is. Only one runs at a time. */
     @Nullable
@@ -1856,6 +1874,9 @@ public class CameraView extends FrameLayout {
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
         mAmbientSensors.start();
+        if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
+            mPlugWatcher.start();
+        }
     }
 
     /**
@@ -1886,6 +1907,9 @@ public class CameraView extends FrameLayout {
         stopFrameAnalysis();
         mLocationTracker.stop();
         mAmbientSensors.stop();
+        if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
+            mPlugWatcher.stop();
+        }
         finishZoomAnimation();
         mCameraModule.close();
         // A recording the close ends keeps what was read until it is written.
@@ -3386,17 +3410,23 @@ public class CameraView extends FrameLayout {
             return;
         }
         cancelZoomAnimation();
+        mRequestedLensFacing = null;
         mCameraModule.toggleCamera();
     }
 
     /**
-     * Sets which camera (front or back) to use.
+     * Sets which camera (front, back, or one plugged in) to use.
+     *
+     * <p>A lens the device does not have now is ignored, and the camera stays as it is. One that is
+     * unplugged while in use gives way to the back camera, and the camera goes back to it when it
+     * is plugged in again; {@link OnCameraStateChangedListener#onCamerasChanged()} hears both.</p>
      */
     @MainThread
     public void setLensFacing(LensFacing lensFacing) {
         if (postedToMainThread("setLensFacing", () -> setLensFacing(lensFacing))) {
             return;
         }
+        mRequestedLensFacing = lensFacing;
         if (getLensFacing().equals(lensFacing)) {
             return;
         }
@@ -3406,11 +3436,47 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Returns which camera (front or back) is being used.
+     * Returns which camera (front, back, or one plugged in) is being used.
      */
     @MainThread
     public LensFacing getLensFacing() {
-        return mCameraModule.isUsingFrontFacingCamera() ? LensFacing.FRONT : LensFacing.BACK;
+        return mCameraModule.getLensFacing();
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. {@link LensFacing#EXTERNAL} is true
+     * while a camera is plugged in that the device offers to apps, which needs Android 6 and
+     * firmware that supports it; the old camera API has none.
+     */
+    @MainThread
+    public boolean hasCamera(@NonNull LensFacing lensFacing) {
+        return mCameraModule.hasCamera(lensFacing);
+    }
+
+    /**
+     * Follows a camera being plugged in or out: off a lens that is gone, back onto the one the
+     * app asked for once it returns, and then tells the app.
+     */
+    @VisibleForTesting
+    void onCamerasChanged() {
+        LensFacing current = getLensFacing();
+        LensFacing requested = mRequestedLensFacing;
+        if (!mCameraModule.hasCamera(current)) {
+            LensFacing fallback = mCameraModule.hasCamera(LensFacing.BACK)
+                    ? LensFacing.BACK : LensFacing.FRONT;
+            Log.i(TAG, "The " + current + " camera went away; using the " + fallback + " one");
+            cancelZoomAnimation();
+            mCameraModule.setLensFacing(fallback);
+        } else if (requested != null && requested != current
+                && mCameraModule.hasCamera(requested)) {
+            Log.i(TAG, "The " + requested + " camera is back");
+            cancelZoomAnimation();
+            mCameraModule.setLensFacing(requested);
+        }
+        OnCameraStateChangedListener listener = mOnCameraStateChangedListener;
+        if (listener != null) {
+            listener.onCamerasChanged();
+        }
     }
 
     /**
@@ -5019,6 +5085,13 @@ public class CameraView extends FrameLayout {
     public interface OnCameraStateChangedListener {
         void onCameraOpened();
         void onCameraClosed();
+
+        /**
+         * A camera was plugged in or out, such as a USB webcam, while this one was open, so a
+         * lens picker can offer what {@link CameraView#hasCamera} says is there now.
+         */
+        @MainThread
+        default void onCamerasChanged() {}
     }
 
     /** Hears every change of zoom. See {@link #setOnZoomChangedListener}. */

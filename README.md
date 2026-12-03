@@ -70,7 +70,7 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 ```
 
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
-[back, front], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
+[back, front, external], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
 gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
 videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
@@ -281,7 +281,7 @@ CameraFragment, then this will happen for free.
 
 
 CameraView includes the optional attributes quality [max, high, medium, low],
-flash [auto, on, off], lensFacing [back, front], maxVideoDuration [milliseconds],
+flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
 shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
@@ -392,6 +392,14 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+Picks a camera plugged into the device, such as a USB webcam, where the device offers one to
+apps. hasCamera says whether one is plugged in now. One unplugged while in use gives way to the
+back camera, and the camera goes back to it when it is plugged in again.
+```java
+if (mCameraView.hasCamera(CameraView.LensFacing.EXTERNAL)) {
+  mCameraView.setLensFacing(CameraView.LensFacing.EXTERNAL);
+}
+```
 Says whether a second CameraView on the other lens can open beside this one, with both previewing
 and each able to record or stream at the same time. Ask before showing the second view, and open
 it before the first starts recording.
@@ -399,7 +407,8 @@ it before the first starts recording.
 frontCameraView.setVisibility(
         mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
-Reports when the camera opens and closes. CameraFragment already implements this.
+Reports when the camera opens and closes, and when a camera is plugged in or out. CameraFragment
+already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
@@ -840,6 +849,15 @@ mVideoView.setFile(file); // or setUri(uri)
 mVideoView.play();
 mVideoView.pause();
 mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
+```
+A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
+rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
+Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
+security config, as it does for anything else an app fetches. A live feed shows nothing until it
+plays, and then plays from now.
+```java
+mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
+mVideoView.play();
 ```
 ```java
 mVideoView.setStream(new VideoStream.Builder().withAudioStream(...).withVideoStream(...).build());

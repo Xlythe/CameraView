@@ -1579,6 +1579,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     @Override
     public void setLensFacing(CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            // The old camera API lists only the built-in cameras, so there is none to switch to,
+            // and the camera in use stays open.
+            Log.w(TAG, "The old camera API cannot open an external camera");
+            return;
+        }
         boolean shouldOpen = isOpenOrOpening();
         close();
 
@@ -1615,6 +1621,25 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.CameraInfo info = new Camera.CameraInfo();
             Camera.getCameraInfo(i, info);
             if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Which cameras the old API lists: only the built-in ones, never one plugged in. */
+    @Override
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        int facing = lensFacing == CameraView.LensFacing.FRONT
+                ? Camera.CameraInfo.CAMERA_FACING_FRONT : Camera.CameraInfo.CAMERA_FACING_BACK;
+        int numberOfCameras = Camera.getNumberOfCameras();
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == facing) {
                 return true;
             }
         }

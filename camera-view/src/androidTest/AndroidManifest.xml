@@ -21,7 +21,11 @@
     -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <application>
+    <!--
+      Cleartext allowed so VideoViewFeedDeviceTest can play feeds from a plain HTTP server on the
+      test machine, as an app playing an IP camera on its own network would have to allow too.
+    -->
+    <application android:usesCleartextTraffic="true">
         <activity
             android:name="com.xlythe.view.camera.test.CameraTestActivity"
             android:exported="false"

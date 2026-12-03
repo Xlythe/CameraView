@@ -20,8 +20,10 @@ import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -62,7 +64,12 @@ enum class Flash {
 
 enum class LensFacing {
     BACK,
-    FRONT
+    FRONT,
+    /**
+     * A camera plugged into the device, such as a USB webcam, where the device offers one to
+     * apps. [CameraController.hasCamera] says whether one is plugged in now.
+     */
+    EXTERNAL
 }
 
 /** A gesture on the preview that [Camera] reports to onGesture once it is in gestures. */
@@ -302,6 +309,13 @@ interface CameraController {
     fun toggleCamera()
 
     /**
+     * Whether the device has a camera facing that way now. [LensFacing.EXTERNAL] is true while a
+     * camera is plugged in that the device offers to apps. Read in a composition, it recomposes
+     * when a camera is plugged in or out, so a lens picker offers what is there.
+     */
+    fun hasCamera(lensFacing: LensFacing): Boolean = false
+
+    /**
      * Whether a second [Camera] on the [other] lens can open beside this one, with both showing
      * their previews and each able to record or stream at the same time. Ask before showing the
      * second one: where this is false, it may not open, or may take this one's camera.
@@ -462,7 +476,9 @@ private class CameraControllerImpl(
      * the camera rather than announced by it, so nothing else would notice that a recording has
      * started, or that a lens switch has left another camera's capabilities published.
      */
-    private val onCameraStateChanged: () -> Unit
+    private val onCameraStateChanged: () -> Unit,
+    /** Counts cameras being plugged in or out, read by [hasCamera] to be recomposed by it. */
+    private val camerasChanged: MutableIntState = mutableIntStateOf(0)
 ) : CameraController {
     private fun getView(): CameraView? {
         return viewProvider()
@@ -587,6 +603,12 @@ private class CameraControllerImpl(
         }
         view.toggleCamera()
         onCameraStateChanged()
+    }
+
+    override fun hasCamera(lensFacing: LensFacing): Boolean {
+        // Read so that a composition asking is recomposed when the cameras change.
+        camerasChanged.intValue
+        return getView()?.hasCamera(lensFacing.toCameraView()) ?: false
     }
 
     override fun canStreamWith(other: LensFacing): Boolean {
@@ -908,6 +930,7 @@ private fun Flash.toCameraView() = when (this) {
 private fun LensFacing.toCameraView() = when (this) {
     LensFacing.BACK -> CameraView.LensFacing.BACK
     LensFacing.FRONT -> CameraView.LensFacing.FRONT
+    LensFacing.EXTERNAL -> CameraView.LensFacing.EXTERNAL
 }
 
 private fun Gesture.toCameraView() = when (this) {
@@ -1751,6 +1774,9 @@ private fun CameraImpl(
         currentState.value = if (camera.isOpen) camera.readCameraState() else null
     }
 
+    // Counts cameras plugged in or out, which the controller's hasCamera reads.
+    val camerasChanged = remember { mutableIntStateOf(0) }
+
     // Initialize and then cache our CameraView.
     val cameraView = remember {
         object : CameraView(context) {
@@ -1827,6 +1853,12 @@ private fun CameraImpl(
                     publishState(this@apply)
                     currentOnCameraClosed()
                 }
+
+                override fun onCamerasChanged() {
+                    // The view may have moved off a lens that went away.
+                    publishState(this@apply)
+                    camerasChanged.intValue++
+                }
             })
 
             this.setOnZoomChangedListener { ratio -> currentOnZoomChanged(ratio) }
@@ -1838,7 +1870,8 @@ private fun CameraImpl(
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
-        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) })
+        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) },
+            camerasChanged)
     }
     DisposableEffect(cameraController) {
         controller.value = cameraController
