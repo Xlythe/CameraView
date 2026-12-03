@@ -92,10 +92,7 @@ public class CameraViewTapAreaTest {
         ShadowSlowPictureCamera.reset();
         context = RuntimeEnvironment.getApplication();
         shadowOf(context).grantPermissions(Manifest.permission.CAMERA);
-        ShadowCamera.addCameraInfo(0, info(Camera.CameraInfo.CAMERA_FACING_BACK,
-                BACK_ORIENTATION));
-        ShadowCamera.addCameraInfo(1, info(Camera.CameraInfo.CAMERA_FACING_FRONT,
-                FRONT_ORIENTATION));
+        addCameras();
         addRecorderProfiles();
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
     }
@@ -204,6 +201,16 @@ public class CameraViewTapAreaTest {
         idle();
         assertTrue(cameraView.isOpen());
         assertEquals(front, cameraView.isUsingFrontFacingCamera());
+        // Robolectric's camera writes the preview's turn over the sensor's orientation when it is
+        // given one, which a real camera never does.
+        addCameras();
+    }
+
+    private static void addCameras() {
+        ShadowCamera.addCameraInfo(0, info(Camera.CameraInfo.CAMERA_FACING_BACK,
+                BACK_ORIENTATION));
+        ShadowCamera.addCameraInfo(1, info(Camera.CameraInfo.CAMERA_FACING_FRONT,
+                FRONT_ORIENTATION));
     }
 
     private void tap(float x, float y) {
