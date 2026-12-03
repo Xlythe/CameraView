@@ -41,6 +41,30 @@ final class JxlDngFiles {
     /** The TIFF tag of which way up the picture goes. */
     private static final int ORIENTATION = 274;
 
+    /** The TIFF tag of IFD0's SubIFDs. */
+    private static final int SUB_IFDS_TAG = 330;
+
+    /** The DNG tag of the raw's DefaultCropOrigin. */
+    private static final int DEFAULT_CROP_ORIGIN = 50719;
+
+    /** The DNG tag of the raw's black level. */
+    private static final int BLACK_LEVEL = 50714;
+
+    /** The DNG tag of the CFA pattern. */
+    private static final int CFA_PATTERN = 33422;
+
+    /** The DNG tag of the raw's DefaultScale. */
+    private static final int DEFAULT_SCALE = 50718;
+
+    /** The DNG tag of the raw's DefaultCropSize. */
+    private static final int DEFAULT_CROP_SIZE = 50720;
+
+    /** Lightroom's private tag of its cache's version, one LONG. */
+    private static final int CACHE_VERSION = 51114;
+
+    /** DNG 1.7's tag of the JPEG XL encoder's effort, one LONG. */
+    private static final int JXL_EFFORT = 52554;
+
     private JxlDngFiles() {}
 
     /**
@@ -57,6 +81,103 @@ final class JxlDngFiles {
     /** The fixture with its CFA raw in JPEG XL. */
     static byte[] cfa() throws IOException {
         return read(CFA_NAME);
+    }
+
+    /**
+     * The fixture with its CFA raw in JPEG XL as the largest image a viewer can show: IFD0's
+     * SubIFDs cut to the CFA raw, the enhanced linear raw and the two smallest reduced-resolution
+     * linear raws (512x341 and 256x171), so the 1024x683 JPEG and the 2048x1365 linear raw are
+     * no longer reached. Every byte of image data is the real file's.
+     *
+     * @param orientation the Exif orientation IFD0 gives the picture
+     */
+    static byte[] cfaMain(int orientation) throws IOException {
+        byte[] file = cfa();
+        set(file, IFD0, ORIENTATION, orientation);
+        int entry = entry(file, IFD0, SUB_IFDS_TAG);
+        int array = u32(file, entry + 8);
+        int[] kept = {SUB_IFDS[0], SUB_IFDS[1], SUB_IFDS[4], SUB_IFDS[5]};
+        for (int i = 0; i < kept.length; i++) {
+            put32(file, array + 4 * i, kept[i]);
+        }
+        put32(file, entry + 4, kept.length);
+        return file;
+    }
+
+    /**
+     * The fixture with a DefaultCrop on its 2048x1365 linear raw, which has none: 2000x1300 from
+     * 16 across and 8 down. Its CacheVersion and JXLEffort entries, one LONG each, are made
+     * DefaultCropOrigin and DefaultCropSize, two SHORTs each, inline.
+     */
+    static byte[] linearRawCropped() throws IOException {
+        byte[] file = real();
+        retag(file, SUB_IFDS[3], CACHE_VERSION, DEFAULT_CROP_ORIGIN, 16, 8);
+        retag(file, SUB_IFDS[3], JXL_EFFORT, DEFAULT_CROP_SIZE, 2000, 1300);
+        return file;
+    }
+
+    /** Makes an IFD entry another tag of two SHORTs, held inline. */
+    private static void retag(byte[] file, int ifd, int tag, int newTag, int first, int second) {
+        int entry = entry(file, ifd, tag);
+        int[] fields = {newTag, 3, 2, 0, first, second};
+        int[] widths = {2, 2, 2, 2, 2, 2};
+        int at = entry;
+        for (int i = 0; i < fields.length; i++) {
+            for (int b = 0; b < widths[i]; b++) {
+                file[at + b] = (byte) (fields[i] >> (8 * b));
+            }
+            at += widths[i];
+        }
+    }
+
+    /** {@link #cfaMain} with its CFA raw's DefaultCropOrigin moved to an odd place. */
+    static byte[] cfaMainOddCrop() throws IOException {
+        byte[] file = cfaMain(1);
+        // Two RATIONALs, horizontal then vertical: 13/1 and 15/1.
+        int values = u32(file, entry(file, SUB_IFDS[0], DEFAULT_CROP_ORIGIN) + 8);
+        put32(file, values, 13);
+        put32(file, values + 4, 1);
+        put32(file, values + 8, 15);
+        put32(file, values + 12, 1);
+        return file;
+    }
+
+    /** {@link #cfaMain} with a CFA pattern the add-on doesn't demosaic: green, green, red, blue. */
+    static byte[] cfaMainNotBayer() throws IOException {
+        byte[] file = cfaMain(1);
+        int pattern = entry(file, SUB_IFDS[0], CFA_PATTERN) + 8;
+        file[pattern] = 1;
+        file[pattern + 1] = 1;
+        file[pattern + 2] = 0;
+        file[pattern + 3] = 2;
+        return file;
+    }
+
+    /**
+     * {@link #cfaMain} with its CFA raw's BlackLevel (four RATIONALs, one a site) made 2000, 2047,
+     * 2100 and 2047, row by row.
+     */
+    static byte[] cfaMainBlackPattern() throws IOException {
+        byte[] file = cfaMain(1);
+        int values = u32(file, entry(file, SUB_IFDS[0], BLACK_LEVEL) + 8);
+        int[] levels = {2000, 2047, 2100, 2047};
+        for (int i = 0; i < 4; i++) {
+            put32(file, values + 8 * i, levels[i]);
+            put32(file, values + 8 * i + 4, 1);
+        }
+        return file;
+    }
+
+    /**
+     * {@link #cfaMain} with its CFA raw's DefaultScale (two RATIONALs) made 2 across, for pixels
+     * twice as wide as tall, which the development doesn't stretch.
+     */
+    static byte[] cfaMainStretched() throws IOException {
+        byte[] file = cfaMain(1);
+        int values = u32(file, entry(file, SUB_IFDS[0], DEFAULT_SCALE) + 8);
+        put32(file, values, 2);
+        put32(file, values + 4, 1);
+        return file;
     }
 
     private static byte[] read(String name) throws IOException {
@@ -121,6 +242,28 @@ final class JxlDngFiles {
         file[bottom + 2] = 0;
         file[bottom + 3] = 100;
         return file;
+    }
+
+    /** Where a tag's 12-byte entry starts in a little-endian IFD. */
+    private static int entry(byte[] file, int ifd, int tag) {
+        int count = u16(file, ifd);
+        for (int i = 0; i < count; i++) {
+            int entry = ifd + 2 + 12 * i;
+            if (u16(file, entry) == tag) {
+                return entry;
+            }
+        }
+        throw new AssertionError("No tag " + tag + " in the IFD at " + ifd);
+    }
+
+    private static int u32(byte[] data, int at) {
+        return u16(data, at) | u16(data, at + 2) << 16;
+    }
+
+    private static void put32(byte[] data, int at, int value) {
+        for (int b = 0; b < 4; b++) {
+            data[at + b] = (byte) (value >> (8 * b));
+        }
     }
 
     /** Changes an inline SHORT or LONG value in a little-endian IFD. */

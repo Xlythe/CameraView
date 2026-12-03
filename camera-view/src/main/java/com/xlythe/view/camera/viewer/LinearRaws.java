@@ -27,6 +27,8 @@ import java.util.Map;
  * interpolated by the white balance's colour temperature. The profile's hue and saturation map,
  * look table and tone curve aren't applied, so colour and contrast differ a little from the
  * camera's own rendering.</p>
+ *
+ * <p>{@link CfaRaws} builds a CFA raw's recipe from the same colour matrix and tone table.</p>
  */
 final class LinearRaws {
     /** Where a recipe's per-plane scales start, as the add-on reads it. */
@@ -132,6 +134,9 @@ final class LinearRaws {
     /** The DNG tag of the profile's own change to BaselineExposure. */
     private static final int TAG_BASELINE_EXPOSURE_OFFSET = 51110;
 
+    /** The DNG tag of the sensor's unmasked pixels: top, left, bottom and right. */
+    private static final int TAG_ACTIVE_AREA = 50829;
+
     /** The Exif light source of CIE illuminant D65. */
     private static final int ILLUMINANT_D65 = 21;
 
@@ -178,21 +183,53 @@ final class LinearRaws {
     @NonNull
     static float[] recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
-        byte[] head = read(channel, 0, 8);
-        boolean little = head[0] == 'I';
-        Ifd ifd0 = new Ifd(channel, little, u32(head, 4, little));
-        Ifd image = new Ifd(channel, little, raw.ifd);
+        Ifd[] ifds = ifds(channel, raw.ifd);
+        Ifd image = ifds[1];
         float[] recipe = new float[RECIPE_TONE + TONE_SIZE];
         levels(image, recipe);
-        polynomials(image, raw.width, raw.height, recipe);
-        double[] matrix = colourMatrix(ifd0);
+        long[] active = activeSize(image, raw);
+        polynomials(image, 3, active[0], active[1], recipe, RECIPE_POLYNOMIALS);
+        double[] matrix = colourMatrix(ifds[0], null);
         for (int i = 0; i < 9; i++) {
             recipe[RECIPE_MATRIX + i] = (float) matrix[i];
         }
-        for (int i = 0; i < TONE_SIZE; i++) {
-            recipe[RECIPE_TONE + i] = (float) srgb(tone(i / (TONE_SIZE - 1.0)));
-        }
+        toneTable(recipe, RECIPE_TONE);
         return recipe;
+    }
+
+    /** A DNG's IFD0, which holds the camera's profile, and the IFD at an offset. */
+    @WorkerThread
+    @NonNull
+    static Ifd[] ifds(@NonNull FileChannel channel, long offset) throws IOException {
+        byte[] head = read(channel, 0, 8);
+        boolean little = head[0] == 'I';
+        return new Ifd[] {new Ifd(channel, little, u32(head, 4, little)),
+                new Ifd(channel, little, offset)};
+    }
+
+    /**
+     * The width and height of a raw's ActiveArea, the stage its OpcodeList2 is applied at, or
+     * of the whole image without one.
+     */
+    @WorkerThread
+    @NonNull
+    static long[] activeSize(@NonNull Ifd image, @NonNull RawPreview.Found raw)
+            throws IOException {
+        double[] active = image.numbers(TAG_ACTIVE_AREA);
+        if (active == null || active.length != 4) {
+            return new long[] {raw.imageWidth, raw.imageHeight};
+        }
+        return new long[] {(long) (active[3] - active[1]), (long) (active[2] - active[0])};
+    }
+
+    /**
+     * Fills in a tone table of {@link #TONE_SIZE} entries: the filmic curve and sRGB's encoding,
+     * for evenly spaced linear values from 0 to 1.
+     */
+    static void toneTable(@NonNull float[] recipe, int at) {
+        for (int i = 0; i < TONE_SIZE; i++) {
+            recipe[at + i] = (float) srgb(tone(i / (TONE_SIZE - 1.0)));
+        }
     }
 
     /** Fills in the scales and offsets that map each plane from black to white. */
@@ -245,14 +282,19 @@ final class LinearRaws {
 
     /**
      * Fills in each plane's polynomial from OpcodeList2's MapPolynomial opcodes, which must each
-     * cover whole planes. Every other opcode, in any list, must be one that may be skipped.
+     * cover whole planes of the active area. Every other opcode, in any list, must be one that
+     * may be skipped.
+     *
+     * @param planes how many planes the image has
+     * @param at where in the recipe the first plane's polynomial goes, the others following
      */
-    private static void polynomials(@NonNull Ifd image, int width, int height,
-            @NonNull float[] recipe) throws IOException {
-        for (int plane = 0; plane < 3; plane++) {
-            recipe[RECIPE_POLYNOMIALS + plane * POLYNOMIAL_TERMS + 1] = 1;
+    @WorkerThread
+    static void polynomials(@NonNull Ifd image, int planes, long width, long height,
+            @NonNull float[] recipe, int at) throws IOException {
+        for (int plane = 0; plane < planes; plane++) {
+            recipe[at + plane * POLYNOMIAL_TERMS + 1] = 1;
         }
-        boolean[] mapped = new boolean[3];
+        boolean[] mapped = new boolean[planes];
         int[] lists = {TAG_OPCODE_LIST_1, TAG_OPCODE_LIST_2, TAG_OPCODE_LIST_3};
         try {
             for (int list : lists) {
@@ -273,7 +315,8 @@ final class LinearRaws {
                     }
                     int end = opcodes.position() + size;
                     boolean applied = list == TAG_OPCODE_LIST_2 && id == OPCODE_MAP_POLYNOMIAL
-                            && mapPolynomial(opcodes, size, width, height, mapped, recipe);
+                            && mapPolynomial(opcodes, size, width, height, mapped, recipe,
+                            at);
                     if (!applied && (flags & (OPCODE_OPTIONAL | OPCODE_PREVIEW_SKIPPABLE)) == 0) {
                         throw new IOException("Opcode " + id + " isn't developed");
                     }
@@ -290,8 +333,8 @@ final class LinearRaws {
      * Reads a MapPolynomial into the planes it covers, if it covers them whole, a pixel at a time,
      * and no other has mapped them.
      */
-    private static boolean mapPolynomial(@NonNull ByteBuffer opcode, int size, int width,
-            int height, @NonNull boolean[] mapped, @NonNull float[] recipe) {
+    private static boolean mapPolynomial(@NonNull ByteBuffer opcode, int size, long width,
+            long height, @NonNull boolean[] mapped, @NonNull float[] recipe, int at) {
         if (size < 36) {
             return false;
         }
@@ -305,11 +348,12 @@ final class LinearRaws {
         long columnPitch = opcode.getInt() & 0xFFFFFFFFL;
         long degree = opcode.getInt() & 0xFFFFFFFFL;
         if (top != 0 || left != 0 || bottom < height || right < width || rowPitch != 1
-                || columnPitch != 1 || plane >= 3 || planes < 1 || degree >= POLYNOMIAL_TERMS
+                || columnPitch != 1 || plane >= mapped.length || planes < 1
+                || degree >= POLYNOMIAL_TERMS
                 || size < 36 + 8 * (degree + 1)) {
             return false;
         }
-        long last = Math.min(plane + planes, 3);
+        long last = Math.min(plane + planes, mapped.length);
         for (long p = plane; p < last; p++) {
             if (mapped[(int) p]) {
                 return false;
@@ -321,20 +365,25 @@ final class LinearRaws {
         }
         for (long p = plane; p < last; p++) {
             mapped[(int) p] = true;
-            int at = RECIPE_POLYNOMIALS + (int) p * POLYNOMIAL_TERMS;
+            int first = at + (int) p * POLYNOMIAL_TERMS;
             for (int k = 0; k < POLYNOMIAL_TERMS; k++) {
-                recipe[at + k] = k < coefficients.length ? (float) coefficients[k] : 0;
+                recipe[first + k] = k < coefficients.length ? (float) coefficients[k] : 0;
             }
         }
         return true;
     }
 
     /**
-     * The matrix from white-balanced camera values to linear sRGB, brightened by the baseline
-     * exposure: the camera's neutral, scaled so its largest value is 1, becomes sRGB's white.
+     * The matrix from the camera's values to linear sRGB, white balance and the baseline exposure
+     * folded in: the camera's neutral, scaled so its largest value is 1, becomes sRGB's white,
+     * brightened by the baseline exposure.
+     *
+     * @param neutralOut if not null, given that scaled neutral
      */
+    @WorkerThread
     @NonNull
-    private static double[] colourMatrix(@NonNull Ifd ifd0) throws IOException {
+    static double[] colourMatrix(@NonNull Ifd ifd0, @Nullable double[] neutralOut)
+            throws IOException {
         double[] illuminant1 = ifd0.numbers(TAG_CALIBRATION_ILLUMINANT_1);
         boolean second = ifd0.has(TAG_COLOR_MATRIX_2)
                 && (illuminant1 == null || illuminant1.length == 0
@@ -372,6 +421,9 @@ final class LinearRaws {
         }
         neutral = new double[] {neutral[0] / largest, neutral[1] / largest,
                 neutral[2] / largest};
+        if (neutralOut != null) {
+            System.arraycopy(neutral, 0, neutralOut, 0, 3);
+        }
         double[] cameraToXyz;
         if (forwardMatrix != null) {
             double[] reference = apply(toReference, neutral);
@@ -488,7 +540,7 @@ final class LinearRaws {
     }
 
     /** An IFD's entries, read on demand. */
-    private static final class Ifd {
+    static final class Ifd {
         /** The TIFF type of an unsigned byte. */
         private static final int TYPE_BYTE = 1;
 

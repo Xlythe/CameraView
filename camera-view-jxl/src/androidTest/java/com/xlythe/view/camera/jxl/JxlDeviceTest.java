@@ -20,6 +20,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.xlythe.view.camera.LinearOnlyAddOn;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PreviewOnlyAddOn;
 import com.xlythe.view.camera.edit.PictureEditor;
@@ -28,6 +29,7 @@ import com.xlythe.view.camera.viewer.LinearRawProbe;
 import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -52,7 +54,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * libjxl on a device, through the add-on: libjxl's own test files decode upright at their size,
  * HDR into an HDR bitmap where the release has one, and the same after MediaTags rewrites their
  * metadata; MediaView shows one and PictureEditor reads one; a DNG's JPEG XL linear raw develops
- * close to Lightroom's own preview of it.
+ * close to Lightroom's own preview of it; and a DNG's JPEG XL CFA raw demosaics as the host's
+ * reference does and close to the linear raw of the same scene.
  */
 @RunWith(AndroidJUnit4.class)
 public class JxlDeviceTest {
@@ -73,6 +76,42 @@ public class JxlDeviceTest {
      * preview and three reduced-resolution JPEG XL linear raws in tiles.
      */
     private static final String DNG = "media/rawpixls_canon_eos7dmk2_jxl_crop.dng";
+
+    /**
+     * The same Lightroom DNG with its 512x512 CFA raw (SubIFD0, four 256-pixel tiles, shown
+     * as 488x488 from 12, 12) re-encoded losslessly in JPEG XL.
+     */
+    private static final String CFA_DNG = "media/rawpixls_canon_eos7dmk2_jxl_cfa_crop.dng";
+
+    /** Where the Lightroom DNG's CFA raw's IFD starts. */
+    private static final int CFA_IFD = 159978;
+
+    /** Where IFD0 of the Lightroom DNG starts. */
+    private static final int IFD0 = 8;
+
+    /** Each of the Lightroom DNG's SubIFDs, in order. */
+    private static final int[] SUB_IFDS = {159978, 163076, 163652, 164056, 164774, 165316};
+
+    /**
+     * Where the CFA raw's developed part starts in the whole picture, as rendered by Lightroom:
+     * its sensor rows from 1792 and columns from 2560, less the uncut file's ActiveArea (38, 72),
+     * across and then down. The default crops of the cut and the uncut file both start 12 in.
+     */
+    private static final int[] CFA_IN_PICTURE = {2560 - 72, 1792 - 38};
+
+    /** The whole picture's size, as Lightroom rendered it: the uncut file's DefaultCropSize. */
+    private static final int[] PICTURE = {5472, 3648};
+
+    /**
+     * Where the full-size JPEG XL CFA DNG is, under the app's own files, for the timings:
+     * raw.pixls.us's uncut file with its 5568x3708 CFA raw in lossless JPEG XL, which the run
+     * script copies there (proof/dng-jxl/scripts/make_full_cfa_jxl.py makes it; it is too large
+     * to be a fixture).
+     */
+    private static final String FULL_CFA = "jxl-develop-input/full-cfa.dng";
+
+    /** The part of the full-size development kept losslessly: left, top, width and height. */
+    private static final int[] FULL_REGION = {2700, 800, 1024, 1024};
 
     /** Where screenshots go, to be pulled from the device. */
     private static final String SCREENSHOTS = "jxl-screenshots";
@@ -496,6 +535,255 @@ public class JxlDeviceTest {
         }
     }
 
+    /**
+     * The fixture's CFA raw, Malvar-He-Cutler demosaiced by real libjxl's decode and the native
+     * recipe: kept losslessly, at sample sizes 1 and 2, with an odd crop and uncropped, for the
+     * host's numpy reference to check pixel by pixel. Compared here with the same scene's 2048x1365 linear raw,
+     * which Lightroom demosaiced and the Stage A recipe develops, closely; and with Lightroom's
+     * JPEG preview, loosely, since Lightroom adds its look.
+     */
+    @Test
+    public void aCfaRawDevelopsLikeTheSameScenesLinearRaw() throws IOException {
+        File dng = copy(CFA_DNG);
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        long start = SystemClock.elapsedRealtime();
+        Bitmap developed = LinearRawProbe.developCfa(dng, 1);
+        long developMillis = SystemClock.elapsedRealtime() - start;
+        assertEquals(488, developed.getWidth());
+        assertEquals(488, developed.getHeight());
+        writePng(developed, new File(folder, "cfa-developed.png"));
+        start = SystemClock.elapsedRealtime();
+        Bitmap half = LinearRawProbe.developCfa(dng, 2);
+        long halfMillis = SystemClock.elapsedRealtime() - start;
+        assertEquals(244, half.getWidth());
+        writePng(half, new File(folder, "cfa-developed-s2.png"));
+        // Its DefaultCropOrigin moved to 13 across and 15 down, so the first pixel shown is a
+        // blue site rather than a red one. The file goes with it, for the host to develop.
+        byte[] odd = asset(CFA_DNG);
+        int origin = u32(odd, entry(odd, CFA_IFD, 50719) + 8);
+        put32(odd, origin, 13);
+        put32(odd, origin + 4, 1);
+        put32(odd, origin + 8, 15);
+        put32(odd, origin + 12, 1);
+        try (OutputStream out = new FileOutputStream(new File(folder, "cfa-odd.dng"))) {
+            out.write(odd);
+        }
+        Bitmap shifted = LinearRawProbe.developCfa(file("cfa-odd.dng", odd), 1);
+        assertEquals(488, shifted.getWidth());
+        writePng(shifted, new File(folder, "cfa-odd.png"));
+        // Its DefaultCrop made the whole active area, so demosaicing reaches past its edges and
+        // reflects there.
+        byte[] whole = asset(CFA_DNG);
+        origin = u32(whole, entry(whole, CFA_IFD, 50719) + 8);
+        int size = u32(whole, entry(whole, CFA_IFD, 50720) + 8);
+        for (int i = 0; i < 2; i++) {
+            put32(whole, origin + 8 * i, 0);
+            put32(whole, size + 8 * i, 512);
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "cfa-whole.dng"))) {
+            out.write(whole);
+        }
+        Bitmap uncropped = LinearRawProbe.developCfa(file("cfa-whole.dng", whole), 1);
+        assertEquals(512, uncropped.getWidth());
+        assertEquals(512, uncropped.getHeight());
+        writePng(uncropped, new File(folder, "cfa-whole.png"));
+
+        // The same scene in the 2048x1365 linear raw, developed by the same colour pipeline, in
+        // 61-pixel blocks of ours. The host's reference differs by 0.70, 0.28 and 0.62 levels.
+        Bitmap linear = LinearRawProbe.develop(dng, 1);
+        double[] linearDifference = compareBlocks(developed, linear);
+        // Lightroom's JPEG preview, which adds its profile's look: the reference differs by 4.9,
+        // 5.5 and 14.3 levels, the blue of the water most.
+        byte[] file = asset(CFA_DNG);
+        Bitmap lightroom = BitmapFactory.decodeByteArray(file, LIGHTROOM_PREVIEW[0],
+                LIGHTROOM_PREVIEW[1]);
+        double[] lightroomDifference = compareBlocks(developed, lightroom);
+        for (int c = 0; c < 3; c++) {
+            assertTrue("linear raw, channel " + c + ": " + linearDifference[c],
+                    linearDifference[c] < 2.5);
+            assertTrue("Lightroom, channel " + c + ": " + lightroomDifference[c],
+                    lightroomDifference[c] < 20);
+        }
+        assertTrue("linear raw, a block: " + linearDifference[3], linearDifference[3] < 6);
+        assertTrue("Lightroom, a block: " + lightroomDifference[3], lightroomDifference[3] < 40);
+        String timings = "develop the CFA raw, 488x488 of 512x512 (4 tiles): " + developMillis
+                + " ms\n"
+                + "develop at 1/2, 244x244: " + halfMillis + " ms\n"
+                + "mean block difference from the linear raw (R G B, largest):"
+                + format(linearDifference) + "\n"
+                + "mean block difference from Lightroom's preview (R G B, largest):"
+                + format(lightroomDifference) + "\n";
+        try (OutputStream out = new FileOutputStream(new File(folder, "cfa-timings.txt"))) {
+            out.write(timings.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * The fixture with its CFA raw the largest image a viewer can show, its JPEG and 2048x1365
+     * linear raw no longer reached: an add-on that doesn't demosaic shows the 512x341 linear
+     * raw, and one that does shows the CFA raw, 488x488.
+     */
+    @Test
+    public void mediaViewShowsADemosaicedCfaRaw() throws Exception {
+        byte[] shaped = cfaMain();
+        LinearOnlyAddOn.use(true);
+        long before;
+        try {
+            assertEquals(MediaView.PICTURE, show(file("cfa-before.dng", shaped),
+                    "mediaview-cfa-before.png"));
+            before = mLoadMillis;
+        } finally {
+            LinearOnlyAddOn.use(false);
+        }
+        assertEquals(MediaView.PICTURE, show(file("cfa-after.dng", shaped),
+                "mediaview-cfa-after.png"));
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        String timings = "MediaView loaded, the 512x341 linear raw: " + before + " ms\n"
+                + "MediaView loaded, the 488x488 CFA raw: " + mLoadMillis + " ms\n";
+        try (OutputStream out = new FileOutputStream(
+                new File(folder, "mediaview-cfa-timings.txt"))) {
+            out.write(timings.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * The uncut file's 5568x3708 CFA raw in 330 JPEG XL tiles, where the run script has put it:
+     * developed at full size and smaller, timed, with part of it kept losslessly for the host's
+     * reference and the whole as a JPEG; and the viewer's copy of it timed against the 2048x1365
+     * linear raw's and the JPEG preview's.
+     */
+    @Test
+    public void aFullSizeCfaRawDevelops() throws IOException {
+        File dng = new File(mContext.getFilesDir(), FULL_CFA);
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        File folder = new File(mContext.getExternalFilesDir(null), DEVELOP);
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        StringBuilder timings = new StringBuilder("cores: "
+                + Runtime.getRuntime().availableProcessors() + "\n");
+        for (int sampleSize : new int[] {1, 1, 2, 4}) {
+            long start = SystemClock.elapsedRealtime();
+            Bitmap developed = LinearRawProbe.developCfa(dng, sampleSize);
+            long millis = SystemClock.elapsedRealtime() - start;
+            assertEquals((5472 + sampleSize - 1) / sampleSize, developed.getWidth());
+            assertEquals(3648 / sampleSize, developed.getHeight());
+            timings.append("develop at 1/").append(sampleSize).append(", ")
+                    .append(developed.getWidth()).append('x').append(developed.getHeight())
+                    .append(": ").append(millis).append(" ms\n");
+            if (sampleSize == 1 && timings.indexOf("region") < 0) {
+                writePng(Bitmap.createBitmap(developed, FULL_REGION[0], FULL_REGION[1],
+                        FULL_REGION[2], FULL_REGION[3]), new File(folder, "full-cfa-region.png"));
+                try (OutputStream out = new FileOutputStream(new File(folder, "full-cfa.jpg"))) {
+                    developed.compress(Bitmap.CompressFormat.JPEG, 92, out);
+                }
+                timings.append("(region kept)\n");
+            }
+            developed.recycle();
+        }
+        long start = SystemClock.elapsedRealtime();
+        assertNotNull(LinearRawProbe.rawPreview(mContext, dng));
+        timings.append("viewer copy, the CFA raw developed and written as a JPEG: ")
+                .append(SystemClock.elapsedRealtime() - start).append(" ms\n");
+        LinearOnlyAddOn.use(true);
+        try {
+            File copy = copyFile(dng, "full-linear.dng");
+            start = SystemClock.elapsedRealtime();
+            assertNotNull(LinearRawProbe.rawPreview(mContext, copy));
+            timings.append("viewer copy, the 2048x1365 linear raw developed: ")
+                    .append(SystemClock.elapsedRealtime() - start).append(" ms\n");
+        } finally {
+            LinearOnlyAddOn.use(false);
+        }
+        PreviewOnlyAddOn.use(true);
+        try {
+            File copy = copyFile(dng, "full-preview.dng");
+            start = SystemClock.elapsedRealtime();
+            assertNotNull(LinearRawProbe.rawPreview(mContext, copy));
+            timings.append("viewer copy, the 1024x683 JPEG preview copied: ")
+                    .append(SystemClock.elapsedRealtime() - start).append(" ms\n");
+        } finally {
+            PreviewOnlyAddOn.use(false);
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "full-cfa-timings.txt"))) {
+            out.write(timings.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /** A copy of a file, under another name in the test's folder, streamed. */
+    private File copyFile(File from, String name) throws IOException {
+        File to = new File(mFolder, name);
+        try (InputStream in = new java.io.FileInputStream(from);
+                OutputStream out = new FileOutputStream(to)) {
+            byte[] buffer = new byte[1 << 16];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+        return to;
+    }
+
+    private static void writePng(Bitmap bitmap, File file) throws IOException {
+        try (OutputStream out = new FileOutputStream(file)) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+    }
+
+    private static String format(double[] difference) {
+        return String.format(Locale.US, " %.2f %.2f %.2f, %.1f", difference[0], difference[1],
+                difference[2], difference[3]);
+    }
+
+    /**
+     * The developed CFA crop against a rendering of the whole picture, in 61-pixel blocks of the
+     * crop, each against the part of the rendering that shows the same scene.
+     *
+     * @return the mean absolute difference of each channel, and the largest of any block's
+     */
+    private static double[] compareBlocks(Bitmap crop, Bitmap whole) {
+        double scaleX = (double) whole.getWidth() / PICTURE[0];
+        double scaleY = (double) whole.getHeight() / PICTURE[1];
+        double[] result = new double[4];
+        int blocks = 0;
+        for (int row = 0; row < 8; row++) {
+            for (int column = 0; column < 8; column++) {
+                double[] ours = blockMean(crop, column * 61, row * 61, 61);
+                double[] theirs = meanOver(whole, (CFA_IN_PICTURE[0] + column * 61) * scaleX,
+                        (CFA_IN_PICTURE[1] + row * 61) * scaleY,
+                        (CFA_IN_PICTURE[0] + column * 61 + 61) * scaleX,
+                        (CFA_IN_PICTURE[1] + row * 61 + 61) * scaleY);
+                for (int c = 0; c < 3; c++) {
+                    double difference = Math.abs(ours[c] - theirs[c]);
+                    result[c] += difference;
+                    result[3] = Math.max(result[3], difference);
+                }
+                blocks++;
+            }
+        }
+        for (int c = 0; c < 3; c++) {
+            result[c] /= blocks;
+        }
+        return result;
+    }
+
+    /** The mean colour of the pixels whose centres lie in a rectangle of a bitmap. */
+    private static double[] meanOver(Bitmap bitmap, double left, double top, double right,
+            double bottom) {
+        double[] sum = new double[3];
+        int count = 0;
+        for (int y = (int) Math.ceil(top - 0.5); y + 0.5 < bottom; y++) {
+            for (int x = (int) Math.ceil(left - 0.5); x + 0.5 < right; x++) {
+                int color = bitmap.getPixel(x, y);
+                sum[0] += Color.red(color);
+                sum[1] += Color.green(color);
+                sum[2] += Color.blue(color);
+                count++;
+            }
+        }
+        return new double[] {sum[0] / count, sum[1] / count, sum[2] / count};
+    }
+
     /** The mean colour of a square of a bitmap, clipped to it. */
     private static double[] blockMean(Bitmap bitmap, int left, int top, int side) {
         double[] sum = new double[3];
@@ -702,6 +990,45 @@ public class JxlDeviceTest {
      */
     private static byte[] linearRawMain() throws IOException {
         return changed(new int[][] {{159978, 254, 1}, {164056, 254, 0}});
+    }
+
+    /**
+     * The CFA DNG with IFD0's SubIFDs cut to the CFA raw, the enhanced raw and the two smallest
+     * linear raws (512x341 and 256x171), as the unit tests' JxlDngFiles.cfaMain cuts them.
+     */
+    private static byte[] cfaMain() throws IOException {
+        byte[] file = asset(CFA_DNG);
+        int subIfds = entry(file, IFD0, 330);
+        int array = u32(file, subIfds + 8);
+        int[] kept = {SUB_IFDS[0], SUB_IFDS[1], SUB_IFDS[4], SUB_IFDS[5]};
+        for (int i = 0; i < kept.length; i++) {
+            put32(file, array + 4 * i, kept[i]);
+        }
+        put32(file, subIfds + 4, kept.length);
+        return file;
+    }
+
+    /** Where a tag's entry starts in a little-endian IFD. */
+    private static int entry(byte[] file, int ifd, int tag) {
+        int count = (file[ifd] & 0xFF) | (file[ifd + 1] & 0xFF) << 8;
+        for (int i = 0; i < count; i++) {
+            int entry = ifd + 2 + 12 * i;
+            if (((file[entry] & 0xFF) | (file[entry + 1] & 0xFF) << 8) == tag) {
+                return entry;
+            }
+        }
+        throw new AssertionError("No tag " + tag);
+    }
+
+    private static int u32(byte[] file, int at) {
+        return (file[at] & 0xFF) | (file[at + 1] & 0xFF) << 8 | (file[at + 2] & 0xFF) << 16
+                | (file[at + 3] & 0xFF) << 24;
+    }
+
+    private static void put32(byte[] file, int at, int value) {
+        for (int b = 0; b < 4; b++) {
+            file[at + b] = (byte) (value >> (8 * b));
+        }
     }
 
     /** The Lightroom DNG with inline IFD values changed, each {IFD offset, tag, value}. */
