@@ -1019,6 +1019,17 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether the active camera stamps its frames on the elapsed-realtime clock sensor events
+     * are stamped with, rather than the monotonic clock, which stops while the device sleeps.
+     * False here: the old camera API's frames come through a SurfaceTexture, which stamps them
+     * on the monotonic clock.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected boolean isCameraClockRealtime() {
+        return false;
+    }
+
+    /**
      * Writes which device recorded the video, when, and where if the app may know, which
      * MediaRecorder leaves out, as both user data and keyed metadata. Done before the caller is
      * told, so it is handed a finished file.

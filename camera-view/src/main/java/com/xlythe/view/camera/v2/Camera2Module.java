@@ -3718,6 +3718,20 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isCameraClockRealtime() {
+        return isRealtime(getCameraCharacteristics());
+    }
+
+    /** Whether a camera stamps its frames on the elapsed-realtime clock. */
+    static boolean isRealtime(@Nullable CameraCharacteristics characteristics) {
+        Integer source = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        return source != null
+                && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+    }
+
     Handler getHandler() {
         return mHandler;
     }

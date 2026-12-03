@@ -4778,6 +4778,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return camera == null ? mSensorOrientation : camera.getCameraInfo().getSensorRotationDegrees();
     }
 
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isCameraClockRealtime() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        Integer source = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraCharacteristic(
+                CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        return source != null
+                && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+    }
+
     @Override protected int getRelativeCameraOrientation() {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), mFrontFacing, false);
     }

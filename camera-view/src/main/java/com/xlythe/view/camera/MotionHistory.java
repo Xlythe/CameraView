@@ -16,6 +16,7 @@ import androidx.annotation.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Reads the gyroscope and accelerometer for as long as anything holds it, and keeps the last few
@@ -68,6 +69,15 @@ final class MotionHistory implements SensorEventListener {
             this.values = values;
         }
     }
+
+    /** Hears each reading as it arrives, on the sensors' own thread. */
+    interface Listener {
+        /** A reading, in the device's axes, on the elapsed-realtime clock. */
+        void onReading(@NonNull Reading reading);
+    }
+
+    /** Whoever hears each reading as it arrives. */
+    private final List<Listener> mListeners = new CopyOnWriteArrayList<>();
 
     /** The sensors, or null where the device has no sensor service. */
     @Nullable
@@ -155,6 +165,31 @@ final class MotionHistory implements SensorEventListener {
         mCount = 0;
     }
 
+    /** Hears each reading from now on, as it arrives, until removed. */
+    @AnyThread
+    void addListener(@NonNull Listener listener) {
+        mListeners.add(listener);
+    }
+
+    /** Stops telling a listener of readings. */
+    @AnyThread
+    void removeListener(@NonNull Listener listener) {
+        mListeners.remove(listener);
+    }
+
+    /**
+     * A moment on the elapsed-realtime clock sensor events are stamped with, on a camera's clock:
+     * the same where the camera stamps its frames on it, and otherwise on the monotonic clock,
+     * which stops while the device sleeps.
+     *
+     * @param cameraRealtime whether the camera stamps its frames on the elapsed-realtime clock
+     */
+    @AnyThread
+    static long toCameraClock(long elapsedNs, boolean cameraRealtime, long elapsedNowNs,
+            long monotonicNowNs) {
+        return cameraRealtime ? elapsedNs : elapsedNs - (elapsedNowNs - monotonicNowNs);
+    }
+
     /** Whether anything holds the sensors. */
     @AnyThread
     synchronized boolean isHeld() {
@@ -187,6 +222,13 @@ final class MotionHistory implements SensorEventListener {
                 ? MediaTags.MotionSample.TYPE_GYROSCOPE
                 : MediaTags.MotionSample.TYPE_ACCELEROMETER;
         record(type, event.timestamp, event.values);
+        if (!mListeners.isEmpty() && event.values.length >= 3) {
+            Reading reading = new Reading(type, event.timestamp, new float[] {
+                    event.values[0], event.values[1], event.values[2]});
+            for (Listener listener : mListeners) {
+                listener.onReading(reading);
+            }
+        }
     }
 
     @Override

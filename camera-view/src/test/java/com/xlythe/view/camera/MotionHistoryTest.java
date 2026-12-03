@@ -18,8 +18,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.shadows.SensorBuilder;
+import org.robolectric.shadows.SensorEventBuilder;
 import org.robolectric.shadows.ShadowSensorManager;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -140,5 +142,37 @@ public class MotionHistoryTest {
         assertTrue(bare.isHeld());
         assertFalse(shadowOf(sensors).hasListener(bare));
         bare.release();
+    }
+    @Test
+    public void aListenerHearsEachReadingAsItArrives() {
+        Sensor gyroscope = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        List<MotionHistory.Reading> heard = new ArrayList<>();
+        MotionHistory.Listener listener = heard::add;
+        history.hold();
+        history.addListener(listener);
+
+        shadowOf(sensors).sendSensorEventToListeners(SensorEventBuilder.newBuilder()
+                .setSensor(gyroscope).setValues(new float[] {1, 2, 3}).setTimestamp(42).build());
+        history.removeListener(listener);
+        shadowOf(sensors).sendSensorEventToListeners(SensorEventBuilder.newBuilder()
+                .setSensor(gyroscope).setValues(new float[] {4, 5, 6}).setTimestamp(43).build());
+
+        assertEquals(1, heard.size());
+        assertEquals(MediaTags.MotionSample.TYPE_GYROSCOPE, heard.get(0).type);
+        assertEquals(42, heard.get(0).timeNs);
+        assertArrayEquals(new float[] {1, 2, 3}, heard.get(0).values, 0);
+        assertEquals("both were kept", 2, history.between(0, Long.MAX_VALUE).size());
+    }
+
+    @Test
+    public void aReadingMovesToACameraOnTheMonotonicClock() {
+        // The device slept for five seconds, which the monotonic clock did not count.
+        long elapsedNow = 25_000_000_000L;
+        long monotonicNow = 20_000_000_000L;
+
+        assertEquals(19_000_000_000L, MotionHistory.toCameraClock(24_000_000_000L, false,
+                elapsedNow, monotonicNow));
+        assertEquals("a camera on the sensors' own clock", 24_000_000_000L,
+                MotionHistory.toCameraClock(24_000_000_000L, true, elapsedNow, monotonicNow));
     }
 }
