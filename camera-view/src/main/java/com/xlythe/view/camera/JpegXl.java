@@ -198,8 +198,8 @@ public final class JpegXl {
     }
 
     /**
-     * Develops one strip or tile of a DNG's JPEG XL linear raw into an sRGB picture, keeping
-     * every sampleSize-th pixel across and down.
+     * Develops one strip or tile of a DNG's JPEG XL linear raw into an sRGB picture, each pixel
+     * the mean of the sampleSize-square block it stands for.
      *
      * @param recipe the numbers to develop it with, as the add-on lays them out
      * @return the developed picture, or null if it cannot be developed or the add-on does not
