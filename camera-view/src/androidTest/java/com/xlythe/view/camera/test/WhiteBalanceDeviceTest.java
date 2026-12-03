@@ -60,6 +60,9 @@ public final class WhiteBalanceDeviceTest {
     /** How much bluer, as a ratio of blue to red, warm light's balance has to show. */
     private static final double BLUER = 1.1;
 
+    /** The dimmest mean brightness, out of 255, whose colour means anything. */
+    private static final double BRIGHT_ENOUGH = 25;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -284,7 +287,13 @@ public final class WhiteBalanceDeviceTest {
             }
         }
         int count = small.getWidth() * small.getHeight();
-        return new double[] {sum[0] / count, sum[1] / count, sum[2] / count};
+        double[] mean = {sum[0] / count, sum[1] / count, sum[2] / count};
+        double brightness = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
+        Log.i(TAG, String.format(Locale.US, "%s %s: mean red %.1f, green %.1f, blue %.1f",
+                backend, name, mean[0], mean[1], mean[2]));
+        Assume.assumeTrue(String.format(Locale.US, "the scene is too dark to show colour"
+                + " (%.1f)", brightness), brightness >= BRIGHT_ENOUGH);
+        return mean;
     }
 
     /**
