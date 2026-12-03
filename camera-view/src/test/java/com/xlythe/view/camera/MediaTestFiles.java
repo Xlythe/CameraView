@@ -25,6 +25,11 @@ public final class MediaTestFiles {
         JpegXl.setCodecForTesting(OldFakeJxlCodec.class);
     }
 
+    /** Stands in a fake for an add-on that develops linear raws but doesn't demosaic. */
+    public static void useLinearOnlyFakeJpegXl() {
+        JpegXl.setCodecForTesting(LinearOnlyFakeJxlCodec.class);
+    }
+
     /** A movie with one video track. */
     public static byte[] movie() {
         return MediaTagsBoxTest.movie(new byte[0]);

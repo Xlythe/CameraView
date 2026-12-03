@@ -74,7 +74,7 @@ public class LinearRawsTest {
 
     private static RawPreview.Found find(byte[] bytes, boolean develop) throws IOException {
         try (FileInputStream in = new FileInputStream(file(bytes))) {
-            return RawPreview.find(in.getChannel(), true, develop);
+            return RawPreview.find(in.getChannel(), true, develop, false);
         }
     }
 
@@ -219,7 +219,7 @@ public class LinearRawsTest {
         byte[] real = JxlDngFiles.real();
         File dng = file(real);
         try (FileInputStream in = new FileInputStream(dng)) {
-            RawPreview.Found raw = RawPreview.find(in.getChannel(), true, true);
+            RawPreview.Found raw = RawPreview.find(in.getChannel(), true, true, false);
             Bitmap half = JxlTiles.develop(in.getChannel(), raw,
                     LinearRaws.recipe(in.getChannel(), raw), 2);
             assertEquals(1024, half.getWidth());
@@ -232,6 +232,29 @@ public class LinearRawsTest {
             assertColor("tile 0,3 top left", Color.CYAN, half.getPixel(30, 528 + 30));
             assertColor("tile 0,3 bottom left", Color.WHITE, half.getPixel(30, 682));
         }
+    }
+
+    @Test
+    public void aLinearRawsDefaultCropIsWhatIsShown() throws IOException {
+        // 2000x1300 from 16 across and 8 down: each 352-pixel tile lands 16 left and 8 up.
+        MediaTestFiles.useFakeJpegXl(true);
+        Context context = ApplicationProvider.getApplicationContext();
+        byte[] cropped = JxlDngFiles.linearRawCropped();
+        RawPreview.Found raw = find(cropped, true);
+        assertEquals(16, raw.left);
+        assertEquals(8, raw.top);
+        assertEquals(2048, raw.imageWidth);
+        File dng = file(cropped);
+        assertArrayEquals(new int[] {2000, 1300, 0},
+                ImageSources.previewSize(context, ImageLocation.of(dng)));
+        Bitmap bitmap = BitmapFactory.decodeFile(
+                ImageSources.rawPreview(context, ImageLocation.of(dng)).getPath());
+        assertEquals(2000, bitmap.getWidth());
+        assertEquals(1300, bitmap.getHeight());
+        assertColor("tile 0,0 top right", Color.MAGENTA, bitmap.getPixel(300, 30));
+        assertColor("tile 1,0 top left", Color.CYAN, bitmap.getPixel(336 + 30, 30));
+        assertColor("tile 0,0 bottom left", Color.WHITE, bitmap.getPixel(30, 300));
+        assertColor("tile 0,1 top left", Color.CYAN, bitmap.getPixel(30, 344 + 30));
     }
 
     @Test
@@ -248,8 +271,8 @@ public class LinearRawsTest {
 
     @Test
     public void aJpegXlCfaRawShowsItsLinearRawDevelopedOrItsPreview() throws IOException {
-        // Its main image, the CFA raw, is JPEG XL now, which would need demosaicing, so the
-        // largest linear raw is developed in its place, or without that the JPEG shows.
+        // Its main image, the CFA raw, is JPEG XL now, but its 488x488 crop is smaller than the
+        // 1024x683 JPEG, so the largest linear raw is developed, or without that the JPEG shows.
         Context context = ApplicationProvider.getApplicationContext();
         MediaTestFiles.useFakeJpegXl(true);
         File dng = file(JxlDngFiles.cfa());
