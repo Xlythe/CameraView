@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
+import android.media.AudioFormat;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -132,7 +133,12 @@ public class LiveCaptionDeviceTest {
                 }
             });
             startedAt[0] = System.currentTimeMillis();
-            audio.set(live.start(rate, channels));
+            audio.set(live.start(new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(channels == 1
+                            ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO)
+                    .build()));
             captions.set(live);
         });
         assertNotNull(audio.get());
