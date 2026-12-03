@@ -78,6 +78,11 @@ public abstract class ICameraModule {
     private boolean mStabilizationEnabled;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
+    /**
+     * Where the app asked the lens to focus, in diopters, or {@link CameraView#FOCUS_DISTANCE_AUTO}
+     * for autofocus. See {@link CameraView#setFocusDistance}.
+     */
+    private float mFocusDistance = CameraView.FOCUS_DISTANCE_AUTO;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
     /** Whether continuous torch illumination is requested. */
@@ -1097,6 +1102,54 @@ public abstract class ICameraModule {
     public synchronized boolean isExposureCompensationSupported() {
         return false;
     }
+
+    /**
+     * Asks the lens to focus at a distance, in diopters, or {@link CameraView#FOCUS_DISTANCE_AUTO}
+     * for autofocus. See {@link CameraView#setFocusDistance}.
+     */
+    @MainThread
+    public void setFocusDistance(float diopters) {
+        float distance = diopters < 0 || Float.isNaN(diopters)
+                ? CameraView.FOCUS_DISTANCE_AUTO : diopters;
+        if (Float.compare(mFocusDistance, distance) != 0) {
+            mFocusDistance = distance;
+            onFocusDistanceChanged();
+        }
+    }
+
+    /** Where the app asked the lens to focus, as given, or the auto value. */
+    @MainThread
+    public float getFocusDistance() {
+        return mFocusDistance;
+    }
+
+    /** Whether the app focuses by hand and the open camera can, so autofocus is off. */
+    @MainThread
+    public boolean isFocusManual() {
+        return mFocusDistance != CameraView.FOCUS_DISTANCE_AUTO && isManualFocusSupported();
+    }
+
+    /** Whether the open camera's lens can be told a distance to focus at. */
+    @MainThread
+    public boolean isManualFocusSupported() {
+        return false;
+    }
+
+    /** The open camera's closest focus, in diopters, or 0 for a fixed focus or none open. */
+    @MainThread
+    public float getMinimumFocusDistance() {
+        return 0f;
+    }
+
+    /** Whether the open camera's focus distances are in diopters rather than only ordered. */
+    @MainThread
+    public boolean isFocusDistanceCalibrated() {
+        return false;
+    }
+
+    /** Called when the focus distance asked for changes, for a backend to apply it. */
+    @MainThread
+    protected void onFocusDistanceChanged() {}
 
     /**
      * Holds auto-exposure and auto white balance where they have settled, or lets them run again.

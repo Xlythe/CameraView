@@ -76,6 +76,8 @@ public class CameraViewStateTest {
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
+        cameraView.setFocusDistance(2.5f);
+        cameraView.setFocusPeakingEnabled(true);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
         cameraView.setShutterSound(0x7f120001);
@@ -95,6 +97,8 @@ public class CameraViewStateTest {
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(2.5f, restored.getFocusDistance(), 0f);
+        assertTrue(restored.isFocusPeakingEnabled());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
@@ -336,9 +340,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level and the focus
-        // reticle.
-        assertEquals(6, cameraView.getChildCount());
+        // The preview, the confirmation view, the sweep guide, the grid, the level, focus
+        // peaking and the focus reticle.
+        assertEquals(7, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

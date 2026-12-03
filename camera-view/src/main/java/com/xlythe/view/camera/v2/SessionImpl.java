@@ -292,6 +292,21 @@ abstract class SessionImpl implements Camera2Module.Session {
     }
 
     /**
+     * Focuses the lens where the app asked, with autofocus off, on every request so that a still
+     * and a recording are focused as the preview was. Asking for nothing leaves focus to the
+     * camera.
+     */
+    void applyManualFocus(@NonNull CaptureRequest.Builder builder) {
+        if (!mCamera2Module.isFocusManual()) {
+            return;
+        }
+        float closest = mCamera2Module.getMinimumFocusDistance();
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+        builder.set(CaptureRequest.LENS_FOCUS_DISTANCE,
+                Math.min(mCamera2Module.getFocusDistance(), closest));
+    }
+
+    /**
      * Holds auto-exposure and auto white balance where they have settled, while a sweep asks for
      * it. A camera that publishes that it cannot lock one is not asked to.
      */

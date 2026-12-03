@@ -1934,6 +1934,14 @@ public class Camera2Module extends ICameraModule {
 
             // Now we can update our request
             mActiveSession.setMeteringRectangle(new MeteringRectangle(metering, MeteringRectangle.METERING_WEIGHT_MAX));
+            if (isFocusManual()) {
+                // Focused by hand, a tap meters but the lens stays where the app put it, so there
+                // is no focus to report or wait for.
+                if (!mIsPaused) {
+                    mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
+                }
+                return;
+            }
             // Watched before the request goes out, because the result that answers it can arrive
             // on the very first frame the new request produces.
             mIsFocusPending = true;
@@ -2436,6 +2444,65 @@ public class Camera2Module extends ICameraModule {
         if (changed) {
             reissueRepeatingRequest("exposure compensation");
         }
+    }
+
+    @MainThread
+    @Override
+    protected void onFocusDistanceChanged() {
+        reissueRepeatingRequest("focus distance");
+    }
+
+    /**
+     * Whether the open camera can be told a focus distance: it can turn autofocus off, and its
+     * lens moves.
+     */
+    @MainThread
+    @Override
+    public boolean isManualFocusSupported() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        if (characteristics == null) {
+            return false;
+        }
+        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        boolean canTurnOff = false;
+        if (modes != null) {
+            for (int mode : modes) {
+                canTurnOff |= mode == CameraMetadata.CONTROL_AF_MODE_OFF;
+            }
+        }
+        return canTurnOff && minimumFocusDistance(characteristics) > 0;
+    }
+
+    @MainThread
+    @Override
+    public float getMinimumFocusDistance() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? 0f : minimumFocusDistance(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isFocusDistanceCalibrated() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        if (characteristics == null) {
+            return false;
+        }
+        Integer calibration = characteristics.get(
+                CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        return calibration != null && calibration
+                != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+    }
+
+    /** A camera's closest focus, in diopters, or 0 for a fixed focus. */
+    private static float minimumFocusDistance(@NonNull CameraCharacteristics characteristics) {
+        Float closest = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return closest == null ? 0f : closest;
+    }
+
+    /** The open camera's characteristics, or null with none open. */
+    @Nullable
+    private CameraCharacteristics openCharacteristics() {
+        return mCameraDevice == null ? null : getCameraCharacteristics();
     }
 
     /**

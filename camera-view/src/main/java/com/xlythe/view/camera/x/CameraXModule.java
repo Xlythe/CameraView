@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -1138,6 +1139,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 CameraXMath.toSurfaceCoordinate(metering.centerX(), width),
                 CameraXMath.toSurfaceCoordinate(metering.centerY(), height),
                 CameraXMath.toMeteringSize(metering));
+        if (isFocusManual()) {
+            // Focused by hand, a tap meters but the lens stays where the app put it, so there is
+            // no focus to report.
+            FocusMeteringAction meterOnly = new FocusMeteringAction.Builder(meteringPoint,
+                    FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB).build();
+            if (camera.getCameraInfo().isFocusMeteringSupported(meterOnly)) {
+                camera.getCameraControl().startFocusAndMetering(meterOnly);
+            }
+            return;
+        }
         FocusMeteringAction action = new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF)
                 .addPoint(meteringPoint, FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB)
                 .build();
@@ -1532,43 +1543,111 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Override public void setExposureLocked(boolean locked) {
         super.setExposureLocked(locked);
-        applyExposureLockOnMainThread();
+        applyRequestOptionsOnMainThread();
+    }
+
+    @MainThread
+    @Override
+    protected void onFocusDistanceChanged() {
+        applyRequestOptionsOnMainThread();
     }
 
     /**
-     * Holds or frees auto-exposure and auto white balance on the bound camera. CameraX has no
-     * lock of its own, so it goes through Camera2 interop as request options, which CameraX adds
-     * to every repeating request; a rebind applies it again.
+     * Whether the bound camera can be told a focus distance: it can turn autofocus off, and its
+     * lens moves.
+     */
+    @MainThread
+    @Override
+    public boolean isManualFocusSupported() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        boolean canTurnOff = false;
+        if (modes != null) {
+            for (int mode : modes) {
+                canTurnOff |= mode == CameraMetadata.CONTROL_AF_MODE_OFF;
+            }
+        }
+        return canTurnOff && minimumFocusDistance(characteristics) > 0;
+    }
+
+    @MainThread
+    @Override
+    public float getMinimumFocusDistance() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? 0f : minimumFocusDistance(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isFocusDistanceCalibrated() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        Integer calibration = characteristics.get(
+                CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        return calibration != null && calibration
+                != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+    }
+
+    /** A camera's closest focus, in diopters, or 0 for a fixed focus. */
+    private static float minimumFocusDistance(@NonNull CameraCharacteristics characteristics) {
+        Float closest = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return closest == null ? 0f : closest;
+    }
+
+    /** Whether a bind needs request options of the app's: a lock, or a focus distance. */
+    @MainThread
+    private boolean needsRequestOptions() {
+        return isExposureLocked() || isFocusManual();
+    }
+
+    /**
+     * Holds or frees auto-exposure and auto white balance on the bound camera, and focuses where
+     * the app asked. CameraX has neither of its own, so they go through Camera2 interop as request
+     * options, which CameraX adds to every request; a rebind applies them again.
      */
     @MainThread
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
-    private void applyExposureLockOnMainThread() {
+    private void applyRequestOptionsOnMainThread() {
         Camera camera = mActiveCamera;
         if (camera == null) {
             return;
         }
         boolean locked = isExposureLocked();
-        CaptureRequestOptions options = new CaptureRequestOptions.Builder()
+        CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked)
-                .build();
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked);
+        boolean manualFocus = isFocusManual();
+        if (manualFocus) {
+            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_OFF)
+                    .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE,
+                            Math.min(getFocusDistance(), getMinimumFocusDistance()));
+        }
+        CaptureRequestOptions options = builder.build();
         try {
+            // Set rather than added, so that a focus distance the app has let go of goes too.
             ListenableFuture<Void> result = Camera2CameraControl.from(camera.getCameraControl())
-                    .addCaptureRequestOptions(options);
+                    .setCaptureRequestOptions(options);
             result.addListener(() -> {
                 try {
                     result.get();
-                    Log.i(TAG, locked ? "The camera holds its exposure and white balance"
-                            : "The camera's exposure and white balance run again");
+                    Log.i(TAG, (locked ? "The camera holds its exposure and white balance"
+                            : "The camera's exposure and white balance run again")
+                            + (manualFocus ? ", focused by hand" : ""));
                 } catch (CancellationException | ExecutionException error) {
                     // A rebind cancels it, and applies it again once bound.
-                    if (DEBUG) Log.d(TAG, "Exposure lock not applied", error);
+                    if (DEBUG) Log.d(TAG, "Request options not applied", error);
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                 }
             }, mMainExecutor);
         } catch (IllegalArgumentException error) {
-            Log.w(TAG, "This camera cannot hold its exposure", error);
+            Log.w(TAG, "This camera refused the request options", error);
         }
     }
 
@@ -3093,7 +3172,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mRequestedExposureCompensation != 0) {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
-            if (isExposureLocked()) applyExposureLockOnMainThread();
+            if (needsRequestOptions()) applyRequestOptionsOnMainThread();
             if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
             return true;
@@ -3278,7 +3357,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mRequestedExposureCompensation != 0) {
             setExposureCompensationOnMainThread(mRequestedExposureCompensation);
         }
-        if (isExposureLocked()) applyExposureLockOnMainThread();
+        if (needsRequestOptions()) applyRequestOptionsOnMainThread();
         return true;
     }
 

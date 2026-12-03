@@ -169,6 +169,9 @@ public class CameraView extends FrameLayout {
     public static final int INDEFINITE_VIDEO_DURATION = -1;
     public static final int INDEFINITE_VIDEO_SIZE = -1;
 
+    /** The focus distance that leaves focus to autofocus. See {@link #setFocusDistance}. */
+    public static final float FOCUS_DISTANCE_AUTO = -1f;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -285,6 +288,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_GRID = "grid";
     /** Saved-state key for whether the level shows. */
     private static final String EXTRA_LEVEL = "level";
+    /** Saved-state key for the focus distance. */
+    private static final String EXTRA_FOCUS_DISTANCE = "focus_distance";
+    /** Saved-state key for whether focus peaking shows. */
+    private static final String EXTRA_FOCUS_PEAKING = "focus_peaking";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -503,6 +510,9 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.dispatchPreviewFrameShown();
+            if (mFocusPeaking != null) {
+                mFocusPeaking.onPreviewFrame();
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
@@ -586,6 +596,14 @@ public class CameraView extends FrameLayout {
     /** The level's pitch guide colour, from the layout, or {@link #UNSET_COLOR} for green. */
     @ColorInt
     private int mLevelGuideColor = UNSET_COLOR;
+    /** Marks the edges in focus while {@link #mFocusPeakingEnabled}. */
+    @Nullable
+    private FocusPeaking mFocusPeaking;
+    /** Whether focus peaking shows. Off by default. */
+    private boolean mFocusPeakingEnabled;
+    /** The focus peaking colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mFocusPeakingColor = UNSET_COLOR;
 
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
@@ -861,6 +879,7 @@ public class CameraView extends FrameLayout {
             mLevelActivatedColor = a.getColor(
                     R.styleable.CameraView_levelActivatedColor, UNSET_COLOR);
             mLevelGuideColor = a.getColor(R.styleable.CameraView_levelGuideColor, UNSET_COLOR);
+            mFocusPeakingColor = a.getColor(R.styleable.CameraView_focusPeakingColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -905,6 +924,13 @@ public class CameraView extends FrameLayout {
             mLevel.setGuideColor(mLevelGuideColor);
         }
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
+        addView(mFocusPeaking = new FocusPeaking(getContext()));
+        mFocusPeaking.setPreview(mCameraView);
+        if (mFocusPeakingColor != UNSET_COLOR) {
+            mFocusPeaking.setColor(mFocusPeakingColor);
+        }
+        mFocusPeaking.setPeakingEnabled(mFocusPeakingEnabled);
+        mFocusPeaking.setVisibility(mFocusPeakingEnabled ? View.VISIBLE : View.GONE);
         addView(mConfirmationView = new MediaView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
@@ -962,6 +988,8 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
         state.putBoolean(EXTRA_GRID, isGridEnabled());
         state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
+        state.putFloat(EXTRA_FOCUS_DISTANCE, getFocusDistance());
+        state.putBoolean(EXTRA_FOCUS_PEAKING, isFocusPeakingEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1010,6 +1038,8 @@ public class CameraView extends FrameLayout {
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
             setGridEnabled(state.getBoolean(EXTRA_GRID));
             setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
+            setFocusDistance(state.getFloat(EXTRA_FOCUS_DISTANCE, FOCUS_DISTANCE_AUTO));
+            setFocusPeakingEnabled(state.getBoolean(EXTRA_FOCUS_PEAKING));
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -1832,6 +1862,9 @@ public class CameraView extends FrameLayout {
             removeView(mCameraView);
             addView(mCameraView = new TextureView(getContext()), 0 /* view position */);
             mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
+            if (mFocusPeaking != null) {
+                mFocusPeaking.setPreview(mCameraView);
+            }
         }
 
         if (mOnCameraStateChangedListener != null) {
@@ -3265,6 +3298,98 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isFocusReticleEnabled() {
         return mFocusReticleEnabled;
+    }
+
+    /**
+     * Focuses the lens at a distance, in diopters (one over the distance in metres), as a pro
+     * camera's manual focus does, or with {@link #FOCUS_DISTANCE_AUTO}, the default, leaves focus
+     * to autofocus. 0 is infinity, and {@link #getMinimumFocusDistance()} the closest the lens
+     * focuses; a distance past it is taken at the closest. It applies to the preview, to pictures
+     * and to recordings alike.
+     *
+     * <p>Autofocus is off while a distance is set, and a tap on the preview meters where it lands
+     * but doesn't refocus. Where {@link #isFocusDistanceCalibrated()} is false, the distances are
+     * only ordered, not in diopters. Focus peaking, from {@link #setFocusPeakingEnabled}, shows
+     * what is in focus.</p>
+     *
+     * <p>Where {@link #isManualFocusSupported()} is false, the camera keeps focusing itself, and
+     * the next camera that can applies the distance. It is kept from before the camera opens and
+     * across a lens switch, and saved with the view's state.</p>
+     *
+     * @param diopters where to focus, from 0 to {@link #getMinimumFocusDistance()}, or
+     *     {@link #FOCUS_DISTANCE_AUTO}
+     */
+    @MainThread
+    public void setFocusDistance(float diopters) {
+        if (postedToMainThread("setFocusDistance", () -> setFocusDistance(diopters))) {
+            return;
+        }
+        mCameraModule.setFocusDistance(diopters);
+    }
+
+    /**
+     * Returns the focus distance asked for, in diopters, as it was given, or
+     * {@link #FOCUS_DISTANCE_AUTO}. See {@link #setFocusDistance}.
+     */
+    @MainThread
+    public float getFocusDistance() {
+        return mCameraModule.getFocusDistance();
+    }
+
+    /**
+     * Returns the closest the active camera's lens focuses, in diopters: 10 is 10 cm. 0 for a
+     * fixed-focus camera, which most front cameras are, or with no camera open.
+     */
+    @MainThread
+    public float getMinimumFocusDistance() {
+        return mCameraModule.getMinimumFocusDistance();
+    }
+
+    /**
+     * Returns whether the active camera's lens can be told where to focus with
+     * {@link #setFocusDistance}. Cameras on one device can differ, so read it once the camera has
+     * opened, and again after a lens switch.
+     */
+    @MainThread
+    public boolean isManualFocusSupported() {
+        return mCameraModule.isManualFocusSupported();
+    }
+
+    /**
+     * Returns whether the active camera's focus distances are in diopters. Where it is false, they
+     * are only ordered, from 0, the farthest, to {@link #getMinimumFocusDistance()}, the closest,
+     * and can't be turned into metres.
+     */
+    @MainThread
+    public boolean isFocusDistanceCalibrated() {
+        return mCameraModule.isFocusDistanceCalibrated();
+    }
+
+    /**
+     * Whether to mark the edges in focus over the preview, as pro cameras do while focusing by
+     * hand. Off by default. It works with autofocus too, on every camera, and never reaches a
+     * picture or a recording.
+     *
+     * <p>The edges are marked in the theme's {@code colorAccent}; the {@code focusPeakingColor}
+     * attribute changes it. It is saved with the view's state.</p>
+     */
+    @MainThread
+    public void setFocusPeakingEnabled(boolean enabled) {
+        if (postedToMainThread("setFocusPeakingEnabled",
+                () -> setFocusPeakingEnabled(enabled))) {
+            return;
+        }
+        mFocusPeakingEnabled = enabled;
+        if (mFocusPeaking != null) {
+            mFocusPeaking.setPeakingEnabled(enabled);
+            mFocusPeaking.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Returns whether focus peaking shows. See {@link #setFocusPeakingEnabled}. */
+    @MainThread
+    public boolean isFocusPeakingEnabled() {
+        return mFocusPeakingEnabled;
     }
 
     /**
