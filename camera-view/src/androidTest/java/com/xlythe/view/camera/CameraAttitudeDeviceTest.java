@@ -250,7 +250,12 @@ public final class CameraAttitudeDeviceTest {
         boolean start(Context context) {
             mContext = context;
             mManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+            // As the library does: gravity where the device has the sensor, and otherwise the
+            // accelerometer, which on a still device reads the same.
             Sensor gravity = mManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+            if (gravity == null) {
+                gravity = mManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            }
             if (gravity == null) {
                 return false;
             }
@@ -335,7 +340,7 @@ public final class CameraAttitudeDeviceTest {
 
         @Override
         public synchronized void onSensorChanged(SensorEvent event) {
-            if (event.sensor.getType() == Sensor.TYPE_GRAVITY) {
+            if (event.sensor.getType() != Sensor.TYPE_MAGNETIC_FIELD) {
                 System.arraycopy(event.values, 0, mGravity, 0, 3);
                 mHasGravity = true;
             } else {

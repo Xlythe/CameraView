@@ -246,11 +246,22 @@ public abstract class ICameraModule {
      */
     @Nullable
     private CameraAttitude.Reading readAttitude() {
-        if (!isLensInDevice()) {
+        CameraAttitude attitude = mView.getCameraAttitude();
+        // Before asking the backend about its lens, which a device without the sensors never
+        // needs to.
+        if (!attitude.hasGravity()) {
             return null;
         }
-        return mView.getCameraAttitude().read(isUsingFrontFacingCamera(), getDisplayRotation(),
-                getLocation());
+        try {
+            if (!isLensInDevice()) {
+                return null;
+            }
+            return attitude.read(isUsingFrontFacingCamera(), getDisplayRotation(),
+                    getLocation());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to tell which way the lens points", e);
+            return null;
+        }
     }
 
     /**

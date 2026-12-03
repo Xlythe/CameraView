@@ -149,6 +149,12 @@ final class CameraAttitude implements SensorEventListener {
         }
     }
 
+    /** Whether gravity has reported, without which there is no reading. */
+    @AnyThread
+    synchronized boolean hasGravity() {
+        return mHasGravity;
+    }
+
     /**
      * The way a lens built into the device points now, or null when gravity is not known.
      *

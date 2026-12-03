@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.hardware.Camera;
 import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
@@ -20,6 +21,8 @@ import android.location.LocationManager;
 import androidx.exifinterface.media.ExifInterface;
 
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
@@ -36,6 +39,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.SensorEventBuilder;
+import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowCameraManager;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSensorManager;
@@ -87,12 +91,18 @@ public class CameraAttitudeTest {
         earth = new GeomagneticField((float) FakeLocation.LATITUDE,
                 (float) FakeLocation.LONGITUDE, 0, System.currentTimeMillis());
         declination = earth.getDeclination();
+        // The old API's module asks its camera which way it faces.
+        Camera.CameraInfo back = new Camera.CameraInfo();
+        back.facing = Camera.CameraInfo.CAMERA_FACING_BACK;
+        back.orientation = 90;
+        ShadowCamera.addCameraInfo(0, back);
     }
 
     @After
     public void tearDown() {
         attitude.stop();
         cameraView.getAmbientSensors().stop();
+        ShadowCamera.clearCameraInfo();
     }
 
     @Test
@@ -424,24 +434,24 @@ public class CameraAttitudeTest {
     }
 
     @Test
-    public void aCameraOpenedListensOnlyWhileOpen() {
+    @Config(shadows = {ShadowAvailableTextureView.class, ShadowInjectableImageReader.class})
+    public void theCameraListensOnlyWhileOpen() {
         Sensor gravity = add(Sensor.TYPE_GRAVITY);
         Sensor magnetometer = add(Sensor.TYPE_MAGNETIC_FIELD);
         Shadows.shadowOf(RuntimeEnvironment.getApplication())
                 .grantPermissions(android.Manifest.permission.CAMERA);
         FakeCamera2.addBackAndFrontCameras(context);
-        FakeCamera2.TestCameraView view = FakeCamera2.laidOutCameraView(context, 1080, 1920);
-        CameraAttitude viewAttitude = ((CameraView) view).getCameraAttitude();
+        cameraView.onFinishInflate();
+        cameraView.layout(0, 0, 1080, 1920);
 
-        view.open();
+        cameraView.open();
         ShadowLooper.idleMainLooper();
-        assertTrue(sensors.hasListener(viewAttitude, gravity));
-        assertTrue(sensors.hasListener(viewAttitude, magnetometer));
+        assertTrue(sensors.hasListener(attitude, gravity));
+        assertTrue(sensors.hasListener(attitude, magnetometer));
 
-        view.close();
+        cameraView.close();
         ShadowLooper.idleMainLooper();
-        assertFalse(sensors.hasListener(viewAttitude));
-        view.release();
+        assertFalse(sensors.hasListener(attitude));
     }
 
     @Test
