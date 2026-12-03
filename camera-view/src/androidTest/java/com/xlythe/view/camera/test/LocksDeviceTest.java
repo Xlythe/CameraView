@@ -9,6 +9,7 @@ import android.Manifest;
 import android.app.Instrumentation;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.os.SystemClock;
 import android.util.Log;
@@ -24,6 +25,7 @@ import androidx.test.rule.GrantPermissionRule;
 import com.xlythe.view.camera.CameraView;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -37,6 +39,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +51,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>A finger held on the preview is reported once exposure and focus are held, with the reticle
  * kept up in its amber where the finger was, and a tap takes it away. Every lock and every way of
  * metering the camera offers is applied with frames still flowing.</p>
+ *
+ * <p>On a camera whose scene has light and dark parts, metering on a dark part brightens the
+ * frame and on a light part darkens it, and a held exposure stays put while the metering moves.
+ * Brightness is measured from screenshots held in memory, so only numbers are logged; pass
+ * {@code -e keepScreenshots true} to keep the reticle's screenshots for the record. The back
+ * camera is used unless {@code -e locks_lens front} asks for the front one, for a device whose
+ * back camera faces a table.</p>
  */
 @RunWith(Parameterized.class)
 public final class LocksDeviceTest {
@@ -60,6 +70,21 @@ public final class LocksDeviceTest {
 
     /** The reticle's locked colour, which the library draws by default. */
     private static final int AMBER = 0xFFFFD54F;
+
+    /** How many cells across and down the view's brightness is measured in. */
+    private static final int GRID = 6;
+
+    /** Screenshots averaged into one measure of brightness, against flicker. */
+    private static final int SHOTS = 6;
+
+    /** How long auto-exposure is given to answer a change of metering. */
+    private static final long METERING_MILLIS = 2_500;
+
+    /** The least difference between the lightest and darkest cells worth metering between. */
+    private static final double CONTRAST = 40;
+
+    /** The least change of brightness, out of 255, taken as the exposure having moved. */
+    private static final double MOVED = 8;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -172,6 +197,114 @@ public final class LocksDeviceTest {
         }
     }
 
+    /**
+     * A held exposure stays put while metering on a part of the scene lighter or darker than the
+     * rest would move it, and moves once it is let go.
+     */
+    @Test
+    public void aHeldExposureStaysPutWhileTheMeteringMoves() throws Exception {
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario);
+            Assume.assumeTrue(backend + " cannot hold its exposure",
+                    onMain(camera::isExposureLockSupported));
+            Assume.assumeTrue(backend + " cannot spot meter",
+                    onMain(camera::getSupportedMetering).contains(CameraView.Metering.SPOT));
+            double[][] scene = cells(camera);
+            Point target = farthestFromTheMean(scene);
+            boolean[][] skipped = around(target);
+            double contrast = Math.abs(scene[target.y][target.x] - mean(scene, skipped));
+            double before = mean(scene, skipped);
+
+            onMain(() -> camera.setExposureLocked(true));
+            Thread.sleep(1_000);
+            double locked = mean(cells(camera), skipped);
+            onMain(() -> camera.setMetering(CameraView.Metering.SPOT));
+            tap(camera, target);
+            Thread.sleep(METERING_MILLIS);
+            double held = mean(cells(camera), skipped);
+            onMain(() -> camera.setExposureLocked(false));
+            Thread.sleep(METERING_MILLIS);
+            double released = mean(cells(camera), skipped);
+
+            Log.i(TAG, String.format(Locale.US, "%s hold: spot cell %d,%d at %.1f; the rest at"
+                            + " %.1f before, %.1f locked, %.1f spot metered while held, %.1f let"
+                            + " go", backend, target.x, target.y, scene[target.y][target.x],
+                    before, locked, held, released));
+            onMain(() -> camera.setMetering(CameraView.Metering.MATRIX));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+
+            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
+                    + " meter on (%.1f)", contrast), contrast >= CONTRAST / 2);
+            Assume.assumeTrue(String.format(Locale.US, "%s's exposure did not move for the spot"
+                            + " once let go (%.1f to %.1f)", backend, held, released),
+                    Math.abs(released - held) >= MOVED);
+            assertTrue(String.format(Locale.US, "%s's held exposure moved %.1f, against %.1f once"
+                            + " let go", backend, held - locked, released - held),
+                    Math.abs(held - locked) <= Math.abs(released - held) / 4);
+        }
+    }
+
+    /**
+     * Spot metering on the darkest part of the scene exposes brighter than on the lightest, on a
+     * camera that meters where it is asked. Both, like centre weighting, are logged against the
+     * camera's own metering.
+     */
+    @Test
+    public void meteringMovesTheExposure() throws Exception {
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario);
+            Assume.assumeTrue(backend + " cannot spot meter",
+                    onMain(camera::getSupportedMetering).contains(CameraView.Metering.SPOT));
+            double[][] scene = cells(camera);
+            Point darkest = extreme(scene, -1);
+            Point lightest = extreme(scene, 1);
+            boolean[][] skipped = around(darkest);
+            boolean[][] alsoSkipped = around(lightest);
+            for (int y = 0; y < GRID; y++) {
+                for (int x = 0; x < GRID; x++) {
+                    skipped[y][x] |= alsoSkipped[y][x];
+                }
+            }
+            double matrix = mean(scene, skipped);
+            double middle = middle(scene);
+            double contrast = scene[lightest.y][lightest.x] - scene[darkest.y][darkest.x];
+
+            double centre = Double.NaN;
+            if (onMain(camera::getSupportedMetering)
+                    .contains(CameraView.Metering.CENTER_WEIGHTED)) {
+                onMain(() -> camera.setMetering(CameraView.Metering.CENTER_WEIGHTED));
+                Thread.sleep(METERING_MILLIS);
+                centre = mean(cells(camera), skipped);
+            }
+            onMain(() -> camera.setMetering(CameraView.Metering.SPOT));
+            tap(camera, darkest);
+            Thread.sleep(METERING_MILLIS);
+            double onDark = mean(cells(camera), skipped);
+            tap(camera, lightest);
+            Thread.sleep(METERING_MILLIS);
+            double onLight = mean(cells(camera), skipped);
+
+            Log.i(TAG, String.format(Locale.US, "%s metering: darkest cell %d,%d at %.1f,"
+                            + " lightest %d,%d at %.1f, middle %.1f; matrix %.1f, centre-weighted"
+                            + " %.1f, spot on the dark %.1f, spot on the light %.1f", backend,
+                    darkest.x, darkest.y, scene[darkest.y][darkest.x], lightest.x, lightest.y,
+                    scene[lightest.y][lightest.x], middle, matrix, centre, onDark, onLight));
+            onMain(() -> camera.setMetering(CameraView.Metering.MATRIX));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+
+            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
+                    + " meter on (%.1f)", contrast), contrast >= CONTRAST);
+            // The emulator's camera, for one, meters the whole frame whatever it is asked.
+            Assume.assumeTrue(backend + "'s camera ignores where it is asked to meter",
+                    Math.max(Math.abs(onDark - matrix), Math.abs(onLight - matrix)) >= MOVED);
+            assertTrue(String.format(Locale.US, "%s exposed no brighter spot metering the dark"
+                            + " (%.1f) than the light (%.1f)", backend, onDark, onLight),
+                    onDark - onLight >= MOVED);
+        }
+    }
+
     /** Opens the camera, and waits for it to say it has. */
     @NonNull
     private CameraView open(@NonNull ActivityScenario<CameraTestActivity> scenario)
@@ -181,6 +314,9 @@ public final class LocksDeviceTest {
         scenario.onActivity(activity -> {
             CameraView camera = activity.getCameraView();
             held.set(camera);
+            if ("front".equals(InstrumentationRegistry.getArguments().getString("locks_lens"))) {
+                camera.setLensFacing(CameraView.LensFacing.FRONT);
+            }
             DeviceState.turnTheFlashOff(camera);
             camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
                 @Override public void onCameraOpened() {
@@ -256,6 +392,119 @@ public final class LocksDeviceTest {
         return count;
     }
 
+    /**
+     * The mean brightness, out of 255, of each cell of a grid over what the view shows, averaged
+     * over a few screenshots. The screenshots stay in memory.
+     */
+    @NonNull
+    private static double[][] cells(@NonNull CameraView camera) throws InterruptedException {
+        double[][] sums = new double[GRID][GRID];
+        for (int shot = 0; shot < SHOTS; shot++) {
+            Bitmap shown = ShownFrames.onScreen(camera);
+            int width = shown.getWidth() / 8;
+            int height = shown.getHeight() / 8;
+            Bitmap small = Bitmap.createScaledBitmap(shown, width, height, true);
+            shown.recycle();
+            int[] counts = new int[GRID * GRID];
+            double[][] shotSums = new double[GRID][GRID];
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int pixel = small.getPixel(x, y);
+                    int row = y * GRID / height;
+                    int column = x * GRID / width;
+                    shotSums[row][column] += 0.299 * Color.red(pixel)
+                            + 0.587 * Color.green(pixel) + 0.114 * Color.blue(pixel);
+                    counts[row * GRID + column]++;
+                }
+            }
+            small.recycle();
+            for (int row = 0; row < GRID; row++) {
+                for (int column = 0; column < GRID; column++) {
+                    sums[row][column] += shotSums[row][column]
+                            / Math.max(1, counts[row * GRID + column]) / SHOTS;
+                }
+            }
+            Thread.sleep(150);
+        }
+        return sums;
+    }
+
+    /** The mean of the cells not skipped. */
+    private static double mean(@NonNull double[][] cells, @NonNull boolean[][] skipped) {
+        double sum = 0;
+        int count = 0;
+        for (int y = 0; y < GRID; y++) {
+            for (int x = 0; x < GRID; x++) {
+                if (!skipped[y][x]) {
+                    sum += cells[y][x];
+                    count++;
+                }
+            }
+        }
+        return sum / Math.max(1, count);
+    }
+
+    /** The mean of the middle four cells, which centre weighting favours. */
+    private static double middle(@NonNull double[][] cells) {
+        int half = GRID / 2;
+        return (cells[half - 1][half - 1] + cells[half - 1][half] + cells[half][half - 1]
+                + cells[half][half]) / 4;
+    }
+
+    /**
+     * The darkest (-1) or lightest (1) cell away from the edges, where a spot fits whole and the
+     * reticle drawn on tapping it stays within the cells around it.
+     */
+    @NonNull
+    private static Point extreme(@NonNull double[][] cells, int sign) {
+        Point best = new Point(1, 1);
+        for (int y = 1; y < GRID - 1; y++) {
+            for (int x = 1; x < GRID - 1; x++) {
+                if (sign * (cells[y][x] - cells[best.y][best.x]) > 0) {
+                    best.set(x, y);
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Whichever of the darkest and lightest cells is farther from the rest of the scene. */
+    @NonNull
+    private static Point farthestFromTheMean(@NonNull double[][] cells) {
+        Point darkest = extreme(cells, -1);
+        Point lightest = extreme(cells, 1);
+        double fromDark = Math.abs(cells[darkest.y][darkest.x] - mean(cells, around(darkest)));
+        double fromLight = Math.abs(cells[lightest.y][lightest.x] - mean(cells, around(lightest)));
+        return fromDark > fromLight ? darkest : lightest;
+    }
+
+    /**
+     * A cell and those around it, left out of a measure of brightness so the reticle drawn on
+     * tapping it, and the metered part itself, don't count.
+     */
+    @NonNull
+    private static boolean[][] around(@NonNull Point cell) {
+        boolean[][] skipped = new boolean[GRID][GRID];
+        for (int y = Math.max(0, cell.y - 1); y <= Math.min(GRID - 1, cell.y + 1); y++) {
+            for (int x = Math.max(0, cell.x - 1); x <= Math.min(GRID - 1, cell.x + 1); x++) {
+                skipped[y][x] = true;
+            }
+        }
+        return skipped;
+    }
+
+    /** A tap on the middle of a cell, which focuses and meters there. */
+    private static void tap(@NonNull CameraView camera, @NonNull Point cell)
+            throws InterruptedException {
+        int[] where = onMain(() -> {
+            int[] at = new int[2];
+            camera.getLocationOnScreen(at);
+            return new int[] {at[0] + (2 * cell.x + 1) * camera.getWidth() / (2 * GRID),
+                    at[1] + (2 * cell.y + 1) * camera.getHeight() / (2 * GRID)};
+        });
+        press(where[0], where[1], 40);
+    }
+
     /** Waits for the preview to draw a few new frames. */
     private void awaitFreshFrames(@NonNull CameraView camera, @NonNull String when)
             throws InterruptedException {
@@ -276,8 +525,14 @@ public final class LocksDeviceTest {
         assertTrue(backend + " stopped drawing " + when, fresh >= 3);
     }
 
-    /** Keeps a screenshot where adb can pull it, for the record. Not keeping it fails nothing. */
+    /**
+     * Keeps a screenshot where adb can pull it, for the record, when {@code -e keepScreenshots
+     * true} asks. Not keeping it fails nothing.
+     */
     private void keep(@NonNull Bitmap frame, @NonNull String name) {
+        if (!"true".equals(InstrumentationRegistry.getArguments().getString("keepScreenshots"))) {
+            return;
+        }
         File directory = new File(ApplicationProvider.getApplicationContext()
                 .getExternalFilesDir(null), "locks");
         if (!directory.isDirectory() && !directory.mkdirs()) {
