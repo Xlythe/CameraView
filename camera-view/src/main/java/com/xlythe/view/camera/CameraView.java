@@ -3279,7 +3279,7 @@ public class CameraView extends FrameLayout {
     public void setGridEnabled(boolean enabled) {
         mGridEnabled = enabled;
         if (mGrid != null) {
-            mGrid.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            mGrid.setShown(enabled);
         }
     }
 
