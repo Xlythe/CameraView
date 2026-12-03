@@ -70,6 +70,7 @@ import com.xlythe.view.camera.ui.Scrim;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -385,8 +386,48 @@ final class BarcodeHighlight extends View {
             if (mHighlight == null) {
                 return;
             }
-            int width = image.getWidth();
-            int height = image.getHeight();
+            Image.Plane[] planes = image.getPlanes();
+            Yuv yuv = image.getFormat() == ImageFormat.YUV_420_888 && planes.length >= 3
+                    ? new Yuv(planes[0].getBuffer(), planes[0].getRowStride(),
+                            planes[0].getPixelStride(), planes[1].getBuffer(),
+                            planes[2].getBuffer(), planes[1].getRowStride(),
+                            planes[1].getPixelStride())
+                    : null;
+            offer(yuv, image.getWidth(), image.getHeight(), rotation, displayRelative, crop,
+                    mirrored, timestampNanos, barcodes);
+        }
+
+        /**
+         * Takes one frame's codes from the NV21 bytes the old camera API's preview callback
+         * hands over. The preview shows the whole frame, turned from the sensor's orientation.
+         *
+         * @param rotation the sensor's orientation: the clockwise turn that makes the frame
+         *     upright on a device in its natural orientation
+         * @param timestampNanos when the frame arrived, on the uptime or the realtime clock,
+         *     since the old API stamps its callback frames with nothing
+         */
+        @WorkerThread
+        @RequiresApi(19)
+        void offer(@NonNull byte[] nv21, int width, int height, int rotation, boolean mirrored,
+                long timestampNanos, @NonNull List<Barcode> barcodes) {
+            if (mHighlight == null) {
+                return;
+            }
+            offer(Yuv.ofNv21(nv21, width, height), width, height, rotation,
+                    true /* displayRelative */, null /* the whole frame is shown */, mirrored,
+                    timestampNanos, barcodes);
+        }
+
+        /**
+         * Puts each code's corners back into the frame as the camera wrote it, cuts the largest
+         * few out of the frame while codes' pixels are wanted and it has any to cut, and hands
+         * them to the highlight on the main thread.
+         */
+        @WorkerThread
+        @RequiresApi(19)
+        private void offer(@Nullable Yuv yuv, int width, int height, int rotation,
+                boolean displayRelative, @Nullable Rect crop, boolean mirrored,
+                long timestampNanos, @NonNull List<Barcode> barcodes) {
             List<Sighting> sightings = new ArrayList<>(barcodes.size());
             for (Barcode barcode : barcodes) {
                 Point[] points = barcode.getCornerPointsInFrame();
@@ -405,9 +446,7 @@ final class BarcodeHighlight extends View {
             }
             // The largest few, which are the ones a user is pointing at.
             List<Sighting> kept = largest(sightings, MAX_CODES);
-            Image.Plane[] planes = image.getPlanes();
-            boolean cut = mCutting && image.getFormat() == ImageFormat.YUV_420_888
-                    && planes.length >= 3;
+            boolean cut = mCutting && yuv != null;
             List<Sighting> ready = new ArrayList<>(kept.size());
             for (Sighting sighting : kept) {
                 float codeWidth = BarcodeGeometry.width(sighting.corners);
@@ -420,10 +459,8 @@ final class BarcodeHighlight extends View {
                 if (cut) {
                     int[] size = BarcodeGeometry.liftSize(codeWidth, codeHeight);
                     int[] argb = new int[size[0] * size[1]];
-                    BarcodeGeometry.cut(planes[0].getBuffer(), planes[0].getRowStride(),
-                            planes[0].getPixelStride(), planes[1].getBuffer(),
-                            planes[2].getBuffer(), planes[1].getRowStride(),
-                            planes[1].getPixelStride(), width, height, sighting.corners,
+                    BarcodeGeometry.cut(yuv.y, yuv.yRowStride, yuv.yPixelStride, yuv.u, yuv.v,
+                            yuv.uvRowStride, yuv.uvPixelStride, width, height, sighting.corners,
                             size[0], size[1], argb);
                     pixels = Bitmap.createBitmap(argb, size[0], size[1], Bitmap.Config.ARGB_8888);
                 }
@@ -439,6 +476,52 @@ final class BarcodeHighlight extends View {
                     highlight.onSighted(ready, shape);
                 }
             });
+        }
+    }
+
+    /** A YUV 4:2:0 frame's planes, as {@link BarcodeGeometry#cut} reads them. */
+    @AnyThread
+    static final class Yuv {
+        /** The luma plane. */
+        final ByteBuffer y;
+        /** Bytes from one luma row to the next. */
+        final int yRowStride;
+        /** Bytes from one luma pixel to the next. */
+        final int yPixelStride;
+        /** The blue-difference chroma plane, from its first sample. */
+        final ByteBuffer u;
+        /** The red-difference chroma plane, from its first sample. */
+        final ByteBuffer v;
+        /** Bytes from one chroma row to the next, in either chroma plane. */
+        final int uvRowStride;
+        /** Bytes from one chroma sample to the next, in either chroma plane. */
+        final int uvPixelStride;
+
+        Yuv(@NonNull ByteBuffer y, int yRowStride, int yPixelStride, @NonNull ByteBuffer u,
+                @NonNull ByteBuffer v, int uvRowStride, int uvPixelStride) {
+            this.y = y;
+            this.yRowStride = yRowStride;
+            this.yPixelStride = yPixelStride;
+            this.u = u;
+            this.v = v;
+            this.uvRowStride = uvRowStride;
+            this.uvPixelStride = uvPixelStride;
+        }
+
+        /**
+         * An NV21 frame's planes: the luma rows, then one row of interleaved V and U samples
+         * for every two, each row as wide as the frame. Null if the bytes are too few.
+         */
+        @Nullable
+        static Yuv ofNv21(@NonNull byte[] nv21, int width, int height) {
+            int luma = width * height;
+            if (width <= 0 || height <= 0 || nv21.length < luma + luma / 2) {
+                return null;
+            }
+            // Sliced, so that each chroma plane's first sample is its index 0.
+            ByteBuffer v = ByteBuffer.wrap(nv21, luma, nv21.length - luma).slice();
+            ByteBuffer u = ByteBuffer.wrap(nv21, luma + 1, nv21.length - luma - 1).slice();
+            return new Yuv(ByteBuffer.wrap(nv21), width, 1, u, v, width, 2);
         }
     }
 
