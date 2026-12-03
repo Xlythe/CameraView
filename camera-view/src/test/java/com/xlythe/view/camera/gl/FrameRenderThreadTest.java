@@ -383,7 +383,7 @@ public class FrameRenderThreadTest {
         thread.setInputBufferSize(LANDSCAPE);
         thread.setShownOrientation(0, false);
         thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
-                90, false, null);
+                90, false);
 
         ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
         thread.setShownOrientation(270, true);
@@ -432,7 +432,7 @@ public class FrameRenderThreadTest {
         thread.addOutput("preview", newSurface(), LANDSCAPE, LANDSCAPE,
                 GlMath.ScaleType.FILL_CENTER, copying(CAMERA_FLIP));
         thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
-                0, false, null);
+                0, false);
         ShadowFrameSurfaceTexture.setFrameTimestamp(realtimeNanos);
 
         ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
@@ -454,7 +454,7 @@ public class FrameRenderThreadTest {
                         > TimeUnit.SECONDS.toNanos(10));
         FrameRenderThread thread = started(new RecordingRenderer());
         thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
-                0, false, null);
+                0, false);
         ShadowFrameSurfaceTexture.setFrameTimestamp(monotonicNanos);
 
         ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
@@ -777,7 +777,7 @@ public class FrameRenderThreadTest {
         FrameRenderThread thread = started(renderer);
         TimeLapse timeLapse = new TimeLapse(10, 30);
         thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
-                0, false, timeLapse);
+                0, false, HdrEglSurface.NONE, timeLapse);
         ShadowFrameSurfaceTexture.setFrameTimestamp(System.nanoTime());
         ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
 

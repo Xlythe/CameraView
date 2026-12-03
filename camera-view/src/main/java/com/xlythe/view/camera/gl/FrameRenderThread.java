@@ -630,8 +630,7 @@ public final class FrameRenderThread {
     private void drawWhenMasked(@NonNull MaskedStill waiting, boolean now) {
         Handler handler = mHandler;
         FrameRenderer renderer = mRenderer;
-        if (!now && handler != null && renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (!now && handler != null && awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline) {
             mMaskedStill = waiting;
             handler.postDelayed(waiting, STILL_MASK_POLL_MILLIS);
@@ -654,12 +653,25 @@ public final class FrameRenderThread {
     private void drawMaskedStillIfReady() {
         MaskedStill waiting = mMaskedStill;
         FrameRenderer renderer = mRenderer;
-        if (waiting == null || (renderer instanceof BackgroundReplacer
-                && !((BackgroundReplacer) renderer).hasMaskFor(waiting.mTimestampNanos)
+        if (waiting == null || (awaitsAnalysis(renderer, waiting.mTimestampNanos)
                 && SystemClock.uptimeMillis() < waiting.mDeadline)) {
             return;
         }
         drawMaskedStillNow();
+    }
+
+    /**
+     * Whether a renderer is still waiting on the model's answer for a still taken at a time: a
+     * background replacer's mask, or a face mask's faces.
+     */
+    private static boolean awaitsAnalysis(@Nullable FrameRenderer renderer, long timestampNanos) {
+        if (renderer instanceof BackgroundReplacer) {
+            return !((BackgroundReplacer) renderer).hasMaskFor(timestampNanos);
+        }
+        if (renderer instanceof FaceMask) {
+            return !((FaceMask) renderer).hasFacesFor(timestampNanos);
+        }
+        return false;
     }
 
     /** Draws the still waiting on its mask, if one is, with whatever mask is nearest now. */
@@ -843,26 +855,50 @@ public final class FrameRenderThread {
     public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored) {
-        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored, null);
+        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored,
+                HdrEglSurface.NONE);
     }
 
     /**
-     * Adds an encoder's input surface to draw frames into, keeping the frames a time-lapse keeps
-     * and stamping them when they play.
+     * {@link #addEncoderOutput}, in a colour space: {@link HdrEglSurface#HLG} for an encoder
+     * writing HLG, which is drawn the HLG frames as they are where {@link #canDrawHlgOutput}
+     * says it can be, and the frames tone-mapped otherwise, as an SDR encoder is. Like an HLG
+     * window it is drawn only HLG frames.
+     *
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
+     */
+    public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
+            @NonNull Size size, @NonNull TextureTransform transform,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored,
+            @HdrEglSurface.ColorSpace int colorSpace) {
+        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored, colorSpace,
+                null);
+    }
+
+    /**
+     * {@link #addEncoderOutput} in a colour space, keeping the frames a time-lapse keeps and
+     * stamping them when they play.
      *
      * @param key identifies this output for {@link #removeOutput}; the caller's own object
      * @param rotationDegrees how far the camera's buffer is turned clockwise to show this
      *     recording, fixed for its length because the file is tagged once
      * @param mirrored whether the recording is then shown mirrored left to right
+     * @param colorSpace {@link HdrEglSurface#NONE} for SDR, or {@link HdrEglSurface#HLG} for an
+     *     encoder writing HLG
      * @param timeLapse which frames to keep and when they play, or null to keep every frame as it
      *     was taken
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
      */
     public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored,
-            @Nullable TimeLapse timeLapse) {
+            @HdrEglSurface.ColorSpace int colorSpace, @Nullable TimeLapse timeLapse) {
+        if (colorSpace == HdrEglSurface.PQ) {
+            throw new IllegalArgumentException("An output is SDR or HLG");
+        }
         putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
-                true, new Shown(rotationDegrees, mirrored), false, null, timeLapse));
+                true, new Shown(rotationDegrees, mirrored),
+                colorSpace == HdrEglSurface.HLG && mHlgOutputReady, null, timeLapse));
     }
 
     /**
