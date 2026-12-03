@@ -208,6 +208,28 @@ public class SelectionMathTest {
         assertNull(SelectionMath.bounds(new byte[20], 5, 4));
     }
 
+    @Test
+    public void theMiddleOfALoopIsTheCentreOfWhatItEncloses() {
+        assertArrayEquals(new float[] {45f, 25f},
+                SelectionMath.centroid(new float[] {20, 5, 70, 5, 70, 45, 20, 45}), 1e-4f);
+        assertArrayEquals("either way round", new float[] {45f, 25f},
+                SelectionMath.centroid(new float[] {20, 45, 70, 45, 70, 5, 20, 5}), 1e-4f);
+    }
+
+    @Test
+    public void theMiddleOfAnLIsWeightedByItsArea() {
+        // A 2 by 2 square with a 2 by 1 bar off its right: four parts at (1, 1), two at (3, 0.5).
+        float[] middle = SelectionMath.centroid(new float[] {0, 0, 4, 0, 4, 1, 2, 1, 2, 2, 0, 2});
+
+        assertArrayEquals(new float[] {5f / 3f, 5f / 6f}, middle, 1e-4f);
+    }
+
+    @Test
+    public void aLoopEnclosingNothingHasTheMeanOfItsPointsAsItsMiddle() {
+        assertArrayEquals(new float[] {2f, 2f},
+                SelectionMath.centroid(new float[] {0, 0, 2, 2, 4, 4}), 1e-4f);
+    }
+
     /** A grid from rows of characters, as described on the class. */
     static float[] grid(String[] rows) {
         int width = rows[0].length();

@@ -28,8 +28,10 @@ import java.io.InputStream;
 import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 
 /**
  * Opens a picture for the viewers: how big it is, which way up, where it sits on the sphere, and
@@ -66,6 +68,28 @@ final class ImageSources {
 
     /** The largest sample size worth trying before deciding a picture cannot be decoded. */
     private static final int MAX_SAMPLE_SIZE = 64;
+
+    /** A raw file's preview to show, and how to develop it if it is a raw. */
+    private static final class Chosen {
+        /** The preview, or the raw. */
+        @NonNull
+        final RawPreview.Found found;
+
+        /** How to develop it, for a linear raw; null otherwise. */
+        @Nullable
+        final float[] recipe;
+
+        /** How to develop it, for a CFA raw; null otherwise. */
+        @Nullable
+        final CfaRaws.Recipe cfaRecipe;
+
+        Chosen(@NonNull RawPreview.Found found, @Nullable float[] recipe,
+                @Nullable CfaRaws.Recipe cfaRecipe) {
+            this.found = found;
+            this.recipe = recipe;
+            this.cfaRecipe = cfaRecipe;
+        }
+    }
 
     /** Opens pictures; the viewers take another in tests, to stand in for huge ones. */
     interface Opener {
@@ -111,8 +135,8 @@ final class ImageSources {
         }
         if (isJpegXlRaw(context, location)) {
             // No release of Android decodes a DNG's JPEG XL raw image, so its preview stands
-            // in for it. Said here rather than left to the platform's decoders, which some test
-            // environments let decode anything.
+            // in for it, or the add-on develops it. Said here rather than left to the platform's
+            // decoders, which some test environments let decode anything.
             File preview = rawPreview(context, location);
             if (preview == null) {
                 throw new IOException(location + " has no preview this device can decode");
@@ -217,15 +241,45 @@ final class ImageSources {
             throws IOException {
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
-            RawPreview.Found found = RawPreview.find(input.getChannel(), JpegXl.isAvailable());
-            return found == null ? null : new int[] {found.width, found.height, 0};
+            List<Chosen> choices = choose(input.getChannel());
+            return choices.isEmpty() ? null
+                    : new int[] {choices.get(0).found.width, choices.get(0).found.height, 0};
         }
+    }
+
+    /**
+     * What a raw file can show, best first: its JPEG XL raws that are larger than every preview
+     * this device can decode and that the add-on develops, a CFA raw demosaiced or a linear raw,
+     * the largest first; and then its largest preview. A raw whose tags ask for something the
+     * development doesn't do is left out.
+     */
+    @WorkerThread
+    @NonNull
+    private static List<Chosen> choose(@NonNull FileChannel channel) throws IOException {
+        boolean jpegXl = JpegXl.isAvailable();
+        List<Chosen> choices = new ArrayList<>();
+        for (RawPreview.Found found : RawPreview.choices(channel, jpegXl,
+                jpegXl && JpegXl.canDevelopLinearRaws(), jpegXl && JpegXl.canDevelopCfaRaws())) {
+            try {
+                if (found.cfaRaw) {
+                    choices.add(new Chosen(found, null, CfaRaws.recipe(channel, found)));
+                } else if (found.linearRaw) {
+                    choices.add(new Chosen(found, LinearRaws.recipe(channel, found), null));
+                } else {
+                    choices.add(new Chosen(found, null, null));
+                }
+            } catch (IOException e) {
+                Log.d(TAG, "A raw isn't developed, so the next largest image stands in", e);
+            }
+        }
+        return choices;
     }
 
     /**
      * The largest preview a raw file embeds, copied to the cache as a JPEG, or null if it embeds
      * none this device can decode or is not a raw file. A JPEG is copied as it is. A DNG's JPEG
-     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG.
+     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG; so
+     * is a JPEG XL CFA or linear raw, developed, where it is larger than every preview.
      */
     @VisibleForTesting
     @WorkerThread
@@ -243,15 +297,28 @@ final class ImageSources {
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
             FileChannel channel = input.getChannel();
-            RawPreview.Found found = RawPreview.find(channel, JpegXl.isAvailable());
-            if (found == null) {
+            List<Chosen> choices = choose(channel);
+            if (choices.isEmpty()) {
                 return null;
             }
             File partial = new File(directory, copy.getName() + ".partial");
-            if (found.jpegXl) {
-                writeJpegXl(channel, found, partial, location);
-            } else {
-                copyJpeg(channel, found, partial, location);
+            for (int i = 0; i < choices.size(); i++) {
+                Chosen chosen = choices.get(i);
+                try {
+                    if (chosen.found.jpegXl) {
+                        writeJpegXl(channel, chosen, partial, location);
+                    } else {
+                        copyJpeg(channel, chosen.found, partial, location);
+                    }
+                    break;
+                } catch (IOException e) {
+                    // A raw the add-on can't develop after all gives way to the next choice.
+                    if (i == choices.size() - 1) {
+                        throw e;
+                    }
+                    Log.w(TAG, "Unable to develop a raw in " + location
+                            + ", so the next largest image stands in", e);
+                }
             }
             if (!partial.renameTo(copy)) {
                 throw new IOException("Unable to keep the preview of " + location);
@@ -280,19 +347,25 @@ final class ImageSources {
     }
 
     /**
-     * Writes a JPEG XL preview as a JPEG, at full size if it is no more than
+     * Writes a JPEG XL preview, or a developed raw, as a JPEG, at full size if it is no more than
      * {@link #MAX_COPY_PIXELS}, and otherwise at the largest power-of-two fraction that is. A
      * decode that runs out of memory is tried again at half the size.
      */
     @WorkerThread
-    private static void writeJpegXl(@NonNull FileChannel channel,
-            @NonNull RawPreview.Found preview, @NonNull File partial,
-            @NonNull ImageLocation location) throws IOException {
+    private static void writeJpegXl(@NonNull FileChannel channel, @NonNull Chosen chosen,
+            @NonNull File partial, @NonNull ImageLocation location) throws IOException {
+        RawPreview.Found preview = chosen.found;
         int sampleSize = Tiles.sampleSizeWithin(preview.width, preview.height, MAX_COPY_PIXELS);
         for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
             Bitmap whole;
             try {
-                whole = JxlTiles.decode(channel, preview, sampleSize);
+                if (chosen.cfaRecipe != null) {
+                    whole = JxlTiles.developCfa(channel, preview, chosen.cfaRecipe, sampleSize);
+                } else if (chosen.recipe != null) {
+                    whole = JxlTiles.develop(channel, preview, chosen.recipe, sampleSize);
+                } else {
+                    whole = JxlTiles.decode(channel, preview, sampleSize);
+                }
             } catch (OutOfMemoryError e) {
                 Log.w(TAG, "Out of memory decoding the preview of " + location + " at 1/"
                         + sampleSize, e);
