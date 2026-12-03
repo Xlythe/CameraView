@@ -1128,6 +1128,16 @@ public abstract class ICameraModule {
 
     protected abstract int getRelativeCameraOrientation();
 
+    /**
+     * Degrees the camera's own coordinates, which focus and metering areas are in, are turned
+     * from the view, so that a tap lands under the finger and an area is shown where the camera
+     * looks. The relative orientation, for a backend that reports it without taking off a front
+     * camera's mirroring.
+     */
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation();
+    }
+
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
     }
@@ -1538,7 +1548,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getRelativeCameraOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
