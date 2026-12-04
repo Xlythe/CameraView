@@ -297,8 +297,7 @@ public final class SuggestionActionsDeviceTest {
         List<String> read = new ArrayList<>();
         for (Suggestion suggestion : onMain(camera::getSuggestions)) {
             if (suggestion.getText() != null) {
-                read.add(suggestion.getText().getText().replace('
-', '|'));
+                read.add(suggestion.getText().getText().replace('\n', '|'));
             }
         }
         return read;
