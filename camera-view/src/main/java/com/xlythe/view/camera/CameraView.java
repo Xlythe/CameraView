@@ -2596,7 +2596,7 @@ public class CameraView extends FrameLayout {
             float step = mTakenAt;
             if (mFileInGallery) {
                 mFiling++;
-                MediaStoreSaver.save(getContext(), files, false /* isVideo */, uris -> {
+                MediaStoreSaver.save(getContext(), files, false /* isVideo */, (uris, error) -> {
                     mFiling--;
                     if (uris != null) {
                         mDelivered++;
