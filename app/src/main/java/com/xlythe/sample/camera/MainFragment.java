@@ -19,6 +19,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xlythe.fragment.camera.CameraFragment;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
@@ -44,6 +45,12 @@ public class MainFragment extends CameraFragment {
 
     /** How long the preview takes to come back after blinking for a picture. */
     private static final long SHUTTER_BLINK_MILLIS = 150;
+
+    /**
+     * The time-lapse speeds the speed button steps through after a normal recording: a crowd at
+     * ten times, clouds at thirty, a sunset at a hundred and twenty.
+     */
+    private static final int[] TIME_LAPSE_SPEEDS = {10, 30, 120};
 
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
@@ -98,6 +105,9 @@ public class MainFragment extends CameraFragment {
     /** Shows the shape pictures and recordings are taken in, and steps it on a tap. */
     @Nullable
     private Button mAspectRatio;
+    /** Names the lens every stream comes from, and steps through the camera's lenses on a tap. */
+    @Nullable
+    private Button mLens;
 
     /** Opens the last picture filed in the viewer. */
     @Nullable
@@ -112,6 +122,13 @@ public class MainFragment extends CameraFragment {
         // The layout contains a CameraView and control buttons (capture, confirm, cancel).
         // CameraFragment automatically binds to these controls using their resource IDs.
         return inflater.inflate(R.layout.fragment_main, container, false);
+    }
+
+    /** Labels the speed button once the camera has restored the speed it was left at. */
+    @Override
+    public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
+        super.onViewStateRestored(savedInstanceState);
+        showSpeed();
     }
 
     @Override
@@ -145,6 +162,7 @@ public class MainFragment extends CameraFragment {
                 }
             });
         }
+        mLens = view.findViewById(R.id.lens);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -189,14 +207,28 @@ public class MainFragment extends CameraFragment {
                 mPalmTimer.setEnabled(checked);
             }
         });
-        // Holding capture records, so a slow-motion video is made by holding it below 1x.
+        // Holding capture records, so a time-lapse is made by holding it above 1x, and a
+        // slow-motion video by holding it below.
         mSpeed.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
-                cameraView.setSlowMotionFrameRate(nextSlowMotionFrameRate(
-                        cameraView.getSupportedSlowMotionFrameRates(),
-                        cameraView.getSlowMotionFrameRate()));
+                int[] next = nextSpeed(cameraView.getTimeLapseSpeed(),
+                        cameraView.getSlowMotionFrameRate(),
+                        cameraView.getSupportedSlowMotionFrameRates());
+                cameraView.setTimeLapseSpeed(next[0]);
+                cameraView.setSlowMotionFrameRate(next[1]);
                 showSpeed();
+            }
+        });
+        showSpeed();
+        // Auto, then each lens from the widest, then auto again.
+        mLens.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setLens(nextLens(cameraView.getLenses(), cameraView.getLens()));
+                showLens();
+                // A lens picked holds the zoom at its own, so the presets change with it.
+                showZoomPresets();
             }
         });
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
@@ -320,6 +352,7 @@ public class MainFragment extends CameraFragment {
         mPalmTimerToggle = null;
         mSpeed = null;
         mAspectRatio = null;
+        mLens = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -337,6 +370,7 @@ public class MainFragment extends CameraFragment {
         showAspectRatio();
         showMotionPhoto();
         showSpeed();
+        showLens();
     }
 
     @Override
@@ -351,6 +385,37 @@ public class MainFragment extends CameraFragment {
         showAspectRatio();
         showMotionPhoto();
         showSpeed();
+        showLens();
+    }
+
+    /**
+     * Offers the lens button where the camera in use has a choice of lenses, naming the lens
+     * picked, or auto where the camera switches as it zooms or the lens picked is the other
+     * camera's.
+     */
+    @MainThread
+    private void showLens() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mLens == null) {
+            return;
+        }
+        List<CameraLens> lenses = cameraView.getLenses();
+        CameraLens lens = cameraView.getLens();
+        if (lens == null || !lenses.contains(lens)) {
+            mLens.setText(R.string.lens_auto);
+        } else if (lens.getEquivalentFocalLength() > 0) {
+            mLens.setText(getString(R.string.lens_equivalent, lens.getEquivalentFocalLength()));
+        } else {
+            mLens.setText(getString(R.string.lens_ratio, lens.getZoomRatio()));
+        }
+        mLens.setVisibility(lenses.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** The lens after this one, widest first, from auto and back to auto after the last. */
+    @Nullable
+    private static CameraLens nextLens(List<CameraLens> lenses, @Nullable CameraLens lens) {
+        int next = lenses.indexOf(lens) + 1;
+        return next < lenses.size() ? lenses.get(next) : null;
     }
 
     /**
@@ -391,8 +456,8 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
-     * Offers slow motion where this lens records it, showing the speed the next recording plays
-     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
+     * Offers slow motion where this lens records it, shows the speed the next recording plays at,
+     * and goes back to normal speed on a lens that cannot keep the slow-motion rate asked for.
      */
     @MainThread
     private void showSpeed() {
@@ -400,21 +465,32 @@ public class MainFragment extends CameraFragment {
         if (cameraView == null || mSpeed == null) {
             return;
         }
-        List<Integer> rates = cameraView.getSupportedSlowMotionFrameRates();
         int rate = cameraView.getSlowMotionFrameRate();
-        if (rate != 0 && !rates.contains(rate)) {
+        if (rate != 0 && !cameraView.getSupportedSlowMotionFrameRates().contains(rate)) {
             rate = 0;
             cameraView.setSlowMotionFrameRate(rate);
         }
-        mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
+        mSpeed.setText(rate == 0 ? getString(R.string.speed, cameraView.getTimeLapseSpeed())
                 : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
-        mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    /** The slow-motion frame rate after this one, back to normal speed after the slowest. */
-    private static int nextSlowMotionFrameRate(List<Integer> rates, int rate) {
-        int next = rates.indexOf(rate) + 1;
-        return next < rates.size() ? rates.get(next) : 0;
+    /**
+     * The speed after this one, as a time-lapse speed and a slow-motion frame rate, one of which
+     * is normal: from a normal recording up through the time-lapse speeds, then through the
+     * slow-motion rates this lens records at, and back to normal.
+     */
+    @VisibleForTesting
+    static int[] nextSpeed(int timeLapseSpeed, int slowMotionFrameRate, List<Integer> rates) {
+        if (slowMotionFrameRate != 0) {
+            int next = rates.indexOf(slowMotionFrameRate) + 1;
+            return new int[] {1, next > 0 && next < rates.size() ? rates.get(next) : 0};
+        }
+        for (int speed : TIME_LAPSE_SPEEDS) {
+            if (speed > timeLapseSpeed) {
+                return new int[] {speed, 0};
+            }
+        }
+        return new int[] {1, rates.isEmpty() ? 0 : rates.get(0)};
     }
 
     /**

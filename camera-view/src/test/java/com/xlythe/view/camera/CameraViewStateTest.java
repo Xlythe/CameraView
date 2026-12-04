@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -74,6 +75,7 @@ public class CameraViewStateTest {
         cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
+        cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
@@ -94,12 +96,25 @@ public class CameraViewStateTest {
         assertEquals(CameraView.AspectRatio.RATIO_16_9, restored.getAspectRatio());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
+        assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
+    }
+
+    /** A lens picked comes back with the view, and none comes back as none. */
+    @Test
+    public void aPickedLensSurvivesSaveAndRestore() {
+        CameraLens lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f);
+        cameraView.setLens(lens);
+
+        assertEquals(lens, saveAndRestore(cameraView).getLens());
+
+        cameraView.setLens(null);
+        assertNull(saveAndRestore(cameraView).getLens());
     }
 
     /** A capture waiting to be confirmed has to still be waiting on the other side. */
@@ -298,7 +313,7 @@ public class CameraViewStateTest {
         AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(listener(new AtomicReference<>(), failures));
 
-        cameraView.onImageFailed();
+        cameraView.onImageFailed(new CameraError.Unknown("test"));
 
         assertEquals(1, failures.get());
     }

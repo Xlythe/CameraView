@@ -288,6 +288,64 @@ public class CaptureCountdownTest {
         assertEquals(1, heard.taken);
     }
 
+    /**
+     * A picture asked for with a listener of its own counts down too, and the listener hears
+     * nothing until the picture is taken, then hears it once.
+     */
+    @Test
+    public void aDelayedPictureReportsToItsListenerOnceTaken() {
+        List<CaptureResult> results = new ArrayList<>();
+        cameraView.setCaptureDelay(2_000);
+        cameraView.takePicture(file, results::add);
+        advance(1_999);
+        assertTrue("nothing is reported while it counts", results.isEmpty());
+        advance(1);
+        idle();
+        assertEquals(1, heard.taken);
+        assertEquals(1, results.size());
+    }
+
+    /**
+     * A cancelled count is a cancelled capture to the listener it was asked for with, which hears
+     * it once, for a picture and for a recording alike.
+     */
+    @Test
+    public void aCancelledCountFailsTheCapturesListener() {
+        List<CaptureResult> picture = new ArrayList<>();
+        cameraView.setCaptureDelay(3_000);
+        cameraView.takePicture(file, picture::add);
+        cameraView.cancelCapture();
+        assertCancelled();
+        assertEquals(1, picture.size());
+        assertTrue(isCancelled(picture.get(0)));
+
+        List<CaptureResult> recording = new ArrayList<>();
+        cameraView.startRecording(new File("countdown.mp4"), recording::add);
+        cameraView.stopRecording();
+        advance(3_000);
+        assertEquals(1, recording.size());
+        assertTrue(isCancelled(recording.get(0)));
+        assertEquals(0, heard.taken);
+    }
+
+    /**
+     * Asking again while it counts stops the count, and the second call, which takes nothing
+     * either, is reported to its own listener as cancelled too.
+     */
+    @Test
+    public void askingAgainFailsBothListeners() {
+        List<CaptureResult> first = new ArrayList<>();
+        List<CaptureResult> second = new ArrayList<>();
+        cameraView.setCaptureDelay(3_000);
+        cameraView.takePicture(file, first::add);
+        cameraView.takePicture(file, second::add);
+        assertCancelled();
+        assertEquals(1, first.size());
+        assertTrue(isCancelled(first.get(0)));
+        assertEquals(1, second.size());
+        assertTrue(isCancelled(second.get(0)));
+    }
+
     /** The delay comes from a layout and survives a configuration change; it is never negative. */
     @Test
     public void theDelayIsReadFromALayoutAndSurvivesARestore() {
@@ -367,6 +425,11 @@ public class CaptureCountdownTest {
         assertNull(countdown().getText());
         advance(5_000);
         assertEquals("a cancelled count takes nothing", 0, heard.taken);
+    }
+
+    private static boolean isCancelled(CaptureResult result) {
+        return result instanceof CaptureResult.Failure
+                && ((CaptureResult.Failure) result).getError() instanceof CameraError.Cancelled;
     }
 
     private CountdownView countdown() {

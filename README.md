@@ -32,7 +32,7 @@ needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, b
 replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
 API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
 `enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
-`startRecording` reports `onFailure`.
+`startRecording` reports `UnsupportedFeature`.
 
 Permissions
 -----------------
@@ -80,11 +80,13 @@ shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
-[milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
-cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
-[FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
-every camera can do all of these, so CameraState below says which this one supports.
+timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
+captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
+cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean] and lens [one of
+lenses, or null to switch lenses with the zoom]. Camera also
+takes frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
+[CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
+one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -109,7 +111,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates and lenses.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -132,19 +134,28 @@ is reached, then files the video in the gallery, under Movies
 ```kotlin
 cameraController.startRecording()
 ```
-Only these calls without a file put anything in the gallery, and they report where it went.
-Given a file, takePicture(file) and startRecording(file) write there instead and report the file.
-A raw picture is filed as a DNG. A rawJpeg picture files both, under the same name, and
-onImageSaved hears each: the JPEG, then the DNG.
+To hear what a picture or a recording came to, suspend on it. capturePicture() returns once the
+picture is filed, and recordVideo() once the recording has ended and is filed. Each returns a
+Success with where it went and its metadata, or a Failure saying why: UnsupportedFeature,
+StorageFull, CameraDisconnected, PermissionDenied (with the permission), CameraBusy (another app
+has the camera), Cancelled, or Unknown.
 ```kotlin
-Camera(
-    controller = cameraController,
-    onImageSaved = { uri -> ... },
-    onVideoSaved = { uri -> ... },
-    onImageCaptured = { file -> ... },
-    onVideoCaptured = { file -> ... }
-)
+scope.launch {
+    when (val result = cameraController.capturePicture()) {
+        is CaptureResult.Success -> show(result.uri, result.metadata)
+        is CaptureResult.Failure -> when (val error = result.error) {
+            is CameraError.PermissionDenied -> ask(error.permission)
+            is CameraError.StorageFull -> askToFreeSpace()
+            is CameraError.Cancelled -> {}
+            else -> showError()
+        }
+    }
+}
 ```
+Only these calls without a file put anything in the gallery. Given a file, capturePicture(file) and
+recordVideo(file) write there instead, and the Success has the file. A raw picture is filed as a
+DNG. A rawJpeg picture files both, under the same name, and the Success lists both uris: the JPEG,
+then the DNG.
 Stops recording
 ```kotlin
 cameraController.stopRecording()
@@ -345,17 +356,29 @@ is reached, then files the video in the gallery, under Movies
 ```java
 mCameraView.startRecording();
 ```
-Only these overloads without a file put anything in the gallery, and the listeners hear where it
-went in onImageSaved(Uri) and onVideoSaved(Uri). Given a file, takePicture(file) and
-startRecording(file) write there instead, and report the file in onImageCaptured(File) and
-onVideoCaptured(File). Every method but the confirmation and failure ones has a default, so
-override the ones you use. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under
-the same name, and onImageSaved(Uri) hears each: the JPEG, then the DNG.
+Hand either a listener to hear what it came to, once: a CaptureResult.Success with where it went
+and its metadata, or a CaptureResult.Failure with the CameraError that says why. A recording's
+result arrives once it has ended.
+```java
+mCameraView.takePicture(result -> {
+  if (result instanceof CaptureResult.Success) {
+    show(((CaptureResult.Success) result).getUri());
+  } else if (((CaptureResult.Failure) result).getError() instanceof CameraError.StorageFull) {
+    askToFreeSpace();
+  }
+});
+```
+Only these overloads without a file put anything in the gallery. Given a file,
+takePicture(file, listener) and startRecording(file, listener) write there instead, and the
+Success has the file. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under the
+same name, and the Success lists both uris: the JPEG, then the DNG. From Kotlin,
+capturePicture() and recordVideo() suspend for the same result.
+
+OnImageCapturedListener hears when a picture is waiting for confirmation, and the shutter.
 ```java
 mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-  @Override public void onImageConfirmation() {}
-  @Override public void onImageSaved(Uri uri) { ... }
-  @Override public void onFailure() {}
+  @Override public void onShutter() { ... }
+  @Override public void onImageConfirmation() { ... }
 });
 ```
 The camera key, Space, Enter and a headset's button take a picture while the view has focus, and so
@@ -441,6 +464,24 @@ listener. Formats come from Barcode.Format, and the camera must already be open.
 mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
 ```
+With the barcode highlight on, found codes get brackets of light that follow them. The only code in
+view is chosen once it holds still, or the one tapped is, and it lifts above the dimmed preview
+until dismissBarcode or a tap beside it. The listener hears of both, and can offer actions for the
+chosen code: they grow out of it as round buttons drawn with their icons, beside it where there is
+room. Their titles are read out by accessibility services; an item's intent opens when the press
+isn't handled.
+```java
+mCameraView.setBarcodeHighlightEnabled(true); // or app:barcodeHighlightEnabled="true"
+mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
+  @Override public void onBarcodeFound(List<Barcode> barcodes) { ... }
+  @Override public void onBarcodeChosen(Barcode barcode) { ... }
+  @Override public void onCreateBarcodeActions(Barcode barcode, Menu menu) {
+    menu.add(Menu.NONE, R.id.copy, 0, R.string.copy).setIcon(R.drawable.ic_copy);
+  }
+  @Override public boolean onBarcodeActionClicked(Barcode barcode, MenuItem item) { ... }
+  @Override public void onBarcodeDismissed(Barcode barcode) { ... }
+}, Barcode.Format.QR_CODE);
+```
 
 
 Burst
@@ -471,12 +512,28 @@ if (mCameraView.isSnapshotWhileRecordingSupported()) {
 }
 ```
 
+Time-lapse
+-----------------
+The time-lapse speed is a multiplier: how many times faster than real time a recording plays
+back. 1, the default, records normally. Above 1, a recording becomes a time-lapse: it keeps one
+frame in every that many and plays them back at the normal frame rate, without sound. At 30, a
+minute of recording plays for two seconds. The speed is read when a recording starts.
+```java
+mCameraView.setTimeLapseSpeed(30);
+mCameraView.startRecording();
+```
+```kotlin
+settings.timeLapseSpeed = 30
+cameraController.startRecording()
+```
+
 Slow motion
 -----------------
 Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
 second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
 reports, which are none on many cameras and on front cameras. The rate is read when a recording
-starts, and pictures are refused while a slow-motion recording runs.
+starts, and pictures are refused while a slow-motion recording runs. A recording cannot be both
+slow motion and a time-lapse: one asked to be both fails.
 ```java
 List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
 if (!rates.isEmpty()) {
@@ -641,6 +698,20 @@ wherever it has got to.
 
 setZoomLevel and getZoomLevel cover the same range as a position from 0 to getMaxZoomLevel, on a
 log scale, for a slider.
+
+getLenses lists the physical lenses behind the camera in use, widest first, from Android 9: its
+ultra-wide, main lens and telephoto, each with its zoom ratio, its focal length and its 35
+mm-equivalent focal length. It is empty where there is no choice. setLens draws the preview,
+pictures and recordings from that lens alone, and the zoom stays at the lens's own ratio until
+setLens(null) lets the camera switch lenses as it zooms again.
+```java
+for (CameraLens lens : mCameraView.getLenses()) {
+  Button button = new Button(context);
+  button.setText(lens.getEquivalentFocalLength() + " mm");
+  button.setOnClickListener(v -> mCameraView.setLens(lens));
+  lensBar.addView(button);
+}
+```
 
 Field of view
 -----------------

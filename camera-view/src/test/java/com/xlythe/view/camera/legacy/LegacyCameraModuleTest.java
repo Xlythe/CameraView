@@ -15,6 +15,7 @@ import android.hardware.Camera;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -460,6 +461,19 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isLowLightBoostSupported());
         module.setLowLightBoostEnabled(true);
         assertFalse(module.isLowLightBoostEnabled());
+    }
+
+    /** The old API cannot draw a stream from one lens, so it offers none, and keeps a pick. */
+    @Test
+    public void noLensIsOffered() {
+        module.open();
+        assertTrue(module.getLenses().isEmpty());
+
+        CameraLens lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f);
+        module.setLens(lens);
+
+        assertEquals(lens, module.getLens());
+        assertEquals("the zoom is the camera's own", 1f, module.getMinZoomRatio(), 0f);
     }
 
     /** A picture's Exif reports the index the camera took, times its step. */

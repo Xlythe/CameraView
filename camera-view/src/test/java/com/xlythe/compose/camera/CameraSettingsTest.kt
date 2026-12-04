@@ -13,7 +13,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -21,6 +24,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -103,6 +107,9 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            timeLapseSpeed = 30
+            barcodeHighlightEnabled = true
+            lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -138,6 +145,9 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(30, after.timeLapseSpeed)
+        assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f), after.lens)
     }
 
     /** The aspect ratio, added after the other settings, is saved by name and reaches the view. */
@@ -172,6 +182,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull("the camera switches lenses unless one is picked", settings!!.lens)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -278,10 +289,14 @@ class CameraSettingsTest {
 
         settings.flash = Flash.OFF
         settings.lensFacing = LensFacing.FRONT
+        settings.timeLapseSpeed = 30
+        settings.barcodeHighlightEnabled = true
         compose.waitForIdle()
 
         assertEquals(CameraView.Flash.OFF, requireCameraView().flash)
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+        assertEquals(30, requireCameraView().timeLapseSpeed)
+        assertTrue(requireCameraView().isBarcodeHighlightEnabled)
     }
 
     /**
@@ -389,9 +404,12 @@ class CameraSettingsTest {
         controller.takePicture(File("unused.jpg"))
         var finished = -1
         controller.startBurst(3, onFinished = { finished = it })
+        val picture = runBlocking { controller.capturePicture() }
 
         assertNull(controller.state)
         assertEquals("a burst that cannot start finishes with none", 0, finished)
+        assertTrue("a picture that cannot start is called off, not left waiting",
+            (picture as CaptureResult.Failure).error is CameraError.Cancelled)
     }
 
     /** The controller answers for the camera showing it, and promises nothing before one does. */

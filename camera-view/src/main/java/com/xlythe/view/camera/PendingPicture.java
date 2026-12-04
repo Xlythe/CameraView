@@ -12,6 +12,7 @@ import java.util.Set;
 import androidx.annotation.AnyThread;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 
 import static com.xlythe.view.camera.ICameraModule.TAG;
@@ -30,7 +31,8 @@ public final class PendingPicture {
     public interface Callback {
         void onSaved(@NonNull File file);
 
-        void onFailed();
+        /** The press failed, and every file it wrote is gone. */
+        void onFailed(@NonNull CameraError error);
     }
 
     /** The file the caller named, and the one it is told about. */
@@ -50,9 +52,13 @@ public final class PendingPicture {
     @NonNull
     private final Callback mCallback;
 
-    /** Whether any file failed, which fails the press however the others went. */
+    /**
+     * Why the first file to fail did, which fails the press however the others went, or null
+     * while none has.
+     */
     @GuardedBy("this")
-    private boolean mFailed;
+    @Nullable
+    private CameraError mError;
 
     /** A press that writes one file, the one the caller named. */
     public PendingPicture(@NonNull File file, @NonNull Callback callback) {
@@ -78,20 +84,31 @@ public final class PendingPicture {
      */
     @AnyThread
     public void onWritten(@NonNull File file, boolean written) {
-        boolean saved;
+        // A writer says only that it failed, and the volume is what usually makes it.
+        onWritten(file, written ? null
+                : CameraErrors.writeFailed("Could not write " + file.getName(), file, null));
+    }
+
+    /**
+     * Records how one file went: written, if {@code error} is null, or lost for that reason. As
+     * {@link #onWritten(File, boolean)}, a file reported twice is ignored.
+     */
+    @AnyThread
+    public void onWritten(@NonNull File file, @Nullable CameraError error) {
+        CameraError failure;
         synchronized (this) {
             if (!mRemaining.remove(file)) {
                 return;
             }
-            if (!written) {
-                mFailed = true;
+            if (error != null && mError == null) {
+                mError = error;
             }
             if (!mRemaining.isEmpty()) {
                 return;
             }
-            saved = !mFailed;
+            failure = mError;
         }
-        if (saved) {
+        if (failure == null) {
             mCallback.onSaved(mReported);
             return;
         }
@@ -100,18 +117,18 @@ public final class PendingPicture {
                 Log.w(TAG, "Failed to clean up " + each + " after a failed capture");
             }
         }
-        mCallback.onFailed();
+        mCallback.onFailed(failure);
     }
 
-    /** Fails every file still being written, for a capture the camera gave up on. */
+    /** Fails every file still being written, for a capture the camera gave up on, saying why. */
     @AnyThread
-    public void fail() {
+    public void fail(@NonNull CameraError error) {
         List<File> remaining;
         synchronized (this) {
             remaining = new ArrayList<>(mRemaining);
         }
         for (File file : remaining) {
-            onWritten(file, false);
+            onWritten(file, error);
         }
     }
 

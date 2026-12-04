@@ -58,7 +58,7 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- The speed of the next recording, shown by MainFragment where the camera can slow it -->
+        <!-- The speed of the next recording, stepped by MainFragment on a tap -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/speed"
             android:layout_width="wrap_content"
@@ -69,9 +69,25 @@
             android:contentDescription="@string/speed_description"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
+            app:backgroundTint="#80000000"
+            app:cornerRadius="20dp"
+            tools:text="1x" />
+
+        <!-- The lens every stream comes from, shown by MainFragment where the camera has a choice
+             of lenses, and stepped on a tap -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/lens"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:layout_centerHorizontal="true"
+            android:layout_marginTop="16dp"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
             android:visibility="gone"
             app:backgroundTint="#80000000"
-            app:cornerRadius="20dp" />
+            app:cornerRadius="20dp"
+            tools:text="Lens: auto" />
 
         <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
         <com.google.android.material.button.MaterialButton
