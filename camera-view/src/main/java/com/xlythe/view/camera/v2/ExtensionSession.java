@@ -29,6 +29,8 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 
@@ -294,12 +296,15 @@ class ExtensionSession extends SessionImpl {
         CameraExtensionSession session = mSession;
         if (PictureSession.writesRaw(getPictureFormat())) {
             Log.w(TAG, "A photo mode cannot capture " + getPictureFormat());
-            onImageFailed();
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "A photo mode cannot capture " + getPictureFormat()));
             return;
         }
         if (session == null || mStill.isBusy()) {
             Log.w(TAG, "Ignoring a picture asked for while the photo mode is busy");
-            onImageFailed();
+            onImageFailed(new CameraError.Cancelled(session == null
+                    ? "The photo mode is not ready for a picture"
+                    : "Another picture is being taken"));
             return;
         }
         mStill.initializePicture(file, exifCaptureParameters());
@@ -312,7 +317,7 @@ class ExtensionSession extends SessionImpl {
             session.capture(builder.build(), getHandler()::post, new StillCallback(mStill));
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.e(TAG, "Failed to take a picture through the photo mode", e);
-            mStill.fail();
+            mStill.fail(CameraErrors.fromThrowable("Could not request the picture", e));
         }
     }
 
@@ -363,7 +368,7 @@ class ExtensionSession extends SessionImpl {
     public void close() {
         super.close();
         mClosed = true;
-        mStill.fail();
+        mStill.fail(new CameraError.Cancelled("The camera closed before the picture was taken"));
         CameraExtensionSession session = mSession;
         mSession = null;
         if (session != null) {
@@ -417,19 +422,20 @@ class ExtensionSession extends SessionImpl {
         @Override
         public void onCaptureFailed(@NonNull CameraExtensionSession session,
                 @NonNull CaptureRequest request) {
-            mOutput.fail();
+            mOutput.fail(new CameraError.Unknown("The photo mode failed to capture the picture"));
         }
 
         @Override
         public void onCaptureFailed(@NonNull CameraExtensionSession session,
                 @NonNull CaptureRequest request, int failure) {
-            mOutput.fail();
+            mOutput.fail(new CameraError.Unknown(
+                    "The photo mode failed to capture the picture (" + failure + ")"));
         }
 
         @Override
         public void onCaptureSequenceAborted(@NonNull CameraExtensionSession session,
                 int sequenceId) {
-            mOutput.fail();
+            mOutput.fail(new CameraError.Cancelled("The photo mode's capture was aborted"));
         }
     }
 
@@ -550,12 +556,12 @@ class ExtensionSession extends SessionImpl {
             }
         }
 
-        /** Reports the picture being taken as failed, once. */
+        /** Reports the picture being taken as failed, once, and why. */
         @MainThread
-        void fail() {
+        void fail(@NonNull CameraError error) {
             if (mFile != null) {
                 mFile = null;
-                onImageFailed();
+                onImageFailed(error);
             }
         }
 
@@ -566,7 +572,7 @@ class ExtensionSession extends SessionImpl {
                 frame = reader.acquireLatestImage();
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Failed to read the photo mode's picture", e);
-                fail();
+                fail(CameraErrors.fromThrowable("Could not read the picture", e));
                 return;
             }
             File file = mFile;
@@ -577,7 +583,7 @@ class ExtensionSession extends SessionImpl {
                     frame.close();
                 }
                 if (file != null) {
-                    onImageFailed();
+                    onImageFailed(new CameraError.Unknown("The photo mode delivered no image"));
                 }
                 return;
             }
@@ -590,7 +596,10 @@ class ExtensionSession extends SessionImpl {
                     if (Boolean.TRUE.equals(saved)) {
                         showImageConfirmation(file);
                     } else {
-                        onImageFailed();
+                        // A writer says only that it failed, and the volume is what usually
+                        // makes it.
+                        onImageFailed(CameraErrors.writeFailed(
+                                "Could not write " + file.getName(), file, null));
                     }
                 }
             }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
@@ -609,7 +618,7 @@ class ExtensionSession extends SessionImpl {
                 mImageReader.close();
                 mImageReader = null;
             }
-            fail();
+            fail(new CameraError.Cancelled("The camera closed before the picture was taken"));
         }
     }
 }

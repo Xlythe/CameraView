@@ -3919,9 +3919,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @Nullable private FrameEffect ensureTimeLapseHost() {
         if (mTimeLapseHost == null && !mGlUnavailable) {
-            // Never bound itself: only the time-lapse effect made from it is.
+            // Never bound itself: only the time-lapse effect made from it is. Its failure is
+            // never a late one of an effect let go, so it is reported as from no effect.
             mTimeLapseHost = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, null,
-                    null, this::onFrameEffectFailed);
+                    null, error -> onFrameEffectFailed(null, error));
             if (mTimeLapseHost == null) {
                 mGlUnavailable = true;
             }
