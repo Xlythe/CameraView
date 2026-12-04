@@ -13,6 +13,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.view.TextureView;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -152,6 +153,112 @@ public class TranslatedTextTest {
 
         assertArrayEquals(new int[] {SIGN}, translated.backgrounds());
         assertArrayEquals(new int[] {LETTERS}, translated.inks());
+    }
+
+    /**
+     * The blue sign with lettering from x = {@code from} to {@code to}, rows 32 to 57: strokes a
+     * pixel wide, three apart, as close as a word's letters and as sparse as their ink.
+     */
+    private static Bitmap lettered(int from, int to) {
+        Bitmap picture = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(SIGN);
+        letter(picture, from, to);
+        return picture;
+    }
+
+    private static void letter(Bitmap picture, int from, int to) {
+        for (int x = from; x < to; x += 4) {
+            for (int y = 32; y < 58; y++) {
+                picture.setPixel(x, y, LETTERS);
+            }
+        }
+    }
+
+    private static void assertCover(float left, float top, float right, float bottom,
+            RectF cover) {
+        assertEquals("left of " + cover, left, cover.left, 0.01f);
+        assertEquals("top of " + cover, top, cover.top, 0.01f);
+        assertEquals("right of " + cover, right, cover.right, 0.01f);
+        assertEquals("bottom of " + cover, bottom, cover.bottom, 0.01f);
+    }
+
+    /** A box that sits on its text is filled as far as its padding, and no further. */
+    @Test
+    public void aBoxOnItsTextIsCoveredToItsPadding() {
+        RecognizedText.Block block = block("Ausgang", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(block));
+
+        TranslatedText translated = new TranslatedText.Builder(text, lettered(42, 158))
+                .setText(block, "Exit").build();
+
+        float pad = TranslatedText.PAD_FRACTION * 30;
+        assertCover(-pad, -pad, 120 + pad, 30 + pad, translated.covers()[0]);
+    }
+
+    /**
+     * A box that starts twenty pixels into its text, as a recogniser's can start a letter late,
+     * is filled over the letters it misses too, so none of them shows.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aBoxStartingALetterLateStillCoversThatLetter() {
+        Bitmap picture = lettered(42, 158);
+        RecognizedText.Block late = block("Ausgang", box(62, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(late));
+
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(late, "").build();
+
+        RectF cover = translated.covers()[0];
+        assertTrue("reaches the first letter, 20 before the box: " + cover,
+                cover.left <= -20f);
+        Bitmap drawn = picture.copy(Bitmap.Config.ARGB_8888, true);
+        translated.draw(new Canvas(drawn));
+        assertEquals("lettering left showing", 0, count(drawn, LETTERS));
+    }
+
+    /** The next word along, a word's space from the box, is no part of it. */
+    @Test
+    public void inkAWordsSpaceAwayIsLeftAlone() {
+        Bitmap picture = lettered(42, 100);
+        letter(picture, 112, 158);
+        RecognizedText.Block second = block("zwei", box(112, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(second));
+
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(second, "two").build();
+
+        float pad = TranslatedText.PAD_FRACTION * 30;
+        assertEquals(-pad, translated.covers()[0].left, 0.01f);
+    }
+
+    /** The fill is the original's, whether its translation is shorter or longer. */
+    @Test
+    public void theFillIsTheOriginalsWhateverTheTranslationsLength() {
+        RecognizedText.Block block = block("Ausgang", box(62, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(block));
+        Bitmap picture = lettered(42, 158);
+
+        RectF shorter = new TranslatedText.Builder(text, picture).setText(block, "A").build()
+                .covers()[0];
+        RectF longer = new TranslatedText.Builder(text, picture)
+                .setText(block, "A translation far longer than the original").build()
+                .covers()[0];
+
+        assertEquals(shorter, longer);
+    }
+
+    /** How many of a picture's pixels are a colour. */
+    private static int count(Bitmap picture, int color) {
+        int count = 0;
+        for (int y = 0; y < picture.getHeight(); y++) {
+            for (int x = 0; x < picture.getWidth(); x++) {
+                if (picture.getPixel(x, y) == color) {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     @Test

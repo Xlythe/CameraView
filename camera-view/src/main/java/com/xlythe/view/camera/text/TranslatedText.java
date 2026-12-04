@@ -71,6 +71,33 @@ public final class TranslatedText {
     /** Text sizes are fitted to within this share of the best. */
     private static final float FIT_PRECISION = 0.02f;
 
+    /**
+     * How far past the box's sides, as a share of a line, its ink is looked for. A recogniser's
+     * box can start a letter late, and a letter is narrower than its line is high.
+     */
+    @VisibleForTesting
+    static final float INK_REACH_ACROSS = 1f;
+
+    /** How far above and below the box, as a share of a line, its ink is looked for. */
+    @VisibleForTesting
+    static final float INK_REACH_DOWN = 0.5f;
+
+    /**
+     * The widest gap in the ink, as a share of a line, that still belongs to the block's text:
+     * wider than the space between letters, narrower than the space between words.
+     */
+    @VisibleForTesting
+    static final float INK_GAP = 0.12f;
+
+    /** How far the fill reaches past the ink, as a share of a line, over its soft edge. */
+    private static final float INK_MARGIN = 0.05f;
+
+    /**
+     * The least a point must differ from the background, summed over its channels, to count as
+     * ink, however faint the ink read is.
+     */
+    private static final int MIN_INK_DIFFERENCE = 60;
+
     /** The blocks given text, in reading order. */
     private final List<Replacement> mReplacements;
 
@@ -153,6 +180,17 @@ public final class TranslatedText {
             colors[i] = mReplacements.get(i).mInk;
         }
         return colors;
+    }
+
+    /** What each block's fill covers, in its box's units, in reading order, for tests. */
+    @VisibleForTesting
+    @NonNull
+    RectF[] covers() {
+        RectF[] covers = new RectF[mReplacements.size()];
+        for (int i = 0; i < covers.length; i++) {
+            covers[i] = new RectF(mReplacements.get(i).mCover);
+        }
+        return covers;
     }
 
     /** Gathers the app's text for each block, and reads the colours from the picture. */
@@ -268,12 +306,17 @@ public final class TranslatedText {
         @Nullable private final StaticLayout mLayout;
         /** Fills the box with the background. */
         private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        /** The padded box, in the box's units. */
-        private final RectF mPadded;
+        /**
+         * What the fill covers, in the box's units: the padded box, and the block's own ink
+         * wherever it reaches past that.
+         */
+        private final RectF mCover;
+        /** Where the text is laid out across, in the box's units: the box, or its ink's span. */
+        private final float mTextLeft;
 
         private Replacement(@NonNull float[] corners, float boxWidth, float boxHeight, int lines,
                 @NonNull CharSequence text, @ColorInt int background, @ColorInt int ink,
-                @Nullable StaticLayout layout) {
+                @Nullable StaticLayout layout, @NonNull RectF cover, float textLeft) {
             mCorners = corners;
             mBoxWidth = boxWidth;
             mBoxHeight = boxHeight;
@@ -283,8 +326,8 @@ public final class TranslatedText {
             mInk = ink;
             mLayout = layout;
             mFill.setColor(background);
-            float pad = PAD_FRACTION * boxHeight / lines;
-            mPadded = new RectF(-pad, -pad, boxWidth + pad, boxHeight + pad);
+            mCover = cover;
+            mTextLeft = textLeft;
         }
 
         /** The block's replacement, or null for a block too small to hold anything. */
@@ -301,9 +344,22 @@ public final class TranslatedText {
             int lines = Math.max(1, block.getLines().size());
             int background = surroundingColor(picture, boxToText, width, height, lines);
             int ink = inkColor(picture, boxToText, width, height, lines, background);
+            // The original text is covered wherever its ink is, even where the box misses it, so
+            // none of it shows beside the new text, however short that is.
+            RectF inkBounds = inkBounds(picture, boxToText, width, height, lines, background,
+                    ink);
+            float line = height / lines;
+            float pad = PAD_FRACTION * line;
+            float margin = INK_MARGIN * line;
+            RectF cover = new RectF(-pad, -pad, width + pad, height + pad);
+            cover.union(inkBounds.left - margin, inkBounds.top - margin,
+                    inkBounds.right + margin, inkBounds.bottom + margin);
+            // The new text starts where the old did.
+            float textWidth = inkBounds.right - inkBounds.left;
             StaticLayout layout = text.length() == 0 ? null
-                    : fit(text, ink, width, height, height / lines);
-            return new Replacement(corners, width, height, lines, text, background, ink, layout);
+                    : fit(text, ink, textWidth, height, line);
+            return new Replacement(corners, width, height, lines, text, background, ink, layout,
+                    cover, inkBounds.left);
         }
 
         @NonNull
@@ -311,7 +367,7 @@ public final class TranslatedText {
             float[] corners = mCorners.clone();
             matrix.mapPoints(corners);
             return new Replacement(corners, mBoxWidth, mBoxHeight, mLines, mText, mBackground,
-                    mInk, mLayout);
+                    mInk, mLayout, mCover, mTextLeft);
         }
 
         void draw(@NonNull Canvas canvas) {
@@ -321,10 +377,10 @@ public final class TranslatedText {
             }
             int saved = canvas.save();
             canvas.concat(boxToCanvas);
-            canvas.drawRect(mPadded, mFill);
+            canvas.drawRect(mCover, mFill);
             StaticLayout layout = mLayout;
             if (layout != null) {
-                canvas.translate(0f, (mBoxHeight - layout.getHeight()) / 2f);
+                canvas.translate(mTextLeft, (mBoxHeight - layout.getHeight()) / 2f);
                 layout.draw(canvas);
             }
             canvas.restoreToCount(saved);
@@ -438,6 +494,73 @@ public final class TranslatedText {
             }
         }
         return ink;
+    }
+
+    /**
+     * Where a block's ink is, in the box's units: the box itself, grown to take in ink of the
+     * block's that reaches past it. Each side is followed out from the box's edge while ink
+     * keeps coming within a {@link #INK_GAP} of the last, up to {@link #INK_REACH_ACROSS} of a
+     * line past the sides and {@link #INK_REACH_DOWN} above and below. A box that sits on its
+     * text comes back as it is; one that starts a letter late takes in that letter.
+     *
+     * @param ink the ink's colour; points nearer it than the background, by half the way
+     *     between them, are ink
+     */
+    @VisibleForTesting
+    @NonNull
+    static RectF inkBounds(@NonNull Bitmap picture, @NonNull Matrix boxToText, float width,
+            float height, int lines, @ColorInt int background, @ColorInt int ink) {
+        float line = height / lines;
+        int threshold = Math.max(MIN_INK_DIFFERENCE, difference(ink, background) / 2);
+        float gap = INK_GAP * line;
+        // Columns are read down the box's own height, so the lines above and below it count
+        // for nothing; rows across whatever width the columns found.
+        float left = -outward(picture, boxToText, threshold, background, gap,
+                INK_REACH_ACROSS * line, 0f, -1f, 0f, height, true);
+        float right = width + outward(picture, boxToText, threshold, background, gap,
+                INK_REACH_ACROSS * line, width, 1f, 0f, height, true);
+        float top = -outward(picture, boxToText, threshold, background, gap,
+                INK_REACH_DOWN * line, 0f, -1f, left, right, false);
+        float bottom = height + outward(picture, boxToText, threshold, background, gap,
+                INK_REACH_DOWN * line, height, 1f, left, right, false);
+        return new RectF(left, top, right, bottom);
+    }
+
+    /**
+     * How far past one edge of a box its ink reaches: lines of points parallel to the edge are
+     * read outward, one box unit apart, until more than a gap of them hold no ink, and the
+     * furthest that held ink is the answer, or 0 for none.
+     *
+     * @param edge where the edge is, across for a side and down for the top or bottom
+     * @param direction 1 to read away from the box's origin, -1 towards it
+     * @param from where each line of points starts, along the edge
+     * @param to where each ends
+     * @param side whether the edge is a side, so the lines run down, or else across
+     */
+    private static float outward(@NonNull Bitmap picture, @NonNull Matrix boxToText,
+            int threshold, @ColorInt int background, float gap, float reach, float edge,
+            float direction, float from, float to, boolean side) {
+        float furthest = 0f;
+        int samples = Math.max(2, (int) Math.ceil(to - from));
+        float[] point = new float[2];
+        // A gap is the run of lines between two that hold ink.
+        for (float out = 0.5f; out <= reach && out - furthest - 1f <= gap; out += 1f) {
+            float at = edge + direction * out;
+            for (int i = 0; i < samples; i++) {
+                float along = from + (i + 0.5f) * (to - from) / samples;
+                point[0] = side ? at : along;
+                point[1] = side ? along : at;
+                boxToText.mapPoints(point);
+                int px = (int) Math.floor(point[0]);
+                int py = (int) Math.floor(point[1]);
+                if (px >= 0 && py >= 0 && px < picture.getWidth() && py < picture.getHeight()
+                        && difference(picture.getPixel(px, py), background) >= threshold) {
+                    furthest = out;
+                    break;
+                }
+            }
+        }
+        return furthest;
     }
 
     /** Lays text out as large as fits the box, and no larger than one of its lines. */
