@@ -190,10 +190,10 @@ public class HlgRecorderTest {
         recorder = new HlgRecorder(output, settings(0, 0), new NoListener());
         recorder.prepare();
         recorder.start();
+        awaitMuxing();
 
         long most = mostAudioHeldWhileHearing(2L * HlgRecorder.MAX_WAITING_AUDIO_BYTES);
 
-        assertTrue("the muxer started", (boolean) field(recorder, "mMuxing"));
         assertTrue("audio waiting for video: " + most + " bytes", most <= WAITING_LIMIT_BYTES);
         assertTrue("the newest audio is held", heldAudioBytes() > 0);
     }
@@ -213,7 +213,7 @@ public class HlgRecorderTest {
 
         long most = mostAudioHeldWhileHearing(2L * HlgRecorder.MAX_WAITING_AUDIO_BYTES);
 
-        assertFalse("the muxer never started", (boolean) field(recorder, "mMuxing"));
+        assertFalse("the muxer never started", muxing());
         assertTrue("audio waiting for the muxer: " + most + " bytes",
                 most <= WAITING_LIMIT_BYTES);
         assertTrue("the newest audio is held", heldAudioBytes() > 0);
@@ -242,7 +242,7 @@ public class HlgRecorderTest {
         }
         List<MediaCodec.BufferInfo> held = heldVideoOnceItEndsWith(frames - 1);
 
-        assertFalse("the muxer never started", (boolean) field(recorder, "mMuxing"));
+        assertFalse("the muxer never started", muxing());
         assertTrue("video waiting for the muxer: " + bytes(held) + " bytes",
                 bytes(held) <= HlgRecorder.MAX_PENDING_VIDEO_BYTES);
         long first = held.get(0).presentationTimeUs / FRAME_MICROS;
@@ -382,8 +382,30 @@ public class HlgRecorderTest {
         });
     }
 
-    /** The most audio held while the microphone hands over this many bytes. */
-    private long mostAudioHeldWhileHearing(long bytes) throws Exception {
+    /**
+     * Waits for the muxer to start, which it does once both encoders' drain threads have said
+     * their formats: they run on their own, and a loaded machine can hold one up.
+     */
+    private void awaitMuxing() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CATCH_UP_SECONDS);
+        while (!muxing() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertTrue("the muxer started", muxing());
+    }
+
+    private boolean muxing() throws ReflectiveOperationException {
+        synchronized (field(recorder, "mMuxerLock")) {
+            return (boolean) field(recorder, "mMuxing");
+        }
+    }
+
+    /**
+     * The most audio held while the microphone hands over this many bytes more than it has
+     * already.
+     */
+    private long mostAudioHeldWhileHearing(long moreBytes) throws Exception {
+        long bytes = heardBytes.get() + moreBytes;
         long most = 0;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CATCH_UP_SECONDS);
         while (heardBytes.get() < bytes && System.nanoTime() < deadline) {
