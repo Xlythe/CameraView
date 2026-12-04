@@ -10,6 +10,7 @@ import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.gl.ColorMatrix;
+import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.Look;
 
 import java.util.Arrays;
@@ -32,6 +33,9 @@ import java.util.Arrays;
  * geometry, so a drawing on it stays where it was drawn when the picture is turned or cropped.
  * The look's vignette and grain are laid over the edited picture, centred on what the crop
  * keeps.</p>
+ *
+ * <p>A face mask is painted onto the faces in the picture before the geometry too, and beneath
+ * the overlay, with the colour matrix applied to it as it is to the faces.</p>
  */
 public final class PictureEdits {
     /** The clockwise quarter turn, in degrees: 0, 90, 180 or 270. */
@@ -59,6 +63,8 @@ public final class PictureEdits {
     private final boolean mDocumentCleanup;
     /** The look the picture is finished with, after the colour matrix, or null for none. */
     @Nullable private final Look mLook;
+    /** What is painted onto each face in the picture, or null for nothing. */
+    @Nullable private final FaceMask mFaceMask;
 
     private PictureEdits(@NonNull Builder builder) {
         mRotationDegrees = builder.mRotationDegrees;
@@ -72,6 +78,7 @@ public final class PictureEdits {
         mPerspective = builder.mPerspective == null ? null : builder.mPerspective.clone();
         mDocumentCleanup = builder.mDocumentCleanup;
         mLook = builder.mLook;
+        mFaceMask = builder.mFaceMask;
     }
 
     /** How far the picture is turned clockwise: 0, 90, 180 or 270 degrees. */
@@ -155,6 +162,13 @@ public final class PictureEdits {
         return mLook;
     }
 
+    /** What is painted onto each face in the picture, or null for nothing. */
+    @AnyThread
+    @Nullable
+    public FaceMask getFaceMask() {
+        return mFaceMask;
+    }
+
     /** Whether nothing changes at all. */
     @AnyThread
     boolean isEmpty() {
@@ -169,7 +183,7 @@ public final class PictureEdits {
     @AnyThread
     boolean changesOnlyOrientation() {
         return keepsFraming() && mColorMatrix == null && mOverlay == null && !mDocumentCleanup
-                && mLook == null;
+                && mLook == null && mFaceMask == null;
     }
 
     /**
@@ -197,7 +211,8 @@ public final class PictureEdits {
                 && mOverlayFiltered == edits.mOverlayFiltered
                 && Arrays.equals(mPerspective, edits.mPerspective)
                 && mDocumentCleanup == edits.mDocumentCleanup
-                && (mLook == null ? edits.mLook == null : mLook.equals(edits.mLook));
+                && (mLook == null ? edits.mLook == null : mLook.equals(edits.mLook))
+                && mFaceMask == edits.mFaceMask;
     }
 
     @Override
@@ -205,7 +220,7 @@ public final class PictureEdits {
         return Arrays.hashCode(new Object[] {mRotationDegrees, mFlippedHorizontally,
                 mFlippedVertically, mStraightenDegrees, mCrop, Arrays.hashCode(mColorMatrix),
                 mOverlay, mOverlayFiltered, Arrays.hashCode(mPerspective), mDocumentCleanup,
-                mLook});
+                mLook, mFaceMask});
     }
 
     @NonNull
@@ -215,7 +230,8 @@ public final class PictureEdits {
                 + ", flipV=" + mFlippedVertically + ", straighten=" + mStraightenDegrees
                 + ", crop=" + mCrop + ", filtered=" + (mColorMatrix != null) + ", overlay="
                 + (mOverlay != null) + ", perspective=" + Arrays.toString(mPerspective)
-                + ", documentCleanup=" + mDocumentCleanup + ", look=" + mLook + "}";
+                + ", documentCleanup=" + mDocumentCleanup + ", look=" + mLook + ", faceMask="
+                + (mFaceMask != null) + "}";
     }
 
     /** Builds the changes. Nothing changes until something is set. */
@@ -242,6 +258,8 @@ public final class PictureEdits {
         private boolean mDocumentCleanup;
         /** The look, or null. */
         @Nullable private Look mLook;
+        /** The face mask, or null. */
+        @Nullable private FaceMask mFaceMask;
 
         /** Starts with nothing changed. */
         public Builder() {}
@@ -259,6 +277,7 @@ public final class PictureEdits {
             mPerspective = edits.mPerspective == null ? null : edits.mPerspective.clone();
             mDocumentCleanup = edits.mDocumentCleanup;
             mLook = edits.mLook;
+            mFaceMask = edits.mFaceMask;
         }
 
         /**
@@ -404,6 +423,18 @@ public final class PictureEdits {
         @NonNull
         public Builder setLook(@Nullable Look look) {
             mLook = look;
+            return this;
+        }
+
+        /**
+         * Paints a mask onto each face in the picture, as {@link FaceMask} describes, or null for
+         * none. The faces are found as the edit runs, with the mask's model, so the app must
+         * include MediaPipe and the model; without them the editor reports a failure. Leave the
+         * mask's texture unchanged until the editor reports.
+         */
+        @NonNull
+        public Builder setFaceMask(@Nullable FaceMask mask) {
+            mFaceMask = mask;
             return this;
         }
 

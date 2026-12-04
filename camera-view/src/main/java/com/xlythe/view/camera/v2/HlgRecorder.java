@@ -1,0 +1,708 @@
+package com.xlythe.view.camera.v2;
+
+import android.Manifest;
+import android.location.Location;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.AudioTimestamp;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.MediaRecorder;
+import android.media.MediaMuxer;
+import android.os.Bundle;
+import android.util.Log;
+import android.util.Size;
+import android.view.Surface;
+
+import androidx.annotation.AnyThread;
+import androidx.annotation.GuardedBy;
+import androidx.annotation.MainThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
+import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Records HEVC Main 10 in BT.2020 HLG, with AAC audio, from what an effect draws into its input
+ * surface: what a {@link MediaRecorder} does for the camera's own HDR recording, for a recording
+ * drawn through GL.
+ *
+ * <p>Separate from MediaRecorder because it cannot do this. Handed RGBA from GL, the platform
+ * converts it to Y'CbCr as BT.601 and tags the file that way, whatever the frames' dataspace says,
+ * and MediaRecorder has no way to say otherwise. An encoder told BT.2020 and HLG converts and tags
+ * the frames as that, so the HLG the effect draws reaches the file as HLG.</p>
+ *
+ * <p>Video timestamps are the ones the effect gives each frame, which is when the camera captured
+ * it, on the monotonic clock; audio is timed on the same clock from the AudioRecord's own
+ * timestamps. As MediaRecorder does, the file holds what was captured from {@link #start} to
+ * {@link #stop}: the encoder's input surface is suspended until the start, which drops the frames
+ * the effect drew before it, and each track ends at the first sample from the stop on. Every
+ * method other than the listener's is called on the main thread; the encoders are drained on
+ * threads of their own.</p>
+ */
+@RequiresApi(34)
+final class HlgRecorder {
+    private static final String TAG = "HlgRecorder";
+
+    /** How long a drain waits for an encoder's output before looking again. */
+    private static final long DRAIN_TIMEOUT_MICROS = 10_000;
+    /** How long stopping waits for the encoders to finish. */
+    private static final long STOP_TIMEOUT_MILLIS = 5_000;
+    /**
+     * How long stopping waits for a video frame captured from the stop on, which says every frame
+     * captured before it has been drawn, before ending the video anyway: a camera that has
+     * stopped sending frames sends no such frame.
+     */
+    private static final long STOP_GRACE_MILLIS = 200;
+    /** Seconds between key frames, as a camera's own recordings have. */
+    private static final int KEY_FRAME_INTERVAL_SECONDS = 1;
+    /** Bytes in one 16-bit PCM sample of one channel. */
+    private static final int BYTES_PER_SAMPLE = 2;
+    /**
+     * Bytes the file holds besides its samples, allowed for against the size limit: the boxes
+     * that describe the file and its tracks. About 2.6 KB on a Galaxy S25 Ultra, with a location.
+     */
+    private static final int CONTAINER_BYTES = 4_096;
+    /**
+     * Bytes the file's index takes for each sample, allowed for likewise: its size, its time and
+     * where its chunk starts. About 6 on a Galaxy S25 Ultra.
+     */
+    private static final int INDEX_BYTES_PER_SAMPLE = 16;
+
+    /** Told when the recording has reached a limit, or failed. Called on a drain thread. */
+    interface Listener {
+        /** The duration or size limit was reached; the caller is to stop the recording. */
+        void onLimitReached();
+
+        /** An encoder or the muxer failed; the recording is lost. */
+        void onError();
+    }
+
+    /** How the recording is made: its size, rates and limits. */
+    static final class Settings {
+        /** The frame size. */
+        @NonNull final Size size;
+        /** Frames a second. */
+        final int frameRate;
+        /** The video bit rate, in bits a second. */
+        final int videoBitRate;
+        /** The HEVC level to encode Main 10 at. */
+        final int level;
+        /** Audio samples a second. */
+        final int audioSampleRate;
+        /** Audio channels: 1 or 2. */
+        final int audioChannels;
+        /** The audio bit rate, in bits a second. */
+        final int audioBitRate;
+        /** How far the file is tagged to be turned clockwise when shown. */
+        final int orientationHint;
+        /** Where the recording was made, or null. */
+        @Nullable final Location location;
+        /** The longest the recording may run, in milliseconds, or 0 or less for no limit. */
+        final long maxDurationMillis;
+        /** The largest the file may be, in bytes, or 0 or less for no limit. */
+        final long maxFileSize;
+
+        Settings(@NonNull Size size, int frameRate, int videoBitRate, int level,
+                int audioSampleRate, int audioChannels, int audioBitRate, int orientationHint,
+                @Nullable Location location, long maxDurationMillis, long maxFileSize) {
+            this.size = size;
+            this.frameRate = frameRate;
+            this.videoBitRate = videoBitRate;
+            this.level = level;
+            this.audioSampleRate = audioSampleRate;
+            this.audioChannels = audioChannels;
+            this.audioBitRate = audioBitRate;
+            this.orientationHint = orientationHint;
+            this.location = location;
+            this.maxDurationMillis = maxDurationMillis;
+            this.maxFileSize = maxFileSize;
+        }
+    }
+
+    /** The file written. */
+    @NonNull private final File mFile;
+    /** How it is made. */
+    @NonNull private final Settings mSettings;
+    /** Told of limits and failures. */
+    @NonNull private final Listener mListener;
+    /** Guards the muxer and the track state below. */
+    private final Object mMuxerLock = new Object();
+
+    /** The video encoder, or null before {@link #prepare} and after {@link #release}. */
+    @Nullable private MediaCodec mVideoEncoder;
+    /** The audio encoder, likewise. */
+    @Nullable private MediaCodec mAudioEncoder;
+    /** The microphone, likewise. */
+    @Nullable private AudioRecord mAudioRecord;
+    /** The effect's way into the video encoder. */
+    @Nullable private Surface mInputSurface;
+    /** Writes the file. */
+    @GuardedBy("mMuxerLock") @Nullable private MediaMuxer mMuxer;
+    /** The muxer's video track, or -1 before the encoder says its format. */
+    @GuardedBy("mMuxerLock") private int mVideoTrack = -1;
+    /** The muxer's audio track, likewise. */
+    @GuardedBy("mMuxerLock") private int mAudioTrack = -1;
+    /** Whether the muxer has started, which it does once it has both tracks. */
+    @GuardedBy("mMuxerLock") private boolean mMuxing;
+    /** Samples encoded before the muxer started, written once it does. */
+    @GuardedBy("mMuxerLock") private final List<PendingSample> mPending = new ArrayList<>();
+    /**
+     * Audio encoded ahead of the video, held until a video frame as late has been written, so
+     * that the audio ends with the video rather than running on past the last frame the effect
+     * drew: the camera stops sending frames before the recording is stopped.
+     */
+    @GuardedBy("mMuxerLock") private final ArrayDeque<PendingSample> mHeldAudio =
+            new ArrayDeque<>();
+    /** The last video timestamp written, in microseconds, or -1. */
+    @GuardedBy("mMuxerLock") private long mLastVideoTimeUs = -1;
+    /** The first video timestamp written, in microseconds, or -1. */
+    @GuardedBy("mMuxerLock") private long mFirstVideoTimeUs = -1;
+    /** The bytes of the samples written so far. */
+    @GuardedBy("mMuxerLock") private long mBytesWritten;
+    /** How many samples, audio and video, were written. */
+    @GuardedBy("mMuxerLock") private int mSamplesWritten;
+    /** How many video frames were written. */
+    @GuardedBy("mMuxerLock") private int mVideoFrames;
+    /**
+     * Whether a limit was reached, after which nothing more is written and the listener, told
+     * once, has the recording stopped.
+     */
+    @GuardedBy("mMuxerLock") private boolean mLimitReported;
+
+    /** Drains the video encoder. */
+    @Nullable private Thread mVideoThread;
+    /** Reads the microphone into the audio encoder, and drains it. */
+    @Nullable private Thread mAudioThread;
+    /** Whether the threads are to keep going; cleared to give everything back. */
+    private volatile boolean mRunning;
+    /**
+     * When the recording stops, in microseconds on the monotonic clock, or {@link Long#MAX_VALUE}
+     * until {@link #stop} is called.
+     */
+    private volatile long mStopUs = Long.MAX_VALUE;
+    /** Set once a drain thread failed, which loses the recording. */
+    private volatile boolean mFailed;
+
+    HlgRecorder(@NonNull File file, @NonNull Settings settings, @NonNull Listener listener) {
+        mFile = file;
+        mSettings = settings;
+        mListener = listener;
+    }
+
+    /** The format the video encoder is configured with: HEVC Main 10 in BT.2020 HLG. */
+    @AnyThread
+    @NonNull
+    static MediaFormat videoFormat(@NonNull Settings settings) {
+        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC,
+                settings.size.getWidth(), settings.size.getHeight());
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, settings.videoBitRate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, settings.frameRate);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_SECONDS);
+        format.setInteger(MediaFormat.KEY_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        if (settings.level > 0) {
+            format.setInteger(MediaFormat.KEY_LEVEL, settings.level);
+        }
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG);
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        // Suspended until the recording starts, so what the effect draws before it is dropped.
+        format.setInteger(MediaFormat.KEY_CREATE_INPUT_SURFACE_SUSPENDED, 1);
+        return format;
+    }
+
+    /** The format the audio encoder is configured with: AAC LC. */
+    @AnyThread
+    @NonNull
+    static MediaFormat audioFormat(@NonNull Settings settings) {
+        MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,
+                settings.audioSampleRate, settings.audioChannels);
+        format.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, settings.audioBitRate);
+        return format;
+    }
+
+    /**
+     * Makes the encoders, the microphone and the muxer.
+     *
+     * @throws IOException if an encoder, the microphone or the file cannot be had
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    void prepare() throws IOException {
+        try {
+            MediaCodec video = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC);
+            mVideoEncoder = video;
+            video.configure(videoFormat(mSettings), null, null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE);
+            mInputSurface = video.createInputSurface();
+            // Started now, so the frames drawn before the recording starts are consumed and
+            // dropped rather than queued to be encoded once it does.
+            video.start();
+
+            MediaCodec audio = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            mAudioEncoder = audio;
+            audio.configure(audioFormat(mSettings), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+
+            int channelMask = mSettings.audioChannels == 2
+                    ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+            int minimum = AudioRecord.getMinBufferSize(mSettings.audioSampleRate, channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            // CAMCORDER, as the camera's own recordings use: the microphone facing the way the
+            // camera does, with the camcorder tuning rather than the voice-call one.
+            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.CAMCORDER,
+                    mSettings.audioSampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minimum, 0) * 2);
+            mAudioRecord = record;
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IOException("The microphone would not open");
+            }
+
+            MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            muxer.setOrientationHint(mSettings.orientationHint);
+            Location location = mSettings.location;
+            if (location != null) {
+                muxer.setLocation((float) location.getLatitude(),
+                        (float) location.getLongitude());
+            }
+            synchronized (mMuxerLock) {
+                mMuxer = muxer;
+            }
+        } catch (IOException | RuntimeException error) {
+            release();
+            throw error instanceof IOException ? (IOException) error
+                    : new IOException("Unable to prepare an HLG recording", error);
+        }
+    }
+
+    /** Where the effect draws the frames, once prepared. */
+    @MainThread
+    @Nullable
+    Surface getSurface() {
+        return mInputSurface;
+    }
+
+    /**
+     * Starts the encoders and the microphone.
+     *
+     * @throws IllegalStateException if not prepared, or if one will not start
+     */
+    @MainThread
+    void start() {
+        MediaCodec video = mVideoEncoder;
+        MediaCodec audio = mAudioEncoder;
+        AudioRecord record = mAudioRecord;
+        if (video == null || audio == null || record == null) {
+            throw new IllegalStateException("Not prepared");
+        }
+        long startUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        Bundle resume = new Bundle();
+        resume.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0);
+        resume.putLong(MediaCodec.PARAMETER_KEY_SUSPEND_TIME, startUs);
+        video.setParameters(resume);
+        audio.start();
+        record.startRecording();
+        mRunning = true;
+        mVideoThread = new Thread(() -> drainVideo(video), "HlgRecorderVideo");
+        mAudioThread = new Thread(() -> encodeAudio(record, audio), "HlgRecorderAudio");
+        mVideoThread.start();
+        mAudioThread.start();
+    }
+
+    /**
+     * Ends the recording and finishes the file.
+     *
+     * @throws IllegalStateException if nothing was recorded, or it failed: the file is not a
+     *     recording, as MediaRecorder says by failing to stop
+     */
+    @MainThread
+    void stop() {
+        if (mVideoEncoder == null) {
+            throw new IllegalStateException("Not prepared");
+        }
+        mStopUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        join(mVideoThread);
+        join(mAudioThread);
+        mVideoThread = null;
+        mAudioThread = null;
+        boolean recorded;
+        synchronized (mMuxerLock) {
+            // The audio as late as the last frame, a frame's length on; the rest has no picture.
+            releaseHeldAudio();
+            mHeldAudio.clear();
+            recorded = mMuxing && mVideoFrames > 0 && !mFailed;
+            MediaMuxer muxer = mMuxer;
+            if (muxer != null && mMuxing) {
+                try {
+                    muxer.stop();
+                } catch (IllegalStateException error) {
+                    Log.w(TAG, "The muxer would not finish the file", error);
+                    recorded = false;
+                }
+            }
+            mMuxing = false;
+        }
+        if (!recorded) {
+            throw new IllegalStateException("Nothing was recorded");
+        }
+    }
+
+    /** Gives everything back. Safe to call more than once. */
+    @MainThread
+    void release() {
+        mRunning = false;
+        join(mVideoThread);
+        join(mAudioThread);
+        mVideoThread = null;
+        mAudioThread = null;
+        if (mAudioRecord != null) {
+            try {
+                mAudioRecord.stop();
+            } catch (IllegalStateException error) {
+                // Never started.
+            }
+            mAudioRecord.release();
+            mAudioRecord = null;
+        }
+        if (mVideoEncoder != null) {
+            mVideoEncoder.release();
+            mVideoEncoder = null;
+        }
+        if (mAudioEncoder != null) {
+            mAudioEncoder.release();
+            mAudioEncoder = null;
+        }
+        if (mInputSurface != null) {
+            mInputSurface.release();
+            mInputSurface = null;
+        }
+        synchronized (mMuxerLock) {
+            if (mMuxer != null) {
+                mMuxer.release();
+                mMuxer = null;
+            }
+            mPending.clear();
+            mHeldAudio.clear();
+        }
+    }
+
+    /** Writes the video encoder's output until it says the stream has ended. */
+    @WorkerThread
+    private void drainVideo(@NonNull MediaCodec encoder) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long stopSeenNanos = 0;
+        boolean endSignalled = false;
+        long deadline = 0;
+        try {
+            while (true) {
+                if (!mRunning) {
+                    return;
+                }
+                if (mStopUs != Long.MAX_VALUE && stopSeenNanos == 0) {
+                    stopSeenNanos = System.nanoTime();
+                }
+                if (!endSignalled && stopSeenNanos != 0 && System.nanoTime() - stopSeenNanos
+                        > TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MILLIS)) {
+                    Log.w(TAG, "No frame from the stop on arrived, so the video ends where it is");
+                    encoder.signalEndOfInputStream();
+                    endSignalled = true;
+                }
+                if (endSignalled && deadline == 0) {
+                    deadline = System.nanoTime()
+                            + TimeUnit.MILLISECONDS.toNanos(STOP_TIMEOUT_MILLIS);
+                }
+                if (deadline != 0 && System.nanoTime() > deadline) {
+                    Log.w(TAG, "The video encoder never ended its stream");
+                    return;
+                }
+                int index = encoder.dequeueOutputBuffer(info, DRAIN_TIMEOUT_MICROS);
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    addTrack(encoder.getOutputFormat(), true);
+                } else if (index >= 0) {
+                    ByteBuffer data = encoder.getOutputBuffer(index);
+                    boolean ended = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    boolean afterStop = info.presentationTimeUs >= mStopUs;
+                    if (afterStop && !endSignalled) {
+                        // Every frame captured before the stop has been drawn and encoded.
+                        encoder.signalEndOfInputStream();
+                        endSignalled = true;
+                    }
+                    if (data != null && info.size > 0 && !afterStop
+                            && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        write(true, data, info);
+                    }
+                    encoder.releaseOutputBuffer(index, false);
+                    if (ended) {
+                        return;
+                    }
+                }
+            }
+        } catch (RuntimeException error) {
+            fail("The video encoder failed", error);
+        }
+    }
+
+    /** Reads the microphone into the audio encoder, writing what it encodes, until stopped. */
+    @WorkerThread
+    private void encodeAudio(@NonNull AudioRecord record, @NonNull MediaCodec encoder) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        AudioTimestamp timestamp = new AudioTimestamp();
+        long framesRead = 0;
+        boolean endQueued = false;
+        int frameBytes = BYTES_PER_SAMPLE * mSettings.audioChannels;
+        try {
+            while (true) {
+                if (!endQueued) {
+                    int input = encoder.dequeueInputBuffer(DRAIN_TIMEOUT_MICROS);
+                    if (input >= 0) {
+                        ByteBuffer buffer = encoder.getInputBuffer(input);
+                        long nextUs = audioTimeUs(record, timestamp, framesRead);
+                        if (!mRunning || buffer == null || nextUs >= mStopUs) {
+                            encoder.queueInputBuffer(input, 0, 0, nextUs,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            endQueued = true;
+                        } else {
+                            buffer.clear();
+                            int read = record.read(buffer, buffer.remaining());
+                            int bytes = Math.max(read, 0);
+                            encoder.queueInputBuffer(input, 0, bytes, nextUs, 0);
+                            framesRead += bytes / frameBytes;
+                        }
+                    }
+                }
+                int index = encoder.dequeueOutputBuffer(info, DRAIN_TIMEOUT_MICROS);
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    addTrack(encoder.getOutputFormat(), false);
+                } else if (index >= 0) {
+                    ByteBuffer data = encoder.getOutputBuffer(index);
+                    boolean ended = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (data != null && info.size > 0
+                            && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        write(false, data, info);
+                    }
+                    encoder.releaseOutputBuffer(index, false);
+                    if (ended) {
+                        return;
+                    }
+                }
+            }
+        } catch (RuntimeException error) {
+            fail("The audio encoder failed", error);
+        }
+    }
+
+    /**
+     * When the next frame read from the microphone was captured, in microseconds on the
+     * monotonic clock the video is timed on.
+     */
+    @WorkerThread
+    private long audioTimeUs(@NonNull AudioRecord record, @NonNull AudioTimestamp timestamp,
+            long framesRead) {
+        long nanos;
+        if (record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+                == AudioRecord.SUCCESS) {
+            nanos = audioTimeNanos(timestamp.nanoTime, timestamp.framePosition, framesRead,
+                    mSettings.audioSampleRate);
+        } else {
+            nanos = System.nanoTime();
+        }
+        return nanos / 1_000;
+    }
+
+    /**
+     * When a frame was captured, given when another one was: the frames between them at the
+     * sample rate.
+     */
+    @VisibleForTesting
+    static long audioTimeNanos(long knownNanos, long knownFrame, long frame, int sampleRate) {
+        return knownNanos + (frame - knownFrame) * 1_000_000_000L / sampleRate;
+    }
+
+    /** Adds a track once its encoder says its format, starting the muxer once both are in. */
+    @WorkerThread
+    private void addTrack(@NonNull MediaFormat format, boolean video) {
+        synchronized (mMuxerLock) {
+            MediaMuxer muxer = mMuxer;
+            if (muxer == null) {
+                return;
+            }
+            if (video) {
+                mVideoTrack = muxer.addTrack(format);
+            } else {
+                mAudioTrack = muxer.addTrack(format);
+            }
+            if (mVideoTrack >= 0 && mAudioTrack >= 0 && !mMuxing) {
+                muxer.start();
+                mMuxing = true;
+                for (PendingSample sample : mPending) {
+                    if (sample.video) {
+                        writeVideoLocked(sample.data, sample.info);
+                    } else {
+                        holdAudioLocked(sample);
+                    }
+                }
+                mPending.clear();
+            }
+        }
+    }
+
+    /**
+     * Writes a video frame straight from the encoder's buffer, or keeps a copy of a sample that
+     * has to wait: anything before the muxer starts, and audio until a frame as late is written.
+     */
+    @WorkerThread
+    private void write(boolean video, @NonNull ByteBuffer data,
+            @NonNull MediaCodec.BufferInfo info) {
+        synchronized (mMuxerLock) {
+            if (mMuxer == null) {
+                return;
+            }
+            if (!mMuxing) {
+                mPending.add(new PendingSample(video, data, info));
+            } else if (video) {
+                writeVideoLocked(data, info);
+            } else {
+                holdAudioLocked(new PendingSample(false, data, info));
+            }
+        }
+    }
+
+    /** Writes a video frame, then whatever audio held back is no later than it. */
+    @GuardedBy("mMuxerLock")
+    private void writeVideoLocked(@NonNull ByteBuffer data, @NonNull MediaCodec.BufferInfo info) {
+        writeLocked(true, data, info);
+        mLastVideoTimeUs = Math.max(mLastVideoTimeUs, info.presentationTimeUs);
+        releaseHeldAudio();
+    }
+
+    /** Holds an audio sample back until a video frame as late has been written. */
+    @GuardedBy("mMuxerLock")
+    private void holdAudioLocked(@NonNull PendingSample sample) {
+        mHeldAudio.add(sample);
+        releaseHeldAudio();
+    }
+
+    /** Writes the held audio up to a frame's length past the last video frame written. */
+    @GuardedBy("mMuxerLock")
+    private void releaseHeldAudio() {
+        if (mLastVideoTimeUs < 0) {
+            return;
+        }
+        long untilUs = mLastVideoTimeUs + 1_000_000L / Math.max(1, mSettings.frameRate);
+        while (!mHeldAudio.isEmpty() && mHeldAudio.peek().info.presentationTimeUs <= untilUs) {
+            PendingSample audio = mHeldAudio.poll();
+            writeLocked(false, audio.data, audio.info);
+        }
+    }
+
+    /**
+     * Writes a sample to its track, unless it would take the recording past a limit: the
+     * listener is then told, once, and nothing more is written.
+     */
+    @GuardedBy("mMuxerLock")
+    private void writeLocked(boolean video, @NonNull ByteBuffer data,
+            @NonNull MediaCodec.BufferInfo info) {
+        MediaMuxer muxer = mMuxer;
+        if (muxer == null || mLimitReported) {
+            // Past a limit nothing more is written, as MediaRecorder writes nothing more.
+            return;
+        }
+        if (mFirstVideoTimeUs < 0 && video) {
+            mFirstVideoTimeUs = info.presentationTimeUs;
+        }
+        long durationUs = video && mFirstVideoTimeUs >= 0
+                ? info.presentationTimeUs - mFirstVideoTimeUs : 0;
+        long fileBytes = fileBytes(mBytesWritten + info.size, mSamplesWritten + 1);
+        if (reachedLimit(mSettings, fileBytes, durationUs)) {
+            mLimitReported = true;
+            mListener.onLimitReached();
+            return;
+        }
+        muxer.writeSampleData(video ? mVideoTrack : mAudioTrack, data, info);
+        mBytesWritten += info.size;
+        mSamplesWritten++;
+        if (video) {
+            mVideoFrames++;
+        }
+    }
+
+    /**
+     * How large a file of these samples comes out, at most: the size limit is on the file, as
+     * MediaRecorder's is, and the boxes that index the samples are written after them, at the
+     * stop.
+     */
+    @VisibleForTesting
+    static long fileBytes(long sampleBytes, int samples) {
+        return sampleBytes + CONTAINER_BYTES + (long) samples * INDEX_BYTES_PER_SAMPLE;
+    }
+
+    /** Whether a recording this large, and this long in microseconds, has reached a limit. */
+    @VisibleForTesting
+    static boolean reachedLimit(@NonNull Settings settings, long bytes, long durationUs) {
+        return (settings.maxFileSize > 0 && bytes >= settings.maxFileSize)
+                || (settings.maxDurationMillis > 0
+                        && durationUs >= settings.maxDurationMillis * 1_000);
+    }
+
+    /** Logs a drain thread's failure and tells the listener, once. */
+    @WorkerThread
+    private void fail(@NonNull String message, @NonNull RuntimeException error) {
+        Log.e(TAG, message, error);
+        if (!mFailed) {
+            mFailed = true;
+            mListener.onError();
+        }
+    }
+
+    /** Waits a while for a thread to finish, if there is one. */
+    private static void join(@Nullable Thread thread) {
+        if (thread == null) {
+            return;
+        }
+        try {
+            thread.join(STOP_TIMEOUT_MILLIS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A sample that has to wait to be written, copied out of the encoder's buffer. */
+    private static final class PendingSample {
+        /** Whether it is video rather than audio. */
+        final boolean video;
+        /** Its bytes. */
+        @NonNull final ByteBuffer data;
+        /** Its size, timestamp and flags. */
+        @NonNull final MediaCodec.BufferInfo info;
+
+        PendingSample(boolean video, @NonNull ByteBuffer data,
+                @NonNull MediaCodec.BufferInfo info) {
+            this.video = video;
+            ByteBuffer copy = ByteBuffer.allocate(info.size);
+            ByteBuffer source = data.duplicate();
+            source.position(info.offset);
+            source.limit(info.offset + info.size);
+            copy.put(source);
+            copy.flip();
+            this.data = copy;
+            this.info = new MediaCodec.BufferInfo();
+            this.info.set(0, info.size, info.presentationTimeUs, info.flags);
+        }
+    }
+}
