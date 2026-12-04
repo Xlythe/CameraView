@@ -27,6 +27,7 @@
         <attr name="lensFacing" format="enum">
             <enum name="back" value="0"/>
             <enum name="front" value="1"/>
+            <enum name="external" value="2"/>
         </attr>
         <attr name="dynamicRange" format="enum">
             <enum name="sdr" value="0"/>
@@ -72,6 +73,7 @@
         <!-- The colour of the pitch ladder's dash nearest the camera's pitch, while it isn't
              level; green when unset. -->
         <attr name="levelGuideColor" format="color" />
+        <attr name="barcodeHighlightEnabled" format="boolean" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />

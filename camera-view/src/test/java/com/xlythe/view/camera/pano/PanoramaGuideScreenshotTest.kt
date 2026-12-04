@@ -156,6 +156,41 @@ class PanoramaGuideScreenshotTest {
     }
 
     @Test
+    fun aPanoramaTicksOnceAsItComesAllTheWayRound() {
+        var state = sweep(photosphere = false, painted = (0..150 step 15).map { it.toFloat() to 0f })
+        val guide = Ticking()
+        live({ state }, facing = 160f to 0f, guide)
+        val bitmap = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+        val container = layOut(guide)
+
+        container.draw(Canvas(bitmap))
+        assertEquals("partway round isn't a landing", 0, guide.ticks)
+
+        state = sweep(photosphere = false, painted = (0..345 step 15).map { it.toFloat() to 0f })
+            .withStatus(GuideState.COMPLETE)
+        container.draw(Canvas(bitmap))
+        container.draw(Canvas(bitmap))
+        assertEquals("once, however often it's drawn", 1, guide.ticks)
+    }
+
+    @Test
+    fun aPhotosphereCompletingTicksOnlyForItsLastFrame() {
+        var state = sweep(photosphere = true, painted = listOf(0f to 0f))
+        val guide = Ticking()
+        live({ state }, facing = 30f to 0f, guide)
+        val bitmap = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+        val container = layOut(guide)
+        container.draw(Canvas(bitmap))
+
+        state = sweep(photosphere = true, painted = listOf(0f to 0f, 30f to 0f))
+            .withStatus(GuideState.COMPLETE)
+        container.draw(Canvas(bitmap))
+        container.draw(Canvas(bitmap))
+
+        assertEquals(1, guide.ticks)
+    }
+
+    @Test
     fun withAnimationsOffNothingSpins() {
         ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
             .invoke(null, 0f)
@@ -178,10 +213,23 @@ class PanoramaGuideScreenshotTest {
         }
     }
 
+    /** A guide that counts the ticks it sends. */
+    private class Ticking : PanoramaGuideView(RuntimeEnvironment.getApplication()) {
+        /** How many times it has ticked for something found. */
+        var ticks = 0
+
+        override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+            if (feedbackConstant == Haptics.foundFeedback()) {
+                ticks++
+            }
+            return super.performHapticFeedback(feedbackConstant)
+        }
+    }
+
     /** A guide following the clock rather than frozen, reading its state as it draws. */
-    private fun live(state: () -> GuideState?, facing: Pair<Float, Float>): PanoramaGuideView {
-        val context = RuntimeEnvironment.getApplication()
-        val guide = PanoramaGuideView(context)
+    private fun live(state: () -> GuideState?, facing: Pair<Float, Float>,
+                     guide: PanoramaGuideView = PanoramaGuideView(RuntimeEnvironment.getApplication())
+    ): PanoramaGuideView {
         val rotation = SphereMathTest.matrixOf(SphereMathTest.uprightFacing(facing.first, facing.second))
         guide.setSource(object : GuideState.Source {
             override fun getGuideState(): GuideState? = state()

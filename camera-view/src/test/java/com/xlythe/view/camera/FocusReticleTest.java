@@ -63,6 +63,17 @@ public class FocusReticleTest {
     }
 
     @Test
+    public void aLockIsDrawnAsItComesRatherThanAfterTheHold() {
+        reticle.showAt(AREA);
+        idle(Motion.MORPH_MILLIS);
+        shadowOf(reticle).clearWasInvalidated();
+
+        reticle.settle(true);
+
+        assertTrue("redrawn in the locked colour at once", shadowOf(reticle).wasInvalidated());
+    }
+
+    @Test
     public void aFocusThatDidNotLockDoesNotTick() {
         reticle.showAt(AREA);
         idle(Motion.MORPH_MILLIS);
@@ -98,6 +109,31 @@ public class FocusReticleTest {
 
         idle(200);
         assertTrue("then gone at once", !drawsSomething());
+    }
+
+    @Test
+    public void aLockGlowsOnlyFaintlyPastItsStroke() {
+        reticle.showAt(AREA);
+        idle(Motion.MORPH_MILLIS);
+        // At the height of a lock's bloom, the brightest the glow gets.
+        reticle.settle(true);
+
+        Bitmap drawn = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
+        drawn.eraseColor(Color.BLACK);
+        reticle.draw(new Canvas(drawn));
+
+        // The left side of the reticle runs down x = 130; its tick sits on y = 180, inside it.
+        int stroke = brightest(drawn.getPixel(130, 160));
+        int nearby = brightest(drawn.getPixel(127, 180));
+        int beyond = brightest(drawn.getPixel(124, 180));
+        assertTrue("the stroke shows: " + stroke, stroke > 0xC0);
+        assertTrue("3 dp out, a faint glow: " + nearby, nearby < 0x20);
+        assertTrue("6 dp out, none: " + beyond, beyond < 0x08);
+    }
+
+    /** The brightest of a colour's channels. */
+    private static int brightest(int colour) {
+        return Math.max(Color.red(colour), Math.max(Color.green(colour), Color.blue(colour)));
     }
 
     /** Whether the reticle draws anything over a black background. */

@@ -55,7 +55,8 @@ import com.xlythe.view.camera.ui.Scrim;
  * </ul>
  *
  * <p>It moves in the library's visual language: the reticle snaps onto a target on the shared
- * spring, a frame being taken ticks, and the maps sit on the shared scrim. Its strokes stay crisp,
+ * spring, a photosphere's frame being taken ticks, as does a panorama coming all the way round,
+ * and the maps sit on the shared scrim. Its strokes stay crisp,
  * each over a soft shade so it reads on a bright scene, without the glow a finding has. With the
  * system's animations off, nothing spins or pulses.</p>
  */
@@ -205,6 +206,9 @@ public class PanoramaGuideView extends View {
     /** The system's animator duration scale, as of the sweep starting. */
     private float mScale = 1f;
 
+    /** Whether this sweep has ticked for a panorama coming all the way round. */
+    private boolean mCompleteTicked;
+
     public PanoramaGuideView(@NonNull Context context) {
         super(context);
         mStroke.setStyle(Paint.Style.STROKE);
@@ -232,6 +236,7 @@ public class PanoramaGuideView extends View {
         mFlashStart = -1;
         mFlashVersion = -1;
         mAlignedAt = -1;
+        mCompleteTicked = false;
         mScale = Motion.durationScale(getContext());
         invalidate();
     }
@@ -275,6 +280,7 @@ public class PanoramaGuideView extends View {
             drawSphereMap(canvas, state, pose);
         } else {
             drawStrip(canvas, state, pose, now);
+            tickIfComplete(state);
         }
         boolean aligned = false;
         if (pose != null && sweeping) {
@@ -287,6 +293,20 @@ public class PanoramaGuideView extends View {
         drawReticle(canvas, state, aligned, now);
         if (state.photosphere) {
             drawFlash(canvas, state, now);
+        }
+    }
+
+    /**
+     * Ticks once as a panorama comes all the way round, when its strip's outline turns to the
+     * accent. A photosphere's last frame has its own tick, so its completion has none.
+     */
+    private void tickIfComplete(@NonNull GuideState state) {
+        if (state.status != GuideState.COMPLETE || mCompleteTicked) {
+            return;
+        }
+        mCompleteTicked = true;
+        if (mFrozenTime < 0) {
+            Haptics.found(this);
         }
     }
 

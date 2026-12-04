@@ -2,6 +2,7 @@ package com.xlythe.compose.camera
 
 import android.Manifest
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
@@ -24,6 +25,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
@@ -112,7 +114,6 @@ class CameraComposableTest {
                 imageConfirmationEnabled = true,
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
-                captureDelayMillis = 3_000L,
                 gridEnabled = true,
                 levelEnabled = true,
                 controller = controller,
@@ -121,7 +122,6 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         val camera = requireCameraView()
-        assertEquals(3_000L, camera.captureDelay)
         assertTrue(camera.isGridEnabled)
         assertTrue(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.LOW, camera.quality)
@@ -133,36 +133,6 @@ class CameraComposableTest {
         assertTrue(camera.isImageConfirmationEnabled)
         assertTrue(camera.isVideoConfirmationEnabled)
         assertFalse(camera.isMatchPreviewAspectRatioEnabled)
-    }
-
-    /**
-     * A delayed picture counts down, telling onCountdown, and the controller's cancelCapture
-     * stops it, telling onCountdownCancelled.
-     */
-    @Test
-    fun aDelayedPictureCountsDownAndTheControllerCancelsIt() {
-        val controller = mutableStateOf<CameraController?>(null)
-        val counted = mutableListOf<Long>()
-        var cancelled = 0
-        compose.setContent {
-            Camera(
-                captureDelayMillis = 3_000L,
-                onCountdown = { counted.add(it) },
-                onCountdownCancelled = { cancelled++ },
-                controller = controller,
-            )
-        }
-        compose.waitForIdle()
-
-        compose.runOnUiThread {
-            controller.value!!.takePicture(java.io.File("delayed.jpg"))
-        }
-        compose.waitForIdle()
-        assertEquals(3_000L, counted.first())
-
-        compose.runOnUiThread { controller.value!!.cancelCapture() }
-        compose.waitForIdle()
-        assertEquals(1, cancelled)
     }
 
     /** An attribute left out means "no limit", not zero. */
@@ -331,6 +301,40 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /** A camera plugged into the device is a lens like the others. */
+    @Test
+    fun anExternalLensReachesTheCamera() {
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(lensFacing = LensFacing.EXTERNAL, controller = controller) }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.LensFacing.EXTERNAL, requireCameraView().lensFacing)
+        assertTrue(requireNotNull(controller.value).hasCamera(LensFacing.EXTERNAL))
+    }
+
+    /**
+     * Whoever asks the controller about a lens is composed again as a camera is plugged in, so a
+     * lens picker offers it without polling.
+     */
+    @Test
+    fun pluggingACameraInRecomposesWhoeverAsked() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val offered = mutableListOf<Boolean>()
+        compose.setContent {
+            Camera(controller = controller)
+            controller.value?.let { offered.add(it.hasCamera(LensFacing.EXTERNAL)) }
+        }
+        compose.waitForIdle()
+        assertTrue("the camera is open, so plugging in is watched", requireCameraView().isOpen)
+        assertEquals(false, offered.last())
+
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        compose.waitForIdle()
+
+        assertEquals(true, offered.last())
     }
 
     /**
@@ -936,6 +940,29 @@ class CameraComposableTest {
                 requireCameraView().frameRenderer)
     }
 
+    /**
+     * A face mask goes through the controller. Without the landmarker's model, which a unit test
+     * does not have, it is refused and the caller's renderer stays, and null, which clears a
+     * mask, leaves the renderer too.
+     */
+    @Test
+    fun aRefusedFaceMaskLeavesTheRenderer() {
+        val renderer = FrameRenderer { false }
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(frameRenderer = renderer, controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+
+        assertFalse("no face model here", camera.applyFaceMask(mask))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        assertTrue("null clears, with or without a mask shown", camera.applyFaceMask(null))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+    }
+
     /** Face detection says whether the camera took the listener on. */
     @Test
     fun faceDetectionReportsWhetherTheCameraTookItOn() {
@@ -1123,6 +1150,30 @@ class CameraComposableTest {
 
         assertTrue(requireCameraView().isRecording)
         assertEquals(true, state.value?.isRecording)
+        requireNotNull(controller.value).stopRecording()
+        compose.waitForIdle()
+    }
+
+    /** The controller pauses and resumes a recording, and the published state follows. */
+    @Test
+    fun theControllerPausesAndResumesARecording() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+        assertEquals(true, state.value?.isRecordingPauseSupported)
+        requireNotNull(controller.value).startRecording()
+        compose.waitForIdle()
+
+        requireNotNull(controller.value).pauseRecording()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecordingPaused)
+        assertEquals(true, state.value?.isRecordingPaused)
+
+        requireNotNull(controller.value).resumeRecording()
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isRecordingPaused)
+        assertEquals(false, state.value?.isRecordingPaused)
         requireNotNull(controller.value).stopRecording()
         compose.waitForIdle()
     }

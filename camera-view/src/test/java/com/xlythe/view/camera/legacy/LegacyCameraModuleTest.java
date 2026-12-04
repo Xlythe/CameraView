@@ -3,10 +3,12 @@ package com.xlythe.view.camera.legacy;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
@@ -17,6 +19,7 @@ import androidx.exifinterface.media.ExifInterface;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.TransformMath;
 
 import org.junit.After;
 import org.junit.Before;
@@ -26,6 +29,7 @@ import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
@@ -33,6 +37,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
@@ -274,6 +279,60 @@ public class LegacyCameraModuleTest {
         assertEquals("the shadowed camera cannot zoom at all", 1f, module.getZoomRatio(), 0f);
     }
 
+    /**
+     * A tap on the front camera lands where Camera's documented driver-to-view matrix puts the
+     * finger: the sensor's frame mirrored, then turned as setDisplayOrientation turns the preview.
+     * Mapped through the preview's turn instead, a tap landed half a turn from the finger.
+     */
+    @Test
+    public void aFrontCameraTapLandsUnderTheFinger() {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        module.open();
+        assertTrue(module.isUsingFrontFacingCamera());
+        int preview = module.getRelativeCameraOrientation();
+        int areas = module.getAreaOrientation();
+        assertEquals("the preview's turn makes up for the mirror; the areas' doesn't",
+                (360 - areas) % 360, preview);
+
+        int width = 1000;
+        int height = 2000;
+        Matrix driverToView = new Matrix();
+        driverToView.setScale(-1, 1);
+        driverToView.postRotate(preview);
+        driverToView.postScale(width / 2000f, height / 2000f);
+        driverToView.postTranslate(width / 2f, height / 2f);
+        Matrix viewToDriver = new Matrix();
+        assertTrue(driverToView.invert(viewToDriver));
+        // Away from the middle and off the diagonals, where a turn or a flip would show.
+        for (float[] tap : new float[][] {{100, 300}, {800, 400}, {300, 1700}, {900, 1900}}) {
+            float[] driver = tap.clone();
+            viewToDriver.mapPoints(driver);
+            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas,
+                    module.isUsingFrontFacingCamera(), 0.1f);
+            assertEquals("across, for a tap at " + Arrays.toString(tap), driver[0],
+                    area.centerX(), 20);
+            assertEquals("down, for a tap at " + Arrays.toString(tap), driver[1],
+                    area.centerY(), 20);
+        }
+    }
+
+    /** Taps are placed on the preview frame, which this API's areas span. */
+    @Test
+    public void tapsArePlacedOnThePreviewFrame() throws Exception {
+        module.open();
+        Camera.Size size = openCamera().getParameters().getPreviewSize();
+
+        assertEquals(new RectF(0, 0, size.width, size.height), module.getAreaFrame());
+    }
+
+    /** The back camera, which isn't mirrored, maps taps by the same turn as its preview. */
+    @Test
+    public void aBackCameraTapIsMappedByThePreviewsTurn() {
+        module.open();
+        assertFalse(module.isUsingFrontFacingCamera());
+        assertEquals(module.getRelativeCameraOrientation(), module.getAreaOrientation());
+    }
+
     /** Querying zoom before opening must answer rather than throw. */
     @Test
     public void zoomQueriesBeforeOpeningAreSafe() {
@@ -298,6 +357,33 @@ public class LegacyCameraModuleTest {
         assertEquals(-6, module.getMinExposureCompensation());
         assertEquals(6, module.getMaxExposureCompensation());
         assertEquals(0.5f, module.getExposureCompensationStep(), 0f);
+    }
+
+    /**
+     * The presets are the camera's own, a chosen one reaches its parameters by this API's name, one
+     * it lacks leaves it on auto, and no colour temperature is offered.
+     */
+    @Test
+    public void whiteBalancePresetsReachTheCamera() throws Exception {
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO), module.getSupportedWhiteBalances());
+        module.open();
+        Camera.Parameters parameters = openCamera().getParameters();
+        parameters.set("whitebalance-values", "auto,incandescent,daylight");
+        parameters.set("whitebalance", "auto");
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO, CameraView.WhiteBalance.DAYLIGHT,
+                CameraView.WhiteBalance.TUNGSTEN), module.getSupportedWhiteBalances());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+        assertEquals("incandescent", openCamera().getParameters().getWhiteBalance());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
+        assertEquals(CameraView.WhiteBalance.SHADE, module.getWhiteBalance());
+
+        module.setColorTemperature(3000);
+        assertFalse(module.isColorTemperatureSupported());
+        assertEquals(0, module.getMaxColorTemperature());
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
     }
 
     /**
@@ -454,6 +540,56 @@ public class LegacyCameraModuleTest {
         assertEquals(1, requested.size());
         assertTrue("somewhere on the view: " + requested.get(0),
                 requested.get(0).centerX() > 0 && requested.get(0).centerX() < 1080);
+    }
+
+    /**
+     * A camera that can't focus, as a fixed-focus front camera can't, still meters where it is
+     * asked. No autofocus runs, and no focus request is reported, since nothing will answer it.
+     */
+    @Test
+    public void aCameraThatCannotFocusStillMetersWhereItIsAsked() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(1);
+        camera.setParameters(parameters);
+        assertFalse(module.isFocusSupported());
+        List<RectF> requested = new ArrayList<>();
+        cameraView.setFocusListener(new CameraView.FocusListener() {
+            @Override public void onFocusRequested(RectF area) { requested.add(area); }
+            @Override public void onFocusCompleted(RectF area, boolean locked) {}
+        });
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        List<Camera.Area> metered = camera.getParameters().getMeteringAreas();
+        assertNotNull("the area reaches the camera", metered);
+        assertEquals(new Rect(-600, 200, -200, 600), metered.get(0).rect);
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse("nothing to focus", shadowCamera.hasRequestedAutoFocus());
+        assertTrue("no focus is announced that nothing will answer", requested.isEmpty());
+    }
+
+    /** A camera that can neither focus nor meter an area is asked for neither. */
+    @Test
+    public void aCameraThatCanNeitherFocusNorMeterIsAskedNothing() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(0);
+        camera.setParameters(parameters);
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        assertNull(camera.getParameters().getMeteringAreas());
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse(shadowCamera.hasRequestedAutoFocus());
     }
 
     /** A camera that was never opened cannot focus, and says so rather than guessing. */

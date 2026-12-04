@@ -33,10 +33,11 @@ import com.xlythe.view.camera.ui.Palette;
  * <p>Driven by what the camera reports, not by the touch: it appears when the camera takes a
  * request and turns to the locked colour only if the camera says it converged.</p>
  *
- * <p>Drawn in the library's visual language: its stroke is light, with a glow in its own colour
- * over a soft shade, it closes on the point on the shared spring, a lock blooms white-hot with one
- * tick, and it lets go by opening part way back out as it fades. With the system's animations
- * off, each state shows at once.</p>
+ * <p>Drawn in the library's visual language, kept quiet because it comes with every tap: its
+ * stroke is light with a faint glow in its own colour, just past its edge, over a soft shade. It
+ * closes on the point on the shared spring, a lock brightens briefly with one tick, and it lets go
+ * by opening part way back out as it fades. With the system's animations off, each state shows at
+ * once.</p>
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class FocusReticle extends View {
@@ -49,8 +50,20 @@ public class FocusReticle extends View {
     /** How wide the bloom of a lock is in time, either side of it, in milliseconds. */
     private static final float LOCK_BLOOM_MILLIS = 170f;
 
+    /**
+     * How wide the glow round the stroke is before it is blurred: just past the stroke, so it
+     * softens the edge rather than lighting the scene round it.
+     */
+    private static final float GLOW_DP = 3f;
+
+    /** How opaque the glow is: a confirmation, not a light. */
+    private static final float GLOW_ALPHA = 0.25f;
+
     /** How much brighter the glow is at a lock. */
-    private static final float LOCK_GLOW = 0.8f;
+    private static final float LOCK_GLOW = 0.5f;
+
+    /** How far towards white the stroke runs at a lock. */
+    private static final float LOCK_WHITE = 0.4f;
 
     /** How dark the shade under the stroke is, out of 1, so it reads on a bright scene. */
     private static final float SHADE_ALPHA = 0.25f;
@@ -198,6 +211,8 @@ public class FocusReticle extends View {
             mAlpha = 0f;
             mLockedAt = -1;
         });
+        // A lock's colour and bloom show now; nothing animates through the hold to draw them.
+        invalidate();
     }
 
     /**
@@ -325,10 +340,10 @@ public class FocusReticle extends View {
         canvas.drawPath(mPath, mShade);
 
         mBounds.set(mReticle);
-        mLight.drawPathGlow(canvas, mPath, mBounds, mColor, dp(LightLine.EDGE_GLOW_DP),
-                LightLine.EDGE_GLOW_ALPHA * alpha * (1f + LOCK_GLOW * bloom));
+        mLight.drawPathGlow(canvas, mPath, mBounds, mColor, dp(GLOW_DP),
+                GLOW_ALPHA * alpha * (1f + LOCK_GLOW * bloom));
 
-        mPaint.setColor(Palette.mix(mColor, 0xFFFFFFFF, 0.85f * bloom));
+        mPaint.setColor(Palette.mix(mColor, 0xFFFFFFFF, LOCK_WHITE * bloom));
         mPaint.setAlpha(Math.round(255 * alpha * (mColor >>> 24) / 255f));
         canvas.drawPath(mPath, mPaint);
     }
