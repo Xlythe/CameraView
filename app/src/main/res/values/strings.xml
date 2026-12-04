@@ -166,6 +166,22 @@
     <string name="photo_mode_night">Night</string>
     <string name="photo_mode_face_retouch">Face retouch</string>
     <string name="photo_mode_auto">Automatic photo mode</string>
+    <string name="white_balance_auto">AWB</string>
+    <string name="white_balance_daylight">Daylight</string>
+    <string name="white_balance_cloudy">Cloudy</string>
+    <string name="white_balance_shade">Shade</string>
+    <string name="white_balance_twilight">Twilight</string>
+    <string name="white_balance_tungsten">Tungsten</string>
+    <string name="white_balance_fluorescent">Fluorescent</string>
+    <string name="white_balance_warm_fluorescent">Warm fluorescent</string>
+    <!-- A colour temperature the camera balances white for, such as 3200 K -->
+    <string name="white_balance_kelvin">%1$d K</string>
+    <string name="iso_auto">ISO auto</string>
+    <string name="iso_value">ISO %1$d</string>
+    <string name="shutter_auto">Shutter auto</string>
+    <string name="shutter_value">1/%1$d s</string>
+    <string name="iso_auto_reading">Auto ISO %1$d</string>
+    <string name="shutter_auto_reading">Auto 1/%1$d s</string>
     <!-- How many times faster than real time the next recording plays back, such as 10x -->
     <string name="speed">%1$dx</string>
     <!-- How many times slower than real time the next recording plays back, such as 1/8x -->

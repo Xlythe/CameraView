@@ -3,6 +3,8 @@ package com.xlythe.compose.camera
 import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.gl.FaceMask
@@ -42,6 +45,8 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Modifier
 
@@ -110,6 +115,11 @@ class CameraSettingsTest {
             captureDelayMillis = 10_000L
             timeLapseSpeed = 30
             barcodeHighlightEnabled = true
+            whiteBalance = WhiteBalance.TUNGSTEN
+            colorTemperature = 5600
+            colorTint = -12
+            iso = 800
+            exposureTime = 8.milliseconds
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -148,6 +158,58 @@ class CameraSettingsTest {
         assertEquals(10_000L, after.captureDelayMillis)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
+        assertEquals(5600, after.colorTemperature)
+        assertEquals(-12, after.colorTint)
+        assertEquals(800, after.iso)
+        assertEquals(8.milliseconds, after.exposureTime)
+    }
+
+    /** The white balance reaches the camera, and a null temperature hands it back to the preset. */
+    @Test
+    fun theWhiteBalanceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.WhiteBalance.AUTO, requireCameraView().whiteBalance)
+
+        settings.whiteBalance = WhiteBalance.DAYLIGHT
+        settings.colorTemperature = 3200
+        settings.colorTint = 20
+        compose.waitForIdle()
+
+        assertEquals(CameraView.WhiteBalance.DAYLIGHT, requireCameraView().whiteBalance)
+        assertEquals(3200, requireCameraView().colorTemperature)
+        assertEquals(20, requireCameraView().colorTint)
+
+        settings.colorTemperature = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, requireCameraView().colorTemperature)
+    }
+
+    /** The state Camera publishes offers the camera's own white balance presets, as the view does. */
+    @Test
+    fun theStateOffersTheCamerasWhiteBalances() {
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+            CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, intArrayOf(
+                CameraMetadata.CONTROL_AWB_MODE_AUTO,
+                CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+                CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT))
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        val offered = setOf(WhiteBalance.AUTO, WhiteBalance.DAYLIGHT, WhiteBalance.TUNGSTEN)
+
+        awaitUntil { controller.state?.supportedWhiteBalances == offered }
+
+        val camera = requireCameraView()
+        val state = controller.state!!
+        assertEquals(camera.isColorTemperatureSupported, state.isColorTemperatureSupported)
+        assertEquals(camera.minColorTemperature, state.minColorTemperature)
+        assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -164,6 +226,64 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull(settings!!.colorTemperature)
+        assertEquals(CameraView.ISO_AUTO, settings!!.iso)
+        assertNull(settings!!.exposureTime)
+    }
+
+    /**
+     * The ISO and exposure time reach the camera when they change, and back to auto leaves
+     * exposure to it again.
+     */
+    @Test
+    fun theExposureReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.ISO_AUTO, requireCameraView().iso)
+
+        settings.iso = 400
+        settings.exposureTime = 10.milliseconds
+        compose.waitForIdle()
+
+        assertEquals(400, requireCameraView().iso)
+        assertEquals(10_000_000L, requireCameraView().getExposureTime(TimeUnit.NANOSECONDS))
+
+        settings.iso = CameraView.ISO_AUTO
+        settings.exposureTime = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.ISO_AUTO, requireCameraView().iso)
+        assertEquals(CameraView.EXPOSURE_TIME_AUTO,
+                requireCameraView().getExposureTime(TimeUnit.NANOSECONDS))
+    }
+
+    /**
+     * The camera's readings reach onReadings, from the one listener the view keeps while the
+     * caller listens, and stop once it no longer does.
+     */
+    @Test
+    fun theReadingsReachOnReadings() {
+        val settings = CameraSettings()
+        val listening = mutableStateOf(true)
+        val heard = mutableListOf<Int>()
+        compose.setContent {
+            Camera(settings = settings,
+                    onReadings = if (listening.value) { readings -> heard.add(readings.iso) }
+                    else null)
+        }
+        awaitUntil { requireCameraView().isOpen }
+
+        deliverReadings(requireCameraView())
+        compose.waitForIdle()
+        assertEquals(listOf(320), heard)
+
+        listening.value = false
+        compose.waitForIdle()
+        heard.clear()
+        deliverReadings(requireCameraView())
+        compose.waitForIdle()
+        assertTrue("no readings once the caller stops listening", heard.isEmpty())
     }
 
     /**
@@ -475,6 +595,35 @@ class CameraSettingsTest {
         assertFalse(requireCameraView().isShowingFaceMask)
     }
 
+    /**
+     * The remembered controller pauses and resumes a recording, and the state Camera publishes
+     * through it says so.
+     */
+    @Test
+    fun theRememberedControllerPausesAndResumesARecording() {
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        awaitUntil { controller.state != null }
+        assertEquals(true, controller.state?.isRecordingPauseSupported)
+        controller.startRecording()
+        compose.waitForIdle()
+
+        controller.pauseRecording()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecordingPaused)
+        assertEquals(true, controller.state?.isRecordingPaused)
+
+        controller.resumeRecording()
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isRecordingPaused)
+        assertEquals(false, controller.state?.isRecordingPaused)
+        controller.stopRecording()
+        compose.waitForIdle()
+    }
+
     /** A controller from elsewhere, such as a test's fake, still shows a camera run by settings. */
     @Test
     fun anotherControllerStillShowsTheCamera() {
@@ -550,6 +699,17 @@ class CameraSettingsTest {
 
     /** A controller to delegate a fake to, never bound to a camera. */
     private fun rememberlessController(): CameraController = HoistedCameraController()
+
+    /** What a backend does with a frame's readings: hands them to the view. */
+    private fun deliverReadings(view: CameraView) {
+        val method = CameraView::class.java.getDeclaredMethod("onCameraReadings",
+                CameraReadings::class.java)
+        method.isAccessible = true
+        val constructor = CameraReadings::class.java.getDeclaredConstructor(Int::class.java,
+                Long::class.java, Float::class.java, Int::class.java)
+        constructor.isAccessible = true
+        method.invoke(view, constructor.newInstance(320, 16_666_667L, 2f, 5000))
+    }
 
     private fun requireCameraView(): CameraView {
         val found = findCameraView(compose.activity.window.decorView)
