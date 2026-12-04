@@ -8,7 +8,10 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.view.ViewGroup;
 
+import androidx.camera.camera2.impl.DisplayInfoManager;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+
+import com.google.common.util.concurrent.ListenableFuture;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.v2.FakeCamera2;
@@ -19,6 +22,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
 
+import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -141,6 +145,68 @@ public final class FakeCameraXHost {
         sConfigured = true;
         ProcessCameraProvider.configureInstance(
                 androidx.camera.camera2.Camera2Config.defaultConfig());
+    }
+
+    /**
+     * Shuts CameraX's process-wide provider down and forgets the display camera-camera2 found
+     * for it, so the next host configures it afresh against the cameras the shadow lists then and
+     * the display of the test running then.
+     *
+     * <p>Robolectric resets the shadowed camera service between test methods, and between test
+     * classes, but keeps the process, and with it a provider that still describes the cameras of
+     * an earlier test: it cannot bind them. A test that made a host calls this once it is
+     * released, and a test that binds calls it first as well, whatever ran before it.</p>
+     */
+    public static void shutDownCameraX() {
+        // A provider can also come from code under test, which starts CameraX without this host,
+        // so it is shut down whoever configured it.
+        Context application = org.robolectric.RuntimeEnvironment.getApplication();
+        ProcessCameraProvider provider;
+        try {
+            provider = awaitDone(ProcessCameraProvider.getInstance(application));
+        } catch (AssertionError | RuntimeException e) {
+            // A provider that cannot start leaves nothing running to shut down.
+            provider = null;
+        }
+        if (provider != null) {
+            awaitDone(provider.shutdownAsync());
+        }
+        // camera-camera2 looks the display up once per process, through the application that
+        // first started CameraX, and sizes a preview from it the first time one is needed. A
+        // start with no cameras sizes nothing, and once Robolectric replaces that application its
+        // display service lists no displays: the next start with cameras fails, and its retry
+        // waits on a clock Robolectric holds still. Dropping the lookup makes the next start find
+        // the current test's display.
+        DisplayInfoManager.Companion.releaseInstance();
+        sConfigured = false;
+    }
+
+    /**
+     * Idles until the future is done, and returns its value. CameraX finishes some of its work
+     * on the main looper, which only runs here when it is idled.
+     */
+    private static <T> T awaitDone(ListenableFuture<T> future) {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!future.isDone()) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw new AssertionError("CameraX did not finish in time");
+            }
+            idle();
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        }
+        try {
+            return future.get();
+        } catch (ExecutionException error) {
+            throw new AssertionError(error.getCause());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
     }
 
     public HostedCameraView getCameraView() {

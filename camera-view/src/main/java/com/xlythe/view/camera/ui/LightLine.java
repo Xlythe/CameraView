@@ -218,24 +218,91 @@ public final class LightLine {
         int segments = closed ? count : count - 1;
 
         if (glow > 0.004f) {
-            if (Build.VERSION.SDK_INT >= 31 && mBlurredGlow != null
-                    && canvas.isHardwareAccelerated()
-                    && ((BlurredGlow) mBlurredGlow).hasRoom()) {
+            if (canBlur(canvas)) {
                 // A wide, soft bloom under a tight glow, both added to the picture as light.
                 BlurredGlow blurred = (BlurredGlow) mBlurredGlow;
                 Canvas bloom = blurred.begin(true, mBounds);
-                drawPieces(bloom, segments, count, closing, glowWidth * BLOOM_WIDTH,
+                drawPieces(bloom, 0, segments, count, closing, glowWidth * BLOOM_WIDTH,
                         glow * BLOOM_ALPHA, false);
                 blurred.end(true, canvas);
                 Canvas tight = blurred.begin(false, mBounds);
-                drawPieces(tight, segments, count, closing, glowWidth, glow, false);
+                drawPieces(tight, 0, segments, count, closing, glowWidth, glow, false);
                 blurred.end(false, canvas);
                 blurred.next();
             } else {
-                drawStackedGlow(canvas, segments, count, closing, glowWidth, glow);
+                mPiece.rewind();
+                float opacity = appendGlowPath(0, segments, count, closing);
+                strokeStackedGlow(canvas, glowWidth, glow * opacity);
             }
         }
-        drawPieces(canvas, segments, count, closing, core, 1f, true);
+        drawPieces(canvas, 0, segments, count, closing, core, 1f, true);
+    }
+
+    /**
+     * Draws several open lines through the filled points as one light. Their glows share a blur,
+     * so a shape in pieces, such as a code's four brackets, costs what one line does.
+     *
+     * @param ends where each line ends, exclusive, in points; the first starts at 0 and each of
+     *     the others where the one before it ends
+     * @param runs how many lines
+     */
+    public void drawRuns(@NonNull Canvas canvas, @NonNull int[] ends, int runs, float core,
+            float glowWidth, float glow) {
+        int count = runs > 0 ? ends[runs - 1] : 0;
+        if (count < 2) {
+            return;
+        }
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        for (int i = 0; i < count; i++) {
+            minX = Math.min(minX, mPoints[i * 2]);
+            maxX = Math.max(maxX, mPoints[i * 2]);
+            minY = Math.min(minY, mPoints[i * 2 + 1]);
+            maxY = Math.max(maxY, mPoints[i * 2 + 1]);
+        }
+        float pad = glowWidth * BLOOM_WIDTH + BLOOM_BLUR_DP * mDensity * 3;
+        mBounds.set(minX - pad, minY - pad, maxX + pad, maxY + pad);
+
+        if (glow > 0.004f) {
+            if (canBlur(canvas)) {
+                BlurredGlow blurred = (BlurredGlow) mBlurredGlow;
+                Canvas bloom = blurred.begin(true, mBounds);
+                for (int run = 0, start = 0; run < runs; start = ends[run], run++) {
+                    int length = ends[run] - start;
+                    drawPieces(bloom, start, length - 1, length, 1f, glowWidth * BLOOM_WIDTH,
+                            glow * BLOOM_ALPHA, false);
+                }
+                blurred.end(true, canvas);
+                Canvas tight = blurred.begin(false, mBounds);
+                for (int run = 0, start = 0; run < runs; start = ends[run], run++) {
+                    int length = ends[run] - start;
+                    drawPieces(tight, start, length - 1, length, 1f, glowWidth, glow, false);
+                }
+                blurred.end(false, canvas);
+                blurred.next();
+            } else {
+                mPiece.rewind();
+                float opacity = 0f;
+                for (int run = 0, start = 0; run < runs; start = ends[run], run++) {
+                    int length = ends[run] - start;
+                    opacity = Math.max(opacity, appendGlowPath(start, length - 1, length, 1f));
+                }
+                strokeStackedGlow(canvas, glowWidth, glow * opacity);
+            }
+        }
+        for (int run = 0, start = 0; run < runs; start = ends[run], run++) {
+            int length = ends[run] - start;
+            drawPieces(canvas, start, length - 1, length, 1f, core, 1f, true);
+        }
+    }
+
+    /** Whether a glow can be blurred on this canvas, with a pair of nodes still free. */
+    private boolean canBlur(@NonNull Canvas canvas) {
+        return Build.VERSION.SDK_INT >= 31 && mBlurredGlow != null
+                && canvas.isHardwareAccelerated()
+                && ((BlurredGlow) mBlurredGlow).hasRoom();
     }
 
     /**
@@ -294,18 +361,18 @@ public final class LightLine {
     }
 
     /**
-     * Without a blur, the glow is the line drawn wide a few times over, fainter each time, leaving
-     * out the pieces that aren't shown.
+     * Without a blur, the glow is the line drawn wide a few times over, fainter each time. This
+     * adds a line's shown stretches, from point {@code offset} on, to the path the glow strokes.
+     *
+     * @return how opaque the line's most opaque stretch is
      */
-    private void drawStackedGlow(@NonNull Canvas canvas, int segments, int count, float closing,
-            float glowWidth, float glow) {
-        mPiece.rewind();
+    private float appendGlowPath(int offset, int segments, int count, float closing) {
         boolean drawing = false;
         float opacity = 0f;
         for (int s = 0; s < segments; s++) {
-            int a = s;
-            int b = (s + 1) % count;
-            float alpha = Math.min(mAlphas[a], mAlphas[b]) * (b == 0 ? closing : 1f);
+            int a = offset + s;
+            int b = offset + (s + 1) % count;
+            float alpha = Math.min(mAlphas[a], mAlphas[b]) * (b == offset ? closing : 1f);
             if (alpha <= 0.004f) {
                 drawing = false;
                 continue;
@@ -317,36 +384,49 @@ public final class LightLine {
             mPiece.lineTo(mPoints[b * 2], mPoints[b * 2 + 1]);
             opacity = Math.max(opacity, alpha);
         }
+        return opacity;
+    }
+
+    /** Strokes the glow's path a few times over, wider and fainter each time. */
+    private void strokeStackedGlow(@NonNull Canvas canvas, float glowWidth, float glow) {
         mGlowPaint.setColor(mPalette.lead());
         for (int pass = 0; pass < 3; pass++) {
             mGlowPaint.setStrokeWidth(glowWidth * (0.7f + pass * 0.9f));
-            mGlowPaint.setAlpha(Math.round(255 * glow * opacity * (0.3f - pass * 0.09f)));
+            mGlowPaint.setAlpha(Math.round(255 * glow * (0.3f - pass * 0.09f)));
             canvas.drawPath(mPiece, mGlowPaint);
         }
     }
 
-    /** Draws a line piece by piece, each in its own width, opacity and colour. */
-    private void drawPieces(@NonNull Canvas canvas, int segments, int count, float closing,
-            float width, float opacity, boolean isCore) {
+    /**
+     * Draws a line piece by piece, each in its own width, opacity and colour.
+     *
+     * @param offset the line's first point
+     */
+    private void drawPieces(@NonNull Canvas canvas, int offset, int segments, int count,
+            float closing, float width, float opacity, boolean isCore) {
         Paint paint = isCore ? mCorePaint : mGlowPaint;
         int step = isCore ? CORE_PIECE : GLOW_PIECE;
         boolean closes = segments == count;
         int open = closes ? count - 1 : segments;
         for (int start = 0; start < open; start += step) {
-            drawPiece(canvas, paint, start, Math.min(open, start + step), count, width, opacity,
-                    isCore);
+            drawPiece(canvas, paint, offset, start, Math.min(open, start + step), count, width,
+                    opacity, isCore);
         }
         if (closes) {
             // The piece that closes the loop fades in as a lifted loop closes.
-            drawPiece(canvas, paint, count - 1, count, count, width, opacity * closing, isCore);
+            drawPiece(canvas, paint, offset, count - 1, count, count, width, opacity * closing,
+                    isCore);
         }
     }
 
-    /** Draws the points from {@code start} to {@code end} as one path, in their middle's look. */
-    private void drawPiece(@NonNull Canvas canvas, @NonNull Paint paint, int start, int end,
-            int count, float width, float opacity, boolean isCore) {
-        int middle = (start + end) / 2 % count;
-        int after = (middle + 1) % count;
+    /**
+     * Draws the points from {@code start} to {@code end} of the line beginning at point
+     * {@code offset} as one path, in their middle's look.
+     */
+    private void drawPiece(@NonNull Canvas canvas, @NonNull Paint paint, int offset, int start,
+            int end, int count, float width, float opacity, boolean isCore) {
+        int middle = offset + (start + end) / 2 % count;
+        int after = offset + ((start + end) / 2 + 1) % count;
         float alpha = (mAlphas[middle] + mAlphas[after]) * 0.5f * opacity;
         if (alpha <= 0.004f) {
             return;
@@ -362,9 +442,10 @@ public final class LightLine {
         paint.setAlpha(Math.min(255, Math.round(255 * alpha)));
         paint.setStrokeWidth(Math.max(0.5f, width * (mWidths[middle] + mWidths[after]) * 0.5f));
         mPiece.rewind();
-        mPiece.moveTo(mPoints[start * 2], mPoints[start * 2 + 1]);
+        int first = offset + start % count;
+        mPiece.moveTo(mPoints[first * 2], mPoints[first * 2 + 1]);
         for (int i = start + 1; i <= end; i++) {
-            int at = i % count;
+            int at = offset + i % count;
             mPiece.lineTo(mPoints[at * 2], mPoints[at * 2 + 1]);
         }
         canvas.drawPath(mPiece, paint);

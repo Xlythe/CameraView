@@ -196,6 +196,25 @@ public class SlowMotionRecordingTest {
         assertFalse(module.isRecording());
     }
 
+    /**
+     * A recording asked to be a time-lapse too fails, since it cannot play both faster and slower
+     * than it happened.
+     */
+    @Test
+    public void aTimeLapseRefusesSlowMotion() {
+        publishHighSpeed(BACK);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.setSlowMotionFrameRate(240);
+        module.setTimeLapseSpeed(10);
+
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+
+        assertTrue("expected onFailure", failed.get());
+        assertFalse(module.isRecording());
+    }
+
     /** Beside another camera there is no high-speed session to be had, so slow motion fails. */
     @Test
     @Config(sdk = 37, shadows = ShadowConcurrentCameraManager.class)
