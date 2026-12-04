@@ -1177,25 +1177,35 @@ public class LegacyCameraModule extends ICameraModule {
             Log.d(TAG, String.format("Focus: focus=%s, metering=%s", focus, metering));
         }
         if (mCamera != null) {
-            mCamera.cancelAutoFocus();
-
             Camera.Parameters parameters = mCamera.getParameters();
-            if (!parameters.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
-                Log.w(TAG, "Focus not available on this camera");
+            // A fixed-focus camera, as many front cameras are, still meters where it is asked.
+            // Only the focus is left out, and with it the report, since no focus will answer it.
+            List<String> focusModes = parameters.getSupportedFocusModes();
+            boolean focusable = focusModes != null
+                    && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+            boolean meterable = parameters.getMaxNumMeteringAreas() > 0;
+            if (!focusable && !meterable) {
+                Log.w(TAG, "Neither focus nor metering is available on this camera");
                 return;
             }
 
-            parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
-
-            if (parameters.getMaxNumFocusAreas() > 0) {
-                parameters.setFocusAreas(Collections.singletonList(new Camera.Area(focus, 1000)));
+            if (focusable) {
+                mCamera.cancelAutoFocus();
+                parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                if (parameters.getMaxNumFocusAreas() > 0) {
+                    parameters.setFocusAreas(
+                            Collections.singletonList(new Camera.Area(focus, 1000)));
+                }
             }
 
-            if (parameters.getMaxNumMeteringAreas() > 0) {
+            if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
 
             mCamera.setParameters(parameters);
+            if (!focusable) {
+                return;
+            }
             mCamera.autoFocus((success, camera) -> {
                 if (DEBUG) {
                     Log.d(TAG, "AutoFocus: " + success);

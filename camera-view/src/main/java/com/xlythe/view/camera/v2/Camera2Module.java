@@ -2051,8 +2051,11 @@ public class Camera2Module extends ICameraModule {
         }
 
         try {
-            if (!supportsFocus(getActiveCamera())) {
-                Log.w(TAG, "Focus not available on this camera");
+            // A fixed-focus camera, as many front cameras are, still meters where it is asked.
+            // Only the focus is left out, and with it the report, since no focus will answer it.
+            boolean focusable = supportsFocus(getActiveCamera());
+            if (!focusable && !supportsMetering(getActiveCamera())) {
+                Log.w(TAG, "Neither focus nor metering is available on this camera");
                 return;
             }
 
@@ -2074,11 +2077,13 @@ public class Camera2Module extends ICameraModule {
             mActiveSession.setMeteringRectangle(new MeteringRectangle(metering, MeteringRectangle.METERING_WEIGHT_MAX));
             // Watched before the request goes out, because the result that answers it can arrive
             // on the very first frame the new request produces.
-            mIsFocusPending = true;
+            mIsFocusPending = focusable;
             if (!mIsPaused) {
                 mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
             }
-            onFocusRequested(focus);
+            if (focusable) {
+                onFocusRequested(focus);
+            }
         } catch (CameraAccessException | RuntimeException e) {
             // Crashes if the Camera is interacted with while still loading
             Log.e(TAG, "Failed to focus", e);
@@ -3950,6 +3955,13 @@ public class Camera2Module extends ICameraModule {
     private boolean supportsFocus(String cameraId) throws CameraAccessException {
         CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
         Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        return maxRegions != null && maxRegions >= 1;
+    }
+
+    /** Whether this camera's auto-exposure takes a region to meter. */
+    private boolean supportsMetering(String cameraId) throws CameraAccessException {
+        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
         return maxRegions != null && maxRegions >= 1;
     }
 
