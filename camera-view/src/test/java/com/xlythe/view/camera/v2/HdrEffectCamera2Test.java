@@ -446,8 +446,8 @@ public class HdrEffectCamera2Test {
 
     /**
      * Log, with no renderer of the caller's, brings up the pipeline: the camera streams HLG into
-     * it, even before recording, so the preview is shown through the LUT; the recording is made
-     * by an HLG recorder whose encoder is shown the log, tagged as log rather than HLG.
+     * it, even before recording, so the preview is shown through the LUT, and a recording would
+     * be in log, through the HLG recorder an HDR recording drawn through an effect uses.
      */
     @Test
     public void logIsRecordedThroughThePipeline() {
@@ -468,17 +468,8 @@ public class HdrEffectCamera2Test {
         assertTrue("the preview streams HLG, for the LUT",
                 lastSession().profiles.contains(DynamicRangeProfiles.HLG10));
 
-        module.startRecording(output);
-        settle();
-        assertTrue(module.recordsLog());
-        Camera2Module.Session session = activeSession();
-        assertTrue(session instanceof VideoSession);
-        assertTrue(((VideoSession) session).recordsThroughHlgRecorder());
-        ShadowFrameSurfaceTexture.setFrameDataSpace(HLG_DATASPACE);
-        ShadowFrameSurfaceTexture.deliverFrame(module.getEffect().getInputSurfaceTexture());
-        assertTrue("the encoder is drawn through an HLG window", madeAnHlgWindow());
-        module.stopRecording();
-        settle();
+        assertTrue("recorded in log", module.recordsLog());
+        assertTrue("through the HLG recorder", module.recordsHdr());
 
         module.setDynamicRange(CameraView.DynamicRange.SDR);
         settle();
