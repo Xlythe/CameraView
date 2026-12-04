@@ -60,6 +60,41 @@ public final class LinearRawProbe {
         }
     }
 
+    /** That linear raw, developed as an add-on without a profile's look would develop it. */
+    public static Bitmap developWithoutLook(File dng, int sampleSize) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            RawPreview.Found raw = find(channel);
+            return JxlTiles.develop(channel, raw, LinearRaws.of(channel, raw, true, true, false),
+                    sampleSize);
+        }
+    }
+
+    /** Whether that linear raw's profile has a look the add-on renders. */
+    public static boolean hasLook(File dng) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            return LinearRaws.of(channel, find(channel)).look != null;
+        }
+    }
+
+    /**
+     * A DNG's JPEG XL CFA raw developed as an add-on without a profile's look would develop it,
+     * whether or not it is larger than the DNG's other images.
+     */
+    public static Bitmap developCfaWithoutLook(File dng, int sampleSize) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            for (RawPreview.Found raw : RawPreview.candidates(channel, true, false, true)) {
+                if (raw.cfaRaw) {
+                    return JxlTiles.developCfa(channel, raw,
+                            CfaRaws.recipe(channel, raw, true, false), sampleSize);
+                }
+            }
+        }
+        throw new IOException("No JPEG XL CFA raw");
+    }
+
     /**
      * A DNG's JPEG XL CFA raw, demosaiced and developed at a sample size as MediaView develops
      * one, whether or not it is larger than the DNG's other images.
