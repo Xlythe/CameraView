@@ -1549,7 +1549,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 try {
                     CameraManager cameraManager =
                             (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-                    mLenses = Camera2Module.lenses(cameraManager, cameraId);
+                    CameraCharacteristics camera =
+                            cameraManager.getCameraCharacteristics(cameraId);
+                    List<CameraLens> lenses = new ArrayList<>();
+                    for (CameraLens lens : Camera2Module.lenses(cameraManager, cameraId)) {
+                        if (streamsFromLens(camera, cameraManager.getCameraCharacteristics(
+                                lens.getPhysicalCameraId()))) {
+                            lenses.add(lens);
+                        }
+                    }
+                    // A choice of one is no choice.
+                    mLenses = lenses.size() < 2 ? Collections.emptyList()
+                            : Collections.unmodifiableList(lenses);
                 } catch (CameraAccessException | RuntimeException error) {
                     Log.w(TAG, "Unable to read the lenses of camera " + cameraId, error);
                     mLenses = Collections.emptyList();
@@ -1573,22 +1584,38 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return lensesOf(cameraInfo).contains(lens) ? lens.getPhysicalCameraId() : null;
     }
 
-    /**
-     * Draws a use case's stream from one physical lens, where one is picked. The stream asks for
-     * no use case of its own: a lens may list none, though its logical camera does, and the camera
-     * then refuses the session.
-     */
+    /** Draws a use case's stream from one physical lens, where one is picked. */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private static void applyLens(@NonNull ExtendableBuilder<?> builder,
             @Nullable String physicalCameraId) {
-        if (physicalCameraId == null || Build.VERSION.SDK_INT < 28) {
-            return;
+        if (physicalCameraId != null && Build.VERSION.SDK_INT >= 28) {
+            new Camera2Interop.Extender<>(builder).setPhysicalCameraId(physicalCameraId);
         }
-        Camera2Interop.Extender<?> extender =
-                new Camera2Interop.Extender<>(builder).setPhysicalCameraId(physicalCameraId);
-        if (Build.VERSION.SDK_INT >= 33) {
-            extender.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_DEFAULT);
+    }
+
+    /**
+     * Whether CameraX can stream from a lens. Where the camera lists stream use cases, CameraX
+     * gives each stream one, whatever the stream asks for, and a lens that lists none of its own
+     * refuses the session, as the API 37 emulator's do.
+     */
+    @VisibleForTesting
+    static boolean streamsFromLens(@NonNull CameraCharacteristics camera,
+            @NonNull CameraCharacteristics lens) {
+        if (Build.VERSION.SDK_INT < 33 || !contains(
+                camera.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_STREAM_USE_CASE)) {
+            return true;
         }
+        long[] useCases = lens.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+        if (useCases == null) {
+            return false;
+        }
+        for (long useCase : useCases) {
+            if (useCase == CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
