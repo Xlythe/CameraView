@@ -293,7 +293,7 @@ public final class ExtensionDeviceTest {
      * A dim scene, the camera's exposure turned all the way down: night through the library
      * brightens it, and HDR through the library lifts its shadows and brightens it. Run on the
      * back lens, with each mode's own pictures compared with one taken without it a moment
-     * before.
+     * before, and HDR's with one taken a moment after.
      */
     @Test
     public void theLibrarysNightAndHdrBrightenADimScene() throws Exception {
@@ -329,8 +329,21 @@ public final class ExtensionDeviceTest {
                         Assume.assumeTrue("the scene is not dim: " + plainMean, plainMean < 100);
                         assertTrue("night brightens a dim scene", brightened(plainMean, mean));
                     } else {
-                        assertTrue("HDR lifts the shadows", shadows >= plainShadows);
-                        assertTrue("HDR brightens a dim picture", mean > plainMean);
+                        // Against a picture taken just after, at the exposure the burst's frames
+                        // had. The one before can be exposed for longer than both: on the Pixel
+                        // 6 Pro, after the camera's own night, CameraX's exposure was still
+                        // coming down, at 2.5 times the burst's.
+                        camera.setPhotoMode(CameraView.PhotoMode.NONE);
+                        sleep(SETTLE_MILLIS);
+                        takeAndDescribePicture(camera, CameraView.LensFacing.BACK,
+                                CameraView.PhotoMode.NONE, "-dim-after-HDR");
+                        double afterMean = meanLuma(lastPicture);
+                        double afterShadows = shadowLuma(lastPicture);
+                        Log.i(TAG, String.format(Locale.US, "%s dim HDR against the picture"
+                                        + " after it: mean %.1f to %.1f, shadows %.1f to %.1f",
+                                backend, afterMean, mean, afterShadows, shadows));
+                        assertTrue("HDR lifts the shadows", shadows >= afterShadows);
+                        assertTrue("HDR brightens a dim picture", mean > afterMean);
                     }
                 }
             } finally {
