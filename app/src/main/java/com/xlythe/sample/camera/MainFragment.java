@@ -19,6 +19,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xlythe.fragment.camera.CameraFragment;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
@@ -101,6 +102,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private Button mSpeed;
 
+    /** Names the lens every stream comes from, and steps through the camera's lenses on a tap. */
+    @Nullable
+    private Button mLens;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -142,6 +147,7 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
+        mLens = view.findViewById(R.id.lens);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -200,6 +206,16 @@ public class MainFragment extends CameraFragment {
             }
         });
         showSpeed();
+        // Auto, then each lens from the widest, then auto again.
+        mLens.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setLens(nextLens(cameraView.getLenses(), cameraView.getLens()));
+                showLens();
+                // A lens picked holds the zoom at its own, so the presets change with it.
+                showZoomPresets();
+            }
+        });
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -320,6 +336,7 @@ public class MainFragment extends CameraFragment {
         }
         mPalmTimerToggle = null;
         mSpeed = null;
+        mLens = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -336,6 +353,7 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showLens();
     }
 
     @Override
@@ -349,6 +367,37 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showLens();
+    }
+
+    /**
+     * Offers the lens button where the camera in use has a choice of lenses, naming the lens
+     * picked, or auto where the camera switches as it zooms or the lens picked is the other
+     * camera's.
+     */
+    @MainThread
+    private void showLens() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mLens == null) {
+            return;
+        }
+        List<CameraLens> lenses = cameraView.getLenses();
+        CameraLens lens = cameraView.getLens();
+        if (lens == null || !lenses.contains(lens)) {
+            mLens.setText(R.string.lens_auto);
+        } else if (lens.getEquivalentFocalLength() > 0) {
+            mLens.setText(getString(R.string.lens_equivalent, lens.getEquivalentFocalLength()));
+        } else {
+            mLens.setText(getString(R.string.lens_ratio, lens.getZoomRatio()));
+        }
+        mLens.setVisibility(lenses.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** The lens after this one, widest first, from auto and back to auto after the last. */
+    @Nullable
+    private static CameraLens nextLens(List<CameraLens> lenses, @Nullable CameraLens lens) {
+        int next = lenses.indexOf(lens) + 1;
+        return next < lenses.size() ? lenses.get(next) : null;
     }
 
     /**

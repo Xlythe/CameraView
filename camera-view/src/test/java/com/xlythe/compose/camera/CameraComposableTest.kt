@@ -615,6 +615,7 @@ class CameraComposableTest {
         assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
         assertTrue(published.isStabilizationSupported)
         assertFalse(published.isLowLightBoostSupported)
+        assertTrue("a camera with one lens offers no choice", published.lenses.isEmpty())
     }
 
     /** A closed camera has nothing to report, which is not the same as reporting false. */

@@ -81,7 +81,8 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
-cancelCapture() or a tap cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also
+cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean] and lens [one of
+lenses, or null to switch lenses with the zoom]. Camera also
 takes frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
 [CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
 one supports.
@@ -109,7 +110,7 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates and lenses.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -691,6 +692,20 @@ wherever it has got to.
 
 setZoomLevel and getZoomLevel cover the same range as a position from 0 to getMaxZoomLevel, on a
 log scale, for a slider.
+
+getLenses lists the physical lenses behind the camera in use, widest first, from Android 9: its
+ultra-wide, main lens and telephoto, each with its zoom ratio, its focal length and its 35
+mm-equivalent focal length. It is empty where there is no choice. setLens draws the preview,
+pictures and recordings from that lens alone, and the zoom stays at the lens's own ratio until
+setLens(null) lets the camera switch lenses as it zooms again.
+```java
+for (CameraLens lens : mCameraView.getLenses()) {
+  Button button = new Button(context);
+  button.setText(lens.getEquivalentFocalLength() + " mm");
+  button.setOnClickListener(v -> mCameraView.setLens(lens));
+  lensBar.addView(button);
+}
+```
 
 Field of view
 -----------------

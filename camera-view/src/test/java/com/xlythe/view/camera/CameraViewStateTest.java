@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -100,6 +101,18 @@ public class CameraViewStateTest {
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
+    }
+
+    /** A lens picked comes back with the view, and none comes back as none. */
+    @Test
+    public void aPickedLensSurvivesSaveAndRestore() {
+        CameraLens lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f);
+        cameraView.setLens(lens);
+
+        assertEquals(lens, saveAndRestore(cameraView).getLens());
+
+        cameraView.setLens(null);
+        assertNull(saveAndRestore(cameraView).getLens());
     }
 
     /** A capture waiting to be confirmed has to still be waiting on the other side. */

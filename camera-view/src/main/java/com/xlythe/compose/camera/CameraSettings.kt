@@ -12,6 +12,8 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.xlythe.view.camera.CameraLens
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 
 /**
@@ -159,6 +161,12 @@ class CameraSettings {
      */
     var barcodeHighlightEnabled by mutableStateOf(false)
 
+    /**
+     * The lens every stream comes from, one of [CameraState.lenses], or null for the camera to
+     * switch lenses as it zooms. See [CameraView.setLens].
+     */
+    var lens by mutableStateOf<CameraLens?>(null)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -179,6 +187,7 @@ class CameraSettings {
                     it.captureDelayMillis,
                     it.timeLapseSpeed,
                     it.barcodeHighlightEnabled,
+                    it.lens,
                 )
             },
             restore = { saved ->
@@ -214,6 +223,7 @@ class CameraSettings {
                     captureDelayMillis = saved[27] as Long
                     timeLapseSpeed = saved[28] as Int
                     barcodeHighlightEnabled = saved[29] as Boolean
+                    lens = saved[30] as CameraLens?
                 }
             },
         )

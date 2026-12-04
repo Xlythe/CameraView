@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.gl.FaceMask
@@ -108,6 +109,7 @@ class CameraSettingsTest {
             captureDelayMillis = 10_000L
             timeLapseSpeed = 30
             barcodeHighlightEnabled = true
+            lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -145,6 +147,7 @@ class CameraSettingsTest {
         assertEquals(10_000L, after.captureDelayMillis)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f), after.lens)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -161,6 +164,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull("the camera switches lenses unless one is picked", settings!!.lens)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

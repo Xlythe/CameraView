@@ -38,6 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
@@ -228,7 +229,12 @@ data class CameraState(
      */
     val supportedSlowMotionFrameRates: List<Int> = emptyList(),
     /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
-    val isSubjectTrackingSupported: Boolean = false
+    val isSubjectTrackingSupported: Boolean = false,
+    /**
+     * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
+     * where there is no choice. See [CameraView.getLenses].
+     */
+    val lenses: List<CameraLens> = emptyList()
 )
 
 interface CameraController {
@@ -1098,7 +1104,8 @@ private fun CameraView.readCameraState(): CameraState {
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
-        isSubjectTrackingSupported = isSubjectTrackingSupported
+        isSubjectTrackingSupported = isSubjectTrackingSupported,
+        lenses = lenses
     )
 }
 
@@ -1290,6 +1297,7 @@ fun Camera(
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
+        lens = settings.lens,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -2140,6 +2148,7 @@ private fun CameraImpl(
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
+    lens: CameraLens? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2422,6 +2431,10 @@ private fun CameraImpl(
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
+        // Picking one reconfigures the camera, so only a change reaches the view.
+        if (view.lens != lens) {
+            view.lens = lens
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

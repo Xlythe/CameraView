@@ -323,6 +323,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    // The physical lenses behind this camera, widest first, where it has a choice.
+    val lenses = cameraState?.lenses.orEmpty()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -553,6 +555,28 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("View", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (lenses.isNotEmpty()) {
+                // Auto, then each lens from the widest, then auto again. A lens of the other
+                // camera is kept for when it is back, and shown as auto meanwhile.
+                val lens = settings.lens?.takeIf { it in lenses }
+                TextButton(
+                    onClick = {
+                        val index = lens?.let { lenses.indexOf(it) } ?: -1
+                        settings.lens = lenses.getOrNull(index + 1)
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        when {
+                            lens == null -> "Lens: auto"
+                            lens.equivalentFocalLength > 0 -> "Lens: ${lens.equivalentFocalLength} mm"
+                            else -> "Lens: %.1fx".format(lens.zoomRatio)
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         } else {
