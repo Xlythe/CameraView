@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A chip over the preview: a dark scrim, the accent while it's on. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/app_accent" android:state_checked="true" />
+    <item android:color="#80000000" />
+</selector>

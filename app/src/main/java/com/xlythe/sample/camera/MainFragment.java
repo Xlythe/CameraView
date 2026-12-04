@@ -226,7 +226,7 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
-     * Takes pictures for as long as the burst button is held, counting them on the button, and
+     * Takes pictures for as long as the burst button is held, counting them beside its icon, and
      * says how many were filed once it is let go.
      */
     private boolean onBurstTouched(Button burst, MotionEvent event) {
@@ -247,7 +247,7 @@ public class MainFragment extends CameraFragment {
                         if (!isAdded()) {
                             return;
                         }
-                        burst.setText(getString(R.string.btn_burst_count, mSaved));
+                        burst.setText(String.valueOf(mSaved));
                     }
 
                     @Override
@@ -255,7 +255,7 @@ public class MainFragment extends CameraFragment {
                         if (!isAdded()) {
                             return;
                         }
-                        burst.setText(R.string.btn_burst);
+                        burst.setText(null);
                         report(getResources().getQuantityString(
                                 R.plurals.burst_saved, count, count));
                     }

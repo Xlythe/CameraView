@@ -1,13 +1,70 @@
 <resources>
 
-    <!-- Base application theme. -->
+    <!-- Base application theme: light by day, dark at night, with colours from colors.xml. -->
     <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#1E1E1E</item>
-        <item name="colorPrimaryDark">#121212</item>
-        <item name="colorAccent">#388E3C</item>
-        <item name="android:windowBackground">#121212</item>
+        <item name="colorPrimary">@color/app_primary</item>
+        <item name="colorPrimaryDark">@color/app_primary_dark</item>
+        <item name="colorAccent">@color/app_accent</item>
+        <item name="android:windowBackground">@color/app_background</item>
         <item name="textAppearanceHeadline6">@style/TextAppearance.App.Headline6</item>
         <item name="textAppearanceBody2">@style/TextAppearance.App.Body2</item>
+    </style>
+
+    <!-- A feature that's on or off, over the preview: HDR or RAW. -->
+    <style name="CameraChip" parent="Widget.MaterialComponents.Chip.Filter">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">8dp</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="chipBackgroundColor">@color/camera_chip</item>
+        <item name="checkedIconTint">#FFFFFF</item>
+    </style>
+
+    <!-- An icon that's on or off, over the preview: motion photos or the palm timer. -->
+    <style name="CameraToggle">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:gravity">center</item>
+    </style>
+
+    <!-- A round control on the camera's bar. -->
+    <style name="CameraControl">
+        <item name="android:layout_width">56dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:tint">#FFFFFF</item>
+        <item name="android:gravity">center</item>
+    </style>
+
+    <!-- The burst: an icon, with the count beside it while it runs. -->
+    <style name="CameraControl.Burst" parent="Widget.MaterialComponents.Button.TextButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_marginHorizontal">12dp</item>
+        <item name="android:minWidth">56dp</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:maxLines">1</item>
+        <item name="icon">@drawable/ic_burst</item>
+        <item name="iconTint">#FFFFFF</item>
+        <item name="iconPadding">4dp</item>
+    </style>
+
+    <!-- The shutter: a white ring round the camera icon. -->
+    <style name="CameraShutter" parent="Widget.MaterialComponents.Button">
+        <item name="android:layout_width">72dp</item>
+        <item name="android:layout_height">72dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="cornerRadius">36dp</item>
+        <item name="strokeColor">#FFFFFF</item>
+        <item name="strokeWidth">4dp</item>
+        <item name="backgroundTint">@color/app_accent</item>
+        <item name="icon">@drawable/ic_shutter</item>
+        <item name="iconSize">32dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconTint">#FFFFFF</item>
     </style>
 
     <!-- One of the viewer's choices along its bottom bar. -->

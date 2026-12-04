@@ -39,7 +39,8 @@ public class MainActivity extends AppCompatActivity {
         NavHostFragment navHostFragment = (NavHostFragment) getSupportFragmentManager().findFragmentById(R.id.nav_host_fragment);
         assert navHostFragment != null;
         NavController navController = navHostFragment.getNavController();
-        mAppBarConfiguration = new AppBarConfiguration.Builder(R.id.main_fragment, R.id.stream_fragment, R.id.resizing_fragment, R.id.panorama_fragment, R.id.qr_code_fragment, R.id.viewer_fragment)
+        mAppBarConfiguration = new AppBarConfiguration.Builder(R.id.main_fragment, R.id.panorama_fragment,
+                R.id.qr_code_fragment, R.id.stream_fragment, R.id.wear_fragment)
                 .setOpenableLayout(drawerLayout)
                 .build();
         // The toolbar is the action bar, so that screens can add actions to it, such as the

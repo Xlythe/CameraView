@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,6 +27,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,8 +36,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -47,7 +52,6 @@ import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,7 +61,9 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -69,7 +75,6 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -115,14 +120,15 @@ import java.io.File
 private const val MAX_BURST_PICTURES = 50
 
 /** The screens; the editor is reached from the viewer, not the drawer. */
-enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
-    SIMPLE("Simple Demo"),
-    STREAM("Stream Demo"),
-    RESIZING("Resizing Demo"),
-    PANORAMA("Panorama Demo"),
-    QR_CODE("QR Code Demo"),
-    VIEWER("Media Demo"),
-    EDITOR("Edit", inDrawer = false)
+enum class DemoScreen(val title: String, val inDrawer: Boolean = true, val hasBar: Boolean = true) {
+    SIMPLE("Camera"),
+    PANORAMA("Panorama"),
+    QR_CODE("Scan"),
+    STREAM("Stream"),
+    // Opened from the camera's last capture, with a way back to it.
+    VIEWER("Viewer", inDrawer = false),
+    // The editor has its own bar, with undo, redo and save.
+    EDITOR("Edit", inDrawer = false, hasBar = false)
 }
 
 /**
@@ -149,13 +155,10 @@ class MainActivity : ComponentActivity() {
                     drawerState = drawerState,
                     gesturesEnabled = currentScreen.inDrawer,
                     drawerContent = {
-                        ModalDrawerSheet(
-                            drawerContainerColor = Color(0xFF1E1E1E),
-                            drawerContentColor = Color.White
-                        ) {
+                        ModalDrawerSheet {
                             Spacer(Modifier.height(32.dp))
                             Text(
-                                text = "Camera Demo",
+                                text = "CameraView",
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
@@ -173,7 +176,6 @@ class MainActivity : ComponentActivity() {
                                         when (screen) {
                                             DemoScreen.SIMPLE -> Icon(Icons.Default.CameraAlt, contentDescription = null)
                                             DemoScreen.STREAM -> Icon(Icons.Default.Videocam, contentDescription = null)
-                                            DemoScreen.RESIZING -> Icon(Icons.Default.Transform, contentDescription = null)
                                             DemoScreen.PANORAMA -> Icon(Icons.Default.Panorama, contentDescription = null)
                                             DemoScreen.QR_CODE -> Icon(Icons.Default.QrCode, contentDescription = null)
                                             DemoScreen.VIEWER -> Icon(Icons.Default.PhotoLibrary, contentDescription = null)
@@ -181,33 +183,33 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                                    colors = NavigationDrawerItemDefaults.colors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = Color.White,
-                                        selectedIconColor = Color.White,
-                                        unselectedTextColor = Color(0xFFB0B0B0),
-                                        unselectedIconColor = Color(0xFFB0B0B0)
-                                    )
                                 )
                             }
                         }
                     }
                 ) {
+                    if (currentScreen == DemoScreen.VIEWER) {
+                        BackHandler { currentScreen = DemoScreen.SIMPLE }
+                    }
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
-                        containerColor = Color(0xFF121212),
                         topBar = {
-                            // The editor has its own bar, with undo, redo and save.
-                            if (currentScreen.inDrawer) CenterAlignedTopAppBar(
-                                title = { 
+                            if (currentScreen.hasBar) CenterAlignedTopAppBar(
+                                title = {
                                     Text(
                                         text = currentScreen.title,
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = Color.White)
-                                    ) 
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
                                 },
                                 navigationIcon = {
-                                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                        Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color.White)
+                                    if (currentScreen.inDrawer) {
+                                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                            Icon(Icons.Default.Menu, contentDescription = "Menu")
+                                        }
+                                    } else {
+                                        IconButton(onClick = { currentScreen = DemoScreen.SIMPLE }) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                        }
                                     }
                                 },
                                 actions = {
@@ -217,13 +219,10 @@ class MainActivity : ComponentActivity() {
                                             viewerUri = editable
                                             currentScreen = DemoScreen.EDITOR
                                         }) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White)
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit")
                                         }
                                     }
-                                },
-                                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                    containerColor = Color(0xFF1E1E1E)
-                                )
+                                }
                             )
                         }
                     ) { innerPadding ->
@@ -238,7 +237,6 @@ class MainActivity : ComponentActivity() {
                                     currentScreen = DemoScreen.VIEWER
                                 })
                                 DemoScreen.STREAM -> StreamDemoScreen()
-                                DemoScreen.RESIZING -> ResizingDemoScreen()
                                 DemoScreen.PANORAMA -> PanoramaDemoScreen()
                                 DemoScreen.QR_CODE -> QrCodeDemoScreen()
                                 DemoScreen.VIEWER -> ViewerDemoScreen(
@@ -301,7 +299,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
-    var uiStatusText by remember { mutableStateOf("") }
+    // How many pictures the burst under way has taken, shown beside its icon.
+    var burstCount by remember { mutableStateOf(0) }
 
     val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionsMap ->
@@ -322,12 +321,15 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             return@LaunchedEffect
         }
         burstDirectory.listFiles()?.forEach { it.delete() }
-        var taken = 0
+        burstCount = 0
         controller.startBurst(
             burstDirectory,
             MAX_BURST_PICTURES,
-            onImageCaptured = { uiStatusText = "Burst: ${++taken}" },
-            onFinished = { count -> uiStatusText = "Burst took $count pictures" }
+            onImageCaptured = { burstCount++ },
+            onFinished = { count ->
+                burstCount = 0
+                Toast.makeText(context, "Burst took $count pictures", Toast.LENGTH_SHORT).show()
+            }
         )
     }
 
@@ -337,22 +339,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (uiStatusText.isNotEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = uiStatusText,
-                    modifier = Modifier.padding(16.dp).align(Alignment.CenterHorizontally),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, color = Color.White)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-
         if (hasRequiredPermissions) {
             // The volume keys take pictures here, as in a phone's camera app, and held they
             // record. Keys reach whatever holds the focus, so the camera takes it.
@@ -375,101 +361,47 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     controller = cameraController,
                     modifier = Modifier.fillMaxSize(),
                     onGesture = { cameraController.toggleCamera() },
-                    onImageConfirmation = { uiStatusText = "Confirm Image?" },
                     onImageSaved = { uri ->
-                        uiStatusText = "Saved: $uri"
                         lastSaved = uri
                         Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
                     },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" },
-                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
-                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
+                    onImageCaptureFailed = {
+                        Toast.makeText(context, "The picture failed", Toast.LENGTH_SHORT).show()
+                    },
+                    onVideoSaved = { uri -> lastSaved = uri },
+                    onVideoCaptureFailed = {
+                        Toast.makeText(context, "The recording failed", Toast.LENGTH_SHORT).show()
+                    }
                 )
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                Button(
-                    onClick = { cameraController.toggleCamera() },
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                ) {
-                    Icon(Icons.Default.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Toggle Camera", fontWeight = FontWeight.SemiBold)
-                }
-
-                // Held rather than tapped, so it reports presses instead of clicks.
-                FilledTonalIconButton(
-                    onClick = {},
-                    enabled = cameraState != null,
-                    interactionSource = burstInteractions
-                ) {
-                    Icon(Icons.Default.BurstMode, contentDescription = "Burst")
-                }
-
-                FilledTonalIconButton(
-                    onClick = {
-                        if (recording) cameraController.stopRecording() else cameraController.startRecording()
-                    },
-                    enabled = cameraState != null
-                ) {
-                    Icon(
-                        if (recording) Icons.Default.Stop else Icons.Default.Videocam,
-                        contentDescription = if (recording) "Stop recording" else "Record"
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        uiStatusText = "Capturing..."
-                        cameraController.takePicture()
-                    },
-                    enabled = cameraState != null,
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Take Picture", fontWeight = FontWeight.SemiBold)
-                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            // Feature toggles, each shown where the camera can do it.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (rawSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
-                            })
-                        Text("RAW", color = Color.White)
-                    }
-                }
                 if (hdrSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
-                            })
-                        Text("HDR", color = Color.White)
-                    }
+                    FilterChip(
+                        selected = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                        onClick = {
+                            settings.pictureFormat =
+                                if (settings.pictureFormat == PictureFormat.ULTRA_HDR) PictureFormat.JPEG
+                                else PictureFormat.ULTRA_HDR
+                        },
+                        label = { Text("HDR") })
+                }
+                if (rawSupported) {
+                    FilterChip(
+                        selected = settings.pictureFormat == PictureFormat.RAW_JPEG,
+                        onClick = {
+                            settings.pictureFormat =
+                                if (settings.pictureFormat == PictureFormat.RAW_JPEG) PictureFormat.JPEG
+                                else PictureFormat.RAW_JPEG
+                        },
+                        label = { Text("RAW") })
                 }
                 if (slowMotionFrameRates.isNotEmpty()) {
                     // Read when a recording starts, so it is fixed while one is under way.
@@ -484,7 +416,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -494,19 +427,62 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         onCheckedChange = { settings.motionPhotoEnabled = it }) {
                         Icon(
                             if (settings.motionPhotoEnabled) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
-                            contentDescription = "Motion photo",
-                            tint = Color.White
+                            contentDescription = "Motion photo"
                         )
                     }
                 }
-                Button(
-                    onClick = { lastSaved?.let(onView) },
-                    enabled = lastSaved != null,
-                    shape = RoundedCornerShape(20.dp)
+            }
+
+            // The camera's bar: the last capture, a burst, the shutter, a recording and the lens.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { lastSaved?.let(onView) }, enabled = lastSaved != null) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "View the last capture")
+                }
+
+                // Held rather than tapped, so it reports presses instead of clicks.
+                FilledTonalButton(
+                    onClick = {},
+                    enabled = cameraState != null,
+                    interactionSource = burstInteractions,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("View", fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.BurstMode, contentDescription = "Burst")
+                    if (burstCount > 0) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("$burstCount", maxLines = 1)
+                    }
+                }
+
+                // The shutter: a ring round the camera icon.
+                Button(
+                    onClick = { cameraController.takePicture() },
+                    enabled = cameraState != null,
+                    shape = CircleShape,
+                    border = BorderStroke(4.dp, MaterialTheme.colorScheme.onBackground),
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = "Take a picture", modifier = Modifier.size(32.dp))
+                }
+
+                FilledTonalIconButton(
+                    onClick = {
+                        if (recording) cameraController.stopRecording() else cameraController.startRecording()
+                    },
+                    enabled = cameraState != null
+                ) {
+                    Icon(
+                        if (recording) Icons.Default.Stop else Icons.Default.Videocam,
+                        contentDescription = if (recording) "Stop recording" else "Record"
+                    )
+                }
+
+                IconButton(onClick = { cameraController.toggleCamera() }) {
+                    Icon(Icons.Default.Cameraswitch, contentDescription = "Switch lens")
                 }
             }
         } else {
@@ -589,61 +565,6 @@ fun StreamDemoScreen() {
     }
 }
 
-@RequiresPermission(Manifest.permission.CAMERA)
-@Composable
-fun ResizingDemoScreen() {
-    val cameraController = rememberCameraController()
-    var isResized by remember { mutableStateOf(false) }
-    var hasRequiredPermissions by remember { mutableStateOf(false) }
-
-    val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionsMap ->
-        hasRequiredPermissions = Permissions.REQUIRED_PERMISSIONS.all { permissionsMap[it] == true }
-    }
-
-    LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
-
-    val boxPadding by animateDpAsState(targetValue = if (isResized) 16.dp else 0.dp, animationSpec = tween(400), label = "padding")
-    val boxWidth by animateDpAsState(targetValue = if (isResized) 180.dp else 360.dp, animationSpec = tween(400), label = "width")
-    val boxHeight by animateDpAsState(targetValue = if (isResized) 120.dp else 500.dp, animationSpec = tween(400), label = "height")
-    val horizontalBias by animateFloatAsState(targetValue = if (isResized) 1f else 0f, animationSpec = tween(400), label = "hBias")
-    val verticalBias by animateFloatAsState(targetValue = if (isResized) 1f else -1f, animationSpec = tween(400), label = "vBias")
-    val cornerRadius by animateDpAsState(targetValue = if (isResized) 12.dp else 24.dp, animationSpec = tween(400), label = "cornerRadius")
-
-    Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        if (hasRequiredPermissions) {
-            Box(
-                modifier = Modifier
-                    .size(width = boxWidth, height = boxHeight)
-                    .align(androidx.compose.ui.BiasAlignment(horizontalBias, verticalBias))
-                    .padding(boxPadding)
-                    .clip(RoundedCornerShape(cornerRadius))
-            ) {
-                Camera(
-                    controller = cameraController,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Button(
-                onClick = { isResized = !isResized },
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF757575))
-            ) {
-                Text("Resize")
-            }
-        } else {
-            Button(
-                onClick = { permissionLauncher.launch(allPermissions) },
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Text("Request Permission")
-            }
-        }
-    }
-}
-
 /**
  * Sweeps a panorama or a photosphere. The camera draws the guide over its own preview, so this is
  * only the controls and the result.
@@ -673,14 +594,14 @@ fun PanoramaDemoScreen() {
     }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+            colors = CardDefaults.cardColors(),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = status,
                 modifier = Modifier.padding(16.dp).align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, color = Color.White)
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
             )
         }
 
@@ -775,19 +696,6 @@ fun QrCodeDemoScreen() {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Barcodes detected: ${detectedBarcodes.size}",
-                modifier = Modifier.padding(16.dp).align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, color = Color.White)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
 
         if (hasRequiredPermissions) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
@@ -897,7 +805,7 @@ fun ViewerDemoScreen(initialUri: Uri?, onEditable: (Uri?) -> Unit = {}) {
                 onFailed = { status = "" }
             )
             if (status.isNotEmpty()) {
-                Text(status, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                Text(status, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.align(Alignment.Center).padding(24.dp))
             }
         }
         Row(
@@ -908,7 +816,7 @@ fun ViewerDemoScreen(initialUri: Uri?, onEditable: (Uri?) -> Unit = {}) {
             Button(onClick = { picker.launch(arrayOf("image/*", "video/*", "audio/*")) }) { Text("Open") }
             if ((shown == MediaView.PHOTOSPHERE || shown == MediaView.SPHERICAL_VIDEO) && hasRotationSensor) {
                 Checkbox(checked = gyroscope, onCheckedChange = { gyroscope = it })
-                Text("Gyro", color = Color.White)
+                Text("Gyro")
             }
         }
     }

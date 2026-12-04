@@ -1,14 +1,13 @@
 <resources>
 
     <string name="app_name">Camera</string>
-    <string name="app_name_main">Simple Demo</string>
-    <string name="app_name_stream">Stream Demo</string>
+    <string name="app_name_main">Camera</string>
+    <string name="app_name_stream">Stream</string>
     <!-- Turns live captions of what the microphone hears on and off -->
     <string name="stream_captions">CC</string>
-    <string name="app_name_resizing">Resizing Demo</string>
-    <string name="app_name_qr_code">QR Code Demo</string>
+    <string name="app_name_qr_code">Scan</string>
     <string name="app_name_wear">Wear Companion</string>
-    <string name="app_name_panorama">Panorama Demo</string>
+    <string name="app_name_panorama">Panorama</string>
     <string name="panorama_mode_flat">Panorama</string>
     <string name="panorama_mode_sphere">Photosphere</string>
     <string name="panorama_hint_flat">Turn slowly on the spot, keeping the arrows on the line</string>
@@ -19,8 +18,7 @@
     <string name="panorama_result">%1$d × %2$d</string>
     <string name="panorama_saved">Saved to the gallery. Tap it to look around.</string>
     <string name="panorama_image_description">The saved panorama</string>
-    <string name="app_name_effect">Effect Demo</string>
-    <string name="app_name_viewer">Media Demo</string>
+    <string name="app_name_viewer">Viewer</string>
     <string name="app_name_editor">Edit</string>
     <string name="wear_status_idle">Open the companion app on your watch</string>
     <string name="wear_status_opening">Connecting to the watch…</string>
@@ -35,7 +33,6 @@
 
     <string name="btn_capture">Capture</string>
     <string name="btn_burst">Burst</string>
-    <string name="btn_burst_count">Burst (%1$d)</string>
     <plurals name="burst_saved">
         <item quantity="one">Burst saved %1$d picture</item>
         <item quantity="other">Burst saved %1$d pictures</item>
@@ -47,7 +44,8 @@
     <string name="btn_done">Done</string>
     <string name="btn_back">Back</string>
     <!-- Opens the last picture taken in the viewer -->
-    <string name="btn_view">View</string>
+    <string name="btn_view">View the last capture</string>
+    <string name="btn_switch_lens">Switch lens</string>
     <!-- Takes a DNG beside each JPEG -->
     <string name="raw">RAW</string>
     <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can

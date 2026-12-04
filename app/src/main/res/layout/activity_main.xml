@@ -17,7 +17,7 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="?actionBarSize"
-            android:background="#1E1E1E"
+            android:background="?attr/colorPrimary"
             android:theme="@style/ThemeOverlay.MaterialComponents.Dark.ActionBar"
             app:titleTextColor="#FFFFFF" />
 
@@ -36,10 +36,7 @@
         android:layout_width="wrap_content"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:background="#1E1E1E"
         android:fitsSystemWindows="true"
-        app:itemIconTint="#FFFFFF"
-        app:itemTextColor="#FFFFFF"
         app:menu="@menu/nav"
         app:headerLayout="@layout/header_navigation_drawer" />
 

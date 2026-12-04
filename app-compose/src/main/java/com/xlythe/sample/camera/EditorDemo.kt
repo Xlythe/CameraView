@@ -55,7 +55,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -267,7 +266,6 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
             },
             // MainActivity's Scaffold already keeps the screen clear of the status bar.
             windowInsets = WindowInsets(0),
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF1E1E1E)),
         )
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             val shown = preview
@@ -413,7 +411,7 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                 }
             }
         }
-        TabRow(selectedTabIndex = tool.ordinal, containerColor = Color(0xFF1E1E1E)) {
+        TabRow(selectedTabIndex = tool.ordinal) {
             Tool.entries.forEach { each ->
                 Tab(
                     selected = tool == each,
