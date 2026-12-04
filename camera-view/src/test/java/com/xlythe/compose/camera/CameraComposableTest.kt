@@ -1157,6 +1157,30 @@ class CameraComposableTest {
         compose.waitForIdle()
     }
 
+    /** The controller pauses and resumes a recording, and the published state follows. */
+    @Test
+    fun theControllerPausesAndResumesARecording() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+        assertEquals(true, state.value?.isRecordingPauseSupported)
+        requireNotNull(controller.value).startRecording()
+        compose.waitForIdle()
+
+        requireNotNull(controller.value).pauseRecording()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecordingPaused)
+        assertEquals(true, state.value?.isRecordingPaused)
+
+        requireNotNull(controller.value).resumeRecording()
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isRecordingPaused)
+        assertEquals(false, state.value?.isRecordingPaused)
+        requireNotNull(controller.value).stopRecording()
+        compose.waitForIdle()
+    }
+
     /** A filed recording reaches the onVideoSaved the latest composition passed. */
     @Test
     fun aRecordingWithoutAFileIsReportedByUriToTheLatestCallback() {

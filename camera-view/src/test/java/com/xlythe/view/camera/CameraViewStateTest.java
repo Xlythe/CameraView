@@ -79,6 +79,9 @@ public class CameraViewStateTest {
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
+        cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        cameraView.setColorTemperature(4500);
+        cameraView.setColorTint(-12);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
         cameraView.setShutterSound(0x7f120001);
@@ -100,6 +103,9 @@ public class CameraViewStateTest {
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
+        assertEquals(4500, restored.getColorTemperature());
+        assertEquals(-12, restored.getColorTint());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());

@@ -393,6 +393,148 @@ public class LegacyCaptureTest {
         assertFalse("stopping has to leave it not recording", module.isRecording());
     }
 
+    /** A recording pauses and resumes through the view, into the same recorder. */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingPausesAndResumesIntoTheSameRecorder() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertTrue(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+        cameraView.pauseRecording();
+        assertTrue(cameraView.isRecordingPaused());
+        assertTrue("a paused recording is still recording", cameraView.isRecording());
+        assertTrue(recorder.isPaused());
+        assertEquals("pausing twice pauses once", 1, recorder.getPauseCount());
+
+        cameraView.resumeRecording();
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertFalse(recorder.isPaused());
+        assertEquals("resuming twice resumes once", 1, recorder.getResumeCount());
+        assertEquals("the same recorder carries on",
+                recorder, Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder()));
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause: it carries on, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertFalse(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
+     * answers while it records, not a speed set since.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTimeLapseDoesNotPause() throws IOException {
+        cameraView.setTimeLapseSpeed(10);
+        cameraView.open();
+        idle();
+        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.setTimeLapseSpeed(1);
+        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+        assertTrue("the next recording, at normal speed, pauses",
+                cameraView.isRecordingPauseSupported());
+    }
+
+    /** A recording stopped while paused is delivered, and the next one starts unpaused. */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingStoppedWhilePausedIsDelivered() throws IOException {
+        AtomicReference<File> captured = new AtomicReference<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+
+            @Override public void onVideoCaptured(File file) {
+                captured.set(file);
+            }
+
+            @Override public void onFailure() {}
+        });
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.pauseRecording();
+
+        cameraView.stopRecording();
+        idle();
+
+        assertEquals(file, captured.get());
+        assertFalse(cameraView.isRecording());
+        assertFalse(cameraView.isRecordingPaused());
+        File next = File.createTempFile("legacy", ".mp4");
+        next.deleteOnExit();
+        cameraView.startRecording(next);
+        idle();
+        assertFalse("the next recording starts unpaused", cameraView.isRecordingPaused());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertFalse(recorder.isPaused());
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /** With nothing recording there is nothing to pause, and nothing to resume. */
+    @Test
+    public void pausingWithNothingRecordingDoesNothing() {
+        cameraView.open();
+        idle();
+
+        cameraView.pauseRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertNull("no recorder was made", ShadowGeotaggingMediaRecorder.getLastRecorder());
+    }
+
     /**
      * A time-lapse is kept by the recorder, since the camera hands its frames straight to it:
      * told to capture one frame in the speed's worth of the profile's rate, and given no
