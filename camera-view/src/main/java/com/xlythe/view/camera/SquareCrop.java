@@ -65,7 +65,8 @@ final class SquareCrop {
      */
     @AnyThread
     static boolean crop(@NonNull File file, int quality) {
-        File cropped = new File(file.getParentFile(), file.getName() + ".square");
+        // Named with the picture's own extension, which is how its metadata's format is told.
+        File cropped = new File(file.getParentFile(), "square-" + file.getName());
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;

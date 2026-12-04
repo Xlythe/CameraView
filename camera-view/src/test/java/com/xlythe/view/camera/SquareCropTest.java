@@ -11,6 +11,7 @@ import android.graphics.Rect;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -18,6 +19,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLog;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -31,6 +33,12 @@ import java.io.OutputStream;
 public class SquareCropTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
+
+    @Before
+    public void showTheLog() {
+        // A crop that fails says why only in the log.
+        ShadowLog.stream = System.out;
+    }
 
     @Test
     public void theSquareIsCentred() {
@@ -75,7 +83,8 @@ public class SquareCropTest {
         Bitmap bitmap = BitmapFactory.decodeFile(file.getPath());
         int edge = bitmap.getPixel(12, 150);
         assertTrue("the centre is what is left", Color.green(edge) > Color.red(edge));
-        assertFalse("nothing is left beside it", new File(file.getPath() + ".square").exists());
+        assertFalse("nothing is left beside it",
+                new File(file.getParentFile(), "square-" + file.getName()).exists());
     }
 
     @Test
