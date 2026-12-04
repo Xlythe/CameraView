@@ -4812,7 +4812,7 @@ public class CameraView extends FrameLayout {
      * @hide
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @AnyThread
+    @MainThread
     public void addSoundProcessor(@NonNull PcmProcessor processor) {
         mProAudio.addProcessor(processor);
     }
@@ -4823,7 +4823,7 @@ public class CameraView extends FrameLayout {
      * @hide
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    @AnyThread
+    @MainThread
     public void removeSoundProcessor(@NonNull PcmProcessor processor) {
         mProAudio.removeProcessor(processor);
     }
