@@ -947,6 +947,15 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Called on the main thread once a recording has been reported: its file to its listeners,
+     * or its failure, or held for the user to confirm. A backend that held work back so as not
+     * to delay the file does it now.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void onVideoReported() {}
+
+    /**
      * Records the camera's motion with each video, or null before the first one. Volatile, as
      * the camera's threads tell it of frames.
      */
