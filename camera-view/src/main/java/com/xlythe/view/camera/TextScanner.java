@@ -17,7 +17,6 @@ import androidx.annotation.WorkerThread;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.xlythe.view.camera.stream.VideoRecorder;
-import com.xlythe.view.camera.text.MlKitText;
 import com.xlythe.view.camera.text.RecognizedText;
 import com.xlythe.view.camera.text.TextRecognizer;
 

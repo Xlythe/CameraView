@@ -12,7 +12,6 @@ import androidx.camera.core.ExperimentalGetImage;
 import androidx.camera.core.ImageProxy;
 
 import com.google.mlkit.vision.common.InputImage;
-import com.xlythe.view.camera.text.MlKitText;
 import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.util.concurrent.Executor;

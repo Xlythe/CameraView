@@ -33,7 +33,7 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  */
 @AnyThread
 final class CameraSounds {
-    /** The sounds a camera plays, of the four {@link MediaActionSound} has. */
+    /** The sounds a camera plays for a capture, of the four {@link MediaActionSound} has. */
     @IntDef({
             MediaActionSound.SHUTTER_CLICK,
             MediaActionSound.START_VIDEO_RECORDING,
@@ -66,6 +66,7 @@ final class CameraSounds {
             mSound.load(MediaActionSound.SHUTTER_CLICK);
             mSound.load(MediaActionSound.START_VIDEO_RECORDING);
             mSound.load(MediaActionSound.STOP_VIDEO_RECORDING);
+            mSound.load(MediaActionSound.FOCUS_COMPLETE);
         }
         if (mShutterSoundRes != 0 && mShutterSoundPool == null) {
             loadShutterSound(context.getApplicationContext(), mShutterSoundRes);
@@ -115,6 +116,20 @@ final class CameraSounds {
             mShutterSoundId = sampleId;
         } else {
             Log.w(TAG, "Could not load the shutter sound; the platform's click plays instead");
+        }
+    }
+
+    /**
+     * Plays the platform's short focus beep, as a count's tick, only where the caller asked for
+     * sounds: no law requires a tick.
+     */
+    synchronized void playTick(@NonNull Context context, boolean wanted) {
+        if (!wanted) {
+            return;
+        }
+        load(context);
+        if (mSound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            mSound.play(MediaActionSound.FOCUS_COMPLETE);
         }
     }
 
