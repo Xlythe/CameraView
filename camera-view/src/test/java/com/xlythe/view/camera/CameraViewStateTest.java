@@ -73,6 +73,7 @@ public class CameraViewStateTest {
         cameraView.setMatchPreviewAspectRatio(false);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
+        cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
@@ -95,6 +96,7 @@ public class CameraViewStateTest {
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
+        assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
@@ -302,7 +304,7 @@ public class CameraViewStateTest {
         AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(listener(new AtomicReference<>(), failures));
 
-        cameraView.onImageFailed();
+        cameraView.onImageFailed(new CameraError.Unknown("test"));
 
         assertEquals(1, failures.get());
     }
@@ -342,9 +344,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level and the focus
-        // reticle.
-        assertEquals(6, cameraView.getChildCount());
+        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown
+        // and the focus reticle.
+        assertEquals(7, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

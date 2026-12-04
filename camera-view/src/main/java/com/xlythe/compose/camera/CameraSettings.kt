@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -15,8 +16,8 @@ import com.xlythe.view.camera.ICameraModule
 
 /**
  * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
- * survives a rotation and process death. Each property is one of the requests the parameters of
- * the older [Camera] overloads made, with the same meaning and the same default.
+ * survives a rotation and process death. A property that the older [Camera] overloads took as a
+ * parameter has that parameter's meaning and default.
  *
  * The camera writes back what it changes itself: a pinch sets [zoomRatio], and
  * [CameraController.toggleCamera] sets [lensFacing]. So these stay the one source of truth, and a
@@ -39,7 +40,10 @@ class CameraSettings {
     /** The active flash strategy. */
     var flash by mutableStateOf(Flash.AUTO)
 
-    /** Which camera, front or back, to use. [CameraController.toggleCamera] switches it. */
+    /**
+     * Which camera, front, back or one plugged in, to use. [CameraController.toggleCamera]
+     * switches between front and back.
+     */
     var lensFacing by mutableStateOf(LensFacing.BACK)
 
     /** Whether the user can pinch the preview to zoom, which writes [zoomRatio]. */
@@ -110,6 +114,15 @@ class CameraSettings {
     var motionPhotoEnabled by mutableStateOf(false)
 
     /**
+     * How many times faster than real time a recording plays back, where 1 records normally. Above
+     * 1, a recording keeps one frame in that many and has no sound. A recording that is asked for a
+     * [slowMotionFrameRate] as well fails.
+     */
+    @get:IntRange(from = 1)
+    @setparam:IntRange(from = 1)
+    var timeLapseSpeed by mutableIntStateOf(1)
+
+    /**
      * How many frames a second a recording is taken at for slow motion, one of
      * [CameraState.supportedSlowMotionFrameRates], or 0 to record at normal speed.
      */
@@ -125,11 +138,26 @@ class CameraSettings {
     @setparam:RawRes
     var shutterSound by mutableIntStateOf(0)
 
+    /**
+     * How long every picture and recording waits, in milliseconds, counting down on screen as a
+     * self-timer does, or 0 to take them at once. A tap on the preview,
+     * [CameraController.cancelCapture], or the camera closing cancels the count.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var captureDelayMillis by mutableLongStateOf(0L)
+
     /** Whether a grid over the preview divides what the user sees of it into thirds. */
     var gridEnabled by mutableStateOf(false)
 
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
+
+    /**
+     * Whether the codes [CameraController.enterBarcodeScanner] finds are highlighted, and the
+     * chosen one lifted out of the scene until [CameraController.dismissBarcode] puts it back.
+     */
+    var barcodeHighlightEnabled by mutableStateOf(false)
 
     /**
      * The kind of light white is balanced for, one of [CameraState.supportedWhiteBalances], or
@@ -169,6 +197,9 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
+                    it.captureDelayMillis,
+                    it.timeLapseSpeed,
+                    it.barcodeHighlightEnabled,
                     it.whiteBalance.name, it.colorTemperature, it.colorTint,
                 )
             },
@@ -202,9 +233,12 @@ class CameraSettings {
                     levelEnabled = saved[25] as Boolean
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
-                    whiteBalance = WhiteBalance.valueOf(saved[27] as String)
-                    colorTemperature = saved[28] as Int?
-                    colorTint = saved[29] as Int
+                    captureDelayMillis = saved[27] as Long
+                    timeLapseSpeed = saved[28] as Int
+                    barcodeHighlightEnabled = saved[29] as Boolean
+                    whiteBalance = WhiteBalance.valueOf(saved[30] as String)
+                    colorTemperature = saved[31] as Int?
+                    colorTint = saved[32] as Int
                 }
             },
         )
