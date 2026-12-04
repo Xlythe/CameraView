@@ -56,6 +56,7 @@ import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -2634,6 +2635,55 @@ public class Camera2Module extends ICameraModule {
         if (changed) {
             reissueRepeatingRequest("exposure compensation");
         }
+    }
+
+    @MainThread
+    @Override
+    protected void onWhiteBalanceChanged() {
+        reissueRepeatingRequest("white balance");
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? super.getSupportedWhiteBalances()
+                : WhiteBalanceRequest.supportedPresets(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isColorTemperatureSupported() {
+        return colorTemperatureRange() != null;
+    }
+
+    @MainThread
+    @Override
+    public int getMinColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The colour temperatures the open camera balances for, or null where it can't. */
+    @Nullable
+    private Range<Integer> colorTemperatureRange() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? null
+                : WhiteBalanceRequest.colorTemperatureRange(characteristics);
+    }
+
+    /** The open camera's characteristics, or null with none open. */
+    @Nullable
+    private CameraCharacteristics openCharacteristics() {
+        return mCameraDevice == null ? null : getCameraCharacteristics();
     }
 
     /**

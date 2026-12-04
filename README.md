@@ -82,10 +82,12 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
-cancelCapture() or a tap cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also
-takes frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
-one supports.
+cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
+[auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
+[kelvin from minColorTemperature to maxColorTemperature, or null for the preset] and colorTint [-50
+to 50]. Camera also takes frameRenderer [FrameRenderer, see Filters and masks below] and
+cameraTextureProvider [CameraTextureProvider]. Not every camera can do all of these, so CameraState
+below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -110,7 +112,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates,
+supportedWhiteBalances, isColorTemperatureSupported, minColorTemperature and maxColorTemperature.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -324,6 +327,19 @@ unsupported request is logged and dropped rather than applied.
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
+
+Balances white for a kind of light, or for a colour temperature in kelvin with an optional
+green-magenta tint, as a pro camera does. A temperature takes the place of the preset while it is
+set.
+```java
+if (mCameraView.getSupportedWhiteBalances().contains(CameraView.WhiteBalance.TUNGSTEN)) {
+  mCameraView.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+}
+if (mCameraView.isColorTemperatureSupported()) {
+  mCameraView.setColorTemperature(5600);
+  mCameraView.setColorTint(10);
+}
+```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
