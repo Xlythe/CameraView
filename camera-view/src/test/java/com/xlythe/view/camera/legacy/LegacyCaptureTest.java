@@ -2,6 +2,7 @@ package com.xlythe.view.camera.legacy;
 
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -20,12 +21,15 @@ import android.media.MediaRecorder;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.MlKitForTests;
+import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
@@ -110,7 +114,7 @@ public class LegacyCaptureTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, 1080, 1920);
         module = new LegacyCameraModule(cameraView);
-        ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowGeotaggingMediaRecorder.forgetEverything();
     }
 
     @After
@@ -386,6 +390,98 @@ public class LegacyCaptureTest {
     }
 
     /**
+     * A time-lapse is kept by the recorder, since the camera hands its frames straight to it:
+     * told to capture one frame in the speed's worth of the profile's rate, and given no
+     * microphone.
+     */
+    @Test
+    public void aTimeLapseIsKeptByTheRecorderWithoutSound() throws IOException {
+        module.setTimeLapseSpeed(10);
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertTrue(module.isRecording());
+        Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+        assertNotNull("the recorder is told to keep one frame in ten", captureRate);
+        assertEquals("three frames a second, played at thirty", 3.0, captureRate, 1e-9);
+        assertNull("a time-lapse has no sound", ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        module.stopRecording();
+        idle();
+    }
+
+    /** A recording at normal speed keeps its sound and every frame. */
+    @Test
+    public void aNormalRecordingKeepsItsSound() throws IOException {
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-sound", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertEquals(Integer.valueOf(MediaRecorder.AudioSource.CAMCORDER),
+                ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        assertNull(ShadowGeotaggingMediaRecorder.getLastCaptureRate());
+        module.stopRecording();
+        idle();
+    }
+
+    /**
+     * The barcode scanner reads the preview callback's frames, rather than a surface painted with
+     * them, which ML Kit cannot read: reading its planes aborted the process.
+     */
+    @Test
+    public void theBarcodeScannerReadsThePreviewFramesRatherThanASurface() {
+        MlKitForTests.bringUp();
+        try {
+            cameraView.open();
+            idle();
+            LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+            assertTrue(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+            idle();
+
+            assertTrue("the preview's frames go to the scanner",
+                    ReflectionHelpers.getField(viewModule, "mPreviewFrameListener")
+                            instanceof PreviewBarcodeScanner);
+            assertNull("nothing paints frames onto a surface for it",
+                    ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+
+            cameraView.exitBarcodeScanner();
+            idle();
+            assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+            assertNull(ReflectionHelpers.getField(viewModule, "mBarcodeScanner"));
+        } finally {
+            MlKitForTests.takeDown();
+        }
+    }
+
+    /**
+     * Where ML Kit cannot scan, the old camera declines, and does not fall back to the scanner
+     * that reads a surface.
+     */
+    @Test
+    public void withoutMlKitTheBarcodeScannerDeclines() {
+        cameraView.open();
+        idle();
+        LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+        assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+        idle();
+
+        assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+        assertNull(ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+        cameraView.exitBarcodeScanner();
+        idle();
+    }
+
+    /**
      * A recording turns the camera's preview callback off, and whatever reads preview frames gets
      * them again once it stops, without the camera being reopened.
      */
@@ -554,6 +650,19 @@ public class LegacyCaptureTest {
         ShadowCamera.addCameraInfo(id, info);
     }
 
+    /** Makes the back camera list these preview frame rate ranges, and start at one of them. */
+    private static void givenTheCameraOffersFrameRates(String ranges, String current) {
+        Camera camera = Camera.open(0);
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            parameters.set("preview-fps-range-values", ranges);
+            parameters.set("preview-fps-range", current);
+            camera.setParameters(parameters);
+        } finally {
+            camera.release();
+        }
+    }
+
     /** Recorder profiles for both cameras, which MediaRecorder setup reads. */
     private static void addRecorderProfiles() {
         for (int cameraId : new int[] {0, 1}) {
@@ -580,5 +689,39 @@ public class LegacyCaptureTest {
                                 /* audioChannels= */ 1));
             }
         }
+    }
+
+    /**
+     * A recording leaves the preview's frame rate range where it was. MediaRecorder resets it to
+     * the camera's widest as it records, as on the API 37 emulator, where the preview then ran
+     * brighter and as slowly as 5 fps once the recording was over.
+     */
+    @Test
+    public void aRecordingLeavesThePreviewsFrameRateWhereItWas() throws IOException {
+        givenTheCameraOffersFrameRates("(15000,15000),(5000,30000),(15000,30000),(30000,30000)",
+                "5000,30000");
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        // What MediaRecorder leaves the camera with.
+        Camera.Parameters recording = camera.getParameters();
+        recording.setPreviewFpsRange(5000, 30000);
+        camera.setParameters(recording);
+        module.stopRecording();
+        idle();
+
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+    }
+
+    private static int[] previewFpsRange(Camera camera) {
+        int[] range = new int[2];
+        camera.getParameters().getPreviewFpsRange(range);
+        return range;
     }
 }
