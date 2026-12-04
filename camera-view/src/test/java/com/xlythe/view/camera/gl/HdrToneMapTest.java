@@ -82,7 +82,7 @@ public class HdrToneMapTest {
 
     /**
      * What an SDR source draws into an HLG frame, such as a background colour, comes back out of
-     * the tone map as it went in.
+     * the tone map as it went in, above the toe.
      */
     @Test
     public void anSdrColourComesBackOutAsItWentIn() {
@@ -92,12 +92,44 @@ public class HdrToneMapTest {
                 {0.1f, 0.7f, 0.3f},
                 {0.2f, 0.3f, 0.9f},
                 {1f, 1f, 1f},
-                {0.04f, 0.02f, 0.01f},
+                {0.12f, 0.1f, 0.1f},
         };
         for (float[] colour : colours) {
             assertArrayEquals(colour, HdrToneMap.toSdr(HdrToneMap.fromExtendedSrgb(colour)),
                     0.002f);
         }
+    }
+
+    /**
+     * Just above black an SDR output's toe squeezes what the HLG stream holds there, which is
+     * mostly noise a camera's SDR stream smooths away, towards black and takes its colour out.
+     */
+    @Test
+    public void theToeSqueezesWhatIsJustAboveBlack() {
+        float[] faint = HdrToneMap.toSdr(sdr(1.6f / 255));
+        float[] dim = HdrToneMap.toSdr(sdr(3.3f / 255));
+        assertTrue("the noise floor goes to black: " + faint[0], faint[0] < 0.5f / 255);
+        assertTrue("what is a little above it barely shows: " + dim[0], dim[0] < 1f / 255);
+        float[] tinted = HdrToneMap.toSdr(HdrToneMap.fromExtendedSrgb(
+                new float[] {4f / 255, 1f / 255, 1f / 255}));
+        assertEquals("and has no colour", tinted[0], tinted[1], 0.5f / 255);
+        assertEquals(tinted[1], tinted[2], 0.5f / 255);
+    }
+
+    /** From 25/255 up the toe changes nothing. */
+    @Test
+    public void theToeLeavesTheRestAlone() {
+        for (float value = 25f / 255; value <= 1; value += 0.05f) {
+            float[] hlg = sdr(value);
+            assertEquals(HdrToneMap.toExtendedSrgb(hlg)[0], HdrToneMap.toSdr(hlg)[0], 0.5f / 255);
+        }
+        assertEquals("a dark grey of 16/255 moves under one", 16f / 255,
+                HdrToneMap.toSdr(sdr(16f / 255))[0], 1f / 255);
+    }
+
+    /** The HLG colour an SDR grey of this sRGB value is drawn as. */
+    private static float[] sdr(float srgb) {
+        return HdrToneMap.fromExtendedSrgb(new float[] {srgb, srgb, srgb});
     }
 
     /**

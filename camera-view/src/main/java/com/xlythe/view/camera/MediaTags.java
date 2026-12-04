@@ -1113,7 +1113,7 @@ public final class MediaTags {
 
     /**
      * Which way the camera faced, in degrees clockwise from north, or NaN if it does not say.
-     * North is true north unless the file itself said magnetic.
+     * North is true north unless {@link #isHeadingMagnetic()} says the file named magnetic north.
      */
     @AnyThread
     public float getHeading() {
@@ -1122,6 +1122,28 @@ public final class MediaTags {
             heading = mContainer.heading();
         }
         return Float.isNaN(heading) ? xmpHeading() : heading;
+    }
+
+    /**
+     * Whether {@link #getHeading()} is from magnetic north rather than true north, as the file
+     * says: a camera that knew no location to correct its compass by writes it that way. False
+     * for true north, and for a file with no heading.
+     */
+    @AnyThread
+    public boolean isHeadingMagnetic() {
+        if (mContainer.xmpFirst() && !Float.isNaN(xmpHeading())) {
+            return xmpHeadingMagnetic();
+        }
+        if (!Float.isNaN(mContainer.heading())) {
+            return mContainer.headingMagnetic();
+        }
+        return xmpHeadingMagnetic();
+    }
+
+    /** Whether the packet says its heading is from magnetic north. */
+    private boolean xmpHeadingMagnetic() {
+        return ExifImageContainer.MAGNETIC_NORTH.equals(
+                xmpValue(Xmp.NS_EXIF, "GPSImgDirectionRef"));
     }
 
     /** The heading the packet says, or NaN. */
@@ -1139,34 +1161,50 @@ public final class MediaTags {
      */
     @WorkerThread
     public boolean setHeading(float degrees) {
+        return setHeading(degrees, false);
+    }
+
+    /**
+     * Sets which way the camera faced, in degrees clockwise from magnetic north or from true
+     * north, or removes it for NaN. A compass gives magnetic north; only where the location is
+     * known can it be turned to true north, which is the one maps use.
+     *
+     * @param magnetic whether the heading is from magnetic north, which a picture records as
+     *     Exif's GPSImgDirectionRef "M", rather than true north's "T"
+     * @return false, with nothing changed, if the file cannot keep a heading, which includes an
+     *     infinite one: it has no direction to keep
+     */
+    @WorkerThread
+    public boolean setHeading(float degrees, boolean magnetic) {
         if (!editable() || Float.isInfinite(degrees) || removesFromSidecarFile(
                 Float.isNaN(degrees), !Float.isNaN(mContainer.heading()))) {
             return false;
         }
         try {
             if (mContainer.keeps(MediaContainer.HEADING)) {
-                mContainer.setHeading(degrees);
+                mContainer.setHeading(degrees, magnetic);
                 if (mContainer.xmp().get(Xmp.NS_EXIF, "GPSImgDirection") != null) {
-                    editXmp(xmp -> putHeading(xmp, degrees));
+                    editXmp(xmp -> putHeading(xmp, degrees, magnetic));
                 }
                 return true;
             }
             return !mContainer.hasNativeHome(MediaContainer.HEADING)
-                    && editXmp(xmp -> putHeading(xmp, degrees));
+                    && editXmp(xmp -> putHeading(xmp, degrees, magnetic));
         } catch (IOException e) {
             Log.w(TAG, "Unable to stage the heading", e);
             return false;
         }
     }
 
-    private static void putHeading(@NonNull Xmp xmp, float degrees) {
+    private static void putHeading(@NonNull Xmp xmp, float degrees, boolean magnetic) {
         if (Float.isNaN(degrees)) {
             xmp.remove(Xmp.NS_EXIF, "GPSImgDirection");
             xmp.remove(Xmp.NS_EXIF, "GPSImgDirectionRef");
             return;
         }
         double normalized = ((degrees % 360) + 360) % 360;
-        xmp.set(Xmp.NS_EXIF, "GPSImgDirectionRef", "T");
+        xmp.set(Xmp.NS_EXIF, "GPSImgDirectionRef",
+                magnetic ? ExifImageContainer.MAGNETIC_NORTH : ExifImageContainer.TRUE_NORTH);
         xmp.set(Xmp.NS_EXIF, "GPSImgDirection", Math.round(normalized * 100) + "/100");
     }
 
@@ -1449,6 +1487,39 @@ public final class MediaTags {
                 panorama.writeTo(xmp);
             }
         });
+    }
+
+    /**
+     * The camera's motion while a video was recorded, as its Camera Motion Metadata track
+     * holds it, in order: CameraView records the gyroscope and accelerometer with every video,
+     * and other cameras the same and more. Each sample's time is on the video's own clock.
+     *
+     * @return the samples, or an empty list if the file has no motion track or it could not be
+     *     read
+     */
+    @WorkerThread
+    @NonNull
+    public List<MotionSample> getMotionSamples() {
+        CameraMotionTrack.Table table = mContainer.cameraMotion();
+        if (table == null || mOpener == null) {
+            return new ArrayList<>();
+        }
+        List<MotionSample> samples = new ArrayList<>(table.sizes.length);
+        try (ByteSource source = ByteSource.of(mOpener.open())) {
+            for (int i = 0; i < table.sizes.length; i++) {
+                if (table.offsets[i] + table.sizes[i] > source.length()) {
+                    break;
+                }
+                MotionSample sample = CameraMotionTrack.decode(
+                        source.bytes(table.offsets[i], table.sizes[i]), table.timesUs[i]);
+                if (sample != null) {
+                    samples.add(sample);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to read the camera's motion", e);
+        }
+        return samples;
     }
 
     /** The motion photo's clip, if the file is a motion photo, or null. */
@@ -1778,7 +1849,7 @@ public final class MediaTags {
         Location location = getLocation();
         complete &= location == null || destination.setLocation(location);
         float heading = getHeading();
-        complete &= Float.isNaN(heading) || destination.setHeading(heading);
+        complete &= Float.isNaN(heading) || destination.setHeading(heading, isHeadingMagnetic());
         int orientation = orientation();
         if (orientation != ExifInterface.ORIENTATION_NORMAL) {
             complete &= destination.setOrientation(rotationOf(orientation),
@@ -1951,6 +2022,91 @@ public final class MediaTags {
     }
 
     // ---------- Values ----------
+
+    /**
+     * One reading of a camera's motion, as Google's Camera Motion Metadata defines it: what it
+     * is, when it was taken on the video's clock, and its values in the order the spec gives
+     * them. Directions are in the camera's axes: x to the right of the picture the video stores,
+     * before any turn a player gives it, y down it and z out of the lens. A picture stored
+     * mirrored, as a front camera's preview is, is taken flipped back across its width, since
+     * mirrored axes would not be right-handed.
+     */
+    public static final class MotionSample {
+        /** What a sample holds. */
+        @IntDef({TYPE_ANGLE_AXIS, TYPE_EXPOSURE, TYPE_GYROSCOPE, TYPE_ACCELEROMETER,
+                TYPE_POSITION, TYPE_GPS_MINIMAL, TYPE_GPS, TYPE_MAGNETIC_FIELD})
+        @Retention(RetentionPolicy.SOURCE)
+        public @interface Type {}
+
+        /**
+         * The camera's orientation, as an axis scaled by the angle turned around it in
+         * radians, which takes the camera's rays to the world's: three values.
+         */
+        public static final int TYPE_ANGLE_AXIS = 0;
+        /**
+         * A frame's exposure: how long each pixel was exposed and how long the rolling shutter
+         * took from the first row to the last, in nanoseconds; two values.
+         */
+        public static final int TYPE_EXPOSURE = 1;
+        /** The gyroscope: radians a second around x, y and z, counterclockwise. */
+        public static final int TYPE_GYROSCOPE = 2;
+        /** The accelerometer: metres a second squared along x, y and z. */
+        public static final int TYPE_ACCELEROMETER = 3;
+        /** Where the camera is, in a frame the app that wrote it chose: three values. */
+        public static final int TYPE_POSITION = 4;
+        /** Latitude and longitude in degrees, and altitude: three values. */
+        public static final int TYPE_GPS_MINIMAL = 5;
+        /**
+         * A GPS fix: seconds since the GPS epoch, the fix (0 none, 2 two dimensions, 3 three),
+         * latitude and longitude in degrees, altitude in metres above the WGS-84 ellipsoid,
+         * horizontal and vertical accuracy in metres, velocity east, north and up in metres a
+         * second, and the speed's accuracy in metres a second: eleven values.
+         */
+        public static final int TYPE_GPS = 6;
+        /** The magnetometer: microtesla along x, y and z. */
+        public static final int TYPE_MAGNETIC_FIELD = 7;
+
+        /** What the sample holds. */
+        @Type
+        private final int mType;
+
+        /** When it was taken, in microseconds on the video's clock. */
+        private final long mTimeUs;
+
+        /** Its values, in the order the spec gives them. */
+        @NonNull
+        private final double[] mValues;
+
+        MotionSample(@Type int type, long timeUs, @NonNull double[] values) {
+            mType = type;
+            mTimeUs = timeUs;
+            mValues = values;
+        }
+
+        /** What the sample holds. */
+        @Type
+        public int getType() {
+            return mType;
+        }
+
+        /** When it was taken, in microseconds from the start of the video. */
+        public long getTimeUs() {
+            return mTimeUs;
+        }
+
+        /** Its values, in the order its type lists them. */
+        @NonNull
+        public double[] getValues() {
+            return mValues.clone();
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return "MotionSample{type=" + mType + ", timeUs=" + mTimeUs + ", values="
+                    + Arrays.toString(mValues) + "}";
+        }
+    }
 
     /**
      * The photo sphere (GPano) metadata: where an equirectangular picture sits on the sphere it

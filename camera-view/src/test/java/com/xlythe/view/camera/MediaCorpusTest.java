@@ -224,6 +224,33 @@ public class MediaCorpusTest {
     }
 
     /**
+     * Every asset that keeps a heading keeps which north it is from too, magnetic or true, in
+     * whichever field the format has for it.
+     */
+    @Test
+    public void everyAssetThatKeepsAHeadingKeepsItsNorth() throws IOException, URISyntaxException {
+        int kept = 0;
+        for (File asset : assets()) {
+            String name = asset.getName();
+            File file = MediaFixtures.file(MediaFixtures.read(asset), "-" + name);
+            MediaTags before = MediaTags.open(file);
+            if (before.isReadOnly() || !before.setHeading(77.25f, true)) {
+                continue;
+            }
+            before.save();
+            MediaTags after = MediaTags.open(file);
+            assertEquals(name, 77.25f, after.getHeading(), 0.01f);
+            assertTrue(name, after.isHeadingMagnetic());
+
+            assertTrue(name, after.setHeading(77.25f));
+            after.save();
+            assertFalse(name, MediaTags.open(file).isHeadingMagnetic());
+            kept++;
+        }
+        assertTrue("some assets keep a heading", kept > 0);
+    }
+
+    /**
      * Every asset that can be written takes every field it says it can keep, and gives each
      * back; the media itself is untouched. One that cannot be written refuses each.
      */

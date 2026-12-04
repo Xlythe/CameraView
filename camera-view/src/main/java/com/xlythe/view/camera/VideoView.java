@@ -138,6 +138,18 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     };
 
     /**
+     * Whether the uri now playing is a live feed, over the network and with no end, which has no
+     * first frame to seek to and plays only from now.
+     */
+    private boolean mLive;
+
+    /**
+     * The uri schemes the platform's player fetches over the network: a file or an HLS playlist
+     * over HTTP, and RTSP, which most IP and security cameras speak.
+     */
+    private static final String[] NETWORK_SCHEMES = {"http", "https", "rtsp"};
+
+    /**
      * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
      * it: the native status INVALID_OPERATION, which calls such as getDuration report as an error
      * event rather than an exception.
@@ -278,6 +290,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /**
      * Plays a video by uri rather than by file, such as the content uri
      * {@link CameraView.OnVideoCapturedListener#onVideoSaved(Uri)} reports.
+     *
+     * <p>A uri can also be a feed over the network, as far as the platform's player goes: an
+     * {@code http} or {@code https} file or HLS playlist, or an {@code rtsp} camera. That needs
+     * the {@code INTERNET} permission, and plain {@code http} needs cleartext traffic allowed
+     * too. A live feed has no first frame to show before it plays, so it shows nothing until
+     * {@link #play()}, and then plays from now.</p>
      */
     public void setUri(@Nullable Uri uri) {
         if (Objects.equals(uri, mUri) && mFile == null && mInputType == InputType.FILE) {
@@ -486,6 +504,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // takes to parse, so neither belongs on the thread drawing the UI. Read the metadata on a
         // worker, then configure the player and let it prepare asynchronously.
         int generation = ++mPrepareGeneration;
+        if (file == null && isNetworkUri(uri)) {
+            // A feed over the network has no container to read ahead of the player: the
+            // retriever cannot open RTSP or a live playlist, and would hold the worker for as long
+            // as the network takes. The player reports the size once it knows it.
+            startPreparing(null, uri, surfaceTexture, VideoMetadata.UNKNOWN, generation);
+            return;
+        }
         prepareExecutor().execute(() -> {
             VideoMetadata metadata = readMetadata(file, uri);
             mMainHandler.post(() -> {
@@ -505,6 +530,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Container dimensions, already corrected for the rotation recorded in the file. */
     private static final class VideoMetadata {
+        /** What is known of a feed before the player has read it: nothing. */
+        static final VideoMetadata UNKNOWN = new VideoMetadata(0, 0, false);
+
         /** The width the video shows at, upright. */
         final int width;
         /** The height the video shows at, upright. */
@@ -591,6 +619,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         ensureMediaPlayer();
         transformPreview(metadata.width, metadata.height);
         holdHdr(metadata.hdr);
+        mLive = false;
 
         closePreparingInputStream();
         Surface surface = new Surface(surfaceTexture);
@@ -617,6 +646,17 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 mMediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             }
             mPreparedFile = false;
+            if (metadata == VideoMetadata.UNKNOWN) {
+                // A feed's size comes from the player, and can change as an adaptive stream
+                // switches quality.
+                mMediaPlayer.setOnVideoSizeChangedListener((mediaPlayer, width, height) -> {
+                    if (generation == mPrepareGeneration && width > 0 && height > 0) {
+                        transformPreview(width, height);
+                    }
+                });
+            } else {
+                mMediaPlayer.setOnVideoSizeChangedListener(null);
+            }
             mMediaPlayer.setOnPreparedListener(mediaPlayer -> {
                 mediaPlayer.setOnPreparedListener(null);
                 closePreparingInputStream();
@@ -624,6 +664,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                     return;
                 }
                 mPreparedFile = true;
+                mLive = isLive(uri, mediaPlayer);
                 long pendingSeekMs = mPendingSeekMs;
                 mPendingSeekMs = NO_SEEK;
                 if (pendingSeekMs == NO_SEEK) {
@@ -665,6 +706,36 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             notifyPrepareFailed();
         } finally {
             surface.release();
+        }
+    }
+
+    /** Whether a uri is fetched over the network, as a file, an HLS playlist or an RTSP feed. */
+    @VisibleForTesting
+    static boolean isNetworkUri(@Nullable Uri uri) {
+        String scheme = uri == null ? null : uri.getScheme();
+        if (scheme == null) {
+            return false;
+        }
+        for (String network : NETWORK_SCHEMES) {
+            if (network.equalsIgnoreCase(scheme)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a prepared uri is a live feed: one over the network the player gives no duration,
+     * as it does for an RTSP camera or a live HLS playlist.
+     */
+    private static boolean isLive(@Nullable Uri uri, @NonNull MediaPlayer player) {
+        if (!isNetworkUri(uri)) {
+            return false;
+        }
+        try {
+            return player.getDuration() <= 0;
+        } catch (IllegalStateException e) {
+            return true;
         }
     }
 
@@ -862,6 +933,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         if (DEBUG) Log.d(TAG, "seekToFirstFrame()");
         if (!mPreparedFile) {
             // Preparing shows the first frame itself, and the player cannot seek until then.
+            return;
+        }
+        if (mLive) {
+            // A live feed has only now: seeking fails, and the start before it would play the
+            // feed while paused.
             return;
         }
         showFrame(1);

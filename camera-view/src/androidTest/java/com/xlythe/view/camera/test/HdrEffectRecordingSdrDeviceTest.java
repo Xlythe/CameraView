@@ -49,8 +49,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A recording through the library's colour filter with HDR asked for, on Camera2: it is SDR,
- * tagged as an SDR recording through the same filter is, and looks like one.
+ * A recording through the library's colour filter with HDR asked for, on Camera2, where it
+ * cannot be HDR: it is SDR, tagged as an SDR recording through the same filter is, and looks
+ * like one.
  *
  * <p>On a display that shows HDR the camera streams HLG into the effect for the preview, and the
  * recording is tone-mapped from it; on one that does not, nothing HDR is drawn and the camera
@@ -89,6 +90,13 @@ public final class HdrEffectRecordingSdrDeviceTest {
      * to 3, while the two SDR recordings, a few seconds apart, differ from each other by 17 to 18.
      */
     private static final float TOLERANCE = 9f;
+    /**
+     * How many times the size of the SDR recordings either side the one with HDR asked for may
+     * be. Mostly a dark scene's: there the HLG stream keeps noise the camera's SDR stream smooths
+     * away, which the tone map's toe squeezes back to black. On a Galaxy S25 Ultra's back camera
+     * in the dark it is 0.85 times with the toe, and was 30 times without it.
+     */
+    private static final float SIZE_FACTOR = 3f;
 
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
@@ -160,6 +168,12 @@ public final class HdrEffectRecordingSdrDeviceTest {
             });
             assertTrue("the camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
                     waitForOpen(scenario));
+            AtomicReference<Boolean> recordsHdr = new AtomicReference<>(false);
+            scenario.onActivity(activity -> recordsHdr.set(activity.getCameraView()
+                    .isDynamicRangeSupported(CameraView.DynamicRange.HDR)));
+            // Where a filtered recording can be HDR, asking for HDR makes it so, which
+            // HdrEffectRecordingDeviceTest looks at.
+            Assume.assumeFalse("this camera records HDR through the filter", recordsHdr.get());
             AtomicReference<Boolean> hdrDisplay = new AtomicReference<>(false);
             scenario.onActivity(activity -> hdrDisplay.set(
                     activity.getCameraView().getDisplay().isHdr()));
@@ -184,6 +198,13 @@ public final class HdrEffectRecordingSdrDeviceTest {
                 float scene = mean(before.cells);
                 float noise = difference(before.cells, after.cells);
                 float stray = difference(mean(before.cells, after.cells), hdr.cells);
+                float sizeFactor =
+                        hdr.size / (float) Math.max(1, Math.max(before.size, after.size));
+                Log.i(TAG, String.format(Locale.US, "%s sizes: sdr %d, hdr asked %d, sdr after %d;"
+                        + " %.2f times", name, before.size, hdr.size, after.size, sizeFactor));
+                assertTrue(String.format(Locale.US, "%s: the recording with HDR asked for is %.1f"
+                        + " times the size of the SDR ones", name, sizeFactor),
+                        sizeFactor <= SIZE_FACTOR);
                 Log.i(TAG, String.format(Locale.US, "%s scene %.1f; recording sdr-sdrAfter"
                         + " %.2f, sdr-hdr %.2f (before %.2f, after %.2f)", name, scene, noise,
                         stray, difference(before.cells, hdr.cells),
@@ -216,10 +237,13 @@ public final class HdrEffectRecordingSdrDeviceTest {
         @NonNull final String tags;
         /** The mean red, green and blue of each cell of a frame a second in. */
         @NonNull final float[] cells;
+        /** The file's size in bytes. */
+        final long size;
 
-        Recording(@NonNull String tags, @NonNull float[] cells) {
+        Recording(@NonNull String tags, @NonNull float[] cells, long size) {
             this.tags = tags;
             this.cells = cells;
+            this.size = size;
         }
     }
 
@@ -262,7 +286,7 @@ public final class HdrEffectRecordingSdrDeviceTest {
         Bitmap frame = ShownFrames.ofRecording(saved.get(), FRAME_US);
         assertNotNull("no frame could be decoded from " + saved.get(), frame);
         try {
-            return new Recording(tags, cells(frame));
+            return new Recording(tags, cells(frame), saved.get().length());
         } finally {
             frame.recycle();
         }
