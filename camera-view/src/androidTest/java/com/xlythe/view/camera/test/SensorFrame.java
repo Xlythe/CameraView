@@ -30,7 +30,9 @@ import androidx.core.content.ContextCompat;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +53,12 @@ final class SensorFrame {
 
     /** Frames let go by before one is kept, so that exposure and the stream have settled. */
     private static final int SETTLING_FRAMES = 15;
+
+    /**
+     * Frames let go by between those kept, about half a second: long enough for the emulator's
+     * scene, which simulates a hand shaking, to have moved.
+     */
+    private static final int FRAMES_BETWEEN = 15;
 
     /** How many blocks across the frame is averaged into for {@link #at}. */
     private static final int SMALL_WIDTH = 96;
@@ -158,10 +166,10 @@ final class SensorFrame {
 
     /**
      * Opens the first camera facing this way, waiting for whatever holds it to let go, and keeps
-     * one frame once a few have gone by.
+     * this many frames, {@link #FRAMES_BETWEEN} apart, once a few have gone by.
      */
     @NonNull
-    static SensorFrame capture(boolean front) throws Exception {
+    static List<SensorFrame> capture(boolean front, int count) throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         CameraManager manager = context.getSystemService(CameraManager.class);
         String id = null;
@@ -188,18 +196,19 @@ final class SensorFrame {
         Handler handler = new Handler(thread.getLooper());
         ImageReader reader = ImageReader.newInstance(size.getWidth(), size.getHeight(),
                 ImageFormat.YUV_420_888, 2);
-        AtomicReference<byte[]> kept = new AtomicReference<>();
+        List<byte[]> kept = Collections.synchronizedList(new ArrayList<>());
         AtomicReference<Rect> crop = new AtomicReference<>(array);
-        CountDownLatch frame = new CountDownLatch(1);
+        CountDownLatch frames = new CountDownLatch(count);
         int[] seen = new int[1];
         reader.setOnImageAvailableListener(source -> {
             Image image = source.acquireLatestImage();
             if (image == null) {
                 return;
             }
-            if (++seen[0] > SETTLING_FRAMES && kept.get() == null) {
-                kept.set(luma(image));
-                frame.countDown();
+            int past = ++seen[0] - SETTLING_FRAMES - 1;
+            if (past >= 0 && past % FRAMES_BETWEEN == 0 && kept.size() < count) {
+                kept.add(luma(image));
+                frames.countDown();
             }
             image.close();
         }, handler);
@@ -238,8 +247,9 @@ final class SensorFrame {
                             }
                         }
                     }, handler);
-            if (!frame.await(OPEN_MILLIS, TimeUnit.MILLISECONDS)) {
-                throw new AssertionError("the camera sent no frames");
+            if (!frames.await(OPEN_MILLIS + count * 1000L, TimeUnit.MILLISECONDS)) {
+                throw new AssertionError("the camera sent " + kept.size() + " of " + count
+                        + " frames");
             }
             session.get().close();
         } finally {
@@ -247,8 +257,14 @@ final class SensorFrame {
             reader.close();
             thread.quitSafely();
         }
-        return new SensorFrame(kept.get(), size.getWidth(), size.getHeight(),
-                shown(crop.get(), size));
+        List<SensorFrame> captured = new ArrayList<>();
+        RectF shown = shown(crop.get(), size);
+        synchronized (kept) {
+            for (byte[] luma : kept) {
+                captured.add(new SensorFrame(luma, size.getWidth(), size.getHeight(), shown));
+            }
+        }
+        return captured;
     }
 
     /** The part of a crop region a frame of this size shows: the crop, cut to its shape. */
