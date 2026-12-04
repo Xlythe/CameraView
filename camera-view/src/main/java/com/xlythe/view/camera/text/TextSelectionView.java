@@ -874,6 +874,8 @@ public class TextSelectionView extends View {
         if (selection == null || text == null) {
             return;
         }
+        // In place of whatever the classifier would answer for this text.
+        mTextGeneration++;
         mEntities.clear();
         mEntities.addAll(entitiesOf(selection, text.getText(), links));
         updateActions();
