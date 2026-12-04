@@ -19,12 +19,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xlythe.fragment.camera.CameraFragment;
+import com.xlythe.view.camera.CameraReadings;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
@@ -54,6 +57,9 @@ public class MainFragment extends CameraFragment {
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
+    /** The colour temperatures the white balance button offers after the presets: tungsten, sun. */
+    private static final int[] TEMPERATURES = {3200, 5600};
+
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
     private CameraView mCameraView;
@@ -65,6 +71,13 @@ public class MainFragment extends CameraFragment {
     /** The exposure compensation row, shown only where the camera can compensate. */
     @Nullable
     private View mExposureControl;
+    /** Steps the ISO through a few stops, auto first. */
+    private Button mIso;
+    /** Steps the shutter through a few speeds, auto first. */
+    private Button mShutter;
+    /** What the camera last said it exposes at, or null. */
+    @Nullable
+    private CameraReadings mReadings;
 
     /** Picks the exposure compensation index; its progress is the index less the minimum. */
     @Nullable
@@ -73,6 +86,10 @@ public class MainFragment extends CameraFragment {
     /** Shows what the picked index is worth, in EV. */
     @Nullable
     private TextView mExposureValue;
+
+    /** Steps through white balance: auto, the camera's presets, then {@link #TEMPERATURES}. */
+    @Nullable
+    private Button mWhiteBalance;
 
     /** Takes a DNG beside each JPEG, shown only where the camera can. */
     @Nullable
@@ -135,8 +152,39 @@ public class MainFragment extends CameraFragment {
         mCameraView.requestFocus();
         mZoomPresets = view.findViewById(R.id.zoom_presets);
         mExposureControl = view.findViewById(R.id.exposure_control);
+        mIso = view.findViewById(R.id.iso);
+        mShutter = view.findViewById(R.id.shutter);
+        mIso.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setIso(nextStop(ISO_STOPS, cameraView.getIso(),
+                        cameraView.getMinIso(), cameraView.getMaxIso()));
+                showProControls();
+            }
+        });
+        mShutter.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                int current = (int) Math.round(1.0 / Math.max(1e-9,
+                        cameraView.getExposureTime(TimeUnit.NANOSECONDS) / 1e9));
+                long min = cameraView.getMinExposureTime(TimeUnit.NANOSECONDS);
+                long max = cameraView.getMaxExposureTime(TimeUnit.NANOSECONDS);
+                int next = nextStop(SHUTTER_STOPS,
+                        cameraView.getExposureTime(TimeUnit.NANOSECONDS) == 0 ? 0 : current,
+                        (int) Math.ceil(1e9 / Math.max(1, max)), (int) (1e9 / Math.max(1, min)));
+                cameraView.setExposureTime(next == 0 ? CameraView.EXPOSURE_TIME_AUTO
+                        : TimeUnit.SECONDS.toNanos(1) / next, TimeUnit.NANOSECONDS);
+                showProControls();
+            }
+        });
+        // A pro camera's readout: what the camera chose, on whichever control is on auto.
+        mCameraView.setOnCameraReadingsListener(readings -> {
+            mReadings = readings;
+            showProControls();
+        });
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
+        mWhiteBalance = view.findViewById(R.id.white_balance);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
@@ -252,6 +300,13 @@ public class MainFragment extends CameraFragment {
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
+        mWhiteBalance.setOnClickListener(button -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                stepWhiteBalance(cameraView);
+                showWhiteBalance();
+            }
+        });
         Button burst = view.findViewById(R.id.burst);
         burst.setOnTouchListener((button, event) -> onBurstTouched(burst, event));
     }
@@ -309,8 +364,11 @@ public class MainFragment extends CameraFragment {
         mCameraView = null;
         mZoomPresets = null;
         mExposureControl = null;
+        mIso = null;
+        mShutter = null;
         mExposureSlider = null;
         mExposureValue = null;
+        mWhiteBalance = null;
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
@@ -332,6 +390,7 @@ public class MainFragment extends CameraFragment {
         }
         showZoomPresets();
         showExposureControl();
+        showWhiteBalance();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -342,9 +401,10 @@ public class MainFragment extends CameraFragment {
     protected void onToggle() {
         super.onToggle();
         // The presets belong to the lens, and the other one may have different stops. So may its
-        // exposure range and step.
+        // exposure range and step, and its white balances.
         showZoomPresets();
         showExposureControl();
+        showWhiteBalance();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -495,12 +555,140 @@ public class MainFragment extends CameraFragment {
         mExposureSlider.setProgress(index - min);
         showExposureValue(index, cameraView.getExposureCompensationStep());
         mExposureControl.setVisibility(View.VISIBLE);
+        showProControls();
+    }
+
+    /** The ISO stops the sample steps through, auto first. */
+    private static final int[] ISO_STOPS = {CameraView.ISO_AUTO, 100, 400, 1600};
+
+    /** The shutter speeds the sample steps through, as fractions of a second, auto first. */
+    private static final int[] SHUTTER_STOPS = {0, 1000, 125, 30, 8};
+
+    /** Shows the ISO and shutter controls where the camera exposes as told. */
+    @MainThread
+    private void showProControls() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mIso == null || mShutter == null) {
+            return;
+        }
+        int visibility = cameraView.isManualExposureSupported() ? View.VISIBLE : View.GONE;
+        mIso.setVisibility(visibility);
+        mShutter.setVisibility(visibility);
+        CameraReadings readings = mReadings;
+        int iso = cameraView.getIso();
+        if (iso != CameraView.ISO_AUTO) {
+            mIso.setText(getString(R.string.iso_value, iso));
+        } else if (readings != null && readings.getIso() > 0) {
+            mIso.setText(getString(R.string.iso_auto_reading, readings.getIso()));
+        } else {
+            mIso.setText(R.string.iso_auto);
+        }
+        long nanos = cameraView.getExposureTime(TimeUnit.NANOSECONDS);
+        long read = readings == null ? 0 : readings.getExposureTime(TimeUnit.NANOSECONDS);
+        if (nanos != CameraView.EXPOSURE_TIME_AUTO) {
+            mShutter.setText(getString(R.string.shutter_value, Math.round(1e9 / nanos)));
+        } else if (read > 0) {
+            mShutter.setText(getString(R.string.shutter_auto_reading, Math.round(1e9 / read)));
+        } else {
+            mShutter.setText(R.string.shutter_auto);
+        }
+    }
+
+    /**
+     * The stop after this one that falls within the camera's range, round to auto. Auto is always
+     * in range.
+     */
+    @AnyThread
+    @VisibleForTesting
+    static int nextStop(int[] stops, int current, int least, int most) {
+        int at = 0;
+        for (int i = 0; i < stops.length; i++) {
+            if (stops[i] == current) {
+                at = i;
+            }
+        }
+        for (int step = 1; step <= stops.length; step++) {
+            int next = stops[(at + step) % stops.length];
+            if (next == 0 || (next >= least && next <= most)) {
+                return next;
+            }
+        }
+        return 0;
     }
 
     @MainThread
     private void showExposureValue(int index, float step) {
         if (mExposureValue != null) {
             mExposureValue.setText(formatExposure(requireContext(), index, step));
+        }
+    }
+
+    /**
+     * Moves white balance on a step: to the next preset the camera offers, then to each of
+     * {@link #TEMPERATURES} where it balances for a colour temperature, and round to auto.
+     */
+    @MainThread
+    private static void stepWhiteBalance(@NonNull CameraView cameraView) {
+        List<CameraView.WhiteBalance> presets =
+                new ArrayList<>(cameraView.getSupportedWhiteBalances());
+        int temperatures = cameraView.isColorTemperatureSupported() ? TEMPERATURES.length : 0;
+        int current = presets.indexOf(cameraView.getWhiteBalance());
+        for (int i = 0; i < TEMPERATURES.length; i++) {
+            if (TEMPERATURES[i] == cameraView.getColorTemperature()) {
+                current = presets.size() + i;
+            }
+        }
+        int next = (current + 1) % (presets.size() + temperatures);
+        if (next < presets.size()) {
+            cameraView.setColorTemperature(CameraView.COLOR_TEMPERATURE_AUTO);
+            cameraView.setWhiteBalance(presets.get(next));
+        } else {
+            cameraView.setWhiteBalance(CameraView.WhiteBalance.AUTO);
+            cameraView.setColorTemperature(TEMPERATURES[next - presets.size()]);
+        }
+    }
+
+    /** Names the white balance on its button, or hides it where the camera offers no choice. */
+    @MainThread
+    private void showWhiteBalance() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mWhiteBalance == null) {
+            return;
+        }
+        boolean choosable = cameraView.getSupportedWhiteBalances().size() > 1
+                || cameraView.isColorTemperatureSupported();
+        mWhiteBalance.setVisibility(choosable ? View.VISIBLE : View.GONE);
+        int kelvin = cameraView.getColorTemperature();
+        if (kelvin != CameraView.COLOR_TEMPERATURE_AUTO) {
+            mWhiteBalance.setText(getString(R.string.white_balance_kelvin, kelvin));
+            return;
+        }
+        switch (cameraView.getWhiteBalance()) {
+            case DAYLIGHT:
+                mWhiteBalance.setText(R.string.white_balance_daylight);
+                break;
+            case CLOUDY:
+                mWhiteBalance.setText(R.string.white_balance_cloudy);
+                break;
+            case SHADE:
+                mWhiteBalance.setText(R.string.white_balance_shade);
+                break;
+            case TWILIGHT:
+                mWhiteBalance.setText(R.string.white_balance_twilight);
+                break;
+            case TUNGSTEN:
+                mWhiteBalance.setText(R.string.white_balance_tungsten);
+                break;
+            case FLUORESCENT:
+                mWhiteBalance.setText(R.string.white_balance_fluorescent);
+                break;
+            case WARM_FLUORESCENT:
+                mWhiteBalance.setText(R.string.white_balance_warm_fluorescent);
+                break;
+            case AUTO:
+            default:
+                mWhiteBalance.setText(R.string.white_balance_auto);
+                break;
         }
     }
 
