@@ -70,6 +70,12 @@ public final class ProAudioDeviceTest {
     /** The tone's peak, as a fraction of full scale: -6 dBFS. */
     private static final double TONE = 0.5;
 
+    /**
+     * The least sound a level is measured over, in milliseconds, so that a level read from
+     * nothing, which is -Infinity, can't pass for silence or a cut rumble.
+     */
+    private static final long MIN_MEASURED_MILLIS = 500;
+
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
             Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
@@ -165,6 +171,8 @@ public final class ProAudioDeviceTest {
                 + " %d ms, sound track %d ms of a %d ms movie, its frames %d ms",
                 recorded.rmsDbfs, recorded.decodedMillis, recorded.audioMillis,
                 recorded.videoMillis, recorded.framesMillis));
+        assertTrue("measured over " + recorded.decodedMillis + " ms",
+                recorded.decodedMillis >= MIN_MEASURED_MILLIS);
         assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
         assertTrue("a sound track as long as the movie: " + recorded.audioMillis + " against "
                 + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
@@ -179,7 +187,10 @@ public final class ProAudioDeviceTest {
         Recorded rumble = record(new Tone(40), camera ->
                 camera.setWindNoiseReductionEnabled(true));
         Log.i(TAG, backend + String.format(Locale.US,
-                " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS", rumble.rmsDbfs));
+                " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS over %d ms",
+                rumble.rmsDbfs, rumble.decodedMillis));
+        assertTrue("measured over " + rumble.decodedMillis + " ms",
+                rumble.decodedMillis >= MIN_MEASURED_MILLIS);
         assertTrue("the rumble is cut: " + rumble.rmsDbfs, rumble.rmsDbfs < -9 - 25);
     }
 
