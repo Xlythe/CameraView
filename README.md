@@ -32,7 +32,7 @@ needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, b
 replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
 API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
 `enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
-`startRecording` reports `onFailure`.
+`startRecording` reports `UnsupportedFeature`.
 
 Permissions
 -----------------
@@ -70,7 +70,7 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 ```
 
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
-[back, front], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
+[back, front, external], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
 gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
 videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
@@ -79,10 +79,12 @@ shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], gridEnabled [boolean] and
-levelEnabled [boolean]. Camera also takes frameRenderer
-[FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
-every camera can do all of these, so CameraState below says which this one supports.
+timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
+captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
+cancelCapture() or a tap cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also
+takes frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
+[CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
+one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -131,19 +133,28 @@ is reached, then files the video in the gallery, under Movies
 ```kotlin
 cameraController.startRecording()
 ```
-Only these calls without a file put anything in the gallery, and they report where it went.
-Given a file, takePicture(file) and startRecording(file) write there instead and report the file.
-A raw picture is filed as a DNG. A rawJpeg picture files both, under the same name, and
-onImageSaved hears each: the JPEG, then the DNG.
+To hear what a picture or a recording came to, suspend on it. capturePicture() returns once the
+picture is filed, and recordVideo() once the recording has ended and is filed. Each returns a
+Success with where it went and its metadata, or a Failure saying why: UnsupportedFeature,
+StorageFull, CameraDisconnected, PermissionDenied (with the permission), CameraBusy (another app
+has the camera), Cancelled, or Unknown.
 ```kotlin
-Camera(
-    controller = cameraController,
-    onImageSaved = { uri -> ... },
-    onVideoSaved = { uri -> ... },
-    onImageCaptured = { file -> ... },
-    onVideoCaptured = { file -> ... }
-)
+scope.launch {
+    when (val result = cameraController.capturePicture()) {
+        is CaptureResult.Success -> show(result.uri, result.metadata)
+        is CaptureResult.Failure -> when (val error = result.error) {
+            is CameraError.PermissionDenied -> ask(error.permission)
+            is CameraError.StorageFull -> askToFreeSpace()
+            is CameraError.Cancelled -> {}
+            else -> showError()
+        }
+    }
+}
 ```
+Only these calls without a file put anything in the gallery. Given a file, capturePicture(file) and
+recordVideo(file) write there instead, and the Success has the file. A raw picture is filed as a
+DNG. A rawJpeg picture files both, under the same name, and the Success lists both uris: the JPEG,
+then the DNG.
 Stops recording
 ```kotlin
 cameraController.stopRecording()
@@ -183,6 +194,12 @@ Reports the faces the camera is already tracking, or stops when given null. Retu
 camera cannot report faces, in which case the listener is never called.
 ```kotlin
 cameraController.setFaceDetectionListener { faces, faceToView -> ... }
+```
+Makes a tap on the preview follow what it lands on, reporting where it is in the preview's
+coordinates on each frame and once it is lost, or focus once again when given null. See Following a
+subject below.
+```kotlin
+cameraController.setSubjectTrackingListener(onTracked = { bounds -> ... }, onLost = { ... })
 ```
 Sweeps a panorama or a photosphere, with the guide drawn over the preview, until everything is
 covered or stopPanorama is called, and files it in the gallery. Given a file, it is written there
@@ -289,7 +306,7 @@ CameraFragment, then this will happen for free.
 
 
 CameraView includes the optional attributes quality [max, high, medium, low],
-flash [auto, on, off], lensFacing [back, front], maxVideoDuration [milliseconds],
+flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
 shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
@@ -341,17 +358,29 @@ is reached, then files the video in the gallery, under Movies
 ```java
 mCameraView.startRecording();
 ```
-Only these overloads without a file put anything in the gallery, and the listeners hear where it
-went in onImageSaved(Uri) and onVideoSaved(Uri). Given a file, takePicture(file) and
-startRecording(file) write there instead, and report the file in onImageCaptured(File) and
-onVideoCaptured(File). Every method but the confirmation and failure ones has a default, so
-override the ones you use. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under
-the same name, and onImageSaved(Uri) hears each: the JPEG, then the DNG.
+Hand either a listener to hear what it came to, once: a CaptureResult.Success with where it went
+and its metadata, or a CaptureResult.Failure with the CameraError that says why. A recording's
+result arrives once it has ended.
+```java
+mCameraView.takePicture(result -> {
+  if (result instanceof CaptureResult.Success) {
+    show(((CaptureResult.Success) result).getUri());
+  } else if (((CaptureResult.Failure) result).getError() instanceof CameraError.StorageFull) {
+    askToFreeSpace();
+  }
+});
+```
+Only these overloads without a file put anything in the gallery. Given a file,
+takePicture(file, listener) and startRecording(file, listener) write there instead, and the
+Success has the file. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under the
+same name, and the Success lists both uris: the JPEG, then the DNG. From Kotlin,
+capturePicture() and recordVideo() suspend for the same result.
+
+OnImageCapturedListener hears when a picture is waiting for confirmation, and the shutter.
 ```java
 mCameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
-  @Override public void onImageConfirmation() {}
-  @Override public void onImageSaved(Uri uri) { ... }
-  @Override public void onFailure() {}
+  @Override public void onShutter() { ... }
+  @Override public void onImageConfirmation() { ... }
 });
 ```
 The camera key, Space, Enter and a headset's button take a picture while the view has focus, and so
@@ -408,6 +437,14 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+Picks a camera plugged into the device, such as a USB webcam, where the device offers one to
+apps. hasCamera says whether one is plugged in now. One unplugged while in use gives way to the
+back camera, and the camera goes back to it when it is plugged in again.
+```java
+if (mCameraView.hasCamera(CameraView.LensFacing.EXTERNAL)) {
+  mCameraView.setLensFacing(CameraView.LensFacing.EXTERNAL);
+}
+```
 Says whether a second CameraView on the other lens can open beside this one, with both previewing
 and each able to record or stream at the same time. Ask before showing the second view, and open
 it before the first starts recording.
@@ -415,7 +452,8 @@ it before the first starts recording.
 frontCameraView.setVisibility(
         mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
-Reports when the camera opens and closes. CameraFragment already implements this.
+Reports when the camera opens and closes, and when a camera is plugged in or out. CameraFragment
+already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
@@ -435,6 +473,24 @@ listener. Formats come from Barcode.Format, and the camera must already be open.
 ```java
 mCameraView.enterBarcodeScanner(listener, Barcode.Format.QR_CODE);
 mCameraView.exitBarcodeScanner();
+```
+With the barcode highlight on, found codes get brackets of light that follow them. The only code in
+view is chosen once it holds still, or the one tapped is, and it lifts above the dimmed preview
+until dismissBarcode or a tap beside it. The listener hears of both, and can offer actions for the
+chosen code: they grow out of it as round buttons drawn with their icons, beside it where there is
+room. Their titles are read out by accessibility services; an item's intent opens when the press
+isn't handled.
+```java
+mCameraView.setBarcodeHighlightEnabled(true); // or app:barcodeHighlightEnabled="true"
+mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
+  @Override public void onBarcodeFound(List<Barcode> barcodes) { ... }
+  @Override public void onBarcodeChosen(Barcode barcode) { ... }
+  @Override public void onCreateBarcodeActions(Barcode barcode, Menu menu) {
+    menu.add(Menu.NONE, R.id.copy, 0, R.string.copy).setIcon(R.drawable.ic_copy);
+  }
+  @Override public boolean onBarcodeActionClicked(Barcode barcode, MenuItem item) { ... }
+  @Override public void onBarcodeDismissed(Barcode barcode) { ... }
+}, Barcode.Format.QR_CODE);
 ```
 
 
@@ -466,12 +522,28 @@ if (mCameraView.isSnapshotWhileRecordingSupported()) {
 }
 ```
 
+Time-lapse
+-----------------
+The time-lapse speed is a multiplier: how many times faster than real time a recording plays
+back. 1, the default, records normally. Above 1, a recording becomes a time-lapse: it keeps one
+frame in every that many and plays them back at the normal frame rate, without sound. At 30, a
+minute of recording plays for two seconds. The speed is read when a recording starts.
+```java
+mCameraView.setTimeLapseSpeed(30);
+mCameraView.startRecording();
+```
+```kotlin
+settings.timeLapseSpeed = 30
+cameraController.startRecording()
+```
+
 Slow motion
 -----------------
 Set a frame rate the camera offers and recordings are taken that fast and play back at 30 frames a
 second, without sound: 120 plays four times slower, 240 eight times. Offer the rates the camera
 reports, which are none on many cameras and on front cameras. The rate is read when a recording
-starts, and pictures are refused while a slow-motion recording runs.
+starts, and pictures are refused while a slow-motion recording runs. A recording cannot be both
+slow motion and a time-lapse: one asked to be both fails.
 ```java
 List<Integer> rates = mCameraView.getSupportedSlowMotionFrameRates();
 if (!rates.isEmpty()) {
@@ -504,6 +576,29 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 });
 ```
 See FocusReticleView in the sample app for one of these drawn.
+
+Following a subject
+-----------------
+With setSubjectTrackingListener set, a tap follows what it lands on instead of focusing once: the
+camera keeps its focus and exposure on the subject as it or the camera moves, and the listener
+hears where it is in the view's coordinates on each frame, until it leaves the frame or another tap
+picks a new one. A tap on something with nothing to follow, such as a blank wall, focuses there
+once. CameraView draws no box; see SubjectBox in the sample app for one. It reads the camera's
+frames, so it gives way to frame analysis, the barcode scanner, a panorama and a replaced
+background, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
+isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap focuses
+once and the listener is not called.
+```java
+mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+  @Override public void onSubjectTracked(RectF bounds) {
+    box.show(bounds);
+  }
+
+  @Override public void onSubjectLost() {
+    box.hide();
+  }
+});
+```
 
 Faces
 -----------------
@@ -669,8 +764,8 @@ frame.getWidth and frame.getHeight are the size of that upright picture.
 
 While the camera frames HDR, the preview through ColorFilter or a background replacement shows in
 HDR as the camera's own preview does, from Android 14, where the camera, the display and the GPU
-can. Recordings and pictures drawn beside it stay SDR. A renderer of your own is always handed
-SDR frames, so the preview through it stays SDR.
+can, and a recording through them is HDR as the camera's own is. Pictures drawn beside them stay
+SDR. A renderer of your own is always handed SDR frames, so what is drawn through it stays SDR.
 
 For a mask rather than a filter, enterBackgroundReplacement segments the subject out of each frame
 and draws it over a colour or an image, in place of any frame renderer. It takes the frames an
@@ -689,6 +784,22 @@ setBackgroundLook keeps the camera's own background and draws it through a Look 
 behind a subject in colour, or darkened behind a clean one.
 ```java
 replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale()).build());
+```
+
+applyFaceMask paints a texture onto every face the camera sees, wrapped over a 3D mesh of the face
+so it follows the face as it turns, in place of any frame renderer, and null takes it off again.
+Paint the texture over MediaPipe's canonical face mesh layout
+(`canonical_face_model_uv_visualization.png`); transparent parts leave the face as it is. Faces are
+found by MediaPipe's face landmarker: add `com.google.mediapipe:tasks-vision` to your dependencies
+and Google's `face_landmarker.task` model to your assets. The model loads off the main thread, so
+faces are masked a moment after the call. It needs API 24, and like background replacement it takes
+the frames an analyzer would.
+```java
+FaceMask mask = new FaceMask(texture);
+mask.setBlendMode(FaceMask.BLEND_MULTIPLY); // face paint; BLEND_NORMAL covers, BLEND_SCREEN glows
+mask.setModel("models/face_landmarker.task"); // if not at assets/face_landmarker.task
+mCameraView.applyFaceMask(mask);
+mCameraView.applyFaceMask(null);
 ```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
@@ -824,6 +935,8 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
         double[] radiansPerSecond = sample.getValues();   // around the camera's x, y and z
     }
 }
+String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
+String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
 ```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
@@ -840,6 +953,15 @@ mVideoView.setFile(file); // or setUri(uri)
 mVideoView.play();
 mVideoView.pause();
 mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
+```
+A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
+rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
+Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
+security config, as it does for anything else an app fetches. A live feed shows nothing until it
+plays, and then plays from now.
+```java
+mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
+mVideoView.play();
 ```
 ```java
 mVideoView.setStream(new VideoStream.Builder().withAudioStream(...).withVideoStream(...).build());
@@ -982,6 +1104,11 @@ scanner would.
 ```java
 new PictureEdits.Builder().setPerspective(corners).setDocumentCleanup(true).build();
 ```
+setFaceMask paints a face mask onto the faces in a picture already taken, as applyFaceMask does
+live. It needs MediaPipe and the model too, and the editor reports onFailure without them.
+```java
+new PictureEdits.Builder().setFaceMask(mask).build();
+```
 
 Views edit a picture on screen, each a piece to lay out as you like. CropView crops, turns, flips,
 straightens and squares up. Its frame snaps to the edges of a page or card, a screenshot's bars, and
@@ -1089,6 +1216,11 @@ new VideoEdits.Builder()
     .setBackgroundMusic(music, 0.3f)
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
+```
+A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
+is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+```java
+new VideoEdits.Builder().setStabilized(true).build();
 ```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.

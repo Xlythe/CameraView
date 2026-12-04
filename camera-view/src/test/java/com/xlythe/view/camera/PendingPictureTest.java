@@ -36,6 +36,7 @@ public class PendingPictureTest {
     private int saved;
     private int failed;
     private File reported;
+    private CameraError failure;
 
     private final PendingPicture.Callback callback = new PendingPicture.Callback() {
         @Override
@@ -45,8 +46,9 @@ public class PendingPictureTest {
         }
 
         @Override
-        public void onFailed() {
+        public void onFailed(@NonNull CameraError error) {
             failed++;
+            failure = error;
         }
     };
 
@@ -128,11 +130,41 @@ public class PendingPictureTest {
         PendingPicture picture = new PendingPicture(jpeg, Arrays.asList(jpeg, dng), callback);
         picture.onWritten(jpeg, true);
 
-        picture.fail();
-        picture.fail();
+        picture.fail(new CameraError.Cancelled("closed"));
+        picture.fail(new CameraError.Unknown("again"));
 
         assertEquals(1, failed);
         assertEquals(0, saved);
         assertFalse(jpeg.exists());
+        assertTrue("the first reason is the one reported",
+                failure instanceof CameraError.Cancelled);
+    }
+
+    /** The reason the first file was lost is the press's, however the other went. */
+    @Test
+    public void theFirstFileLostSaysWhy() {
+        PendingPicture picture = new PendingPicture(jpeg, Arrays.asList(jpeg, dng), callback);
+
+        picture.onWritten(dng, new CameraError.CameraDisconnected("gone"));
+        picture.onWritten(jpeg, new CameraError.Unknown("later"));
+
+        assertEquals(1, failed);
+        assertTrue(failure instanceof CameraError.CameraDisconnected);
+    }
+
+    /**
+     * A writer that only says it failed is put down to the volume if it has next to no room left,
+     * and is an unknown failure otherwise.
+     */
+    @Test
+    public void aWriterFailureIsReadFromTheVolume() {
+        PendingPicture picture = new PendingPicture(jpeg, callback);
+        boolean full = CameraErrors.isLowOnStorage(jpeg);
+
+        picture.onWritten(jpeg, false);
+
+        assertEquals(1, failed);
+        assertEquals(full ? CameraError.StorageFull.class : CameraError.Unknown.class,
+                failure.getClass());
     }
 }
