@@ -459,9 +459,9 @@ public final class ProAudioDeviceTest {
             counted++;
         }
         assertNotNull(all);
-        int frames = Math.max(0, (all.length - 2 * skip) / Math.max(1, channels));
-        result.samples = new short[frames];
-        for (int frame = 0; frame < frames; frame++) {
+        int measured = Math.max(0, (all.length - 2 * skip) / Math.max(1, channels));
+        result.samples = new short[measured];
+        for (int frame = 0; frame < measured; frame++) {
             result.samples[frame] = all[skip + frame * channels];
         }
         result.rate = rate;
