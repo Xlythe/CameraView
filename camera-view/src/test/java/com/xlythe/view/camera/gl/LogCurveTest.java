@@ -5,9 +5,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
 import android.net.Uri;
-
-import com.xlythe.view.camera.CameraView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -99,16 +98,16 @@ public class LogCurveTest {
         assertEquals(LogCurve.cube(), bundled);
     }
 
-    /** CameraView hands out the bundled LUT as a file the app can read and pass on. */
+    /** ColorLut hands out the bundled LUT as a file the app can read and pass on. */
     @Test
-    public void theCameraHandsOutTheLut() throws IOException {
-        CameraView camera = new CameraView(RuntimeEnvironment.getApplication());
-        Uri lut = camera.getLogLut();
+    public void theLutIsHandedOutAsAFile() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        Uri lut = ColorLut.logLut(context);
         assertEquals("file", lut.getScheme());
         File file = new File(lut.getPath());
         String copied = new String(Files.readAllBytes(file.toPath()), Charset.forName("UTF-8"));
         assertEquals(LogCurve.cube(), copied);
-        assertEquals("the same file again", lut, camera.getLogLut());
+        assertEquals("the same file again", lut, ColorLut.logLut(context));
     }
 
     /** The LUT reads as a cube file: 33 a side, and 18% grey in log comes out as 18% in sRGB. */

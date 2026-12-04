@@ -380,14 +380,15 @@ own mode and the preview shows tone-mapped, exactly as before.
 
 dynamicRange set to LOG records a flat log recording for grading, in 10 bits: the camera's HLG
 encoded with Apple Log's published curve, in BT.2020's primaries, which grading tools read as
-Apple Log. The preview shows it through the LUT getLogLut() returns, a 33-point .cube from the
-curve to sRGB, so it looks as the graded recording will. Hand the LUT to an editor with the
-recording, or read it with ColorLut.fromCube. Pictures are taken as they would be in SDR.
+Apple Log. The preview shows it through the LUT ColorLut.logLut(context) hands out, a 33-point
+.cube from the curve to sRGB, copied into the app's cache, so it looks as the graded recording
+will. Hand the LUT to an editor with the recording, or read it with ColorLut.fromCube. Pictures
+are taken as they would be in SDR.
 ```java
 if (mCameraView.isDynamicRangeSupported(CameraView.DynamicRange.LOG)) {
   mCameraView.setDynamicRange(CameraView.DynamicRange.LOG);
 }
-Uri lut = mCameraView.getLogLut(); // off the main thread
+Uri lut = ColorLut.logLut(context); // off the main thread
 ```
 In Compose, set settings.dynamicRange to DynamicRange.LOG, and ask the controller for the LUT with
 the suspending getLogLut().

@@ -48,6 +48,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.ColorLut
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.text.RecognizedText
@@ -122,7 +123,7 @@ enum class DynamicRange {
     HDR,
     /**
      * A flat log recording for grading, in 10 bits, previewed through the LUT that
-     * `CameraView.getLogLut()` returns. [CameraState.supportedDynamicRanges] says where it can be
+     * `ColorLut.logLut()` hands out. [CameraState.supportedDynamicRanges] says where it can be
      * recorded.
      */
     LOG
@@ -1136,7 +1137,7 @@ private class CameraControllerImpl(
         val view = getView() ?: return null
         return withContext(Dispatchers.IO) {
             try {
-                view.logLut
+                ColorLut.logLut(view.context)
             } catch (e: IOException) {
                 Log.e(TAG, "Unable to write the log LUT", e)
                 null

@@ -28,6 +28,7 @@ import com.xlythe.view.camera.CameraReadings;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
+import com.xlythe.view.camera.gl.ColorLut;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -566,7 +567,7 @@ public class MainFragment extends CameraFragment {
         Context context = requireContext().getApplicationContext();
         new Thread(() -> {
             try {
-                Uri lut = cameraView.getLogLut();
+                Uri lut = ColorLut.logLut(context);
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, "CameraView Log to sRGB.cube");
                 values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
