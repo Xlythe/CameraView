@@ -10,10 +10,12 @@ import com.xlythe.view.camera.text.RecognizedText;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Turns what each frame looked at holds into a steady list of suggestions: one for each code
@@ -28,8 +30,10 @@ import java.util.Map;
  * <p>A thing keeps one id while it stays, and its corners are smoothed from frame to frame. The
  * list changes only when something comes or goes, or moves or changes enough to matter, so a
  * listener isn't told of every frame's jitter. Text is told of again when what it says changes,
- * not for a space or a stop read differently. The Wi-Fi network text names is the one most of
- * its reads named, so a password misread once doesn't replace the one read right.</p>
+ * not for a space or a stop read differently, and a read that shares under half of the shorter
+ * text's words with the last is other text, with an id of its own, as when the camera turns from
+ * one page to the next. The Wi-Fi network text names is the one most of its reads named, so a password misread
+ * once doesn't replace the one read right.</p>
  */
 @MainThread
 final class SuggestionTracker {
@@ -54,6 +58,13 @@ final class SuggestionTracker {
     /** How far the confidence changes before it is reported. */
     private static final float MIN_CONFIDENCE_CHANGE = 0.1f;
 
+    /**
+     * The least share of the shorter text's words that a read must share with the last to be the
+     * same text: a misread word or a line out of view leaves it well over, a new page well under.
+     */
+    @VisibleForTesting
+    static final float SAME_TEXT_WORDS = 0.5f;
+
     /** What is being followed, offered or not yet, in the order first seen. */
     private final List<Track> mTracks = new ArrayList<>();
 
@@ -77,6 +88,11 @@ final class SuggestionTracker {
         }
         for (FramingAnalysis.Finding finding : findings) {
             Track track = find(finding.key);
+            if (track != null && !track.seenThisFrame && track.isOtherText(finding)) {
+                // Text that says something else is another page's, however quickly it came.
+                mTracks.remove(track);
+                track = null;
+            }
             if (track == null) {
                 track = new Track(mNextId++, finding);
                 mTracks.add(track);
@@ -188,6 +204,18 @@ final class SuggestionTracker {
         return words.toString();
     }
 
+    /** What text says, word by word, in lower case. */
+    @NonNull
+    private static Set<String> wordSet(@NonNull RecognizedText text) {
+        Set<String> words = new HashSet<>();
+        for (String word : text.getText().toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
+            if (!word.isEmpty()) {
+                words.add(word);
+            }
+        }
+        return words;
+    }
+
     private static boolean equal(@Nullable Object a, @Nullable Object b) {
         return a == null ? b == null : a.equals(b);
     }
@@ -234,6 +262,10 @@ final class SuggestionTracker {
         @Nullable
         WifiNetwork latestWifi;
 
+        /** The words text's latest read said, or null for anything but text. */
+        @Nullable
+        Set<String> lastWords;
+
         /** Whether it has been offered, after which it is kept through misses. */
         boolean offered;
 
@@ -261,8 +293,34 @@ final class SuggestionTracker {
             vote(finding);
         }
 
+        /**
+         * Whether a fresh read of text says something else: it shares under
+         * {@link #SAME_TEXT_WORDS} of the shorter one's words with the last read.
+         */
+        boolean isOtherText(@NonNull FramingAnalysis.Finding finding) {
+            if (finding.kind != Suggestion.TEXT || !finding.fresh || finding.text == null
+                    || lastWords == null) {
+                return false;
+            }
+            Set<String> words = wordSet(finding.text);
+            int fewer = Math.min(words.size(), lastWords.size());
+            if (fewer == 0) {
+                return words.size() != lastWords.size();
+            }
+            int shared = 0;
+            for (String word : words) {
+                if (lastWords.contains(word)) {
+                    shared++;
+                }
+            }
+            return shared < fewer * SAME_TEXT_WORDS;
+        }
+
         /** Counts the Wi-Fi network a fresh read of text named; a carried one was counted. */
         private void vote(@NonNull FramingAnalysis.Finding finding) {
+            if (finding.fresh && finding.text != null) {
+                lastWords = wordSet(finding.text);
+            }
             if (!finding.fresh || finding.wifi == null) {
                 return;
             }

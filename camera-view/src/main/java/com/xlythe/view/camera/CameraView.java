@@ -2767,8 +2767,8 @@ public class CameraView extends FrameLayout {
      *     {@link Suggestion#BARCODE} needs API 21 and ML Kit's
      *     {@code com.google.mlkit:barcode-scanning}, which the app adds.
      *     {@link Suggestion#TEXT} needs API 21 and one of ML Kit's text recognition models,
-     *     which the app adds: see {@link TextRecognizer}. Latin script's is read with where the
-     *     app has it, and otherwise the first script's it has.
+     *     which the app adds: see {@link TextRecognizer}. Text is read with Latin script's model
+     *     where the app has it, and otherwise with the first other script's it has.
      */
     @MainThread
     @Suggestion.Kind
@@ -2962,6 +2962,7 @@ public class CameraView extends FrameLayout {
 
     /** ML Kit's text reader, or null where it can't be built. */
     @VisibleForTesting
+    @MainThread
     @Nullable
     FramingAnalysis.TextReader createTextReader() {
         int script = detectionScript();

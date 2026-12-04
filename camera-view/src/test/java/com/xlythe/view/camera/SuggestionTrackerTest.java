@@ -186,23 +186,57 @@ public class SuggestionTrackerTest {
     public void theNetworkOfferedIsTheOneMostReadsNamed() {
         WifiNetwork right = new WifiNetwork("CameraView-Lab", "framing-2026");
         WifiNetwork misread = new WifiNetwork("CameraView-Lab", "fram1ng-2026");
-        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, right, "a")), VIEW_SIZE);
-        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, right, "b")), VIEW_SIZE);
-        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, misread, "c")),
+        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, right, sticker("a"))),
+                VIEW_SIZE);
+        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, right, sticker("b"))),
+                VIEW_SIZE);
+        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, misread, sticker("c"))),
                 VIEW_SIZE);
         // Frames that carry the misread one between reads don't count it again.
         for (int i = 0; i < 4; i++) {
-            tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, false, misread, "c")),
-                    VIEW_SIZE);
+            tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, false, misread,
+                    sticker("c"))), VIEW_SIZE);
         }
 
         assertEquals(right, tracker.getSuggestions().get(0).getWifiNetwork());
         assertEquals(Suggestion.DOCUMENT_CARD, tracker.getSuggestions().get(0).getDocumentType());
 
-        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, misread, "d")),
+        tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 100, true, misread, sticker("d"))),
                 VIEW_SIZE);
         assertEquals("a tie goes to the latest read", misread,
                 tracker.getSuggestions().get(0).getWifiNetwork());
+    }
+
+    @Test
+    public void textThatSaysSomethingElseIsANewSuggestionWithoutTheLastOnesNetwork() {
+        WifiNetwork network = new WifiNetwork("CameraView-Lab", "framing-2026");
+        tracker.update(frame(text(Suggestion.DOCUMENT_PAGE, 100, true, network, sticker("a"))),
+                VIEW_SIZE);
+        long sticker = tracker.getSuggestions().get(0).getId();
+
+        // The camera turns straight from the sticker to a card, with no frame between.
+        assertTrue(tracker.update(frame(text(Suggestion.DOCUMENT_CARD, 120, true, null,
+                "Ada Example Camera Engineer +1 650 555 0100")), VIEW_SIZE));
+
+        Suggestion card = tracker.getSuggestions().get(0);
+        assertEquals(1, tracker.getSuggestions().size());
+        assertNotEquals(sticker, card.getId());
+        assertEquals(null, card.getWifiNetwork());
+        assertEquals(Suggestion.DOCUMENT_CARD, card.getDocumentType());
+    }
+
+    @Test
+    public void aReadWithAWordMisreadOrALineOutOfViewIsTheSameText() {
+        tracker.update(frame(text(Suggestion.DOCUMENT_PAGE, 100, true, null,
+                "Minutes of the meeting held on Tuesday")), VIEW_SIZE);
+        long id = tracker.getSuggestions().get(0).getId();
+
+        tracker.update(frame(text(Suggestion.DOCUMENT_PAGE, 100, true, null,
+                "Minutes of the meetlng held on Tuesday")), VIEW_SIZE);
+        assertEquals(id, tracker.getSuggestions().get(0).getId());
+        tracker.update(frame(text(Suggestion.DOCUMENT_PAGE, 100, true, null,
+                "Minutes of the meeting")), VIEW_SIZE);
+        assertEquals(id, tracker.getSuggestions().get(0).getId());
     }
 
     @Test
@@ -276,6 +310,11 @@ public class SuggestionTrackerTest {
                         Collections.singletonList(line))));
         return new FramingAnalysis.Finding(Suggestion.TEXT, "text", corners, 0.9f, null,
                 documentType, text, wifi, fresh);
+    }
+
+    /** A Wi-Fi sticker's text, read with this one word different from read to read. */
+    private static String sticker(String read) {
+        return "SSID: CameraView-Lab Password: framing-2026 " + read;
     }
 
     /** A square 200 pixels a side with its left edge here. */
