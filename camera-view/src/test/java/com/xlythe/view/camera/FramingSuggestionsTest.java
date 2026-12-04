@@ -257,10 +257,28 @@ public class FramingSuggestionsTest {
         legacy.deliver(null);
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
 
+        boolean[] done = {false};
+        cameraView.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+            @Override
+            public void onImageConfirmation() {}
+
+            @Override
+            public void onImageCaptured(File file) {
+                done[0] = true;
+            }
+
+            @Override
+            public void onFailure() {
+                done[0] = true;
+            }
+        });
         cameraView.takePicture(folder.newFile("picture.jpg"));
-        idle();
-        Thread.sleep(200);
-        idle();
+        long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (!done[0] && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+            idle();
+        }
+        assertTrue("the picture never came back", done[0]);
 
         int before = analysisCount();
         legacy.offer(null, AnalysisPacer.MIN_INTERVAL_MILLIS / 2);
