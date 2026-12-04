@@ -866,10 +866,26 @@ final class Mp4Container extends MediaContainer {
         }
     }
 
+    /**
+     * Whether the heading is from magnetic north: QuickTime's direction ends its number with M
+     * for magnetic north and T for true north.
+     */
     @Override
-    void setHeading(float degrees) {
+    boolean headingMagnetic() {
+        String facing = videoTag(VideoMetadata.Tag.DIRECTION_FACING);
+        if (facing == null) {
+            return false;
+        }
+        Matcher matcher = DIRECTION.matcher(facing);
+        return matcher.find() && facing.length() > matcher.end()
+                && Character.toUpperCase(facing.charAt(matcher.end())) == 'M';
+    }
+
+    @Override
+    void setHeading(float degrees, boolean magnetic) {
         setVideoTag(VideoMetadata.Tag.DIRECTION_FACING, Float.isNaN(degrees) ? null
-                : String.format(Locale.US, "%+.2fT", ((degrees % 360) + 360) % 360));
+                : String.format(Locale.US, "%+.2f%c", ((degrees % 360) + 360) % 360,
+                        magnetic ? 'M' : 'T'));
     }
 
     @Override
