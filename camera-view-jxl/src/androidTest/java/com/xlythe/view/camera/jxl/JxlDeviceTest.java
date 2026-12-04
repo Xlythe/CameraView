@@ -1031,8 +1031,7 @@ public class JxlDeviceTest {
             if (kind.equals("interleave")) {
                 double[] same = difference(corrected, sameSamples);
                 report.append("  from the same samples stored plainly, largest ")
-                        .append((int) same[1]).append('
-');
+                        .append((int) same[1]).append('\n');
                 assertEquals("interleaved, largest difference", 0, (int) same[1]);
             }
             if (kind.equals("gain") || kind.equals("vignette") || kind.equals("interleave")) {
