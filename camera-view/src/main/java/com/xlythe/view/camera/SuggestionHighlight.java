@@ -74,6 +74,12 @@ final class SuggestionHighlight extends View {
     static final float SUBTLE = 0.45f;
     /** How far a suggestion may move between two analyses, against its size, and be still. */
     private static final float STILL = 0.04f;
+    /**
+     * How far a suggestion may move between two analyses, against the view's shorter side, and
+     * be still however small it is: a small code's corners, read afresh each time, waver a few
+     * pixels with the camera held still, and a hand moving it moves it further.
+     */
+    private static final float STILL_IN_VIEW = 0.03f;
     /** How quickly the drawing catches up with where a suggestion was last seen, in ms. */
     private static final float FOLLOW_MILLIS = 90f;
     /** How far along its side each bracket's arm reaches. */
@@ -264,8 +270,10 @@ final class SuggestionHighlight extends View {
             float[] corners = suggestion.corners();
             float size = Math.max(1f, Math.max(BarcodeGeometry.width(corners),
                     BarcodeGeometry.height(corners)));
+            float still = Math.max(STILL * size,
+                    STILL_IN_VIEW * Math.min(getWidth(), getHeight()));
             if (Math.hypot(centreX(corners) - centreX(shown.target),
-                    centreY(corners) - centreY(shown.target)) > STILL * size) {
+                    centreY(corners) - centreY(shown.target)) > still) {
                 shown.movedAt = now;
             }
             shown.suggestion = suggestion;
