@@ -3447,6 +3447,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Recording recording = mVideoRecording;
         if (recording == null || mState == State.STOPPING || mRecordingPaused
                 || !isRecordingPauseSupported()) return;
+        // The Recorder reads its own clock for the pause a moment later, on its executor.
+        long pausedNs = SystemClock.elapsedRealtimeNanos();
         try {
             recording.pause();
         } catch (RuntimeException error) {
@@ -3454,6 +3456,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         mRecordingPaused = true;
+        onRecorderPaused(pausedNs);
         // A stop scheduled for the duration cap would otherwise fire on the wall clock while
         // nothing is being recorded.
         cancelDurationStop();
@@ -3464,6 +3467,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public void resumeRecording() {
         Recording recording = mVideoRecording;
         if (recording == null || mState == State.STOPPING || !mRecordingPaused) return;
+        long resumedNs = SystemClock.elapsedRealtimeNanos();
         try {
             recording.resume();
         } catch (RuntimeException error) {
@@ -3471,6 +3475,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         mRecordingPaused = false;
+        // The Recorder leaves all of the pause out of its file.
+        onRecorderResumed(resumedNs, 0);
         scheduleDurationStop(mVideoOperationId);
         publishSnapshot();
     }

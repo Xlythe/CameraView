@@ -14,7 +14,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.os.Vibrator;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
@@ -27,6 +26,7 @@ import android.widget.TextView;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.R;
+import com.xlythe.view.camera.ui.Haptics;
 
 import java.util.Arrays;
 import java.util.Formatter;
@@ -57,7 +57,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE,
             };
         } else if (Build.VERSION.SDK_INT >= 33) {
             // In T+, READ_EXTERNAL_STORAGE is removed and replaced with READ_MEDIA_IMAGES and READ_MEDIA_VIDEO
@@ -68,7 +67,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE,
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO
             };
@@ -81,8 +79,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE
+                    Manifest.permission.ACCESS_COARSE_LOCATION
             };
         } else {
             REQUIRED_PERMISSIONS = new String[] {
@@ -92,8 +89,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             };
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE
+                    Manifest.permission.ACCESS_COARSE_LOCATION
             };
         }
     }
@@ -669,7 +665,12 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         // it stays in REQUIRED_PERMISSIONS for that reason.
         @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void onHold() {
-            vibrate();
+            // Through the view rather than the Vibrator, so the system's touch feedback setting
+            // decides, as it does for every other tick in the library, and no permission is
+            // needed.
+            if (mCapture != null) {
+                Haptics.held(mCapture);
+            }
             // A photo mode takes pictures only, so a hold sets it aside to record, as a camera
             // app's video mode does, and brings it back once the recording has ended.
             mPhotoModeHandler.removeCallbacksAndMessages(null);
@@ -751,14 +752,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         /** How long the finger had been down when this event happened. */
         private long delta(@NonNull MotionEvent event) {
             return event.getEventTime() - mDownEventTime;
-        }
-
-        @SuppressWarnings({"MissingPermission"})
-        private void vibrate() {
-            Vibrator vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-            if (PermissionChecker.hasPermissions(getContext(), Manifest.permission.VIBRATE) && vibrator.hasVibrator()) {
-                vibrator.vibrate(25);
-            }
         }
 
         private void clearHandler() {

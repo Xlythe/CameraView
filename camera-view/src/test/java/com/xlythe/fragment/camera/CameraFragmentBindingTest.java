@@ -11,6 +11,8 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.Vibrator;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -256,6 +258,43 @@ public class CameraFragmentBindingTest {
 
         assertEquals("back once the hold is let go",
                 CameraView.PhotoMode.NIGHT, camera.getPhotoMode());
+    }
+
+    /**
+     * The hold's tick goes through the capture button's own haptic feedback, which the system's
+     * touch feedback setting governs, and not the Vibrator, though VIBRATE is granted here.
+     */
+    @Test
+    public void aHoldTicksThroughTheButtonsHapticFeedback() {
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.VIBRATE);
+        FullFragment fragment = addFullFragment();
+        View capture = requireView(fragment, R.id.capture);
+
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        ShadowLooper.shadowMainLooper()
+                .idleFor(java.time.Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 50));
+
+        assertEquals(HapticFeedbackConstants.LONG_PRESS,
+                Shadows.shadowOf(capture).lastHapticFeedbackPerformed());
+        Vibrator vibrator = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+        assertFalse("the Vibrator is left alone", Shadows.shadowOf(vibrator).isVibrating());
+        assertEquals(0, Shadows.shadowOf(vibrator).getMilliseconds());
+    }
+
+    /** A tap takes a picture without a tick: the shutter is its feedback. */
+    @Test
+    public void aTapDoesNotTick() {
+        FullFragment fragment = addFullFragment();
+        View capture = requireView(fragment, R.id.capture);
+
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_UP, now, now + 20));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(-1, Shadows.shadowOf(capture).lastHapticFeedbackPerformed());
     }
 
     @Test

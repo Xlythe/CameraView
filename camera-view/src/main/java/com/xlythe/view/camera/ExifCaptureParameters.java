@@ -678,11 +678,17 @@ public final class ExifCaptureParameters {
         return value == null || (number(value) == 0 && source != 1);
     }
 
-    /** Sets a tag where the file has none, or has the zero that stands for unknown. */
+    /**
+     * Sets a tag where the file has none, or has a zero this knows better than: the zero
+     * FocalLengthIn35mmFilm writes for "unknown", and the zero DigitalZoomRatio writes for "not
+     * used". A camera writes that zero for some captures and 1 for others, as a Pixel 6 Pro does
+     * for a frame asked for with the preview's intent, where the zoom known here says it the
+     * same way every time.
+     */
     private static void fill(@NonNull Exif exif, @NonNull String tag, @NonNull String value) {
         String existing = exif.getAttribute(tag);
-        if (existing == null || (ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM.equals(tag)
-                && number(existing) == 0)) {
+        if (existing == null || ((ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM.equals(tag)
+                || ExifInterface.TAG_DIGITAL_ZOOM_RATIO.equals(tag)) && number(existing) == 0)) {
             exif.setAttribute(tag, value);
         }
     }
