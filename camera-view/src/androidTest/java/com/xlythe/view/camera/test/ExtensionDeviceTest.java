@@ -211,7 +211,8 @@ public final class ExtensionDeviceTest {
      * A picture comes back through every mode on each lens, and through none, so the two can be
      * compared: each with one shutter, as a JPEG, tagged with its scene. A mode the library
      * processes is tagged as processed, and changes the picture as it should: night brightens a
-     * dim scene, HDR lifts its shadows, and background blur with no one in the frame softens it.
+     * dim scene, HDR lifts its shadows and brightens a dim scene, and background blur with no
+     * one in the frame softens it.
      * While a mode is on the zoom is held to the mode's own range.
      */
     @Test
@@ -274,6 +275,9 @@ public final class ExtensionDeviceTest {
                         assertTrue("night brightens a dim scene", brightened(plainMean, mean));
                     } else if (photoMode == CameraView.PhotoMode.HDR && plainShadows < 60) {
                         assertTrue("HDR lifts the shadows", shadows >= plainShadows);
+                        if (plainMean < 60) {
+                            assertTrue("HDR brightens a dim picture", mean > plainMean);
+                        }
                     } else if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR) {
                         assertTrue("with no one in the frame, all of it is blurred",
                                 detail < plainDetail);
@@ -287,8 +291,9 @@ public final class ExtensionDeviceTest {
 
     /**
      * A dim scene, the camera's exposure turned all the way down: night through the library
-     * brightens it, and HDR through the library lifts its shadows. Run on the back lens, with
-     * each mode's own pictures compared with one taken without it a moment before.
+     * brightens it, and HDR through the library lifts its shadows and brightens it. Run on the
+     * back lens, with each mode's own pictures compared with one taken without it a moment
+     * before.
      */
     @Test
     public void theLibrarysNightAndHdrBrightenADimScene() throws Exception {
@@ -325,6 +330,7 @@ public final class ExtensionDeviceTest {
                         assertTrue("night brightens a dim scene", brightened(plainMean, mean));
                     } else {
                         assertTrue("HDR lifts the shadows", shadows >= plainShadows);
+                        assertTrue("HDR brightens a dim picture", mean > plainMean);
                     }
                 }
             } finally {

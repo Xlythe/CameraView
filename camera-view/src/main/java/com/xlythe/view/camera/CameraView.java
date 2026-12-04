@@ -4655,8 +4655,9 @@ public class CameraView extends FrameLayout {
      * <ul>
      *     <li>night takes a short burst, lines its frames up and averages them, which cuts the
      *     noise, and brightens the result;</li>
-     *     <li>HDR does the same with fewer frames, and evens out the lighting, bringing dark areas
-     *     up and bright ones down while keeping the detail in each. Where
+     *     <li>HDR does the same with fewer frames, and lifts the shadows of a contrasty or dim
+     *     scene while keeping its highlights and the detail in each, so the picture is never
+     *     darker than one taken without it. Where
      *     {@link PictureFormat#ULTRA_HDR} is asked for and written, pictures are Ultra HDR
      *     instead, which keeps the whole range of light already;</li>
      *     <li>auto takes the burst and picks night for a dark scene, HDR for a contrasty one, or

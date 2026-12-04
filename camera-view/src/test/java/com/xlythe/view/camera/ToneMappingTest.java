@@ -9,8 +9,8 @@ import java.util.Arrays;
 
 /**
  * The library's night and HDR looks, and auto's choice between them: night brings a dark scene's
- * mean up to its target without passing white, HDR brings a dark side up and a bright side down,
- * and both keep each colour's hue.
+ * mean up to its target without passing white, HDR lifts a contrasty or dim scene's shadows and
+ * never darkens anything, and both keep each colour's hue.
  */
 public class ToneMappingTest {
     private static int grey(int v) {
@@ -145,7 +145,8 @@ public class ToneMappingTest {
         }
         StackedFrames.Luma luma = lumaOf(argb, width, height);
         ToneMapping.LocalToneMap toneMap = new ToneMapping.LocalToneMap(luma);
-        assertTrue(toneMap.getCompression() < 1f);
+        assertEquals("a contrasty scene's shade gets the most there is",
+                ToneMapping.MAX_CONTRAST_LIFT, toneMap.getShadowLift(), 0f);
         int shadeBefore = argb[64 * width + 32] & 0xFF;
         int sunBefore = argb[64 * width + 224] & 0xFF;
         toneMap.apply(argb, width, 0, height, height);
@@ -156,14 +157,127 @@ public class ToneMappingTest {
         assertTrue("the shade's detail is kept", Math.abs(checkerA - checkerB) >= 3);
     }
 
+    /** An even, well-lit scene has nothing for HDR to do, and comes back as it was. */
     @Test
-    public void anEvenSceneIsNotCompressed() {
+    public void anEvenWellLitSceneIsLeftAsItIs() {
         int[] argb = new int[64 * 64];
         for (int i = 0; i < argb.length; i++) {
             argb[i] = grey(100 + (i % 20));
         }
         ToneMapping.LocalToneMap toneMap = new ToneMapping.LocalToneMap(lumaOf(argb, 64, 64));
-        assertEquals(1f, toneMap.getCompression(), 0f);
+        assertEquals(0f, toneMap.getShadowLift(), 0f);
+        int[] mapped = argb.clone();
+        toneMap.apply(mapped, 64, 0, 64, 64);
+        assertTrue(Arrays.equals(argb, mapped));
+    }
+
+    /**
+     * A dim room with a lamp in it, as a phone takes one indoors: HDR lifts the room's shadows
+     * and middle tones, keeps the lamp, and darkens no pixel, the noisy ones included.
+     */
+    @Test
+    public void aDimSceneIsLiftedAndNothingIsDarkened() {
+        int width = 256;
+        int height = 192;
+        int[] argb = dimRoom(width, height, 40, 210, 4f, 5);
+        int[] mapped = argb.clone();
+        ToneMapping.LocalToneMap toneMap = new ToneMapping.LocalToneMap(
+                lumaOf(argb, width, height));
+        assertTrue(toneMap.getShadowLift() > 0f);
+        toneMap.apply(mapped, width, 0, height, height);
+
+        for (int i = 0; i < argb.length; i++) {
+            assertTrue("no pixel is darkened", StackedFrames.luma(mapped[i])
+                    >= StackedFrames.luma(argb[i]));
+        }
+        assertTrue("the mean comes up", mean(mapped) > mean(argb) + 0.05f);
+        assertTrue("the shadows come up",
+                percentile(mapped, 0.1f) >= percentile(argb, 0.1f) + 12);
+        // The lamp is below HDR_WHITE, so it comes up a little, far less than the room.
+        assertEquals("the lamp all but stays", StackedFrames.luma(argb[60 * width + 200]),
+                StackedFrames.luma(mapped[60 * width + 200]), 8);
+    }
+
+    /**
+     * A dim scene with nothing bright in it, whose range of lighting is narrow: HDR still lifts
+     * it, since its middle tones sit well below where a camera's own HDR puts them.
+     */
+    @Test
+    public void aDimEvenSceneIsLifted() {
+        int width = 128;
+        int height = 96;
+        int[] argb = dimRoom(width, height, 40, 0, 4f, 9);
+        int[] mapped = argb.clone();
+        ToneMapping.LocalToneMap toneMap = new ToneMapping.LocalToneMap(
+                lumaOf(argb, width, height));
+        assertEquals(ToneMapping.MAX_DIM_LIFT, toneMap.getShadowLift(), 0f);
+        toneMap.apply(mapped, width, 0, height, height);
+        assertTrue(mean(mapped) > mean(argb) + 0.05f);
+        assertTrue(percentile(mapped, 0.1f) > percentile(argb, 0.1f));
+    }
+
+    /**
+     * The lift is never below 0, falls as the lighting rises, is gone at the bright end, and
+     * falls slowly enough that two levels of lighting keep at least MIN_COMPRESSION of the
+     * difference between them, so the picture keeps its order of light and dark.
+     */
+    @Test
+    public void theLiftFallsWithTheLightingAndNeverDarkens() {
+        int width = 128;
+        int height = 96;
+        for (int[] argb : new int[][] {
+                dimRoom(width, height, 40, 210, 4f, 1),
+                dimRoom(width, height, 4, 40, 1.5f, 2),
+                dimRoom(width, height, 14, 250, 2f, 3)}) {
+            ToneMapping.LocalToneMap toneMap = new ToneMapping.LocalToneMap(
+                    lumaOf(argb, width, height));
+            float lift = toneMap.getShadowLift();
+            assertTrue(lift > 0f && lift <= ToneMapping.MAX_CONTRAST_LIFT);
+            assertEquals(lift, toneMap.lift(-18f), 0f);
+            assertEquals(0f, toneMap.lift(0f), 0f);
+            float last = toneMap.lift(-18f);
+            for (float stops = -18f; stops <= 1f; stops += 0.25f) {
+                float here = toneMap.lift(stops);
+                assertTrue("never below 0", here >= 0f);
+                assertTrue("falls as the lighting rises", here <= last);
+                assertTrue("keeps the order of light and dark",
+                        last - here <= (1 - ToneMapping.MIN_COMPRESSION) * 0.25f + 1e-4f);
+                last = here;
+            }
+        }
+    }
+
+    /**
+     * A dim room: walls lit unevenly around {@code base}, a lamp of brightness {@code lamp} in
+     * its top right (none for 0), a checked texture, and sensor noise.
+     */
+    private static int[] dimRoom(int width, int height, int base, int lamp, float noise,
+            long seed) {
+        java.util.Random random = new java.util.Random(seed);
+        int[] argb = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                double v = base * (0.7 + 0.6 * x / width);
+                if (lamp > 0 && x > width * 7 / 10 && x < width * 9 / 10 && y > height / 6
+                        && y < height / 2) {
+                    v = lamp;
+                }
+                v += ((x / 8 + y / 8) % 2) * base * 0.15;
+                v += random.nextGaussian() * noise;
+                argb[y * width + x] = grey((int) Math.max(0, Math.min(255, Math.round(v))));
+            }
+        }
+        return argb;
+    }
+
+    /** The brightness below which a share of the pixels lie, 0 to 255. */
+    private static int percentile(int[] argb, float share) {
+        int[] lumas = new int[argb.length];
+        for (int i = 0; i < argb.length; i++) {
+            lumas[i] = StackedFrames.luma(argb[i]);
+        }
+        Arrays.sort(lumas);
+        return lumas[(int) (share * (lumas.length - 1))];
     }
 
     /** Applied a strip at a time, the result is the one applied all at once. */

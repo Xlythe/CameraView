@@ -6,8 +6,8 @@ import androidx.annotation.VisibleForTesting;
 import java.util.Arrays;
 
 /**
- * Brightens a dark picture, or evens out a contrasty one, for the library's night and HDR modes,
- * and tells the two kinds of scene apart for auto.
+ * Brightens a dark picture for the library's night mode, lifts the shadows of a contrasty or dim
+ * one for its HDR, and tells the two kinds of scene apart for auto.
  *
  * <p>Both work on the brightness alone and scale each pixel's red, green and blue together, so
  * colours keep their hue. A channel pushed past white is pulled back towards the pixel's own
@@ -35,18 +35,35 @@ final class ToneMapping {
     /** The range of lighting, in stops, that HDR brings a scene's down to. */
     static final float HDR_TARGET_STOPS = 4.5f;
 
-    /** The least HDR scales a scene's range of lighting by, so a scene never goes flat. */
+    /**
+     * The least HDR keeps of the difference in stops between two levels of lighting, so a scene
+     * never goes flat.
+     */
     static final float MIN_COMPRESSION = 0.55f;
 
     /**
-     * The share of the picture lit less than the lighting HDR keeps where it is. Near the bright
-     * end, so the shadows come up while the highlights, whose lost detail no single exposure
-     * holds, stay as they were taken.
+     * The brightness, out of 1 as stored, at and above which HDR leaves the lighting as it was
+     * taken. A scene whose brightest few percent are brighter still keeps those where they are
+     * instead: HDR only ever lifts, since the frames are exposed as one picture would be and
+     * their lost highlights are lost in every frame alike.
      */
-    static final float HDR_ANCHOR = 0.7f;
+    static final float HDR_WHITE = 0.9f;
 
-    /** How much HDR strengthens the detail it keeps on top of the evened-out lighting. */
-    static final float DETAIL_GAIN = 1.15f;
+    /**
+     * The brightness, out of 1 as stored, that HDR brings a dim scene's middle tones up towards,
+     * as a camera's own HDR brightens a dim room.
+     */
+    static final float HDR_KEY = 0.35f;
+
+    /** The most HDR lifts a contrasty scene's darkest lighting by, in stops. */
+    static final float MAX_CONTRAST_LIFT = 3f;
+
+    /**
+     * The most HDR lifts a dim scene's darkest lighting by, in stops: less than a contrasty
+     * one's, since a dim scene's frames are noisier, and night is the mode that brightens one
+     * all the way.
+     */
+    static final float MAX_DIM_LIFT = 2f;
 
     /** The longest side of the copy HDR measures the lighting on, in pixels. */
     static final int LIGHTING_SIDE = 256;
@@ -225,7 +242,14 @@ final class ToneMapping {
      *
      * <p>The lighting is measured on a reduced copy, smoothed only between pixels of similar
      * brightness, so a hard edge between light and shade keeps its contrast instead of getting a
-     * glow along it. Each full-size pixel is then moved by its lighting's share of the change.</p>
+     * glow along it. Each full-size pixel is then multiplied by its lighting's lift: the most,
+     * {@link #getShadowLift}, at the darkest lighting, falling in stops to none at the bright
+     * end. Nothing is ever darkened, so the picture is never darker than its frames.</p>
+     *
+     * <p>The lift is what it takes to bring a contrasty scene's range down to
+     * {@link #HDR_TARGET_STOPS}, or a dim scene's middle tones up towards {@link #HDR_KEY},
+     * whichever is more, each up to its most: {@link #MAX_CONTRAST_LIFT} and
+     * {@link #MAX_DIM_LIFT}.</p>
      */
     static final class LocalToneMap {
         /** The width of the lighting copy. */
@@ -234,10 +258,12 @@ final class ToneMapping {
         private final int mHeight;
         /** The lighting of each of the copy's pixels, in stops. */
         private final float[] mLighting;
-        /** The lighting the picture is pulled towards, in stops: see {@link #HDR_ANCHOR}. */
-        private final float mAnchor;
-        /** How much the lighting's distance from {@link #mAnchor} is scaled by. */
-        private final float mCompression;
+        /** The lighting at and above which nothing is lifted, in stops: see {@link #HDR_WHITE}. */
+        private final float mBrightEnd;
+        /** The lighting at and below which the whole lift applies, in stops. */
+        private final float mDarkEnd;
+        /** How many stops the lighting at {@link #mDarkEnd} is lifted by. */
+        private final float mLift;
 
         /**
          * @param reduced a reduced grey copy of the picture, at least {@link #LIGHTING_SIDE} on
@@ -258,16 +284,33 @@ final class ToneMapping {
             float[] sorted = mLighting.clone();
             Arrays.sort(sorted);
             float low = sorted[(int) (0.02f * (sorted.length - 1))];
+            float middle = sorted[(sorted.length - 1) / 2];
             float high = sorted[(int) (0.98f * (sorted.length - 1))];
-            mAnchor = sorted[(int) (HDR_ANCHOR * (sorted.length - 1))];
-            float range = high - low;
-            mCompression = range > HDR_TARGET_STOPS
-                    ? Math.max(MIN_COMPRESSION, HDR_TARGET_STOPS / range) : 1f;
+            mBrightEnd = Math.max(high, storedStops(HDR_WHITE));
+            mDarkEnd = Math.min(low, mBrightEnd - 1);
+            float contrasty = Math.min(MAX_CONTRAST_LIFT, high - low - HDR_TARGET_STOPS);
+            float dim = Math.min(MAX_DIM_LIFT, storedStops(HDR_KEY) - middle);
+            float lift = Math.max(0, Math.max(contrasty, dim));
+            // The lift falls by this much over the lighting's span, which is what the difference
+            // between two levels of lighting loses, so it is held to MIN_COMPRESSION.
+            mLift = Math.min(lift, (1 - MIN_COMPRESSION) * (mBrightEnd - mDarkEnd));
         }
 
-        /** How much the lighting's range is scaled by: 1 for a scene already even enough. */
-        float getCompression() {
-            return mCompression;
+        /** How many stops the darkest lighting is lifted by: 0 for a scene left as it is. */
+        float getShadowLift() {
+            return mLift;
+        }
+
+        /** How many stops lighting of the given stops is lifted by, never less than 0. */
+        @VisibleForTesting
+        float lift(float lighting) {
+            if (lighting >= mBrightEnd) {
+                return 0;
+            }
+            if (lighting <= mDarkEnd) {
+                return mLift;
+            }
+            return mLift * (mBrightEnd - lighting) / (mBrightEnd - mDarkEnd);
         }
 
         /**
@@ -278,6 +321,9 @@ final class ToneMapping {
          * @param height the whole picture's height
          */
         void apply(@NonNull int[] argb, int width, int top, int rows, int height) {
+            if (mLift <= 0) {
+                return;
+            }
             float scaleX = mWidth / (float) width;
             float scaleY = mHeight / (float) height;
             for (int row = 0; row < rows; row++) {
@@ -287,10 +333,7 @@ final class ToneMapping {
                     int pixel = argb[i];
                     int luma = StackedFrames.luma(pixel);
                     float lighting = sample((x + 0.5f) * scaleX - 0.5f, sy);
-                    float detail = STOPS[luma] - lighting;
-                    float target = mAnchor + (lighting - mAnchor) * mCompression
-                            + detail * DETAIL_GAIN;
-                    float stored = storedValue(target);
+                    float stored = storedValue(STOPS[luma] + lift(lighting));
                     argb[i] = luma == 0 ? grey(pixel, stored) : scale(pixel, stored / luma, luma);
                 }
             }
@@ -370,6 +413,11 @@ final class ToneMapping {
         int below = (int) position;
         float fraction = position - below;
         return STORED[below] * (1 - fraction) + STORED[below + 1] * fraction;
+    }
+
+    /** The light a stored brightness, out of 1, stands for, in stops below white. */
+    private static float storedStops(float stored) {
+        return (float) (GAMMA * log2(stored));
     }
 
     /** The light a stored value stands for, in stops below white. */
