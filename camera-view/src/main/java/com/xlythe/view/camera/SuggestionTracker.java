@@ -21,7 +21,10 @@ import java.util.List;
  *
  * <p>A thing keeps one id while it stays, and its corners are smoothed from frame to frame. The
  * list changes only when something comes or goes, or moves or changes enough to matter, so a
- * listener isn't told of every frame's jitter.</p>
+ * listener isn't told of every frame's jitter. A document is the shape most of the last
+ * {@link #SHAPE_FRAMES} frames to hold it saw, so a frame or two misread can't rename it, and the
+ * camera turned straight from a page to a card names the card for what it is within three
+ * frames.</p>
  */
 @MainThread
 final class SuggestionTracker {
@@ -36,6 +39,13 @@ final class SuggestionTracker {
     /** How many of the last frames looked at count towards how steadily a thing is seen. */
     @VisibleForTesting
     static final int RECENT_FRAMES = 5;
+
+    /**
+     * How many of the latest frames to hold a document say what shape it is. Odd, so two shapes
+     * can't tie once it is full.
+     */
+    @VisibleForTesting
+    static final int SHAPE_FRAMES = 5;
 
     /** How much of a new frame's corners go into the smoothed ones. */
     private static final float SMOOTHING = 0.5f;
@@ -188,8 +198,17 @@ final class SuggestionTracker {
         /** How many frames have been looked at since it was first seen, up to the window. */
         int framesSinceFirstSeen;
 
-        /** How many frames of each document shape have held it, so a flicker can't rename it. */
-        final int[] shapeVotes = new int[4];
+        /**
+         * The shape each of the latest {@link #SHAPE_FRAMES} frames to hold it saw, in a ring
+         * where the newest takes the oldest's place.
+         */
+        final int[] recentShapes = new int[SHAPE_FRAMES];
+
+        /** How many of {@link #recentShapes} hold a shape, up to {@link #SHAPE_FRAMES}. */
+        int shapesHeld;
+
+        /** Where in {@link #recentShapes} the next frame's shape goes. */
+        int nextShape;
 
         /** Whether it has been offered, after which it is kept through misses. */
         boolean offered;
@@ -203,7 +222,7 @@ final class SuggestionTracker {
             this.latest = finding;
             this.corners = finding.corners.clone();
             this.confidence = finding.confidence;
-            shapeVotes[finding.documentType]++;
+            noteShape(finding.documentType);
         }
 
         /** Takes a later frame's finding of it. */
@@ -213,7 +232,14 @@ final class SuggestionTracker {
                 corners[i] += (finding.corners[i] - corners[i]) * SMOOTHING;
             }
             confidence += (finding.confidence - confidence) * SMOOTHING;
-            shapeVotes[finding.documentType]++;
+            noteShape(finding.documentType);
+        }
+
+        /** Notes the shape a frame that held it saw, over the oldest once the ring is full. */
+        private void noteShape(@Suggestion.DocumentType int type) {
+            recentShapes[nextShape] = type;
+            nextShape = (nextShape + 1) % SHAPE_FRAMES;
+            shapesHeld = Math.min(SHAPE_FRAMES, shapesHeld + 1);
         }
 
         /** Notes whether the frame just taken held it. */
@@ -246,19 +272,28 @@ final class SuggestionTracker {
                     Math.max(0f, Math.min(1f, confidence * steadiness)));
         }
 
-        /** The shape most frames have seen it as, for a document. */
+        /**
+         * The shape most of the latest frames to hold it saw, for a document. A tie, before the
+         * ring is full, goes to the shape seen last.
+         */
         @Suggestion.DocumentType
         private int documentType() {
             if (latest.kind != Suggestion.DOCUMENT) {
                 return Suggestion.DOCUMENT_NONE;
             }
-            int best = Suggestion.DOCUMENT_PAGE;
-            for (int type = Suggestion.DOCUMENT_PAGE; type <= Suggestion.DOCUMENT_CARD; type++) {
-                if (shapeVotes[type] > shapeVotes[best]) {
-                    best = type;
+            int[] votes = new int[Suggestion.DOCUMENT_CARD + 1];
+            int most = 0;
+            for (int i = 0; i < shapesHeld; i++) {
+                most = Math.max(most, ++votes[recentShapes[i]]);
+            }
+            // Newest first, so of the shapes tied for the most, the latest wins.
+            for (int back = 1; back <= shapesHeld; back++) {
+                int type = recentShapes[(nextShape - back + SHAPE_FRAMES) % SHAPE_FRAMES];
+                if (votes[type] == most) {
+                    return type;
                 }
             }
-            return best;
+            return Suggestion.DOCUMENT_PAGE;
         }
     }
 }
