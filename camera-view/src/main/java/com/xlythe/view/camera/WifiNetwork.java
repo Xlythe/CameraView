@@ -17,7 +17,7 @@ import com.xlythe.view.camera.text.RecognizedText;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -43,6 +43,9 @@ public final class WifiNetwork {
 
     /** The most bytes a network's name can have. */
     private static final int MAX_SSID_BYTES = 32;
+
+    /** What a network's name is counted in. StandardCharsets would need API 19. */
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
 
     /**
      * What may follow a label before its value: a band in brackets, as in "SSID (5 GHz)", then a
@@ -248,7 +251,7 @@ public final class WifiNetwork {
 
     /** Whether a value could be a network's name: 1 to 32 bytes, so not a sentence. */
     private static boolean isSsid(@NonNull String value) {
-        int bytes = value.getBytes(StandardCharsets.UTF_8).length;
+        int bytes = value.getBytes(UTF_8).length;
         return bytes > 0 && bytes <= MAX_SSID_BYTES;
     }
 
