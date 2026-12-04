@@ -231,7 +231,8 @@ public class TextSelectionEntityTest {
         AccessibilityNodeInfo node = provider.createAccessibilityNodeInfo(id);
 
         assertNotNull(node);
-        assertEquals("Call", node.getContentDescription().toString());
+        assertEquals("the system's description", "Call 650 555 0100",
+                node.getContentDescription().toString());
         assertTrue(provider.performAction(id, AccessibilityNodeInfo.ACTION_CLICK, null));
         assertNotNull(Shadows.shadowOf(activity.getApplication()).getNextStartedActivity());
     }
