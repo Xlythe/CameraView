@@ -50,7 +50,10 @@ android {
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect.java'
         sourceSets.main.kotlin.filter.exclude '**/com/xlythe/compose/**'
+        // The suggestion Flow needs kotlinx.coroutines, which comes with Compose.
+        sourceSets.main.kotlin.filter.exclude '**/com/xlythe/view/camera/Suggestions.kt'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXFrameAnalyzer.java'
@@ -60,6 +63,7 @@ android {
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
+        sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.androidTest.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
     }
