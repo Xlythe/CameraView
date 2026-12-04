@@ -693,7 +693,7 @@ public abstract class ICameraModule {
     /** Notes a picture reported, saved or failed, on whichever thread the backend reports it. */
     @AnyThread
     private void onPictureReported() {
-        onMainThread(() -> {
+        mPicturesHandler.post(() -> {
             if (mPicturesInFlight > 0) {
                 mPicturesInFlight--;
             }
