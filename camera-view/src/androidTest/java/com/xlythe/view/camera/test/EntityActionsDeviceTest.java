@@ -222,8 +222,7 @@ public final class EntityActionsDeviceTest {
                 SystemClock.sleep(200);
                 continue;
             }
-            lastRead.set(read.getText().replace('
-', '|'));
+            lastRead.set(read.getText().replace('\n', '|'));
             // The test runs from API 28, where the system's classifier finds numbers.
             if (Build.VERSION.SDK_INT >= 28 && holdsAPhoneNumber(read.getText(), digits)) {
                 card = read;
