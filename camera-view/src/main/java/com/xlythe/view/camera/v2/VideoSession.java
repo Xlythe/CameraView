@@ -887,6 +887,18 @@ class VideoSession extends PictureSession {
         private TimeLapse mTimeLapse;
 
         /**
+         * The maximum duration, in milliseconds of video, where this session ends the recording
+         * at it instead of the recorder; 0 where the recorder does, or there is none.
+         */
+        private long mSessionDurationLimitMillis;
+
+        /** Ends a recording whose maximum duration this session keeps, once it is reached. */
+        private final Runnable mSessionDurationLimitReached = () -> {
+            Log.w(TAG, "Max duration for recording reached");
+            finishLimitedRecording();
+        };
+
+        /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
          * renderer drawing into the recorder mirrors across.
          */
@@ -937,6 +949,15 @@ class VideoSession extends PictureSession {
             try {
                 mRecorderSurface = null;
                 boolean timeLapse = mTimeLapseSpeed > 1;
+                long maxDuration = mCameraView.getMaxVideoDuration();
+                // Before Android 12, a surface recording that reaches its limit can crash
+                // mediaserver: the recorder stops its encoder, and the stop() that has to follow
+                // to finish the file hands that encoder a stop time, dereferencing it if it has
+                // already drained and been released. A time-lapse's frames come too far apart to
+                // keep the encoder busy, so it has drained by then every time, and this session
+                // ends a time-lapse at its maximum duration itself.
+                mSessionDurationLimitMillis = timeLapse && Build.VERSION.SDK_INT < 31
+                        ? Math.max(maxDuration, 0) : 0;
                 mMediaRecorder = new MediaRecorder();
                 if (!timeLapse && mHighSpeed == null) {
                     // CAMCORDER rather than MIC: on a phone with several microphones it selects
@@ -955,14 +976,17 @@ class VideoSession extends PictureSession {
                     TimeLapse.setUpRecorder(mMediaRecorder, profile,
                             mWrittenByCamera ? mTimeLapseSpeed : 1);
                     mTimeLapse = mWrittenByCamera
-                            ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate);
+                            ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate,
+                                    mSessionDurationLimitMillis);
                 } else if (mHdr) {
                     setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level());
                 } else {
                     mMediaRecorder.setProfile(profile);
                 }
                 mMediaRecorder.setOutputFile(mFile.getAbsolutePath());
-                mMediaRecorder.setMaxDuration((int) mCameraView.getMaxVideoDuration());
+                if (mSessionDurationLimitMillis == 0) {
+                    mMediaRecorder.setMaxDuration((int) maxDuration);
+                }
                 mMediaRecorder.setMaxFileSize(mCameraView.getMaxVideoSize());
                 mMediaRecorder.setOnInfoListener((mr, what, extra) -> {
                     switch (what) {
@@ -1122,6 +1146,12 @@ class VideoSession extends PictureSession {
                 if (mTimeLapse != null) {
                     mTimeLapse.start();
                 }
+                if (mSessionDurationLimitMillis > 0) {
+                    // How long it takes to record that much of a time-lapse. A renderer's
+                    // time-lapse keeps no frame past the limit, so a late stop adds none.
+                    mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
+                            mSessionDurationLimitMillis * mTimeLapseSpeed);
+                }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
                 onVideoFailed();
@@ -1178,6 +1208,7 @@ class VideoSession extends PictureSession {
         }
 
         void stopRecording() {
+            mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
             if (mStopped) {
                 return;
             }
@@ -1220,6 +1251,7 @@ class VideoSession extends PictureSession {
 
         @Override
         void close() {
+            mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
             mRecorderSurface = null;
             if (mMediaRecorder != null) {
                 mMediaRecorder.release();

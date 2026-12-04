@@ -41,6 +41,12 @@ public final class TimeLapse {
     /** How far apart, in the time they were taken, the kept frames are. */
     private final long mIntervalNanos;
 
+    /**
+     * How long the kept frames may play for, counted from the first, past which none is kept; 0
+     * for no limit.
+     */
+    private final long mLimitNanos;
+
     /** Whether the encoder has started. Until it has, every frame is left out. */
     private boolean mStarted;
 
@@ -70,14 +76,30 @@ public final class TimeLapse {
      * @param frameRate the frame rate the encoder plays the recording at
      */
     public TimeLapse(@IntRange(from = 2) int speed, @IntRange(from = 1) int frameRate) {
+        this(speed, frameRate, 0);
+    }
+
+    /**
+     * @param speed how many times faster than it happened the recording plays
+     * @param frameRate the frame rate the encoder plays the recording at
+     * @param maxDurationMillis how long the recording may play for, past which no frame is kept,
+     *     for a recording whose maximum duration its recorder is not told; 0 for no limit
+     */
+    public TimeLapse(@IntRange(from = 2) int speed, @IntRange(from = 1) int frameRate,
+            @IntRange(from = 0) long maxDurationMillis) {
         if (speed < 2) {
             throw new IllegalArgumentException("A time-lapse plays faster than real time: " + speed);
         }
         if (frameRate < 1) {
             throw new IllegalArgumentException("Frame rate must be positive: " + frameRate);
         }
+        if (maxDurationMillis < 0) {
+            throw new IllegalArgumentException(
+                    "Maximum duration cannot be negative: " + maxDurationMillis);
+        }
         mFrameNanos = NANOS_PER_SECOND / frameRate;
         mIntervalNanos = mFrameNanos * speed;
+        mLimitNanos = maxDurationMillis * 1_000_000L;
     }
 
     /**
@@ -164,6 +186,10 @@ public final class TimeLapse {
         // early as there, so a camera running a little fast still fills each place.
         long slot = (timestampNanos - mFirstFrameNanos + mFrameNanos / 2) / mIntervalNanos;
         if (slot <= mLastSlot) {
+            return SKIP;
+        }
+        if (mLimitNanos > 0 && slot * mFrameNanos >= mLimitNanos) {
+            // Kept, it would play past the maximum duration.
             return SKIP;
         }
         mLastSlot = slot;
