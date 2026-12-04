@@ -443,19 +443,18 @@ public abstract class ICameraModule {
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     // The main thread cannot wait on itself for the camera to let go.
-                    afterPictures(() -> ICameraModule.this.detachSurface(surfaceProvider,
-                            () -> {}));
+                    ICameraModule.this.detachSurface(surfaceProvider, () -> {});
                     return;
                 }
                 CountDownLatch detached = new CountDownLatch(1);
-                new Handler(Looper.getMainLooper()).post(() -> afterPictures(() -> {
+                new Handler(Looper.getMainLooper()).post(() -> {
                     try {
                         ICameraModule.this.detachSurface(surfaceProvider, detached::countDown);
                     } catch (RuntimeException error) {
                         detached.countDown();
                         throw error;
                     }
-                }));
+                });
                 // The caller closes the surface once this returns, so it waits out an interrupt
                 // too: a stream stopping interrupts its own thread, and returning early let the
                 // camera fill a surface that had been closed. The interrupt is kept for after.
@@ -629,7 +628,13 @@ public abstract class ICameraModule {
     private int mPicturesInFlight;
 
     /**
-     * Streams coming or going that wait for the pictures in flight to be reported. Main thread
+     * The longest a stream waits to be attached for a picture never reported: a picture is
+     * reported within a second or two, and the stream gives up on its surface after ten.
+     */
+    private static final long PICTURE_HOLD_MILLIS = 5000;
+
+    /**
+     * Streams waiting to be attached until the pictures in flight are reported. Main thread
      * only.
      */
     private final List<Runnable> mWaitingForPictures = new ArrayList<>();
@@ -651,10 +656,13 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Runs a stream's coming or going now, or once the pictures in flight are reported. Either
-     * rebuilds a camera2 session or rebinds CameraX's use cases, which would cut a picture being
-     * taken short; a stream such as detections' can arrive just after a picture was asked for.
-     * A picture never reported holds it back no longer than {@link #FINISH_PICTURE_TIMEOUT_MILLIS}.
+     * Attaches a stream now, or once the pictures in flight are reported. Attaching rebuilds a
+     * camera2 session or rebinds CameraX's use cases, which would cut a picture being taken
+     * short, and a stream such as detections' can arrive just after a picture was asked for.
+     * A picture never reported holds it back no longer than {@link #PICTURE_HOLD_MILLIS}.
+     *
+     * <p>A stream going doesn't wait: its frames back up in the camera until its reader is
+     * read or let go, and a picture can queue behind them.</p>
      */
     @MainThread
     private void afterPictures(@NonNull Runnable change) {
@@ -664,7 +672,7 @@ public abstract class ICameraModule {
         }
         mWaitingForPictures.add(change);
         mPicturesHandler.removeCallbacks(mPicturesTimeout);
-        mPicturesHandler.postDelayed(mPicturesTimeout, FINISH_PICTURE_TIMEOUT_MILLIS);
+        mPicturesHandler.postDelayed(mPicturesTimeout, PICTURE_HOLD_MILLIS);
     }
 
     /** Notes a picture reported, saved or failed, on whichever thread the backend reports it. */
