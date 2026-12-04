@@ -176,7 +176,7 @@ public final class FramingSuggestionsDeviceTest {
             long took = SystemClock.uptimeMillis() - started;
             assertNotNull(backend + " never suggested text saying " + word
                     + (ssid == null ? "" : " naming " + ssid) + "; last in view: "
-                    + onMain(camera::getSuggestions), text);
+                    + describe(onMain(camera::getSuggestions)), text);
             Log.i(TAG, backend + " suggested the page's text after " + took + " ms: " + text
                     + " reading \"" + text.getText().getText().replace('\n', '|') + "\"");
             assertTrue("text is read off the page: " + text,
@@ -186,8 +186,8 @@ public final class FramingSuggestionsDeviceTest {
 
             onMain(() -> camera.setDetections(Suggestion.TEXT));
             Suggestion anywhere = awaitText(camera, word, ssid);
-            assertNotNull(backend + " never suggested the text with text alone asked for",
-                    anywhere);
+            assertNotNull(backend + " never suggested the text with text alone asked for; last"
+                    + " in view: " + describe(onMain(camera::getSuggestions)), anywhere);
             Log.i(TAG, backend + " suggested the text alone: " + anywhere);
             keepWithOutlines(camera, "text-alone-" + backend);
             onMain(() -> camera.setDetections(0));
@@ -359,6 +359,23 @@ public final class FramingSuggestionsDeviceTest {
         latch.await(FIND_SECONDS, TimeUnit.SECONDS);
         onMain(() -> camera.removeSuggestionListener(listener));
         return found.get();
+    }
+
+    /** Suggestions as a failure says them: with text, what it read and the network it named. */
+    @NonNull
+    private static String describe(@NonNull List<Suggestion> suggestions) {
+        StringBuilder said = new StringBuilder();
+        for (Suggestion suggestion : suggestions) {
+            said.append(suggestion);
+            RecognizedText text = suggestion.getText();
+            if (text != null) {
+                said.append(" reading \"").append(text.getText().replace('\n', '|'))
+                        .append("\" naming ").append(suggestion.getWifiNetwork() == null ? null
+                                : suggestion.getWifiNetwork().getSsid());
+            }
+            said.append("; ");
+        }
+        return said.length() == 0 ? "nothing" : said.toString();
     }
 
     /** Text in lower case without its spaces. */
