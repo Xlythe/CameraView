@@ -1084,7 +1084,7 @@ public abstract class ICameraModule {
     @MainThread
     protected final boolean prepareRecordingSound(@NonNull File file) {
         discardOwnSound();
-        if (!wantsSoundApart()) {
+        if (Build.VERSION.SDK_INT < 16 || !wantsSoundApart()) {
             return false;
         }
         ProAudio audio = getProAudio();
