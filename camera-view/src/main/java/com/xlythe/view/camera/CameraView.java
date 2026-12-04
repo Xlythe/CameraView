@@ -5,6 +5,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -68,6 +69,7 @@ import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
 import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.SystemTextActions;
 import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
@@ -2844,6 +2846,13 @@ public class CameraView extends FrameLayout {
          * with no icon, hidden items, and any that don't fit in a row across the view are left
          * out; disabled ones show dimmed. Add none, and nothing is drawn for it.
          *
+         * <p>For {@link Suggestion#TEXT}, from API 28, {@code menu} already holds the system's own
+         * actions on what the text holds, such as a call for a phone number or a map for an
+         * address, as its text classifier finds them: items with the id
+         * {@link android.R.id#textAssist}, each with the system's title and icon, in
+         * {@link Menu#CATEGORY_SECONDARY}, so the app's own come first. Remove any, or leave
+         * them.</p>
+         *
          * <p>The menu can be filled in code or from a menu resource, with a
          * {@link android.view.MenuInflater}. An item's {@code android:iconTint} tints its icon,
          * which is white otherwise.</p>
@@ -2854,8 +2863,9 @@ public class CameraView extends FrameLayout {
         /**
          * Called on the main thread when one of the actions beside a suggestion is pressed.
          *
-         * @return whether the press was handled. If not, the item's intent, if it has one, is
-         *     started, as an unhandled menu item's is.
+         * @return whether the press was handled. If not, a system action does what the system
+         *     says, and any other item's intent, if it has one, is started, as an unhandled menu
+         *     item's is.
          */
         @MainThread
         default boolean onSuggestionActionClicked(@NonNull Suggestion suggestion,
@@ -2918,6 +2928,12 @@ public class CameraView extends FrameLayout {
                         @NonNull MenuItem item) {
                     SuggestionActionCallback callback = mSuggestionActionCallback;
                     if (callback != null && callback.onSuggestionActionClicked(suggestion, item)) {
+                        return;
+                    }
+                    PendingIntent system = mSuggestionHighlight == null ? null
+                            : mSuggestionHighlight.systemIntentFor(item);
+                    if (system != null && Build.VERSION.SDK_INT >= 28) {
+                        SystemTextActions.send(getContext(), system);
                         return;
                     }
                     startItemIntent(item);

@@ -10,12 +10,14 @@ import static com.xlythe.view.camera.ui.Motion.FLOW_PER_SECOND;
 import static com.xlythe.view.camera.ui.Motion.MORPH_MILLIS;
 import static com.xlythe.view.camera.ui.Motion.SETTLE_MILLIS;
 
+import android.app.PendingIntent;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -26,12 +28,14 @@ import android.view.animation.AnimationUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.customview.widget.ExploreByTouchHelper;
 
+import com.xlythe.view.camera.text.SystemTextActions;
 import com.xlythe.view.camera.ui.ActionButtons;
 import com.xlythe.view.camera.ui.Haptics;
 import com.xlythe.view.camera.ui.LightLine;
@@ -57,6 +61,10 @@ import java.util.Map;
  * joins it, so a page's text offers its actions beside the page's own. While the camera moves
  * they follow it, subtle; once it holds still they settle, with one tick the first time. When it
  * leaves view they go back into it.</p>
+ *
+ * <p>Text offers the system's own actions on what it holds first, from API 28: a call for a phone
+ * number, a map for an address, an email for an address, as the system's text classifier finds
+ * them, with the system's titles and icons. The app sees them in the menu it fills.</p>
  */
 @UiThread
 final class SuggestionHighlight extends View {
@@ -108,9 +116,12 @@ final class SuggestionHighlight extends View {
         final float[] target = new float[8];
         /** Its corners as drawn, easing after the target. */
         final float[] shown = new float[8];
-        /** The app's actions for it, asked for once, as it came into view. */
+        /**
+         * The actions offered for it, asked for once, as it came into view: for text, once the
+         * system has read it too.
+         */
         @NonNull
-        final List<MenuItem> items;
+        List<MenuItem> items;
         /** When it last moved more than a little, in uptime milliseconds. */
         long movedAt;
 
@@ -147,6 +158,8 @@ final class SuggestionHighlight extends View {
     private final List<MenuItem> mItems = new ArrayList<>();
     /** Which suggestion each of {@link #mItems} is for. */
     private final List<Suggestion> mItemOwners = new ArrayList<>();
+    /** The system's pending intent for each of its items, for a press the app leaves. */
+    private final Map<MenuItem, PendingIntent> mSystemIntents = new HashMap<>();
     /** The ids {@link #mSubject} holds, to tell when it changes. */
     private final List<Long> mSubjectIds = new ArrayList<>();
     /** The subject's corners as drawn, for each part of it; reused. */
@@ -211,6 +224,7 @@ final class SuggestionHighlight extends View {
 
     /** Lets go of everything at once, as when the app stops offering actions. */
     void clear() {
+        mSystemIntents.clear();
         mInView.clear();
         mOrder.clear();
         mSubject.clear();
@@ -235,9 +249,14 @@ final class SuggestionHighlight extends View {
             seen.add(suggestion.getId());
             Shown shown = mInView.get(suggestion.getId());
             if (shown == null) {
-                shown = new Shown(suggestion, itemsFor(suggestion), now);
+                boolean readFirst = readsText(suggestion);
+                shown = new Shown(suggestion, readFirst ? Collections.<MenuItem>emptyList()
+                        : itemsFor(suggestion, null), now);
                 mInView.put(suggestion.getId(), shown);
                 mOrder.add(shown);
+                if (readFirst && Build.VERSION.SDK_INT >= 28) {
+                    readText(suggestion);
+                }
                 continue;
             }
             float[] corners = suggestion.corners();
@@ -280,6 +299,12 @@ final class SuggestionHighlight extends View {
             press(index, x, y, now);
         }
         return true;
+    }
+
+    /** The system's pending intent for one of its items, or null for one of the app's. */
+    @Nullable
+    PendingIntent systemIntentFor(@NonNull MenuItem item) {
+        return mSystemIntents.get(item);
     }
 
     /** What the buttons are out for, in order: the first is the one the others lie with. */
@@ -422,13 +447,59 @@ final class SuggestionHighlight extends View {
         }
     }
 
-    /** Asks the app for a suggestion's actions. */
+    /**
+     * Whether a suggestion's actions wait for the system to read it: text, whose phone numbers,
+     * addresses and the like the system offers its own actions on, from API 28.
+     */
+    private static boolean readsText(@NonNull Suggestion suggestion) {
+        return Build.VERSION.SDK_INT >= 28 && suggestion.getKind() == Suggestion.TEXT
+                && suggestion.getText() != null;
+    }
+
+    /**
+     * Has the system read a text suggestion, then offers its actions on what it found, the app's
+     * beside them.
+     */
+    @RequiresApi(28)
+    private void readText(@NonNull Suggestion suggestion) {
+        long id = suggestion.getId();
+        SystemTextActions.findAsync(getContext(), suggestion.getText().getText(),
+                true /* withActions */, links -> onTextRead(id, links));
+    }
+
+    /** Offers a text suggestion's actions, now that the system has read it. */
+    @VisibleForTesting
+    @RequiresApi(28)
+    void onTextRead(long id, @NonNull List<SystemTextActions.Link> links) {
+        Shown shown = mInView.get(id);
+        if (shown == null) {
+            // Gone from view before the system had read it.
+            return;
+        }
+        shown.items = itemsFor(shown.suggestion, links);
+        update(now());
+        invalidate();
+    }
+
+    /**
+     * Asks the app for a suggestion's actions, with the system's first: its likeliest action on
+     * each thing it found in text, where it has read some.
+     */
     @NonNull
-    private List<MenuItem> itemsFor(@NonNull Suggestion suggestion) {
+    private List<MenuItem> itemsFor(@NonNull Suggestion suggestion,
+            @Nullable List<SystemTextActions.Link> links) {
         if (mHost == null) {
             return Collections.emptyList();
         }
         Menu menu = mButtons.newMenu();
+        if (links != null && Build.VERSION.SDK_INT >= 28) {
+            for (SystemTextActions.Link link : links) {
+                if (!link.actions.isEmpty()) {
+                    SystemTextActions.add(menu, link.actions.get(0), link.icons.get(0),
+                            mSystemIntents);
+                }
+            }
+        }
         mHost.onCreateSuggestionActions(suggestion, menu);
         List<MenuItem> items = new ArrayList<>(menu.size());
         for (int i = 0; i < menu.size(); i++) {
