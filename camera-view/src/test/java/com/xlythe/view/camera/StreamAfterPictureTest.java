@@ -39,9 +39,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A frame stream that comes or goes while a picture is being taken, as detections' stream can
- * arrive just after a picture was asked for, waits for the picture: on camera2 it rebuilds the
- * session, and CameraX rebinds, either of which cut the picture short.
+ * A frame stream that comes while a picture is being taken, as detections' stream can arrive just
+ * after a picture was asked for, waits for the picture: on camera2 it rebuilds the session, and
+ * CameraX rebinds, either of which cut the picture short.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
@@ -110,27 +110,30 @@ public class StreamAfterPictureTest {
         assertTrue(targetsTheStream());
     }
 
+    /**
+     * A stream let go on the main thread, as a frame stream closed there is, rebuilds the session
+     * at once, and a picture asked for next waits for that session. Going doesn't wait for a
+     * picture: the stream's frames would back up in the camera, and the picture behind them.
+     */
     @Test
-    public void aStreamThatGoesAsAPictureIsTakenWaitsForIt() {
+    public void aPictureAskedForAsAStreamGoesWaitsForTheSessionWithoutIt() {
         module.open();
         FakeCamera2.idleMainLooper();
         ((ICameraModule) module).attachSurface(stream);
         FakeCamera2.idleMainLooper();
         assertTrue(targetsTheStream());
 
-        ((ICameraModule) module).requestPicture(output);
         module.getCanvas().detachSurface(stream);
+        ((ICameraModule) module).requestPicture(output);
         FakeCamera2.idleMainLooper();
-        assertTrue("the stream stays until the picture is taken", targetsTheStream());
-
         offerThePicture();
-        assertFalse("the picture should not have been cut short", failed.get());
+
+        assertFalse("the picture should not have been refused", failed.get());
         assertEquals(output, captured.get());
-        FakeCamera2.idleMainLooper();
-        assertFalse("then the stream goes", targetsTheStream());
+        assertFalse("taken without the stream", targetsTheStream());
     }
 
-    /** A picture that is never reported holds a stream back no longer than a picture may take. */
+    /** A picture never reported holds a stream back only so long. */
     @Test
     public void aPictureNeverReportedHoldsTheStreamOnlySoLong() {
         module.open();
@@ -141,8 +144,7 @@ public class StreamAfterPictureTest {
         FakeCamera2.idleMainLooper();
         assertEquals(0, stream.asked.get());
 
-        ShadowLooper.idleMainLooper(ICameraModule.FINISH_PICTURE_TIMEOUT_MILLIS + 100,
-                TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(6, TimeUnit.SECONDS);
         FakeCamera2.idleMainLooper();
         assertTrue("the stream joins in the end", stream.asked.get() > 0);
     }

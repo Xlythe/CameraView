@@ -49,8 +49,11 @@ public final class CapturesAsDetectionsChangeDeviceTest {
     /** How long after the change each capture is asked for, in ms; 0 is in the same call. */
     private static final long[] DELAYS = {0, 15, 40, 80, 150};
 
-    /** How long each recording runs. */
-    private static final long RECORD_MILLIS = 1000;
+    /**
+     * How long each recording runs: long enough for an emulator's software encoder to write
+     * something, which it may not in a second.
+     */
+    private static final long RECORD_MILLIS = 3000;
 
     /** How long the camera is left between captures, for the last change to settle. */
     private static final long SETTLE_MILLIS = 1500;

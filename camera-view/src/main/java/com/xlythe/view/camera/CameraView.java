@@ -1811,6 +1811,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
             }
+            mCameraModule.onVideoReported();
         } else {
             deliverVideo(file);
         }
@@ -1828,6 +1829,7 @@ public class CameraView extends FrameLayout {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
         succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
+        CaptureResults.afterReported(mCameraModule::onVideoReported);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -1854,6 +1856,7 @@ public class CameraView extends FrameLayout {
                 succeed(request, uris, null);
             }
             if (isVideo) {
+                CaptureResults.afterReported(mCameraModule::onVideoReported);
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
                     return;
@@ -1928,6 +1931,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
+            mCameraModule.onVideoReported();
         });
     }
 

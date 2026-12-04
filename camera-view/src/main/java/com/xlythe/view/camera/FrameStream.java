@@ -7,6 +7,7 @@ import android.graphics.RectF;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
@@ -249,6 +250,10 @@ public final class FrameStream implements Closeable {
     /** The thread pulling frames, once started. */
     private final AtomicReference<Thread> mThread = new AtomicReference<>();
 
+    /** The surface provider the pump attached to the camera, until it is detached. */
+    private final AtomicReference<VideoRecorder.SurfaceProvider> mAttached =
+            new AtomicReference<>();
+
     @RequiresApi(19)
     FrameStream(@NonNull VideoRecorder.Canvas canvas, @Nullable CameraView cameraView,
             @NonNull Params params, @NonNull Analyzer analyzer) {
@@ -313,6 +318,13 @@ public final class FrameStream implements Closeable {
     @Override
     public void close() {
         mIsAlive.set(false);
+        // The pump's own detach waits on the main thread, which is waiting for the pump below,
+        // so from the main thread the camera is let go of now: a session rebuilt without the
+        // stream is then on its way before anything asked for next, which waits for it.
+        VideoRecorder.SurfaceProvider attached = mAttached.get();
+        if (attached != null && Looper.myLooper() == Looper.getMainLooper()) {
+            mCanvas.detachSurface(attached);
+        }
         Thread thread = mThread.getAndSet(null);
         if (thread == null || thread == Thread.currentThread()) {
             return;
@@ -361,6 +373,7 @@ public final class FrameStream implements Closeable {
                 readers.offer(new Offered(image, orientation, flipped, release));
             }
         };
+        mAttached.set(provider);
         mCanvas.attachSurface(provider);
 
         try {
@@ -399,7 +412,10 @@ public final class FrameStream implements Closeable {
             Log.e(TAG, "Exception with the frame analysis stream", error);
         } finally {
             mIsAlive.set(false);
+            // Again where close() let go of it already, which changes nothing but waits for the
+            // camera to stop filling the surface before it closes.
             mCanvas.detachSurface(provider);
+            mAttached.set(null);
             readers.closeAll();
         }
     }

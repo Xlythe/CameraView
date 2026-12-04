@@ -1,6 +1,8 @@
 package com.xlythe.view.camera.legacy;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -10,9 +12,11 @@ import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.CaptureResultRecorder;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 
@@ -34,17 +38,22 @@ import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
 /**
  * Preview frames after a recording on the old camera API. A recording turns the camera's preview
- * callback off, and the camera restarts its preview as the recorder stops; a callback turned back
- * on after that makes the camera build its streams again, which held the main thread, and the
- * recording's hand-over behind it, for 380 ms on a Pixel 6 Pro.
+ * callback off and leaves it off; turning it back on makes the camera build its streams again,
+ * which held the main thread for 390 ms on a Pixel 6 Pro, and the recording's file behind it, so
+ * it waits until the recording is reported.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, shadows = {
         ShadowAvailableTextureView.class,
         ShadowListingCamcorderProfile.class,
-        LegacyRecordingFramesTest.ShadowStopWatchingMediaRecorder.class})
+        LegacyRecordingFramesTest.ShadowCallbackClearingMediaRecorder.class})
 public class LegacyRecordingFramesTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
@@ -72,19 +81,19 @@ public class LegacyRecordingFramesTest {
 
     /**
      * A recorder that turns the camera's preview callback off as it starts, as the platform's
-     * does, and notes whether it was on again as it was told to stop.
+     * does, and can refuse to stop, as a recording stopped too soon does.
      */
     @Implements(MediaRecorder.class)
-    public static class ShadowStopWatchingMediaRecorder extends ShadowMediaRecorder {
+    public static class ShadowCallbackClearingMediaRecorder extends ShadowMediaRecorder {
         /** The camera being recorded through. */
         @Nullable private static Camera sCamera;
 
-        /** Whether the camera had a preview callback as the recorder was told to stop. */
-        @Nullable private static Boolean sCallbackAtStop;
+        /** Whether stop() throws. */
+        private static boolean sStopFails;
 
         static void forget() {
             sCamera = null;
-            sCallbackAtStop = null;
+            sStopFails = false;
         }
 
         @Implementation
@@ -106,15 +115,16 @@ public class LegacyRecordingFramesTest {
         @Implementation
         @Override
         protected void stop() {
-            sCallbackAtStop = sCamera != null && ReflectionHelpers.getField(
-                    Shadows.shadowOf(sCamera), "previewCallback") != null;
+            if (sStopFails) {
+                throw new RuntimeException("stop failed");
+            }
             super.stop();
         }
     }
 
     @Before
     public void setUp() {
-        ShadowStopWatchingMediaRecorder.forget();
+        ShadowCallbackClearingMediaRecorder.forget();
         Context context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf((android.app.Application) context).grantPermissions(
                 Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
@@ -146,28 +156,95 @@ public class LegacyRecordingFramesTest {
         module.close();
         ShadowLooper.shadowMainLooper().idle();
         cameraView.release();
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
         ShadowCamera.clearCameraInfo();
     }
 
-    /**
-     * Something reading preview frames, as detections do, has the callback on again before the
-     * recorder stops, so the camera's restart of its preview includes it, and still after.
-     */
+    /** Something reading preview frames gets them back once the recording is reported. */
     @Test
-    public void thePreviewCallbackIsBackOnBeforeTheRecorderStops() throws Exception {
-        module.open();
-        module.setPreviewFrameListener((nv21, width, height, rotation, frontFacing) -> {});
-        module.startRecording(folder.newFile("frames.mp4"));
-        assertTrue(module.isRecording());
+    public void thePreviewCallbackWaitsForTheRecordingToBeReported() throws Exception {
+        recordWhileReadingFrames();
+
+        module.stopRecording();
+        assertNull("not while the recording is handed over", previewCallback(module));
+
+        module.onVideoReported();
+        assertNotNull("back once it is reported", previewCallback(module));
+    }
+
+    /** A recording never reported holds the frames back no longer than a file takes. */
+    @Test
+    public void aRecordingNeverReportedHoldsTheFramesBackOnlySoLong() throws Exception {
+        recordWhileReadingFrames();
+
+        module.stopRecording();
+        ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
+
+        assertNotNull(previewCallback(module));
+    }
+
+    /** A recording that couldn't be finished has nothing to report, and the frames come back. */
+    @Test
+    public void aRecordingThatCannotStopGivesTheFramesBackAtOnce() throws Exception {
+        recordWhileReadingFrames();
+        ShadowCallbackClearingMediaRecorder.sStopFails = true;
 
         module.stopRecording();
 
-        assertNotNull("the recorder was told to stop",
-                ShadowStopWatchingMediaRecorder.sCallbackAtStop);
-        assertTrue("the callback was on as the recorder stopped",
-                ShadowStopWatchingMediaRecorder.sCallbackAtStop);
+        assertNotNull(previewCallback(module));
+    }
+
+    /**
+     * Through the view, the file reaches its listener before the frames come back, and they
+     * come back after.
+     */
+    @Test
+    public void theFileReachesItsListenerBeforeTheFramesComeBack() throws Exception {
+        CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
+        CameraView view = new CameraView(RuntimeEnvironment.getApplication());
+        view.layout(0, 0, 1080, 1920);
+        try {
+            view.open();
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(view.isOpen());
+            LegacyCameraModule viewModule = ReflectionHelpers.getField(view, "mCameraModule");
+            viewModule.setPreviewFrameListener((nv21, width, height, rotation, front) -> {});
+            List<Boolean> framesAtResult = new ArrayList<>();
+            CaptureResultRecorder recorder = new CaptureResultRecorder();
+            CameraView.OnCaptureResultListener listener = result -> {
+                framesAtResult.add(previewCallback(viewModule) != null);
+                recorder.onCaptureResult(result);
+            };
+            view.startRecording(folder.newFile("view.mp4"), listener);
+            ShadowLooper.shadowMainLooper().idle();
+
+            view.stopRecording();
+            recorder.awaitSuccess();
+            ShadowLooper.shadowMainLooper().idle();
+
+            assertEquals("the file came first", Collections.singletonList(false), framesAtResult);
+            assertNotNull("then the frames", previewCallback(viewModule));
+        } finally {
+            view.close();
+            ShadowLooper.shadowMainLooper().idle();
+        }
+    }
+
+    /** Opens the camera, reads its preview frames, and starts recording. */
+    private void recordWhileReadingFrames() throws Exception {
+        module.open();
+        module.setPreviewFrameListener((nv21, width, height, rotation, frontFacing) -> {});
+        assertNotNull(previewCallback(module));
+        module.startRecording(folder.newFile("frames.mp4"));
+        assertTrue(module.isRecording());
+        assertNull("the recording turned the callback off", previewCallback(module));
+    }
+
+    /** The preview callback on a module's camera, or null for none. */
+    @Nullable
+    private static Camera.PreviewCallback previewCallback(@NonNull LegacyCameraModule module) {
         Camera camera = ReflectionHelpers.getField(module, "mCamera");
-        assertNotNull("and is on after", ReflectionHelpers.getField(Shadows.shadowOf(camera),
-                "previewCallback"));
+        return camera == null ? null
+                : ReflectionHelpers.getField(Shadows.shadowOf(camera), "previewCallback");
     }
 }
