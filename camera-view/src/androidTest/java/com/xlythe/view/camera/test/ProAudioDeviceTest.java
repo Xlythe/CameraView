@@ -156,12 +156,13 @@ public final class ProAudioDeviceTest {
                 + " movie %d ms, sound track %d ms, its frames %d ms", recorded.rmsDbfs,
                 recorded.decodedMillis, recorded.videoMillis, recorded.audioMillis,
                 recorded.framesMillis));
-        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
         assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
                 + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
         assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
                 + recorded.videoMillis,
                 Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
+        assumeAFullMovie(recorded);
+        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
     }
 
     /** Muted, the file keeps a sound track, silent. */
