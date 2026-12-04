@@ -68,10 +68,21 @@ public class AacTrackTest {
         assertTrue("AAC in the decoder config descriptor", indexOf(body, new byte[] {0x40, 0x15}) > 0);
     }
 
+    /** The frames kept for a time are those started within it, and never none. */
+    @Test
+    public void framesAreKeptUntilTheMovieEnds() {
+        assertEquals("1024 samples last 21333.3 us", 1, AacTrack.framesFor(21_333, 48_000));
+        assertEquals(2, AacTrack.framesFor(21_334, 48_000));
+        assertEquals("46.875 frames to the second", 47, AacTrack.framesFor(1_000_000, 48_000));
+        assertEquals(1, AacTrack.framesFor(0, 48_000));
+        assertEquals(1, AacTrack.framesFor(-5_000, 48_000));
+    }
+
     /**
      * Written into a movie with no sound, the frames land in an mdat of their own at the end,
      * found by a sound track with one sample per frame and an edit that skips to the first
-     * frame; the movie's own samples stay where they were.
+     * frame; the movie's own samples stay where they were, and the frames past its end are left
+     * out.
      */
     @Test
     public void theSoundIsWrittenIntoTheMovie() throws IOException {
@@ -108,8 +119,10 @@ public class AacTrackTest {
         }
         assertNotNull("a sound track", sound);
         IsoBoxes.Box stbl = IsoBoxes.path(after, sound, "mdia", "minf", "stbl");
-        // 50 ms early plus the priming is 4448 samples: the first four frames are left out.
-        int kept = count - 4;
+        // 50 ms early plus the priming is 4448 samples: the first four frames are left out. The
+        // movie lasts a second, which 47 frames cover; the 49 after them would run 1045 ms on
+        // past it.
+        int kept = 47;
         IsoBoxes.Box stsz = IsoBoxes.find(IsoBoxes.children(after, stbl, 0), "stsz");
         assertEquals(kept, Bytes.u32(after, (int) stsz.data() + 8));
         IsoBoxes.Box stts = IsoBoxes.find(IsoBoxes.children(after, stbl, 0), "stts");
@@ -128,6 +141,9 @@ public class AacTrackTest {
         IsoBoxes.Box mdhd = IsoBoxes.path(after, sound, "mdia", "mdhd");
         assertEquals(48_000, Bytes.u32(after, (int) mdhd.data() + 12));
         assertEquals(kept * 1024L, Bytes.u32(after, (int) mdhd.data() + 16));
+        IsoBoxes.Box mvhd = IsoBoxes.find(IsoBoxes.children(after, moov, 0), "mvhd");
+        assertEquals("the edit plays the sound for the movie's length",
+                Bytes.u32(after, (int) mvhd.data() + 16), Bytes.u32(after, (int) elst.data() + 8));
 
         assertFalse("a movie with sound takes no more",
                 Mp4Container.addAudio(video, frames, sizes, format, 0, 2048));

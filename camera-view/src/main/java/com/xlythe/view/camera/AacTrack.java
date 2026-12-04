@@ -15,7 +15,9 @@ import java.util.List;
  * <p>The sound is lined up by leaving out the frames before the first frame, to the nearest
  * frame, rather than by an edit that skips into the sound: Android 9's extractor reads such an
  * edit's media time in the movie's timescale rather than the track's, and so skips seconds of
- * it. Where the sound starts after the first frame, an empty edit holds it back.</p>
+ * it. Where the sound starts after the first frame, an empty edit holds it back. It ends with
+ * the movie in the same way: the frames past its end are left out, since that extractor also
+ * takes the track's length from its frames rather than its edit.</p>
  *
  * <p>Built for a recording whose sound was recorded apart from its picture and is added once
  * the movie is finished; see {@link Mp4Container#addAudio}.</p>
@@ -78,6 +80,18 @@ final class AacTrack {
             return new long[] {Math.round(skip / (double) SAMPLES_PER_FRAME), 0};
         }
         return new long[] {0, Math.round(-skip * 1_000_000d / sampleRate)};
+    }
+
+    /**
+     * How many frames play for a time, the last of them started within it: at least one, so a
+     * track always has a frame.
+     *
+     * @param durationUs how long the frames play, in microseconds
+     */
+    static int framesFor(long durationUs, int sampleRate) {
+        long samples = durationUs * sampleRate;
+        long perFrame = SAMPLES_PER_FRAME * 1_000_000L;
+        return (int) Math.max(1, (samples + perFrame - 1) / perFrame);
     }
 
     /**

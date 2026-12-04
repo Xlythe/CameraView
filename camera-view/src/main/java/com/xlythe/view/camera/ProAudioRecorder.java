@@ -34,7 +34,8 @@ import java.util.Arrays;
 /**
  * Records a recording's sound itself, for a recorder that records only its picture: from the
  * microphone through the recording's processors into AAC, kept apart while the recording runs,
- * then written into the finished movie as its sound track, lined up with its first frame.
+ * then written into the finished movie as its sound track, lined up with its first frame and
+ * cut at its end.
  *
  * <p>This is the path a recording takes when the platform's recorder cannot do what the app
  * asked of the sound, such as a gain, mute or a level meter. The picture is recorded exactly as
@@ -149,8 +150,10 @@ final class ProAudioRecorder {
     private volatile long mStartNs = -1;
 
     /**
-     * When the recording was told to stop, on the elapsed-realtime clock, in nanoseconds, or -1
-     * while it runs. The microphone's sound up to then is still read and kept.
+     * When the sound was told to stop, on the elapsed-realtime clock, in nanoseconds, or -1
+     * while it runs. The microphone's sound up to then is still read and kept. That is once the
+     * recorder has finished the movie, so the sound reaches past the movie's end, and is cut
+     * there as it is written.
      */
     private volatile long mStopNs = -1;
 
@@ -359,15 +362,22 @@ final class ProAudioRecorder {
      */
     @WorkerThread
     private long firstSampleNs(@NonNull AudioRecord record, long framesRead) {
+        long countedNs = elapsedNowNs() - framesRead * 1_000_000_000L / mSampleRate;
         if (Build.VERSION.SDK_INT >= 24) {
             AudioTimestamp timestamp = new AudioTimestamp();
             if (record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_BOOTTIME)
                     == AudioRecord.SUCCESS && timestamp.nanoTime > 0) {
-                return timestamp.nanoTime
+                long startNs = timestamp.nanoTime
                         - timestamp.framePosition * 1_000_000_000L / mSampleRate;
+                // Counting back from now is late by the microphone's latency, but a clock that
+                // isn't elapsed realtime would be seconds out.
+                Log.d(TAG, "The sound's first sample was captured at " + startNs
+                        + " ns by the microphone's timestamp, " + countedNs
+                        + " ns counted back from now");
+                return startNs;
             }
         }
-        return elapsedNowNs() - framesRead * 1_000_000_000L / mSampleRate;
+        return countedNs;
     }
 
     /** Now, on the elapsed-realtime clock, in nanoseconds; milliseconds only before API 17. */
@@ -492,8 +502,9 @@ final class ProAudioRecorder {
     }
 
     /**
-     * Finishes the sound as the recorder stops: what the microphone captured up to now is still
-     * read and encoded, then the encoder is ended.
+     * Finishes the sound once the recorder has finished the movie: what the microphone captured
+     * up to now is still read and encoded, then the encoder is ended. That runs past the movie's
+     * last frame by as long as the recorder took to finish, which {@link #writeInto} leaves out.
      */
     @AnyThread
     void stop() {
@@ -533,8 +544,9 @@ final class ProAudioRecorder {
     }
 
     /**
-     * Writes the sound into the finished movie, lined up with its first frame, and lets the
-     * frames go. A sound that failed, or a movie that can't take it, leaves the movie silent.
+     * Writes the sound into the finished movie, lined up with its first frame and cut at its
+     * end, and lets the frames go. A sound that failed, or a movie that can't take it, leaves the
+     * movie silent.
      *
      * @param firstFrameNs when the movie's first frame was captured, on the elapsed-realtime
      *     clock
