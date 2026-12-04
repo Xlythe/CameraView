@@ -23,17 +23,20 @@ import java.util.Set;
  *
  * <p>A code read once is offered at once, since a code reads exactly or not at all, and so is
  * text, which is read less often. A document, which the detector can glimpse in a passing
- * shadow, is offered once two frames in a row have it. Either is kept through a few frames that miss it, and dropped after
- * {@link #MISSES_TO_FORGET} in a row. Frames are what count, not time, so while analysis is held
- * off for a capture, what was in view stays offered.</p>
+ * shadow, is offered once two frames in a row have it. Either is kept through a few frames that
+ * miss it, and dropped after {@link #MISSES_TO_FORGET} in a row. Frames are what count, not time,
+ * so while analysis is held off for a capture, what was in view stays offered.</p>
  *
  * <p>A thing keeps one id while it stays, and its corners are smoothed from frame to frame. The
  * list changes only when something comes or goes, or moves or changes enough to matter, so a
- * listener isn't told of every frame's jitter. Text is told of again when what it says changes,
- * not for a space or a stop read differently, and a read that shares under half of the shorter
- * text's words with the last is other text, with an id of its own, as when the camera turns from
- * one page to the next. The Wi-Fi network text names is the one most of its reads named, so a password misread
- * once doesn't replace the one read right.</p>
+ * listener isn't told of every frame's jitter. A document is the shape most of the last
+ * {@link #SHAPE_FRAMES} frames to hold it saw, so a frame or two misread can't rename it, and the
+ * camera turned straight from a page to a card names the card for what it is within three
+ * frames; text is on the document most of its last frames saw it on. Text is told of again when
+ * what it says changes, not for a space or a stop read differently, and a read that shares under
+ * half of the shorter text's words with the last is other text, with an id of its own, as when
+ * the camera turns from one page to the next. The Wi-Fi network text names is the one most of
+ * its reads named, so a password misread once doesn't replace the one read right.</p>
  */
 @MainThread
 final class SuggestionTracker {
@@ -48,6 +51,13 @@ final class SuggestionTracker {
     /** How many of the last frames looked at count towards how steadily a thing is seen. */
     @VisibleForTesting
     static final int RECENT_FRAMES = 5;
+
+    /**
+     * How many of the latest frames to hold a document say what shape it is. Odd, so two shapes
+     * can't tie once it is full.
+     */
+    @VisibleForTesting
+    static final int SHAPE_FRAMES = 5;
 
     /** How much of a new frame's corners go into the smoothed ones. */
     private static final float SMOOTHING = 0.5f;
@@ -252,8 +262,17 @@ final class SuggestionTracker {
         /** How many frames have been looked at since it was first seen, up to the window. */
         int framesSinceFirstSeen;
 
-        /** How many frames of each document shape have held it, so a flicker can't rename it. */
-        final int[] shapeVotes = new int[4];
+        /**
+         * The shape each of the latest {@link #SHAPE_FRAMES} frames to hold it saw, in a ring
+         * where the newest takes the oldest's place.
+         */
+        final int[] recentShapes = new int[SHAPE_FRAMES];
+
+        /** How many of {@link #recentShapes} hold a shape, up to {@link #SHAPE_FRAMES}. */
+        int shapesHeld;
+
+        /** Where in {@link #recentShapes} the next frame's shape goes. */
+        int nextShape;
 
         /** How many reads of text have named each Wi-Fi network. */
         final Map<WifiNetwork, Integer> wifiVotes = new HashMap<>();
@@ -278,7 +297,7 @@ final class SuggestionTracker {
             this.latest = finding;
             this.corners = finding.corners.clone();
             this.confidence = finding.confidence;
-            shapeVotes[finding.documentType]++;
+            noteShape(finding.documentType);
             vote(finding);
         }
 
@@ -289,7 +308,7 @@ final class SuggestionTracker {
                 corners[i] += (finding.corners[i] - corners[i]) * SMOOTHING;
             }
             confidence += (finding.confidence - confidence) * SMOOTHING;
-            shapeVotes[finding.documentType]++;
+            noteShape(finding.documentType);
             vote(finding);
         }
 
@@ -327,6 +346,13 @@ final class SuggestionTracker {
             Integer votes = wifiVotes.get(finding.wifi);
             wifiVotes.put(finding.wifi, votes == null ? 1 : votes + 1);
             latestWifi = finding.wifi;
+        }
+
+        /** Notes the shape a frame that held it saw, over the oldest once the ring is full. */
+        private void noteShape(@Suggestion.DocumentType int type) {
+            recentShapes[nextShape] = type;
+            nextShape = (nextShape + 1) % SHAPE_FRAMES;
+            shapesHeld = Math.min(SHAPE_FRAMES, shapesHeld + 1);
         }
 
         /** Notes whether the frame just taken held it. */
@@ -374,23 +400,28 @@ final class SuggestionTracker {
         }
 
         /**
-         * The shape most frames have seen it as, for a document, or the shape of the one text
-         * was read off, which may be none.
+         * The shape most of the latest frames to hold it saw, for a document, or for text the
+         * shape of what it was read off, which may be none. A tie, before the ring is full, goes
+         * to the shape seen last.
          */
         @Suggestion.DocumentType
         private int documentType() {
             if (latest.kind == Suggestion.BARCODE) {
                 return Suggestion.DOCUMENT_NONE;
             }
-            int first = latest.kind == Suggestion.TEXT
-                    ? Suggestion.DOCUMENT_NONE : Suggestion.DOCUMENT_PAGE;
-            int best = first;
-            for (int type = first; type <= Suggestion.DOCUMENT_CARD; type++) {
-                if (shapeVotes[type] > shapeVotes[best]) {
-                    best = type;
+            int[] votes = new int[Suggestion.DOCUMENT_CARD + 1];
+            int most = 0;
+            for (int i = 0; i < shapesHeld; i++) {
+                most = Math.max(most, ++votes[recentShapes[i]]);
+            }
+            // Newest first, so of the shapes tied for the most, the latest wins.
+            for (int back = 1; back <= shapesHeld; back++) {
+                int type = recentShapes[(nextShape - back + SHAPE_FRAMES) % SHAPE_FRAMES];
+                if (votes[type] == most) {
+                    return type;
                 }
             }
-            return best;
+            return latest.documentType;
         }
     }
 }

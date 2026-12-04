@@ -50,15 +50,18 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Detections on the real pipeline, on each backend: the code on the wall in front of the camera
  * is suggested where it shows, and so is the text on a page there, a picture takes no longer with
- * detections on than off, and detections carry on across the camera closing and the lens
- * switching.
+ * detections on than off, detections carry on across the camera closing and the lens switching,
+ * and a document is offered as what is in view now when the camera turns from a page to a card.
  *
  * <p>Seeing the code needs one in front of the camera, so those tests run only when told what it
  * says, with {@code -e barcodeValue <what it says>}: on an emulator whose virtual scene has the
  * code as its wall poster, with the scene's camera pointed at it. Without that they are skipped,
  * saying so. The text tests likewise need {@code -e textValue <a word on the page>}, and
- * {@code -e wifiSsid <the network's name>} where the page is a Wi-Fi sticker. Each suggestion seen
- * is drawn over the preview and kept under the app's external files, in {@code frames}.</p>
+ * {@code -e wifiSsid <the network's name>} where the page is a Wi-Fi sticker. The turn needs
+ * someone to turn the camera: run with {@code -e turnToCard true}, and aim the scene's camera at
+ * a page whenever the log says {@code wants the page}, and at a card whenever it says
+ * {@code wants the card}. Each suggestion seen is drawn over the preview and kept under the app's
+ * external files, in {@code frames}.</p>
  */
 @RunWith(Parameterized.class)
 public final class FramingSuggestionsDeviceTest {
@@ -72,6 +75,15 @@ public final class FramingSuggestionsDeviceTest {
 
     /** The instrumentation argument naming the Wi-Fi network the page in front of it names. */
     private static final String WIFI_ARGUMENT = "wifiSsid";
+
+    /** The instrumentation argument saying the camera will be turned from a page to a card. */
+    private static final String TURN_ARGUMENT = "turnToCard";
+
+    /**
+     * How long the page is held in view before the turn: long enough that a document named by
+     * every frame it was ever seen in would stay a page for as long again.
+     */
+    private static final long PAGE_MILLIS = 10_000;
 
     private static final long TIMEOUT_SECONDS = 30;
 
@@ -178,6 +190,45 @@ public final class FramingSuggestionsDeviceTest {
                     anywhere);
             Log.i(TAG, backend + " suggested the text alone: " + anywhere);
             keepWithOutlines(camera, "text-alone-" + backend);
+            onMain(() -> camera.setDetections(0));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+    }
+
+    /**
+     * Turned straight from a page to a card, the document in view is offered as a card in less
+     * than half the time the page was in view, as the frames since the turn name it.
+     */
+    @Test
+    public void aDocumentIsOfferedAsWhatIsInViewNow() throws Exception {
+        Assume.assumeTrue("needs the camera turned from a page to a card: run with -e "
+                        + TURN_ARGUMENT + " true",
+                Boolean.parseBoolean(InstrumentationRegistry.getArguments().getString(
+                        TURN_ARGUMENT)));
+        Log.i(TAG, backend + " wants the page");
+        try (ActivityScenario<CameraTestActivity> scenario = open()) {
+            CameraView camera = cameraOf(scenario);
+            int supported = onMain(() -> camera.setDetections(Suggestion.DOCUMENT));
+            Assume.assumeTrue("documents cannot be found here",
+                    (supported & Suggestion.DOCUMENT) != 0);
+            Suggestion page = awaitDocument(camera, Suggestion.DOCUMENT_PAGE, FIND_SECONDS);
+            assertNotNull(backend + " never offered the page; last in view: "
+                    + onMain(camera::getSuggestions), page);
+            Thread.sleep(PAGE_MILLIS);
+            Log.i(TAG, backend + " held the page: " + onMain(camera::getSuggestions));
+
+            Log.i(TAG, backend + " wants the card");
+            long turned = SystemClock.uptimeMillis();
+            Suggestion card = awaitDocument(camera, Suggestion.DOCUMENT_CARD,
+                    TimeUnit.MILLISECONDS.toSeconds(PAGE_MILLIS * 2));
+            long took = SystemClock.uptimeMillis() - turned;
+            Log.i(TAG, backend + " offered the card as a card " + took
+                    + " ms after asking for the turn: " + card);
+            assertNotNull(backend + " never offered the card as a card; last in view: "
+                    + onMain(camera::getSuggestions), card);
+            keepWithOutlines(camera, "card-" + backend);
+            assertTrue(backend + " took " + took + " ms to name the card, after "
+                    + PAGE_MILLIS + " ms on the page", took < PAGE_MILLIS / 2);
             onMain(() -> camera.setDetections(0));
             scenario.onActivity(activity -> activity.getCameraView().close());
         }
@@ -314,6 +365,30 @@ public final class FramingSuggestionsDeviceTest {
     @NonNull
     private static String squeezed(@NonNull String text) {
         return text.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+    }
+
+    /** Waits for a document of this type to be suggested, or returns null. */
+    @Nullable
+    private static Suggestion awaitDocument(@NonNull CameraView camera,
+            @Suggestion.DocumentType int type, long seconds) throws InterruptedException {
+        AtomicReference<Suggestion> found = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        CameraView.SuggestionListener listener = suggestions -> {
+            for (Suggestion suggestion : suggestions) {
+                if (suggestion.getKind() == Suggestion.DOCUMENT
+                        && suggestion.getDocumentType() == type) {
+                    found.set(suggestion);
+                    latch.countDown();
+                }
+            }
+        };
+        onMain(() -> {
+            camera.addSuggestionListener(listener);
+            listener.onSuggestionsChanged(camera.getSuggestions());
+        });
+        latch.await(seconds, TimeUnit.SECONDS);
+        onMain(() -> camera.removeSuggestionListener(listener));
+        return found.get();
     }
 
     /** Waits for a suggestion of the code that says this, or returns null. */
