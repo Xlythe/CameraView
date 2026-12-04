@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
@@ -14,12 +16,17 @@ import androidx.annotation.Px;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
+import com.xlythe.view.camera.ui.Motion;
+
 /**
  * The rule-of-thirds grid {@link CameraView} draws over its preview: two lines each way that
  * split the part of the preview the user sees into nine equal parts.
  *
  * <p>The lines are the theme's {@code colorControlNormal} unless the layout says otherwise, each
- * over a faint dark line a little wider, so they read on a bright scene as well as a dark one.</p>
+ * over a faint dark line a little wider, so they read on a bright scene as well as a dark one.
+ * They are chrome rather than something found, so in the library's visual language they stay
+ * plain hairlines with no light of their own, and fade in and out with the language's fade rather
+ * than blinking on and off.</p>
  */
 final class PreviewGrid extends View {
     /** How wide the lines are when nothing says, in dp. */
@@ -38,6 +45,29 @@ final class PreviewGrid extends View {
 
     /** Draws the lines. */
     private final Paint mLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Hides the grid once it has faded out, unless the fade was cut short to show it again. */
+    private final AnimatorListenerAdapter mHideWhenFaded = new AnimatorListenerAdapter() {
+        /** Whether the fade now ending was cut short. */
+        private boolean mCancelled;
+
+        @Override
+        public void onAnimationStart(Animator animation) {
+            mCancelled = false;
+        }
+
+        @Override
+        public void onAnimationCancel(Animator animation) {
+            mCancelled = true;
+        }
+
+        @Override
+        public void onAnimationEnd(Animator animation) {
+            if (!mCancelled) {
+                setVisibility(GONE);
+            }
+        }
+    };
 
     /** Draws the shadow under each line. */
     private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -62,6 +92,25 @@ final class PreviewGrid extends View {
         mShadowPaint.setColor(SHADOW_COLOR);
         setLineColor(themeColor(context, android.R.attr.colorControlNormal, FALLBACK_COLOR));
         setLineWidth(dp(DEFAULT_LINE_DP));
+    }
+
+    /**
+     * Shows or hides the grid, fading it with the language's fade. The system's animator duration
+     * scale sets its pace, so with animations off it is shown or gone at once.
+     */
+    @UiThread
+    void setShown(boolean shown) {
+        animate().cancel();
+        if (shown) {
+            if (getVisibility() != VISIBLE) {
+                setAlpha(0f);
+                setVisibility(VISIBLE);
+            }
+            animate().alpha(1f).setDuration(Motion.FADE_MILLIS).setListener(null).start();
+        } else if (getVisibility() == VISIBLE) {
+            animate().alpha(0f).setDuration(Motion.FADE_MILLIS).setListener(mHideWhenFaded)
+                    .start();
+        }
     }
 
     /** Sets the lines' colour. */

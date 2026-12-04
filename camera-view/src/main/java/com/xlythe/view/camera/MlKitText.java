@@ -1,4 +1,4 @@
-package com.xlythe.view.camera.text;
+package com.xlythe.view.camera;
 
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
@@ -23,14 +23,17 @@ import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions;
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
-import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * ML Kit's text recognition, turned into the library's own types. Every ML Kit type stays in
- * here and in the analyzers that call it, so nothing outside the library ever names one.
+ * here and in the analyzers that call it, so nothing outside the library ever names one. It sits
+ * in their package so that what names ML Kit's types is package-private; only
+ * {@link #recognize}, which names none, is public, for {@link TextRecognizer}.
  *
  * <p>Each script's model is its own optional dependency. Only the ones an app includes can be
  * loaded, which {@link TextRecognizer#isAvailable} checks by name first.</p>
@@ -46,7 +49,7 @@ public final class MlKitText {
     private MlKitText() {}
 
     /** Reads a picture for {@link TextRecognizer#recognize}, answering on the main thread. */
-    static void recognize(@NonNull Bitmap picture, @TextRecognizer.Script int script,
+    public static void recognize(@NonNull Bitmap picture, @TextRecognizer.Script int script,
             @NonNull TextRecognizer.Callback callback, @NonNull Handler main) {
         com.google.mlkit.vision.text.TextRecognizer client;
         try {
@@ -79,7 +82,7 @@ public final class MlKitText {
      * where ML Kit was never initialised or the model is missing.
      */
     @NonNull
-    public static com.google.mlkit.vision.text.TextRecognizer client(
+    static com.google.mlkit.vision.text.TextRecognizer client(
             @TextRecognizer.Script int script) {
         return TextRecognition.getClient(options(script));
     }
@@ -107,7 +110,7 @@ public final class MlKitText {
      */
     @AnyThread
     @NonNull
-    public static RecognizedText map(@NonNull Text text, @NonNull Matrix toTarget) {
+    static RecognizedText map(@NonNull Text text, @NonNull Matrix toTarget) {
         return map(text, new Frame(0, 0, 0), toTarget);
     }
 
@@ -121,7 +124,7 @@ public final class MlKitText {
      */
     @AnyThread
     @NonNull
-    public static RecognizedText map(@NonNull Text text, int rotationDegrees, int rawWidth,
+    static RecognizedText map(@NonNull Text text, int rotationDegrees, int rawWidth,
             int rawHeight, @NonNull Matrix toTarget) {
         return map(text, new Frame(rotationDegrees, rawWidth, rawHeight), toTarget);
     }

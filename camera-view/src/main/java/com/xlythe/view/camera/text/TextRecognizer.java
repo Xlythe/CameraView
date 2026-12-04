@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 
+import com.xlythe.view.camera.MlKitText;
 import com.xlythe.view.camera.TransformMath;
 
 import java.lang.annotation.Retention;
