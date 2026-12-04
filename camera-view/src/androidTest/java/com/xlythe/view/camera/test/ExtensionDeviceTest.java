@@ -187,12 +187,12 @@ public final class ExtensionDeviceTest {
                 Set<String> own = new TreeSet<>();
                 own.add(name(CameraView.PhotoMode.NONE));
                 for (int photoMode : PHOTO_MODES) {
-                    camera.setPhotoMode(photoMode);
+                    onMain(() -> camera.setPhotoMode(photoMode));
                     if (PhotoModeTesting.ownPhotoMode(camera) == photoMode) {
                         own.add(name(photoMode));
                     }
                 }
-                camera.setPhotoMode(CameraView.PhotoMode.NONE);
+                onMain(() -> camera.setPhotoMode(CameraView.PhotoMode.NONE));
                 Log.i(TAG, backend + " " + lens + " runs " + own + " through the camera");
                 if (backend == CameraView.Backend.LEGACY) {
                     assertEquals("the old API has no modes of its own",
@@ -499,11 +499,15 @@ public final class ExtensionDeviceTest {
             assertThrows("a stream with " + name(photoMode) + " on has to be refused",
                     IllegalStateException.class, camera::stream);
             AtomicInteger burst = new AtomicInteger(-1);
+            CountDownLatch burstFinished = new CountDownLatch(1);
+            // Called off the main thread, the burst is posted there, and so is its answer.
             camera.startBurst(temporaryFolder(), 3, new CameraView.OnBurstListener() {
                 @Override public void onBurstFinished(int count) {
                     burst.set(count);
+                    burstFinished.countDown();
                 }
             });
+            burstFinished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
             assertEquals("a burst with " + name(photoMode) + " on finishes with nothing", 0,
                     burst.get());
             assertFalse("a sweep with " + name(photoMode) + " on has to be refused",
@@ -929,6 +933,14 @@ public final class ExtensionDeviceTest {
     private static int luma(int pixel) {
         return (299 * ((pixel >> 16) & 0xff) + 587 * ((pixel >> 8) & 0xff) + 114 * (pixel & 0xff))
                 / 1000;
+    }
+
+    /**
+     * Runs a call to the view on the main thread and waits for it. Called from the test's thread,
+     * the view posts its setters there, so what they change isn't seen until they have run.
+     */
+    private static void onMain(Runnable call) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(call);
     }
 
     /**
