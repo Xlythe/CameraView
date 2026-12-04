@@ -279,11 +279,13 @@ public class VideoEditor {
 
     /**
      * Whether the edited frames show the whole recorded frame the same way up, as a 360° video's
-     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame.
+     * projection needs. A change of size alone keeps it; the edits cannot mirror a frame, and a
+     * steadied frame is turned and cropped.
      */
     @VisibleForTesting
     static boolean keepsGeometry(VideoEdits edits) {
-        return edits.getCrop() == null && edits.getRotationDegrees() == 0;
+        return edits.getCrop() == null && edits.getRotationDegrees() == 0
+                && !edits.isStabilized();
     }
 
     /**
@@ -440,7 +442,7 @@ public class VideoEditor {
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(sound, toVideoEffects(edits)));
+                .setEffects(new Effects(sound, toVideoEffects(input, startMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
@@ -470,12 +472,21 @@ public class VideoEditor {
     }
 
     /**
-     * The frame transforms, in the order media3 applies them: the crop names a region of the
-     * recorded frame, so it has to run before a rotation moves those coordinates, and the output
-     * height is measured on the frame that comes out of the rotation.
+     * The frame transforms, in the order media3 applies them: steadying first, since it works on
+     * the frame as recorded; then the crop, which names a region of the recorded frame, so it has
+     * to run before a rotation moves those coordinates; and the output height is measured on the
+     * frame that comes out of the rotation.
+     *
+     * @param input the recording these frames are from
+     * @param startMs where the clip of it starts
      */
-    private static ImmutableList<Effect> toVideoEffects(VideoEdits edits) {
+    private static ImmutableList<Effect> toVideoEffects(File input, long startMs,
+            VideoEdits edits) {
         ImmutableList.Builder<Effect> effects = ImmutableList.builder();
+
+        if (edits.isStabilized()) {
+            effects.add(new StabilizeEffect(input, startMs * 1000, edits.getSpeed()));
+        }
 
         RectF crop = edits.getCrop();
         if (crop != null) {

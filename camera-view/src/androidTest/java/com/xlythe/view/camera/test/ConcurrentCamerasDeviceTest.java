@@ -228,7 +228,11 @@ public final class ConcurrentCamerasDeviceTest {
                         after >= RETRIED_FOR_AT_LEAST_MILLIS);
             }
             if ("OPEN".equals(status) && backend == CameraView.Backend.CAMERA_X) {
-                // CameraX streams one lifecycle at a time outside a concurrent bind.
+                // CameraX streams one lifecycle at a time outside a concurrent bind. The front
+                // binds more than once as it opens, and between two of its binds CameraX hands
+                // the camera back to the back view, which can draw a frame or two. So the back
+                // is measured once the front holds the camera and draws.
+                assertStreams(front, "front, holding CameraX");
                 assertTrue("the back preview kept streaming while the front held CameraX",
                         framesIn(back, "back, beside the front") <= STALLED_FRAMES);
                 scenario.onActivity(activity -> frontView.get().close());
