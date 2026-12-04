@@ -13,6 +13,8 @@ import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -59,6 +61,7 @@ import org.junit.Test;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -145,6 +148,20 @@ public class CameraXHarnessTest {
                     CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
                     displayP3ForJpeg());
         }
+        // The back camera exposes by hand, for exerciseLongExposure.
+        int[] capabilities = application.getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.BACK_ID)
+                .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        int[] manual = capabilities == null ? new int[1]
+                : Arrays.copyOf(capabilities, capabilities.length + 1);
+        manual[manual.length - 1] = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, manual);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE, new Range<>(50, 3200));
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE,
+                new Range<>(100_000L, TimeUnit.SECONDS.toNanos(30)));
         CameraXModule module = new CameraXModule(host.getCameraView());
         try {
             // The scale is fixed, so it answers before anything is bound.
@@ -203,6 +220,7 @@ public class CameraXHarnessTest {
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
             exerciseExposureLock(module);
+            exerciseLongExposure(module);
             exerciseSubjectArea(module);
             exerciseColorSpace(module);
             exerciseCloseDuringAPicture(module, host);
@@ -1088,6 +1106,47 @@ public class CameraXHarnessTest {
             }
         }
         return seen;
+    }
+
+    /**
+     * A manual exposure longer than a preview frame: the camera's whole range is offered, the
+     * preview is held to a fifteenth of a second with the ISO making up the light, and a picture
+     * would take the whole exposure through options of its own.
+     */
+    private static void exerciseLongExposure(CameraXModule module) throws Exception {
+        assertFalse("starts on the back camera", module.isUsingFrontFacingCamera());
+        assertTrue(module.isManualExposureSupported());
+        assertEquals("a picture may take the camera's longest", TimeUnit.SECONDS.toNanos(30),
+                module.getMaxExposureTimeNanos());
+
+        long fifth = TimeUnit.MILLISECONDS.toNanos(200);
+        module.setIso(100);
+        module.setExposureTimeNanos(fifth);
+        Long previewTime = null;
+        Integer previewIso = null;
+        for (int attempt = 0; attempt < 100 && !Long.valueOf(66_666_667L).equals(previewTime);
+                attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (!requests.isEmpty()) {
+                CaptureRequest last = requests.get(requests.size() - 1);
+                previewTime = last.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                previewIso = last.get(CaptureRequest.SENSOR_SENSITIVITY);
+            }
+        }
+        assertEquals("the preview is held to a fifteenth", Long.valueOf(66_666_667L), previewTime);
+        assertEquals("and makes up the light with ISO", Integer.valueOf(300), previewIso);
+        assertNotNull("a picture takes options of its own", module.longStillExposure());
+        assertEquals(fifth, module.longStillExposure().exposureTimeNanos);
+        assertEquals(100, module.longStillExposure().iso);
+
+        module.setExposureTimeNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        assertNull("a picture within a preview frame takes the preview's",
+                module.longStillExposure());
+        module.setIso(0);
+        module.setExposureTimeNanos(0);
+        settle();
     }
 
     /** Lets CameraX's own threads catch up, since idling the main looper alone does not. */

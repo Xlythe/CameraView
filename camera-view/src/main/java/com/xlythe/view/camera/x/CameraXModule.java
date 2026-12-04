@@ -27,6 +27,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.util.Rational;
@@ -191,6 +192,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long THIRTIETH_NANOS = 33_333_333L;
     /** The longest a frame is exposed for a manual exposure: a fifteenth of a second. */
     private static final long PREVIEW_FRAME_NANOS = 66_666_667L;
+    /**
+     * Whether the bind's options hold a picture's exposure, longer than a preview frame, until
+     * that picture settles. Main thread.
+     */
+    private boolean mLongExposureApplied;
 
     /** Internal CameraX lifecycle states, serialized on the main thread. */
     private enum State { CLOSED, SUSPENDED, WAITING_FOR_PROVIDER, BINDING, OPEN, RECORDING, STOPPING, ERROR }
@@ -1765,6 +1771,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @MainThread
     @Override protected void onManualExposureChanged() {
+        ImageCapture imageCapture = mImageCapture;
+        if (isExposureManual() && imageCapture != null
+                && imageCapture.getCaptureMode() == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+            // A still taken from kept frames would have the preview's exposure, so the still is
+            // bound again to be taken anew. Only entering a manual exposure costs this.
+            rebindConfiguration();
+            return;
+        }
         applyExposureLockOnMainThread();
     }
 
@@ -1803,8 +1817,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Override public long getMaxExposureTimeNanos() {
         Range<Long> range = exposureTimeRange();
-        // A picture takes the bind's options, which hold every frame to the preview's time.
-        return range == null ? 0 : Math.min(range.getUpper(), PREVIEW_FRAME_NANOS);
+        // A picture takes the whole of it: the options are swapped for its own while it is taken.
+        return range == null ? 0 : range.getUpper();
     }
 
     @Nullable
@@ -1837,16 +1851,37 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** The ISO and exposure time to ask for, held to a preview frame, or null for the camera's. */
     @Nullable
     private ManualExposure manualExposure() {
+        ManualExposure exposure = stillExposure();
+        Range<Integer> isos = isoRange();
+        return exposure == null || isos == null
+                ? null : exposure.withinFrame(PREVIEW_FRAME_NANOS, isos.getUpper());
+    }
+
+    /** The ISO and exposure time a picture takes, as long as asked, or null for the camera's. */
+    @Nullable
+    private ManualExposure stillExposure() {
         Range<Integer> isos = isoRange();
         Range<Long> times = exposureTimeRange();
         if (!isExposureManual() || isos == null || times == null) {
             return null;
         }
         float compensation = getExposureCompensation() * getExposureCompensationStep();
-        ManualExposure exposure = ManualExposure.of(getIso(), getExposureTimeNanos(),
+        return ManualExposure.of(getIso(), getExposureTimeNanos(),
                 mMeteredIso, mMeteredTimeNanos, compensation, isos.getLower(), isos.getUpper(),
                 times.getLower(), times.getUpper());
-        return exposure == null ? null : exposure.withinFrame(PREVIEW_FRAME_NANOS, isos.getUpper());
+    }
+
+    /**
+     * The exposure a picture needs the bind's options swapped for, or null where the preview's
+     * already are the picture's. CameraX gives every request of a bind one set of options, so a
+     * picture longer than a preview frame takes options of its own while it is taken.
+     */
+    @Nullable
+    @VisibleForTesting
+    ManualExposure longStillExposure() {
+        ManualExposure exposure = stillExposure();
+        return exposure != null && exposure.exposureTimeNanos > PREVIEW_FRAME_NANOS
+                ? exposure : null;
     }
 
     /**
@@ -1855,17 +1890,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * to every repeating request; a rebind applies it again.
      */
     @MainThread
-    @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private void applyExposureLockOnMainThread() {
+        applyRequestOptions(manualExposure());
+    }
+
+    /**
+     * Sets the bind's request options: the lock, and an exposure of the app's where there is
+     * one. Returns what says when they reach the camera, or null where no camera is bound.
+     */
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private ListenableFuture<Void> applyRequestOptions(@Nullable ManualExposure exposure) {
         Camera camera = mActiveCamera;
         if (camera == null) {
-            return;
+            return null;
         }
         boolean locked = isExposureLocked();
         CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked);
-        ManualExposure exposure = manualExposure();
         if (exposure != null) {
             // Every request of the bind, a picture's too: CameraX takes one set of options.
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,
@@ -1893,8 +1937,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Thread.currentThread().interrupt();
                 }
             }, mMainExecutor);
+            return result;
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "This camera cannot hold its exposure", error);
+            return null;
         }
     }
 
@@ -2235,7 +2281,31 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         long operationId = ++mImageOperationId;
         mPendingImageFile = file;
         mPendingImageExposed = false;
-        scheduleImageTimeout(operationId, IMAGE_CAPTURE_TIMEOUT_MILLIS);
+        ManualExposure longExposure = longStillExposure();
+        scheduleImageTimeout(operationId, IMAGE_CAPTURE_TIMEOUT_MILLIS + (longExposure == null
+                ? 0 : TimeUnit.NANOSECONDS.toMillis(longExposure.exposureTimeNanos)));
+        ListenableFuture<Void> swapped =
+                longExposure == null ? null : applyRequestOptions(longExposure);
+        if (swapped == null) {
+            issuePicture(imageCapture, file, operationId, raw);
+            return;
+        }
+        // The picture waits for its own exposure to reach the camera, and the preview's comes back
+        // once it settles. Meanwhile the preview runs at the picture's exposure.
+        mLongExposureApplied = true;
+        long swapStarted = SystemClock.elapsedRealtime();
+        swapped.addListener(() -> {
+            if (operationId != mImageOperationId || mPendingImageFile != file) return;
+            Log.i(TAG, "A " + TimeUnit.NANOSECONDS.toMillis(longExposure.exposureTimeNanos)
+                    + " ms exposure reached the camera in "
+                    + (SystemClock.elapsedRealtime() - swapStarted) + " ms");
+            issuePicture(imageCapture, file, operationId, raw);
+        }, mMainExecutor);
+    }
+
+    /** Asks CameraX for a picture once its exposure is in place. */
+    private void issuePicture(@NonNull ImageCapture imageCapture, @NonNull File file,
+            long operationId, boolean raw) {
         if (raw) {
             takeRawPicture(imageCapture, file, operationId);
             return;
@@ -2835,6 +2905,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     private void onPictureSettled() {
         if (mPendingImageFile != null) return;
+        if (mLongExposureApplied) {
+            // The preview's exposure, held to a frame, comes back.
+            mLongExposureApplied = false;
+            applyExposureLockOnMainThread();
+        }
         if (mClosingAfterPicture) {
             mClosingAfterPicture = false;
             if (!mOpenRequested && !mDestroyed && mVideoRecording == null) {
@@ -5268,7 +5343,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     private int getCaptureMode(@NonNull CameraInfo cameraInfo,
             @NonNull CameraView.PictureFormat format, boolean analyzing) {
-        boolean keepsFrames = cameraInfo.isZslSupported()
+        // Kept frames are the preview's, held to its exposure time, so a manual exposure's
+        // picture is taken anew.
+        boolean keepsFrames = cameraInfo.isZslSupported() && !isExposureManual()
                 && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
                 && keptFramesFit(getQuality(), keptFrameSizes(cameraInfo))
                 && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)
