@@ -467,7 +467,9 @@ public class FramingSuggestionsTest {
         legacy.deliver(legacy.page());
         assertNull("nothing drawn without a callback",
                 ReflectionHelpers.getField(cameraView, "mSuggestionHighlight"));
-        Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"));
+        // The view here has the application's context, not an activity's.
+        Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
         cameraView.setSuggestionActionCallback((suggestion, menu) -> menu.add("open")
                 .setIcon(new ColorDrawable(Color.BLACK)).setIntent(open));
