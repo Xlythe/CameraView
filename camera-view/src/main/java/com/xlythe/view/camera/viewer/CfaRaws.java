@@ -1,11 +1,18 @@
 package com.xlythe.view.camera.viewer;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.JpegXl;
+
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * How to develop a DNG's JPEG XL CFA raw for display: the layout and recipe the add-on's
@@ -19,9 +26,17 @@ import java.nio.channels.FileChannel;
  * matrix takes the white-balanced colours to linear sRGB: {@link LinearRaws}'s, with the white
  * balance taken out. The same tone table follows. The part shown is the raw's DefaultCrop.</p>
  *
+ * <p>Where the add-on corrects CFA raws, the development also follows the raw's stored rows and
+ * columns interleaved (RowInterleaveFactor and ColumnInterleaveFactor), and the opcodes a phone's
+ * raw carries: OpcodeList1's FixBadPixelsConstant and FixBadPixelsList on the stored samples;
+ * OpcodeList2's GainMap (lens shading), MapPolynomial and bad pixels, in its order; and
+ * OpcodeList3's WarpRectilinear (distortion and lateral colour). These are handed over as
+ * corrections; a raw with none develops without.</p>
+ *
  * <p>A raw the development can't follow gives way to the file's other images: a pattern other
- * than Bayer's 2x2, interleaved rows or columns, floating-point samples, a black level varying by
- * row or column, a DefaultScale other than 1, or an opcode that may not be skipped.</p>
+ * than Bayer's 2x2, floating-point samples, a black level varying by row or column, a
+ * DefaultScale other than 1, or an opcode it doesn't apply that may not be skipped; and, where
+ * the add-on doesn't correct, interleaved rows or columns.</p>
  */
 final class CfaRaws {
     /** Where a layout's image width is; its height follows. */
@@ -36,8 +51,10 @@ final class CfaRaws {
     @VisibleForTesting
     static final int LAYOUT_ACTIVE = 4;
 
-    /** Where the part shown starts: top, left, bottom and right, in the image. */
-    @VisibleForTesting
+    /**
+     * Where the part shown starts: top, left, bottom and right, in the image. {@link JxlTiles}
+     * moves it to develop a region.
+     */
     static final int LAYOUT_CROP = 8;
 
     /**
@@ -130,6 +147,63 @@ final class CfaRaws {
     /** DNG 1.7's tag of how many fields the columns are stored interleaved in. */
     private static final int TAG_COLUMN_INTERLEAVE_FACTOR = 52547;
 
+    /** The DNG tag of the opcodes applied to the raw as it is stored. */
+    private static final int TAG_OPCODE_LIST_1 = 51008;
+
+    /** The DNG tag of the opcodes applied once the raw is mapped to linear values. */
+    private static final int TAG_OPCODE_LIST_2 = 51009;
+
+    /** The DNG tag of the opcodes applied after demosaicing. */
+    private static final int TAG_OPCODE_LIST_3 = 51022;
+
+    /** The DNG opcode that warps each plane by a radial and tangential lens model. */
+    private static final int OPCODE_WARP_RECTILINEAR = 1;
+
+    /** The DNG opcode that fixes samples equal to a constant from their neighbours. */
+    private static final int OPCODE_FIX_BAD_PIXELS_CONSTANT = 4;
+
+    /** The DNG opcode that fixes listed samples and rectangles from their neighbours. */
+    private static final int OPCODE_FIX_BAD_PIXELS_LIST = 5;
+
+    /** The DNG opcode that maps a plane through a polynomial. */
+    private static final int OPCODE_MAP_POLYNOMIAL = 8;
+
+    /** The DNG opcode that multiplies an area by an interpolated map of gains. */
+    private static final int OPCODE_GAIN_MAP = 9;
+
+    /** An opcode's flag: a reader that doesn't know it may skip it. */
+    private static final int OPCODE_OPTIONAL = 1;
+
+    /** An opcode's flag: it may be skipped for a preview, as this development is. */
+    private static final int OPCODE_PREVIEW_SKIPPABLE = 2;
+
+    /** A correction's kind, as the add-on reads it: the row and column interleave factors. */
+    @VisibleForTesting
+    static final int CORRECT_INTERLEAVE = 1;
+
+    /** A correction's kind: FixBadPixelsConstant's list, constant and Bayer phase. */
+    @VisibleForTesting
+    static final int CORRECT_BAD_CONSTANT = 2;
+
+    /** A correction's kind: FixBadPixelsList's list, phase, counts, points and rectangles. */
+    @VisibleForTesting
+    static final int CORRECT_BAD_LIST = 3;
+
+    /** A correction's kind: an OpcodeList2 MapPolynomial of the one plane, in its place. */
+    @VisibleForTesting
+    static final int CORRECT_POLYNOMIAL = 4;
+
+    /** A correction's kind: a GainMap, its area, pitch, map and gains. */
+    @VisibleForTesting
+    static final int CORRECT_GAIN_MAP = 5;
+
+    /** A correction's kind: WarpRectilinear's three planes' coefficients and its centre. */
+    @VisibleForTesting
+    static final int CORRECT_WARP = 6;
+
+    /** The most bad points and rectangles a FixBadPixelsList is followed for. */
+    private static final int MAX_BAD_PIXELS = 1 << 20;
+
     /** The most entries a LinearizationTable can usefully have: one per 16-bit value. */
     private static final int MAX_TABLE = 65536;
 
@@ -146,9 +220,17 @@ final class CfaRaws {
         @NonNull
         final float[] numbers;
 
-        Recipe(@NonNull int[] layout, @NonNull float[] numbers) {
+        /**
+         * The interleaving and opcodes the add-on corrects, as it reads them; or null for a raw
+         * with none, which develops without.
+         */
+        @Nullable
+        final float[] corrections;
+
+        Recipe(@NonNull int[] layout, @NonNull float[] numbers, @Nullable float[] corrections) {
             this.layout = layout;
             this.numbers = numbers;
+            this.corrections = corrections;
         }
     }
 
@@ -163,13 +245,27 @@ final class CfaRaws {
     @NonNull
     static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
+        return recipe(channel, raw, JpegXl.canCorrectCfaRaws());
+    }
+
+    /**
+     * The layout and recipe that develop a JPEG XL CFA raw, with corrections where the add-on
+     * makes them, or as an add-on that doesn't would develop it.
+     *
+     * @throws IOException if its tags cannot be read, or it needs something this doesn't do
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean correct) throws IOException {
         if (!raw.cfaRaw) {
             throw new IOException("Not a CFA raw");
         }
         LinearRaws.Ifd[] ifds = LinearRaws.ifds(channel, raw.ifd);
         LinearRaws.Ifd image = ifds[1];
         int bits = bits(image);
-        refuseWhatIsNotDeveloped(image);
+        refuseWhatIsNotDeveloped(image, correct);
         int[] active = activeArea(image, raw);
         int[] planes = planes(image);
         double[] black = black(image);
@@ -213,9 +309,15 @@ final class CfaRaws {
             numbers[RECIPE_GAINS + site] = (float) (1 / neutral[planes[site]]);
         }
         numbers[RECIPE_SCALE] = (float) (1 / (white - largestBlack));
-        // OpcodeList2 applies to the linearized active area, of one plane.
-        LinearRaws.polynomials(image, 1, active[3] - active[1], active[2] - active[0], numbers,
-                RECIPE_POLYNOMIAL);
+        float[] corrections = correct ? corrections(image, active) : null;
+        if (corrections == null) {
+            // OpcodeList2 applies to the linearized active area, of one plane.
+            LinearRaws.polynomials(image, 1, active[3] - active[1], active[2] - active[0],
+                    numbers, RECIPE_POLYNOMIAL);
+        } else {
+            // The corrections carry OpcodeList2's polynomials, each in its place.
+            numbers[RECIPE_POLYNOMIAL + 1] = 1;
+        }
         // The samples are white balanced already, so the matrix takes the balance back out.
         for (int row = 0; row < 3; row++) {
             for (int column = 0; column < 3; column++) {
@@ -224,7 +326,243 @@ final class CfaRaws {
             }
         }
         LinearRaws.toneTable(numbers, RECIPE_TONE);
-        return new Recipe(layout, numbers);
+        return new Recipe(layout, numbers, corrections);
+    }
+
+    /**
+     * The corrections a raw needs, as the add-on reads them: its interleaving and the opcodes it
+     * applies, each list's in its order; or null if it needs none beyond one polynomial over the
+     * whole plane, which the recipe holds.
+     *
+     * @param active the ActiveArea's top, left, bottom and right
+     * @throws IOException if an opcode that isn't applied may not be skipped, or one is damaged
+     */
+    @Nullable
+    private static float[] corrections(@NonNull LinearRaws.Ifd image, @NonNull int[] active)
+            throws IOException {
+        List<Float> out = new ArrayList<>();
+        boolean needed = false;
+        double rowFactor = single(image, TAG_ROW_INTERLEAVE_FACTOR, 1);
+        double columnFactor = single(image, TAG_COLUMN_INTERLEAVE_FACTOR, 1);
+        if (!(rowFactor >= 1) || !(columnFactor >= 1) || rowFactor > 0xFFFF
+                || columnFactor > 0xFFFF) {
+            throw new IOException("An interleave factor of " + rowFactor + ", " + columnFactor);
+        }
+        if (rowFactor != 1 || columnFactor != 1) {
+            add(out, CORRECT_INTERLEAVE, (float) rowFactor, (float) columnFactor);
+            needed = true;
+        }
+        long width = active[3] - active[1];
+        long height = active[2] - active[0];
+        int polynomials = 0;
+        int[] lists = {TAG_OPCODE_LIST_1, TAG_OPCODE_LIST_2, TAG_OPCODE_LIST_3};
+        try {
+            for (int l = 0; l < lists.length; l++) {
+                byte[] bytes = image.bytes(lists[l]);
+                if (bytes == null) {
+                    continue;
+                }
+                // Opcode lists are big-endian whatever the file's byte order.
+                ByteBuffer opcodes = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
+                int count = opcodes.getInt();
+                for (int i = 0; i < count; i++) {
+                    int id = opcodes.getInt();
+                    opcodes.getInt();
+                    int flags = opcodes.getInt();
+                    int size = opcodes.getInt();
+                    if (size < 0 || size > opcodes.remaining()) {
+                        throw new IOException("An opcode runs past its list");
+                    }
+                    int end = opcodes.position() + size;
+                    ByteBuffer parameters = opcodes.slice().order(ByteOrder.BIG_ENDIAN);
+                    parameters.limit(size);
+                    int list = l + 1;
+                    boolean applied = false;
+                    if ((list == 1 || list == 2) && id == OPCODE_FIX_BAD_PIXELS_CONSTANT) {
+                        applied = badConstant(parameters, list, out);
+                    } else if ((list == 1 || list == 2) && id == OPCODE_FIX_BAD_PIXELS_LIST) {
+                        applied = badList(parameters, list, out);
+                    } else if (list == 2 && id == OPCODE_MAP_POLYNOMIAL) {
+                        applied = polynomial(parameters, width, height, out);
+                        polynomials += applied ? 1 : 0;
+                    } else if (list == 2 && id == OPCODE_GAIN_MAP) {
+                        applied = gainMap(parameters, out);
+                    } else if (list == 3 && id == OPCODE_WARP_RECTILINEAR) {
+                        applied = warp(parameters, out);
+                    }
+                    if (applied && id != OPCODE_MAP_POLYNOMIAL) {
+                        needed = true;
+                    }
+                    if (!applied && (flags & (OPCODE_OPTIONAL | OPCODE_PREVIEW_SKIPPABLE)) == 0) {
+                        throw new IOException("Opcode " + id + " in list " + list
+                                + " isn't developed");
+                    }
+                    opcodes.position(end);
+                }
+            }
+        } catch (RuntimeException e) {
+            // A list shorter than it says: BufferUnderflowException, or a position past the end.
+            throw new IOException("An opcode list ends early", e);
+        }
+        if (!needed && polynomials <= 1) {
+            return null;
+        }
+        float[] corrections = new float[out.size()];
+        for (int i = 0; i < corrections.length; i++) {
+            corrections[i] = out.get(i);
+        }
+        return corrections;
+    }
+
+    /** Adds a record: its kind, how many numbers follow, and those numbers. */
+    private static void add(@NonNull List<Float> out, int kind, float... numbers) {
+        out.add((float) kind);
+        out.add((float) numbers.length);
+        for (float number : numbers) {
+            out.add(number);
+        }
+    }
+
+    /** FixBadPixelsConstant: the constant and the Bayer phase. */
+    private static boolean badConstant(@NonNull ByteBuffer p, int list,
+            @NonNull List<Float> out) {
+        if (p.remaining() != 8) {
+            return false;
+        }
+        long constant = p.getInt() & 0xFFFFFFFFL;
+        long phase = p.getInt() & 0xFFFFFFFFL;
+        if (constant > 0xFFFF || phase > 3) {
+            return false;
+        }
+        add(out, CORRECT_BAD_CONSTANT, list, constant, phase);
+        return true;
+    }
+
+    /** FixBadPixelsList: the Bayer phase, then each point and rectangle. */
+    private static boolean badList(@NonNull ByteBuffer p, int list, @NonNull List<Float> out) {
+        if (p.remaining() < 12) {
+            return false;
+        }
+        long phase = p.getInt() & 0xFFFFFFFFL;
+        long points = p.getInt() & 0xFFFFFFFFL;
+        long rectangles = p.getInt() & 0xFFFFFFFFL;
+        if (phase > 3 || points + rectangles > MAX_BAD_PIXELS
+                || p.remaining() != 8 * points + 16 * rectangles) {
+            return false;
+        }
+        float[] numbers = new float[(int) (4 + 2 * points + 4 * rectangles)];
+        numbers[0] = list;
+        numbers[1] = phase;
+        numbers[2] = points;
+        numbers[3] = rectangles;
+        for (int i = 4; i < numbers.length; i++) {
+            numbers[i] = p.getInt();
+        }
+        add(out, CORRECT_BAD_LIST, numbers);
+        return true;
+    }
+
+    /** A MapPolynomial of the one plane, over the whole active area a pixel at a time. */
+    private static boolean polynomial(@NonNull ByteBuffer p, long width, long height,
+            @NonNull List<Float> out) {
+        if (p.remaining() < 36) {
+            return false;
+        }
+        long top = p.getInt() & 0xFFFFFFFFL;
+        long left = p.getInt() & 0xFFFFFFFFL;
+        long bottom = p.getInt() & 0xFFFFFFFFL;
+        long right = p.getInt() & 0xFFFFFFFFL;
+        long plane = p.getInt() & 0xFFFFFFFFL;
+        long planes = p.getInt() & 0xFFFFFFFFL;
+        long rowPitch = p.getInt() & 0xFFFFFFFFL;
+        long columnPitch = p.getInt() & 0xFFFFFFFFL;
+        long degree = p.getInt() & 0xFFFFFFFFL;
+        if (top != 0 || left != 0 || bottom < height || right < width || plane != 0
+                || planes < 1 || rowPitch != 1 || columnPitch != 1
+                || degree >= LinearRaws.POLYNOMIAL_TERMS
+                || p.remaining() < 8 * (degree + 1)) {
+            return false;
+        }
+        float[] terms = new float[LinearRaws.POLYNOMIAL_TERMS];
+        for (int k = 0; k <= degree; k++) {
+            terms[k] = (float) p.getDouble();
+        }
+        add(out, CORRECT_POLYNOMIAL, terms);
+        return true;
+    }
+
+    /**
+     * A GainMap on the one plane: its area, in the active area's coordinates, its pitch, and the
+     * map. One on other planes alone doesn't touch a CFA raw, and is followed by doing nothing.
+     */
+    private static boolean gainMap(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+        if (p.remaining() < 76) {
+            return false;
+        }
+        int top = p.getInt();
+        int left = p.getInt();
+        int bottom = p.getInt();
+        int right = p.getInt();
+        long plane = p.getInt() & 0xFFFFFFFFL;
+        long planes = p.getInt() & 0xFFFFFFFFL;
+        long rowPitch = p.getInt() & 0xFFFFFFFFL;
+        long columnPitch = p.getInt() & 0xFFFFFFFFL;
+        long pointsV = p.getInt() & 0xFFFFFFFFL;
+        long pointsH = p.getInt() & 0xFFFFFFFFL;
+        double spacingV = p.getDouble();
+        double spacingH = p.getDouble();
+        double originV = p.getDouble();
+        double originH = p.getDouble();
+        long mapPlanes = p.getInt() & 0xFFFFFFFFL;
+        if (planes < 1 || rowPitch < 1 || columnPitch < 1 || pointsV < 1 || pointsH < 1
+                || mapPlanes < 1 || !(spacingV > 0) || !(spacingH > 0)
+                || pointsV * pointsH * mapPlanes > MAX_BAD_PIXELS
+                || p.remaining() != 4 * pointsV * pointsH * mapPlanes) {
+            return false;
+        }
+        if (plane != 0) {
+            return true;
+        }
+        float[] numbers = new float[(int) (15 + pointsV * pointsH * mapPlanes)];
+        float[] head = {top, left, bottom, right, plane, planes, rowPitch, columnPitch, pointsV,
+                pointsH, (float) spacingV, (float) spacingH, (float) originV, (float) originH,
+                mapPlanes};
+        System.arraycopy(head, 0, numbers, 0, head.length);
+        for (int i = head.length; i < numbers.length; i++) {
+            numbers[i] = p.getFloat();
+        }
+        add(out, CORRECT_GAIN_MAP, numbers);
+        return true;
+    }
+
+    /** WarpRectilinear of one plane, as all three, or of three. */
+    private static boolean warp(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+        if (p.remaining() < 4) {
+            return false;
+        }
+        long planes = p.getInt() & 0xFFFFFFFFL;
+        if ((planes != 1 && planes != 3) || p.remaining() != 48 * planes + 16) {
+            return false;
+        }
+        double[] coefficients = new double[(int) (6 * planes)];
+        for (int i = 0; i < coefficients.length; i++) {
+            coefficients[i] = p.getDouble();
+        }
+        double centreH = p.getDouble();
+        double centreV = p.getDouble();
+        if (!(centreH >= 0 && centreH <= 1 && centreV >= 0 && centreV <= 1)) {
+            return false;
+        }
+        float[] numbers = new float[20];
+        for (int plane = 0; plane < 3; plane++) {
+            for (int k = 0; k < 6; k++) {
+                numbers[plane * 6 + k] = (float) coefficients[(planes == 1 ? 0 : plane) * 6 + k];
+            }
+        }
+        numbers[18] = (float) centreH;
+        numbers[19] = (float) centreV;
+        add(out, CORRECT_WARP, numbers);
+        return true;
     }
 
     /** The bits each stored sample has, as integers of up to 16. */
@@ -240,14 +578,17 @@ final class CfaRaws {
         return (int) bits[0];
     }
 
-    /** Throws for the tags whose layout or maths the development doesn't follow. */
-    private static void refuseWhatIsNotDeveloped(@NonNull LinearRaws.Ifd image)
+    /**
+     * Throws for the tags whose layout or maths the development doesn't follow: interleaving
+     * too, unless the add-on corrects it.
+     */
+    private static void refuseWhatIsNotDeveloped(@NonNull LinearRaws.Ifd image, boolean correct)
             throws IOException {
         if (image.has(TAG_BLACK_LEVEL_DELTA_H) || image.has(TAG_BLACK_LEVEL_DELTA_V)) {
             throw new IOException("A black level varying by row or column isn't developed");
         }
-        if (single(image, TAG_ROW_INTERLEAVE_FACTOR, 1) != 1
-                || single(image, TAG_COLUMN_INTERLEAVE_FACTOR, 1) != 1) {
+        if (!correct && (single(image, TAG_ROW_INTERLEAVE_FACTOR, 1) != 1
+                || single(image, TAG_COLUMN_INTERLEAVE_FACTOR, 1) != 1)) {
             throw new IOException("Interleaved rows or columns aren't developed");
         }
         if (single(image, TAG_CFA_LAYOUT, 1) != 1) {

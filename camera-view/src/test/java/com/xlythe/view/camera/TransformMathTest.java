@@ -296,22 +296,24 @@ public class TransformMathTest {
      */
     @Test
     public void aTouchInTheMiddleMetersTheMiddleAtEveryOrientation() {
-        for (int rotation : new int[] {0, 90, 180, 270}) {
-            Rect area = TransformMath.meteringArea(
-                    500f, 1000f, 1000, 2000, rotation, 1f /* coefficient */);
+        for (boolean mirrored : new boolean[] {false, true}) {
+            for (int rotation : new int[] {0, 90, 180, 270}) {
+                Rect area = TransformMath.meteringArea(
+                        500f, 1000f, 1000, 2000, rotation, mirrored, 1f /* coefficient */);
 
-            assertEquals("centered horizontally at " + rotation,
-                    0, area.centerX());
-            assertEquals("centered vertically at " + rotation, 0, area.centerY());
-            assertEquals("a sixth of the frame across at " + rotation, 300, area.width());
+                String at = rotation + (mirrored ? ", mirrored" : "");
+                assertEquals("centered horizontally at " + at, 0, area.centerX());
+                assertEquals("centered vertically at " + at, 0, area.centerY());
+                assertEquals("a sixth of the frame across at " + at, 300, area.width());
+            }
         }
     }
 
     /** The coefficient is what makes a metering area larger than the focus area inside it. */
     @Test
     public void theCoefficientScalesTheArea() {
-        Rect focus = TransformMath.meteringArea(500f, 1000f, 1000, 2000, 0, 1f);
-        Rect metering = TransformMath.meteringArea(500f, 1000f, 1000, 2000, 0, 1.5f);
+        Rect focus = TransformMath.meteringArea(500f, 1000f, 1000, 2000, 0, false, 1f);
+        Rect metering = TransformMath.meteringArea(500f, 1000f, 1000, 2000, 0, false, 1.5f);
 
         assertEquals(300, focus.width());
         assertEquals(450, metering.width());
@@ -328,27 +330,72 @@ public class TransformMathTest {
     public void theOrientationDecidesWhichCornerOfTheSensorATouchLandsOn() {
         assertEquals("upright, the top left of the view is the top left of the sensor",
                 new Rect(-1000, -1000, -850, -850),
-                TransformMath.meteringArea(0f, 0f, 1000, 2000, 0, 1f));
+                TransformMath.meteringArea(0f, 0f, 1000, 2000, 0, false, 1f));
 
         assertEquals("upside down, it is the far corner",
                 new Rect(850, 850, 1000, 1000),
-                TransformMath.meteringArea(0f, 0f, 1000, 2000, 180, 1f));
+                TransformMath.meteringArea(0f, 0f, 1000, 2000, 180, false, 1f));
 
-        // Sideways the axes are transposed, so a touch at the left edge, a quarter of the way
-        // down, meters a quarter of the way across and at the top.
+        // A quarter turn clockwise puts the frame's bottom on the view's left and its left on
+        // top, so a touch at the left edge, a quarter of the way down, meters a quarter of the way
+        // across the frame and at its bottom.
+        assertEquals(new Rect(-650, 850, -350, 1000),
+                TransformMath.meteringArea(0f, 500f, 1000, 2000, 90, false, 1f));
+
+        // Mirrored, the view's left edge shows the frame's top instead.
         assertEquals(new Rect(-650, -1000, -350, -850),
-                TransformMath.meteringArea(0f, 500f, 1000, 2000, 90, 1f));
+                TransformMath.meteringArea(0f, 500f, 1000, 2000, 90, true, 1f));
+
+        // Mirrored but not turned, the view's left edge is the frame's right.
+        assertEquals(new Rect(850, -650, 1000, -350),
+                TransformMath.meteringArea(0f, 500f, 1000, 2000, 0, true, 1f));
+    }
+
+    /**
+     * A touch meters the part of the frame the preview shows under it, at every turn, mirrored or
+     * not: the area's middle is where the preview's own mapping, inverted, puts the touch.
+     */
+    @Test
+    public void aTouchMetersThePartOfTheFrameShownUnderIt() {
+        int width = 1000;
+        int height = 2000;
+        for (boolean mirrored : new boolean[] {false, true}) {
+            for (int rotation : new int[] {0, 90, 180, 270}) {
+                boolean sideways = rotation == 90 || rotation == 270;
+                // A frame that fills the view exactly once turned, so nothing is cropped.
+                RectF frame = sideways ? new RectF(0, 0, height, width)
+                        : new RectF(0, 0, width, height);
+                Matrix viewToFrame = new Matrix();
+                assertTrue(TransformMath.centerCrop(frame, rotation, mirrored, width, height)
+                        .invert(viewToFrame));
+                // Away from the middle and off the diagonals, where a turn or a flip would show.
+                for (float[] touch : new float[][] {{100, 300}, {800, 400}, {300, 1700},
+                        {900, 1900}}) {
+                    float[] inFrame = touch.clone();
+                    viewToFrame.mapPoints(inFrame);
+                    Rect area = TransformMath.meteringArea(touch[0], touch[1], width, height,
+                            rotation, mirrored, 0.1f);
+
+                    String where = "(" + touch[0] + ", " + touch[1] + ") at " + rotation
+                            + (mirrored ? ", mirrored" : "");
+                    assertEquals("across, for " + where,
+                            -1000f + 2000f * inFrame[0] / frame.width(), area.centerX(), 2f);
+                    assertEquals("down, for " + where,
+                            -1000f + 2000f * inFrame[1] / frame.height(), area.centerY(), 2f);
+                }
+            }
+        }
     }
 
     /** A view with no size yet is not a reason to meter on the middle of the sensor. */
     @Test
     public void aViewWithNoSizeProducesNoArea() {
-        assertTrue(TransformMath.meteringArea(10f, 10f, 0, 1000, 0, 1f).isEmpty());
-        assertTrue(TransformMath.meteringArea(10f, 10f, 1000, 0, 0, 1f).isEmpty());
+        assertTrue(TransformMath.meteringArea(10f, 10f, 0, 1000, 0, false, 1f).isEmpty());
+        assertTrue(TransformMath.meteringArea(10f, 10f, 1000, 0, 0, false, 1f).isEmpty());
         assertTrue(TransformMath.viewArea(
-                new Rect(-100, -100, 100, 100), 0, 1000, 0).isEmpty());
+                new Rect(-100, -100, 100, 100), 0, 1000, 0, false).isEmpty());
         assertTrue(TransformMath.viewArea(
-                new Rect(-100, -100, 100, 100), 1000, 0, 0).isEmpty());
+                new Rect(-100, -100, 100, 100), 1000, 0, 0, false).isEmpty());
     }
 
     /**
@@ -359,18 +406,90 @@ public class TransformMathTest {
      */
     @Test
     public void aMeteringAreaMapsBackOntoThePointItCameFrom() {
-        for (int rotation : new int[] {0, 90, 180, 270, -90, 450}) {
-            for (float[] point : new float[][] {{500f, 1000f}, {250f, 400f}, {900f, 1800f}}) {
-                Rect area = TransformMath.meteringArea(
-                        point[0], point[1], 1000, 2000, rotation, 1f);
+        for (boolean mirrored : new boolean[] {false, true}) {
+            for (int rotation : new int[] {0, 90, 180, 270, -90, 450}) {
+                for (float[] point : new float[][] {{500f, 1000f}, {250f, 400f},
+                        {900f, 1800f}}) {
+                    Rect area = TransformMath.meteringArea(
+                            point[0], point[1], 1000, 2000, rotation, mirrored, 1f);
 
-                RectF onView = TransformMath.viewArea(area, 1000, 2000, rotation);
+                    RectF onView = TransformMath.viewArea(area, 1000, 2000, rotation, mirrored);
 
-                String where = "(" + point[0] + ", " + point[1] + ") at " + rotation;
-                assertEquals("x of " + where, point[0], onView.centerX(), 1f);
-                assertEquals("y of " + where, point[1], onView.centerY(), 1f);
-                assertTrue("and an area, not a point, at " + where,
-                        onView.width() > 0 && onView.height() > 0);
+                    String where = "(" + point[0] + ", " + point[1] + ") at " + rotation
+                            + (mirrored ? ", mirrored" : "");
+                    assertEquals("x of " + where, point[0], onView.centerX(), 1f);
+                    assertEquals("y of " + where, point[1], onView.centerY(), 1f);
+                    assertTrue("and an area, not a point, at " + where,
+                            onView.width() > 0 && onView.height() > 0);
+                }
+            }
+        }
+    }
+
+    /**
+     * A tap meters the part of the frame the preview shows under it.
+     *
+     * <p>A 4:3 frame held sideways fills a 1:2 view only by being cropped: the view shows the
+     * middle two thirds of it across. So a tap a quarter of the way across the view is a third of
+     * the way across the frame as shown. Spread over the whole frame instead, as if the view
+     * showed all of it, the same tap metered a quarter of the way across the frame, well left of
+     * the finger.</p>
+     */
+    @Test
+    public void aTapMetersThePartOfTheFrameThePreviewShows() {
+        RectF frame = new RectF(0, 0, 4000, 3000);
+
+        Rect area = TransformMath.meteringArea(250f, 1000f, 1000, 2000, 90, false, frame, 1f);
+
+        // A quarter turn clockwise puts the frame's bottom on the view's left, and the frame's
+        // middle across is the view's middle down.
+        assertEquals(0, area.centerX(), 2);
+        assertEquals(333, area.centerY(), 2);
+        Rect spread = TransformMath.meteringArea(250f, 1000f, 1000, 2000, 90, false, 1f);
+        assertEquals("as if the view showed the whole frame", 500, spread.centerY(), 2);
+    }
+
+    /** A frame the view's own shape, once turned, is shown whole, so nothing changes. */
+    @Test
+    public void aFrameTheViewsShapeIsShownWhole() {
+        for (int rotation : new int[] {0, 90, 180, 270}) {
+            RectF frame = rotation % 180 == 0
+                    ? new RectF(0, 0, 1000, 2000) : new RectF(0, 0, 2000, 1000);
+            for (float[] point : new float[][] {{250f, 400f}, {900f, 1800f}}) {
+                for (boolean mirrored : new boolean[] {false, true}) {
+                    assertEquals("at " + rotation + (mirrored ? ", mirrored" : ""),
+                            TransformMath.meteringArea(
+                                    point[0], point[1], 1000, 2000, rotation, mirrored, 1f),
+                            TransformMath.meteringArea(
+                                    point[0], point[1], 1000, 2000, rotation, mirrored, frame, 1f));
+                }
+            }
+        }
+    }
+
+    /**
+     * An area placed on a cropped frame maps back onto the point it came from, at every turn and
+     * whichever way the frame overflows the view.
+     */
+    @Test
+    public void aMeteringAreaOnACroppedFrameMapsBackOntoThePointItCameFrom() {
+        for (RectF frame : new RectF[] {new RectF(0, 0, 4000, 3000), new RectF(0, 0, 1920, 1080),
+                new RectF(100, 50, 1700, 1250)}) {
+            for (int rotation : new int[] {0, 90, 180, 270}) {
+                for (float[] point : new float[][] {{500f, 1000f}, {300f, 700f}, {700f, 1300f}}) {
+                    for (boolean mirrored : new boolean[] {false, true}) {
+                        Rect area = TransformMath.meteringArea(
+                                point[0], point[1], 1000, 2000, rotation, mirrored, frame, 0.5f);
+
+                        RectF onView = TransformMath.viewArea(
+                                area, 1000, 2000, rotation, mirrored, frame);
+
+                        String where = "(" + point[0] + ", " + point[1] + ") at " + rotation
+                                + (mirrored ? ", mirrored," : "") + " on " + frame;
+                        assertEquals("x of " + where, point[0], onView.centerX(), 2f);
+                        assertEquals("y of " + where, point[1], onView.centerY(), 2f);
+                    }
+                }
             }
         }
     }
@@ -384,9 +503,9 @@ public class TransformMathTest {
      */
     @Test
     public void anAreaClampedAtAnEdgeStaysInsideTheView() {
-        Rect area = TransformMath.meteringArea(0f, 0f, 1000, 2000, 0, 1f);
+        Rect area = TransformMath.meteringArea(0f, 0f, 1000, 2000, 0, false, 1f);
 
-        RectF onView = TransformMath.viewArea(area, 1000, 2000, 0);
+        RectF onView = TransformMath.viewArea(area, 1000, 2000, 0, false);
 
         assertEquals(0f, onView.left, TOLERANCE);
         assertEquals(0f, onView.top, TOLERANCE);
