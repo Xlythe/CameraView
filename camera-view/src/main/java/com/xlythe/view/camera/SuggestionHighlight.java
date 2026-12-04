@@ -274,6 +274,12 @@ final class SuggestionHighlight extends View {
             if (!seen.contains(shown.suggestion.getId())) {
                 it.remove();
                 mInView.remove(shown.suggestion.getId());
+                // A subject on its way back keeps its buttons' items until it has gone.
+                if (!mSubject.contains(shown)) {
+                    for (MenuItem item : shown.items) {
+                        mSystemIntents.remove(item);
+                    }
+                }
             }
         }
         update(now);
