@@ -166,6 +166,7 @@ public final class PresentationDeviceTest {
      */
     @Test
     public void heldUprightARecordingOnTheTvIsTheViewsShape() throws Exception {
+        DeviceState.assumeTheBackendCanRecord(mBackend);
         assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, true, true);
     }
 
