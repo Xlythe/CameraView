@@ -486,6 +486,7 @@ final class SuggestionHighlight extends View {
             return;
         }
         shown.items = itemsFor(shown.suggestion, links);
+        mSubjectStale = true;
         update(now());
         invalidate();
     }
