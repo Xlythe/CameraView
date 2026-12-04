@@ -13,7 +13,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -21,6 +23,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -379,9 +382,12 @@ class CameraSettingsTest {
         controller.takePicture(File("unused.jpg"))
         var finished = -1
         controller.startBurst(3, onFinished = { finished = it })
+        val picture = runBlocking { controller.capturePicture() }
 
         assertNull(controller.state)
         assertEquals("a burst that cannot start finishes with none", 0, finished)
+        assertTrue("a picture that cannot start is called off, not left waiting",
+            (picture as CaptureResult.Failure).error is CameraError.Cancelled)
     }
 
     /** The controller answers for the camera showing it, and promises nothing before one does. */

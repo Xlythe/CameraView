@@ -595,6 +595,12 @@ public class CameraView extends FrameLayout {
     private Runnable mDelayedCapture;
     /** Whether the capture waiting is a recording, which stopRecording cancels. */
     private boolean mDelayedCaptureIsVideo;
+    /**
+     * The listener of the capture waiting, which hears a cancelled count as a failure, or null
+     * when it has none.
+     */
+    @Nullable
+    private OnCaptureResultListener mDelayedCaptureListener;
     /** Hears the count, or null. */
     @Nullable
     private OnCountdownListener mOnCountdownListener;
@@ -736,6 +742,19 @@ public class CameraView extends FrameLayout {
      * user-facing lens unmirrored while its preview was mirrored.
      */
     private boolean mVideoPendingMirrored;
+
+    /** The pictures asked for and not yet reported, so each result reaches its own listener. */
+    private final CaptureRequests mPictureRequests = new CaptureRequests();
+
+    /** The recordings asked for and not yet reported. */
+    private final CaptureRequests mRecordingRequests = new CaptureRequests();
+
+    /**
+     * Why the camera last failed to open, or null since it last began opening. A capture asked
+     * of a camera that is not open is told this, rather than only that the camera is closed.
+     */
+    @Nullable
+    private CameraError mOpenError;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -1261,6 +1280,7 @@ public class CameraView extends FrameLayout {
         }
 
         setStatus(Status.OPENING);
+        mOpenError = null;
         try {
             onOpen();
             // A backend that opens asynchronously reports for itself through onCameraReady, so
@@ -1340,9 +1360,23 @@ public class CameraView extends FrameLayout {
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
             Log.e(TAG, "Camera operation failed", error);
+            mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
-
         });
+    }
+
+    /**
+     * What a capture asked of a camera that is not open is told: that the camera permission is
+     * missing, if it is; why the camera failed, if it did; and otherwise that the capture was
+     * called off, since the camera is closed or still opening.
+     */
+    @NonNull
+    CameraError notOpenError(@NonNull String message) {
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.CAMERA)) {
+            return new CameraError.PermissionDenied(Manifest.permission.CAMERA);
+        }
+        CameraError openError = mOpenError;
+        return openError != null ? openError : new CameraError.Cancelled(message);
     }
 
     /**
@@ -1560,6 +1594,11 @@ public class CameraView extends FrameLayout {
             mImagePendingFiles = written;
             showPendingConfirmation();
 
+            CaptureRequests.Request request = mPictureRequests.find(file);
+            if (request != null) {
+                request.mAwaitingConfirmation = true;
+            }
+
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onImageConfirmation();
             }
@@ -1640,11 +1679,43 @@ public class CameraView extends FrameLayout {
      * A picture given a file is reported by that file alone, since the caller named it and the
      * others are documented as lying beside it.
      */
+    @SuppressWarnings("deprecation")
     private void deliverPicture(File file, List<File> files) {
+        CaptureRequests.Request request = mPictureRequests.remove(file);
         if (isOwnCapture(file)) {
-            fileCapture(files, false /* isVideo */);
-        } else if (getOnImageCapturedListener() != null) {
+            fileCapture(files, false /* isVideo */, request);
+            return;
+        }
+        if (getOnImageCapturedListener() != null) {
             getOnImageCapturedListener().onImageCaptured(file);
+        }
+        succeed(request, urisOf(files), file);
+    }
+
+    /** The uri of each file, in order. */
+    private static List<Uri> urisOf(List<File> files) {
+        List<Uri> uris = new ArrayList<>(files.size());
+        for (File file : files) {
+            uris.add(Uri.fromFile(file));
+        }
+        return uris;
+    }
+
+    /** Tells a request's listener, if it has one, that its capture worked. */
+    @MainThread
+    private void succeed(@Nullable CaptureRequests.Request request, List<Uri> uris,
+            @Nullable File file) {
+        if (request != null && request.mListener != null) {
+            CaptureResults.succeed(getContext(), uris, file, request.mListener);
+        }
+    }
+
+    /** Tells a request's listener, if it has one, that its capture failed. */
+    @MainThread
+    private static void fail(@Nullable CaptureRequests.Request request,
+            @NonNull CameraError error) {
+        if (request != null && request.mListener != null) {
+            request.mListener.onCaptureResult(new CaptureResult.Failure(error));
         }
     }
 
@@ -1656,15 +1727,24 @@ public class CameraView extends FrameLayout {
         });
     }
 
-    void onImageFailed() {
-        Log.d(TAG, "Failed to take a picture");
-        if (isImageConfirmationEnabled()) {
-            mCameraModule.resume();
-        }
+    /**
+     * Reports a picture that failed to the request it answers, and to the image listener.
+     * Backends report from their own threads as well as the main one, and listeners are told on
+     * the main thread.
+     */
+    @SuppressWarnings("deprecation")
+    void onImageFailed(@NonNull CameraError error) {
+        runOnMainThread(() -> {
+            Log.d(TAG, "Failed to take a picture", error);
+            if (isImageConfirmationEnabled()) {
+                mCameraModule.resume();
+            }
 
-        if (getOnImageCapturedListener() != null) {
-            getOnImageCapturedListener().onFailure();
-        }
+            fail(mPictureRequests.removeFailed(), error);
+            if (getOnImageCapturedListener() != null) {
+                getOnImageCapturedListener().onFailure();
+            }
+        });
     }
 
     void showVideoConfirmation(File file) {
@@ -1676,6 +1756,10 @@ public class CameraView extends FrameLayout {
             mVideoPendingMirrored =
                     isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored();
             mVideoPendingConfirmation = file;
+            CaptureRequests.Request request = mRecordingRequests.find(file);
+            if (request != null) {
+                request.mAwaitingConfirmation = true;
+            }
             showPendingConfirmation();
 
             if (getOnVideoCapturedListener() != null) {
@@ -1687,12 +1771,17 @@ public class CameraView extends FrameLayout {
     }
 
     /** Hands over a finished video: filed and reported by uri if it is ours, as a file if not. */
+    @SuppressWarnings("deprecation")
     private void deliverVideo(File file) {
+        CaptureRequests.Request request = mRecordingRequests.remove(file);
         if (isOwnCapture(file)) {
-            fileCapture(Collections.singletonList(file), true /* isVideo */);
-        } else if (getOnVideoCapturedListener() != null) {
+            fileCapture(Collections.singletonList(file), true /* isVideo */, request);
+            return;
+        }
+        if (getOnVideoCapturedListener() != null) {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
+        succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -1705,9 +1794,19 @@ public class CameraView extends FrameLayout {
      * in order, once all of them are filed, or that they could not be. A capture that loses any
      * of its files is filed nowhere. The cache copies go either way, since the caller never had
      * them.
+     *
+     * @param request the request the capture answers, which hears the result too, or null
      */
-    private void fileCapture(List<File> captures, boolean isVideo) {
-        MediaStoreSaver.save(getContext(), captures, isVideo, uris -> {
+    @SuppressWarnings("deprecation")
+    private void fileCapture(List<File> captures, boolean isVideo,
+            @Nullable CaptureRequests.Request request) {
+        MediaStoreSaver.save(getContext(), captures, isVideo, (uris, error) -> {
+            if (uris == null) {
+                fail(request, error != null ? error
+                        : new CameraError.Unknown("Could not file the capture"));
+            } else {
+                succeed(request, uris, null);
+            }
             if (isVideo) {
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
@@ -1767,15 +1866,23 @@ public class CameraView extends FrameLayout {
         return format == PictureFormat.RAW ? ".dng" : ".jpg";
     }
 
-    void onVideoFailed() {
-        Log.d(TAG, "Failed to record a video");
-        if (isVideoConfirmationEnabled()) {
-            mCameraModule.resume();
-        }
+    /**
+     * Reports a recording that failed to the request it answers, and to the video listener, on
+     * the main thread.
+     */
+    @SuppressWarnings("deprecation")
+    void onVideoFailed(@NonNull CameraError error) {
+        runOnMainThread(() -> {
+            Log.d(TAG, "Failed to record a video", error);
+            if (isVideoConfirmationEnabled()) {
+                mCameraModule.resume();
+            }
 
-        if (getOnVideoCapturedListener() != null) {
-            getOnVideoCapturedListener().onFailure();
-        }
+            fail(mRecordingRequests.removeFailed(), error);
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onFailure();
+            }
+        });
     }
 
     /**
@@ -1992,6 +2099,9 @@ public class CameraView extends FrameLayout {
      * <p>Below API 29 that means writing to shared storage, which needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}. Without it the picture cannot be filed,
      * and {@link OnImageCapturedListener#onFailure()} is called instead.</p>
+     *
+     * <p>{@link #takePicture(OnCaptureResultListener)} takes the same picture and reports it, or
+     * why it failed, to a listener of its own.</p>
      */
     @MainThread
     public void takePicture() {
@@ -2007,6 +2117,9 @@ public class CameraView extends FrameLayout {
      * <p>With a {@link #setCaptureDelay capture delay}, it counts down on screen first, and
      * calling it again while it counts cancels the count instead.</p>
      *
+     * <p>{@link #takePicture(File, OnCaptureResultListener)} takes the same picture and reports
+     * it, or why it failed, to a listener of its own.</p>
+     *
      * @param file The destination.
      */
     @MainThread
@@ -2014,33 +2127,86 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("takePicture", () -> takePicture(file))) {
             return;
         }
-        // A picture taken while recording is a snapshot of the recording, and is not delayed.
-        if (countDownFirst(false /* isVideo */, () -> takePictureNow(file))) {
-            return;
-        }
-        takePictureNow(file);
+        requestPicture(file, null);
     }
 
-    /** Takes a picture without counting down. */
-    private void takePictureNow(File file) {
+    /**
+     * Takes a picture and files it where the gallery looks, as {@link #takePicture()} does, then
+     * tells {@code listener} what came of it: a {@link CaptureResult.Success} with the picture's
+     * content uri and metadata, or a {@link CaptureResult.Failure} saying why. The listener hears
+     * exactly once, on the main thread; with image confirmation on, once the picture is confirmed
+     * or rejected.
+     *
+     * <p>The image listener hears of the picture too, as it does for every picture.</p>
+     */
+    @MainThread
+    public void takePicture(@NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("takePicture", () -> takePicture(listener))) {
+            return;
+        }
+        requestPicture(newCaptureFile(getContext(), pictureExtension(getPictureFormat())),
+                listener);
+    }
+
+    /**
+     * Takes a picture into {@code file}, as {@link #takePicture(File)} does, then tells
+     * {@code listener} what came of it: a {@link CaptureResult.Success} with the file and its
+     * metadata, or a {@link CaptureResult.Failure} saying why. The listener hears exactly once, on
+     * the main thread; with image confirmation on, once the picture is confirmed or rejected.
+     *
+     * <p>The image listener hears of the picture too, as it does for every picture.</p>
+     */
+    @MainThread
+    public void takePicture(@NonNull File file, @NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("takePicture", () -> takePicture(file, listener))) {
+            return;
+        }
+        requestPicture(file, listener);
+    }
+
+    /**
+     * Takes a picture into {@code file}, reported to {@code listener} if there is one, once any
+     * capture delay has counted down.
+     */
+    private void requestPicture(@NonNull File file, @Nullable OnCaptureResultListener listener) {
+        // A picture taken while recording is a snapshot of the recording, and is not delayed.
+        if (countDownFirst(false /* isVideo */, listener,
+                () -> takePictureNow(file, listener))) {
+            return;
+        }
+        takePictureNow(file, listener);
+    }
+
+    /** Takes a picture without counting down, reported to {@code listener} if there is one. */
+    @SuppressWarnings("deprecation")
+    private void takePictureNow(@NonNull File file, @Nullable OnCaptureResultListener listener) {
         Log.v(TAG, "Taking a picture");
         if (mBurst != null) {
             Log.w(TAG, "Cannot take a picture while a burst is running");
+            fail(new CaptureRequests.Request(file, listener),
+                    new CameraError.Cancelled("A burst is running"));
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onFailure();
             }
             return;
         }
-        boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
-        // Freezing the preview to show the picture is right for a still, and wrong in the middle
-        // of a recording: the recording would freeze with it. A motion photo keeps the camera
-        // running for the second and a half after the shutter that its clip needs, and
-        // freezes when it is shown.
-        if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
-            mCameraModule.pause();
-        }
+        // Recorded before the backend is asked, since a camera refusing the picture says so
+        // during the call.
+        CaptureRequests.Request request = mPictureRequests.begin(file, listener);
+        try {
+            boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
+            // Freezing the preview to show the picture is right for a still, and wrong in the
+            // middle of a recording: the recording would freeze with it. A motion photo keeps the
+            // camera running for the second and a half after the shutter that its clip needs,
+            // and freezes when it is shown.
+            if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
+                mCameraModule.pause();
+            }
 
-        mCameraModule.takePicture(file);
+            mCameraModule.takePicture(file);
+        } finally {
+            mPictureRequests.end(request);
+        }
     }
 
     /**
@@ -2165,7 +2331,7 @@ public class CameraView extends FrameLayout {
 
         /** Hears where a picture was filed, or that it could not be. */
         @MainThread
-        private void onFiled(@Nullable List<Uri> uris) {
+        private void onFiled(@Nullable List<Uri> uris, @Nullable CameraError error) {
             mFiling--;
             if (uris != null) {
                 mDelivered++;
@@ -2253,6 +2419,7 @@ public class CameraView extends FrameLayout {
         }
 
         List<File> files = mImagePendingFiles;
+        File rejectedPicture = mImagePendingConfirmation;
         mImagePendingConfirmation = null;
         mImagePendingFiles = Collections.emptyList();
         // The confirmation lets go of the file first, so nothing goes on showing a deleted one.
@@ -2262,6 +2429,8 @@ public class CameraView extends FrameLayout {
                 Log.w(TAG, "Attempted to clean up pending image file " + file + ", but failed");
             }
         }
+        fail(mPictureRequests.remove(rejectedPicture),
+                new CameraError.Cancelled("The picture was rejected"));
     }
 
     /**
@@ -2273,6 +2442,9 @@ public class CameraView extends FrameLayout {
      * than at {@link #open()}. Below API 29, filing means writing to shared storage, which needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}. Without it the video cannot be filed,
      * and {@link OnVideoCapturedListener#onFailure()} is called instead.</p>
+     *
+     * <p>{@link #startRecording(OnCaptureResultListener)} records the same video and reports it,
+     * or why it failed, to a listener of its own.</p>
      */
     @MainThread
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
@@ -2290,6 +2462,9 @@ public class CameraView extends FrameLayout {
      * than at {@link #open()}. Needs API 16; below it, {@link OnVideoCapturedListener#onFailure()}
      * is called instead.</p>
      *
+     * <p>{@link #startRecording(File, OnCaptureResultListener)} records the same video and
+     * reports it, or why it failed, to a listener of its own.</p>
+     *
      * @param file The destination.
      */
     @MainThread
@@ -2298,21 +2473,75 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("startRecording", () -> startRecording(file))) {
             return;
         }
-        if (countDownFirst(true /* isVideo */, () -> recordTo(file))) {
-            return;
-        }
-        recordTo(file);
+        requestRecording(file, null);
     }
 
     /**
-     * Records a video into the file, without counting down. The microphone is the caller's to
-     * check: the public methods require it of their callers, and a held key checks it itself,
-     * since nothing above a key press can be asked to hold it.
+     * Records a video and files it where the gallery looks, as {@link #startRecording()} does,
+     * then tells {@code listener} what came of it once the recording ends, at
+     * {@link #stopRecording()} or a duration or size limit: a {@link CaptureResult.Success} with
+     * the video's content uri and metadata, or a {@link CaptureResult.Failure} saying why. The
+     * listener hears exactly once, on the main thread; with video confirmation on, once the video
+     * is confirmed or rejected.
+     *
+     * <p>The video listener hears of the video too, as it does for every video.</p>
      */
-    private void recordTo(File file) {
+    @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    public void startRecording(@NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("startRecording", () -> startRecording(listener))) {
+            return;
+        }
+        requestRecording(newCaptureFile(getContext(), ".mp4"), listener);
+    }
+
+    /**
+     * Records a video into {@code file}, as {@link #startRecording(File)} does, then tells
+     * {@code listener} what came of it once the recording ends: a {@link CaptureResult.Success}
+     * with the file and its metadata, or a {@link CaptureResult.Failure} saying why. The listener
+     * hears exactly once, on the main thread; with video confirmation on, once the video is
+     * confirmed or rejected.
+     *
+     * <p>The video listener hears of the video too, as it does for every video.</p>
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    public void startRecording(@NonNull File file, @NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("startRecording", () -> startRecording(file, listener))) {
+            return;
+        }
+        requestRecording(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file}, reported to {@code listener} if there is one, once any
+     * capture delay has counted down. The microphone is the caller's to check, as it is for
+     * {@link #recordTo}.
+     */
+    private void requestRecording(@NonNull File file,
+            @Nullable OnCaptureResultListener listener) {
+        if (countDownFirst(true /* isVideo */, listener, () -> recordTo(file, listener))) {
+            return;
+        }
+        recordTo(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file} without counting down, reported to {@code listener} if
+     * there is one. The microphone is the caller's to check: the public methods require it of
+     * their callers, and a held key checks it itself, since nothing above a key press can be
+     * asked to hold it.
+     */
+    @SuppressWarnings("deprecation")
+    private void recordTo(@NonNull File file, @Nullable OnCaptureResultListener listener) {
         Log.v(TAG, "Recording a video");
-        if (mBurst != null) {
-            Log.w(TAG, "Cannot record while a burst is running");
+        // Refused here for every backend alike: one would end the recording already running, and
+        // another would start a second recorder over the first.
+        String refusal = mBurst != null ? "Cannot record while a burst is running"
+                : isRecording() ? "Cannot record while a recording is running" : null;
+        if (refusal != null) {
+            Log.w(TAG, refusal);
+            fail(new CaptureRequests.Request(file, listener), new CameraError.Cancelled(refusal));
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
@@ -2321,10 +2550,15 @@ public class CameraView extends FrameLayout {
         // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
         // recording ends tracking on all of them alike.
         mSubjectTracking.stop();
-        mCameraModule.noteRecordingCamera();
-        // The sensors start first, so a backend whose recorder starts at once can say when.
-        mCameraModule.startRecordingMotion();
-        mCameraModule.startRecording(file);
+        CaptureRequests.Request request = mRecordingRequests.begin(file, listener);
+        try {
+            mCameraModule.noteRecordingCamera();
+            // The sensors start first, so a backend whose recorder starts at once can say when.
+            mCameraModule.startRecordingMotion();
+            mCameraModule.startRecording(file);
+        } finally {
+            mRecordingRequests.end(request);
+        }
     }
 
     /**
@@ -2397,6 +2631,8 @@ public class CameraView extends FrameLayout {
         if (!rejected.delete()) {
             Log.w(TAG, "Attempted to clean up pending video file, but failed");
         }
+        fail(mRecordingRequests.remove(rejected),
+                new CameraError.Cancelled("The video was rejected"));
     }
 
     /**
@@ -3336,7 +3572,7 @@ public class CameraView extends FrameLayout {
                 return;
             }
             List<File> files = Collections.singletonList(file);
-            MediaStoreSaver.save(getContext(), files, false /* isVideo */, uris -> {
+            MediaStoreSaver.save(getContext(), files, false /* isVideo */, (uris, error) -> {
                 if (uris != null) {
                     mListener.onPanoramaSaved(uris.get(0));
                 } else {
@@ -3945,8 +4181,10 @@ public class CameraView extends FrameLayout {
      * An {@link OnCountdownListener} hears each second.</p>
      *
      * <p>A tap on the preview, {@link #cancelCapture()}, the camera closing or the view leaving
-     * the screen cancels the count, and the {@link OnCountdownListener} hears it. A picture taken
-     * while recording is a snapshot of the recording, and is taken at once.</p>
+     * the screen cancels the count, and the {@link OnCountdownListener} hears it, as does an
+     * {@link OnCaptureResultListener} the capture was asked for with, as a
+     * {@link CaptureResult.Failure}. A picture taken while recording is a snapshot of the
+     * recording, and is taken at once.</p>
      */
     @MainThread
     public void setCaptureDelay(long delayMillis) {
@@ -3975,6 +4213,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         mDelayedCapture = null;
+        OnCaptureResultListener listener = mDelayedCaptureListener;
+        mDelayedCaptureListener = null;
         mHandler.removeCallbacks(mCountdownTick);
         if (mCountdown != null) {
             mCountdown.clear();
@@ -3982,6 +4222,10 @@ public class CameraView extends FrameLayout {
         Log.v(TAG, "Cancelled a delayed capture");
         if (mOnCountdownListener != null) {
             mOnCountdownListener.onCountdownCancelled();
+        }
+        if (listener != null) {
+            listener.onCaptureResult(new CaptureResult.Failure(
+                    new CameraError.Cancelled("The countdown was cancelled")));
         }
     }
 
@@ -4003,12 +4247,20 @@ public class CameraView extends FrameLayout {
     /**
      * Starts the countdown for a capture, when there is a delay, or cancels the one running.
      *
+     * @param listener the capture's own listener, if it has one, which hears it come to nothing
+     *     when the count is cancelled
      * @return whether the capture is taken care of, so it is not to be taken now
      */
-    private boolean countDownFirst(boolean isVideo, @NonNull Runnable capture) {
+    private boolean countDownFirst(boolean isVideo, @Nullable OnCaptureResultListener listener,
+            @NonNull Runnable capture) {
         if (mDelayedCapture != null) {
             // Asking again while it counts is how a self-timer is stopped.
             cancelCapture();
+            if (listener != null) {
+                // This call took nothing, so its own listener hears that too.
+                listener.onCaptureResult(new CaptureResult.Failure(
+                        new CameraError.Cancelled("The call cancelled a countdown")));
+            }
             return true;
         }
         if (mCaptureDelayMillis <= 0 || (!isVideo && isRecording())) {
@@ -4016,6 +4268,7 @@ public class CameraView extends FrameLayout {
         }
         mDelayedCapture = capture;
         mDelayedCaptureIsVideo = isVideo;
+        mDelayedCaptureListener = listener;
         mCaptureAtMillis = SystemClock.uptimeMillis() + mCaptureDelayMillis;
         mShownFirstCount = false;
         onCountdownTick();
@@ -4034,6 +4287,7 @@ public class CameraView extends FrameLayout {
         long remaining = mCaptureAtMillis - SystemClock.uptimeMillis();
         if (remaining <= 0) {
             mDelayedCapture = null;
+            mDelayedCaptureListener = null;
             capture.run();
             return;
         }
@@ -4811,7 +5065,7 @@ public class CameraView extends FrameLayout {
                         return false;
                     }
                     mKeyHoldInProgress = KeyHoldAction.RECORD;
-                    recordTo(newCaptureFile(getContext(), ".mp4"));
+                    recordTo(newCaptureFile(getContext(), ".mp4"), null);
                     return true;
                 case BURST:
                     mKeyHoldInProgress = KeyHoldAction.BURST;
@@ -5347,7 +5601,14 @@ public class CameraView extends FrameLayout {
         /** A picture is showing in the preview, waiting for confirmPicture or rejectPicture. */
         void onImageConfirmation();
 
-        /** A picture from {@link CameraView#takePicture(File)} has been written to that file. */
+        /**
+         * A picture from {@link CameraView#takePicture(File)} has been written to that file.
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the file and its metadata.
+         */
+        @Deprecated
         default void onImageCaptured(File file) {}
 
         /**
@@ -5355,14 +5616,24 @@ public class CameraView extends FrameLayout {
          *
          * <p>Called once for each file filed. {@link PictureFormat#RAW_JPEG} files two, and this
          * hears the JPEG first and then the DNG, only once both are filed.</p>
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has every uri it was filed under.
          */
+        @Deprecated
         default void onImageSaved(@NonNull Uri uri) {}
 
         /**
          * The picture could not be taken, or could not be filed. A picture of two files that
          * loses either is filed as neither.
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Failure} says why it failed.
          */
-        void onFailure();
+        @Deprecated
+        default void onFailure() {}
     }
 
     /**
@@ -5395,17 +5666,49 @@ public class CameraView extends FrameLayout {
         /** A video is playing in the preview, waiting for confirmVideo or rejectVideo. */
         void onVideoConfirmation();
 
-        /** A video from {@link CameraView#startRecording(File)} has been written to that file. */
+        /**
+         * A video from {@link CameraView#startRecording(File)} has been written to that file.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the file and its metadata.
+         */
+        @Deprecated
         default void onVideoCaptured(File file) {}
 
         /**
          * A video from {@link CameraView#startRecording()} has been filed in the gallery.
          * {@link VideoView#setUri(Uri)} plays it.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the uri it was filed under.
          */
+        @Deprecated
         default void onVideoSaved(@NonNull Uri uri) {}
 
-        /** The video could not be recorded, or could not be filed. */
-        void onFailure();
+        /**
+         * The video could not be recorded, or could not be filed.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Failure} says why it failed.
+         */
+        @Deprecated
+        default void onFailure() {}
+    }
+
+    /**
+     * Hears what one picture or recording came to: a {@link CaptureResult.Success} or a
+     * {@link CaptureResult.Failure}. Handed to {@link CameraView#takePicture(File,
+     * OnCaptureResultListener)} and {@link CameraView#startRecording(File,
+     * OnCaptureResultListener)} and their gallery forms, and told exactly once for the capture it
+     * was handed with.
+     */
+    public interface OnCaptureResultListener {
+        /** Called once, on the main thread, when the capture is written or has failed. */
+        @MainThread
+        void onCaptureResult(@NonNull CaptureResult result);
     }
 
     /**

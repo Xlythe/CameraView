@@ -16,6 +16,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
@@ -66,6 +68,10 @@ internal class HoistedCameraController : CameraController {
     private fun target(call: String): CameraController? =
         bound.value ?: null.also { Log.e(TAG, "No camera is showing for $call") }
 
+    /** What a capture reports when it is asked for while no camera shows this controller. */
+    private fun unbound(): CaptureResult =
+        CaptureResult.Failure(CameraError.Cancelled("No camera is showing"))
+
     override fun takePicture() {
         target("takePicture")?.takePicture()
     }
@@ -73,6 +79,9 @@ internal class HoistedCameraController : CameraController {
     override fun takePicture(file: File) {
         target("takePicture")?.takePicture(file)
     }
+
+    override suspend fun capturePicture(file: File?): CaptureResult =
+        target("capturePicture")?.capturePicture(file) ?: unbound()
 
     override fun startBurst(count: Int, onImageSaved: (uri: Uri) -> Unit,
             onFinished: (count: Int) -> Unit) {
@@ -106,6 +115,10 @@ internal class HoistedCameraController : CameraController {
     override fun stopRecording() {
         target("stopRecording")?.stopRecording()
     }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override suspend fun recordVideo(file: File?): CaptureResult =
+        target("recordVideo")?.recordVideo(file) ?: unbound()
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? = target("stream")?.stream()
