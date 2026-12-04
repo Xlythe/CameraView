@@ -38,7 +38,10 @@ import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -146,6 +149,16 @@ public abstract class ICameraModule {
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
 
+    /** How many captures' attitudes are kept at most: more than are ever in flight at once. */
+    private static final int MAX_CAPTURE_ATTITUDES = 16;
+
+    /**
+     * The way the device pointed as each capture started, by the file it is written to, until
+     * it is handed on. A capture that fails leaves its own behind, so only the latest few are
+     * kept. Guarded by itself.
+     */
+    private final Map<File, CameraAttitude.Reading> mCaptureAttitudes = new LinkedHashMap<>();
+
     public ICameraModule(CameraView view) {
         mView = view;
         mPreviewTransition = new PreviewTransition(view::setTransform,
@@ -192,6 +205,80 @@ public abstract class ICameraModule {
     @Nullable
     public final AmbientConditions getAmbientConditions() {
         return mView.getAmbientSensors().getConditions();
+    }
+
+    /**
+     * Notes the way the device points as a capture into this file starts, which is what it
+     * records rather than the way it points by the time it is handed on: the shutter fires at
+     * once, and the device is often lowered straight after.
+     */
+    @MainThread
+    void noteCaptureStarting(@Nullable File file) {
+        if (file == null) {
+            return;
+        }
+        CameraAttitude.Reading attitude = readAttitude();
+        synchronized (mCaptureAttitudes) {
+            mCaptureAttitudes.remove(file);
+            if (attitude != null) {
+                mCaptureAttitudes.put(file, attitude);
+            }
+            Iterator<File> eldest = mCaptureAttitudes.keySet().iterator();
+            while (mCaptureAttitudes.size() > MAX_CAPTURE_ATTITUDES) {
+                eldest.next();
+                eldest.remove();
+            }
+        }
+    }
+
+    /**
+     * The way the device pointed as the capture into this file started, or the way it points now
+     * for a capture that did not start through the view, or null when that is not known.
+     */
+    @Nullable
+    private CameraAttitude.Reading attitudeOf(@Nullable File file) {
+        if (file != null) {
+            synchronized (mCaptureAttitudes) {
+                if (mCaptureAttitudes.containsKey(file)) {
+                    return mCaptureAttitudes.remove(file);
+                }
+            }
+        }
+        return readAttitude();
+    }
+
+    /**
+     * The way the active lens points now, or null when gravity is not known or the lens is not
+     * built into the device, so the device's sensors say nothing of it.
+     */
+    @Nullable
+    private CameraAttitude.Reading readAttitude() {
+        CameraAttitude attitude = mView.getCameraAttitude();
+        // Before asking the backend about its lens, which a device without the sensors never
+        // needs to.
+        if (!attitude.hasGravity()) {
+            return null;
+        }
+        try {
+            if (!isLensInDevice()) {
+                return null;
+            }
+            return attitude.read(isUsingFrontFacingCamera(), getDisplayRotation(),
+                    getLocation());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to tell which way the lens points", e);
+            return null;
+        }
+    }
+
+    /**
+     * Whether the active lens is built into the device, so that the device's own sensors say
+     * which way it points. True here; a backend that can open a camera plugged into the device
+     * says otherwise for it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected boolean isLensInDevice() {
+        return true;
     }
 
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
@@ -636,7 +723,7 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(files, () -> {
+        attachAmbientConditions(file, files, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
             if (motionPhotos != null
                     && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -869,7 +956,7 @@ public abstract class ICameraModule {
      */
     @NonNull
     private Runnable videoConfirmation(@Nullable File file) {
-        return () -> attachAmbientConditions(Collections.singletonList(file),
+        return () -> attachAmbientConditions(file, Collections.singletonList(file),
                 () -> mView.showVideoConfirmation(file));
     }
 
@@ -1097,8 +1184,9 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Records the conditions a capture was taken in, from the ambient sensors, in each of its
-     * files that can keep them, then hands the capture on, on the main thread.
+     * Records the conditions a capture was taken in, from the ambient sensors, and the way its
+     * lens pointed as it started, in each of its files that can keep them, then hands the capture
+     * on, on the main thread.
      *
      * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
      * thread of its own rather than the main one, one capture at a time and in the order they
@@ -1111,16 +1199,23 @@ public abstract class ICameraModule {
      * {@code stopRecording}, which lint takes for a worker thread, so a main-thread annotation
      * here would fail every backend's video path. A picture's hand-off is held to the main
      * thread by the view's own {@code showImageConfirmation}.</p>
+     *
+     * @param capture the file the capture is reported as, which its attitude is noted under
      */
-    private void attachAmbientConditions(@NonNull List<File> files, @NonNull Runnable then) {
-        AmbientConditions conditions = getAmbientConditions();
-        if (conditions == null && mPendingAmbientWrites.get() == 0) {
+    private void attachAmbientConditions(@Nullable File capture, @NonNull List<File> files,
+            @NonNull Runnable then) {
+        CameraAttitude.Reading attitude = attitudeOf(capture);
+        AmbientConditions conditions = withElevation(getAmbientConditions(),
+                attitude == null ? Double.NaN : attitude.elevation);
+        float heading = attitude == null ? Float.NaN : attitude.heading;
+        boolean magnetic = attitude != null && attitude.magnetic;
+        if (conditions == null && Float.isNaN(heading) && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
-            writeAmbientConditions(files, conditions);
+            writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
                 then.run();
@@ -1128,11 +1223,41 @@ public abstract class ICameraModule {
         });
     }
 
-    /** Writes the conditions into each file that can keep them, logging those that cannot. */
+    /**
+     * The ambient conditions with the camera's elevation among them, or null when there is
+     * neither.
+     */
+    @Nullable
+    @AnyThread
+    static AmbientConditions withElevation(@Nullable AmbientConditions ambient,
+            double elevation) {
+        if (Double.isNaN(elevation)) {
+            return ambient;
+        }
+        AmbientConditions.Builder builder = new AmbientConditions.Builder()
+                .setCameraElevationAngle(elevation);
+        if (ambient != null) {
+            builder.setTemperature(ambient.getTemperature())
+                    .setHumidity(ambient.getHumidity())
+                    .setPressure(ambient.getPressure())
+                    .setWaterDepth(ambient.getWaterDepth())
+                    .setAcceleration(ambient.getAcceleration())
+                    .setIlluminance(ambient.getIlluminance());
+        }
+        return builder.build();
+    }
+
+    /**
+     * Writes the conditions and the heading into each file that can keep them, logging those
+     * that cannot.
+     *
+     * @param heading which way the lens faced, in degrees clockwise from north, or NaN
+     * @param magnetic whether the heading is from magnetic north rather than true north
+     */
     @WorkerThread
     private static void writeAmbientConditions(@NonNull List<File> files,
-            @Nullable AmbientConditions conditions) {
-        if (conditions == null) {
+            @Nullable AmbientConditions conditions, float heading, boolean magnetic) {
+        if (conditions == null && Float.isNaN(heading)) {
             return;
         }
         for (File file : files) {
@@ -1141,7 +1266,9 @@ public abstract class ICameraModule {
             }
             try {
                 MediaTags tags = MediaTags.open(file);
-                if (tags.setAmbientConditions(conditions)) {
+                boolean changed = conditions != null && tags.setAmbientConditions(conditions);
+                changed |= !Float.isNaN(heading) && tags.setHeading(heading, magnetic);
+                if (changed) {
                     tags.save();
                 }
             } catch (IOException | RuntimeException e) {

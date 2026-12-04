@@ -1947,6 +1947,26 @@ public class Camera2Module extends ICameraModule {
         return false;
     }
 
+    /**
+     * Whether the active camera is built in, rather than one plugged in, whose lens points
+     * wherever it was put.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isLensInDevice() {
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                    .get(CameraCharacteristics.LENS_FACING);
+            return facing == null || facing != CameraCharacteristics.LENS_FACING_EXTERNAL;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.e(TAG, "Failed to query camera", e);
+        }
+        return true;
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     @Override
     public void toggleCamera() {
