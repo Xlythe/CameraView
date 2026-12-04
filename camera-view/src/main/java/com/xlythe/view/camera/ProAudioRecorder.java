@@ -72,6 +72,13 @@ final class ProAudioRecorder {
      */
     private static final int BUFFER_SECONDS = 2;
 
+    /**
+     * How long stopping keeps reading for sound captured before the stop, in milliseconds. What
+     * the microphone holds comes at once, so this only bounds the wait where the first sample's
+     * time was read early.
+     */
+    private static final long TAIL_TIMEOUT_MILLIS = 500;
+
     /** How often the file's size is checked against its limit, in milliseconds. */
     private static final long LIMIT_CHECK_MILLIS = 500;
 
@@ -140,6 +147,12 @@ final class ProAudioRecorder {
      * until known.
      */
     private volatile long mStartNs = -1;
+
+    /**
+     * When the recording was told to stop, on the elapsed-realtime clock, in nanoseconds, or -1
+     * while it runs. The microphone's sound up to then is still read and kept.
+     */
+    private volatile long mStopNs = -1;
 
     /** The decoder configuration, once the encoder has given it. */
     @Nullable
@@ -267,8 +280,18 @@ final class ProAudioRecorder {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long framesRead = 0;
         long lastLimitCheck = Long.MIN_VALUE / 2;
+        long tailDeadline = -1;
         try {
-            while (mRunning) {
+            while (true) {
+                if (!mRunning) {
+                    long now = System.nanoTime() / 1_000_000;
+                    if (tailDeadline < 0) {
+                        tailDeadline = now + TAIL_TIMEOUT_MILLIS;
+                    }
+                    if (!isBehindTheStop(framesRead) || now > tailDeadline) {
+                        break;
+                    }
+                }
                 int read = record.read(samples, 0, samples.length);
                 if (read < 0) {
                     Log.w(TAG, "The microphone failed: " + read);
@@ -314,6 +337,20 @@ final class ProAudioRecorder {
     }
 
     /**
+     * Whether sound captured before the stop is still to be read: the microphone holds what the
+     * thread hadn't read when the recording was told to stop.
+     *
+     * @param framesRead how many frames have been read so far
+     */
+    @WorkerThread
+    private boolean isBehindTheStop(long framesRead) {
+        long startNs = mStartNs;
+        long stopNs = mStopNs;
+        return startNs >= 0 && stopNs > startNs
+                && framesRead * 1_000_000_000L / mSampleRate < stopNs - startNs;
+    }
+
+    /**
      * When the first sample read was captured, on the elapsed-realtime clock: from the
      * microphone's own timestamp where it gives one, otherwise counted back from now by the
      * samples read.
@@ -325,14 +362,19 @@ final class ProAudioRecorder {
         if (Build.VERSION.SDK_INT >= 24) {
             AudioTimestamp timestamp = new AudioTimestamp();
             if (record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_BOOTTIME)
-                    == AudioRecord.SUCCESS) {
+                    == AudioRecord.SUCCESS && timestamp.nanoTime > 0) {
                 return timestamp.nanoTime
                         - timestamp.framePosition * 1_000_000_000L / mSampleRate;
             }
         }
-        long nowNs = Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
+        return elapsedNowNs() - framesRead * 1_000_000_000L / mSampleRate;
+    }
+
+    /** Now, on the elapsed-realtime clock, in nanoseconds; milliseconds only before API 17. */
+    @AnyThread
+    private static long elapsedNowNs() {
+        return Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
                 : SystemClock.elapsedRealtime() * 1_000_000;
-        return nowNs - framesRead * 1_000_000_000L / mSampleRate;
     }
 
     /**
@@ -379,7 +421,9 @@ final class ProAudioRecorder {
             @NonNull OutputStream out, boolean untilEnd) throws IOException {
         long deadline = System.nanoTime() / 1_000_000 + STOP_TIMEOUT_MILLIS;
         while (true) {
-            int index = encoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
+            // Between buffers nothing waits for output, so reading keeps well ahead of the
+            // microphone.
+            int index = encoder.dequeueOutputBuffer(info, untilEnd ? CODEC_TIMEOUT_US : 0);
             if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!untilEnd || System.nanoTime() / 1_000_000 > deadline) {
                     return;
@@ -447,9 +491,13 @@ final class ProAudioRecorder {
                 : codec.getOutputBuffers()[index];
     }
 
-    /** Stops reading and finishes the sound, as the recorder stops. */
+    /**
+     * Finishes the sound as the recorder stops: what the microphone captured up to now is still
+     * read and encoded, then the encoder is ended.
+     */
     @AnyThread
     void stop() {
+        mStopNs = elapsedNowNs();
         mRunning = false;
         Thread thread = mThread;
         if (thread != null) {

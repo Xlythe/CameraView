@@ -8,6 +8,7 @@ import android.Manifest;
 import android.app.Application;
 import android.media.MediaFormat;
 
+import androidx.annotation.NonNull;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.After;
@@ -22,11 +23,15 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAudioRecord;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -123,6 +128,82 @@ public class ProAudioRecorderTest {
         assertEquals(48_000 * 2 * 2 * 2, ProAudioRecorder.bufferBytes(3_840, 48_000, 2));
         assertEquals(44_100 * 2 * 2, ProAudioRecorder.bufferBytes(1_792, 44_100, 1));
         assertEquals(800_000, ProAudioRecorder.bufferBytes(400_000, 48_000, 2));
+    }
+
+    /**
+     * Sound the microphone captured before the stop but the thread hadn't read, as when the
+     * encoder stalls near the end, is still read: the meter hears the recording up to its stop,
+     * not only up to the stall.
+     */
+    @Test
+    public void soundCapturedBeforeTheStopIsKept() throws Exception {
+        // A microphone that captures in real time and holds what isn't read yet.
+        AtomicLong delivered = new AtomicLong();
+        long[] firstReadNs = {-1};
+        ShadowAudioRecord.setSourceProvider(record -> new ShadowAudioRecord.AudioRecordSource() {
+            @Override
+            public int readInShortArray(short[] audioData, int offsetInShorts, int sizeInShorts,
+                    boolean isBlocking) {
+                int channels = record.getChannelCount();
+                long rate = record.getSampleRate();
+                synchronized (firstReadNs) {
+                    if (firstReadNs[0] < 0) {
+                        firstReadNs[0] = System.nanoTime();
+                    }
+                }
+                long frames = sizeInShorts / channels;
+                while ((System.nanoTime() - firstReadNs[0]) * rate / 1_000_000_000L
+                        - delivered.get() < frames) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return 0;
+                    }
+                }
+                delivered.addAndGet(frames);
+                Arrays.fill(audioData, offsetInShorts, offsetInShorts + sizeInShorts,
+                        (short) 16_000);
+                return sizeInShorts;
+            }
+        });
+        givenAnEncoder();
+        ProAudio audio = new ProAudio();
+        AtomicLong heard = new AtomicLong();
+        audio.setLevelListener((peak, rms) -> heard.incrementAndGet());
+        AtomicBoolean stall = new AtomicBoolean();
+        audio.addProcessor(new PcmProcessor() {
+            @Override
+            public void configure(int sampleRate, int channelCount) {}
+
+            @Override
+            public void process(@NonNull short[] samples, int offset, int count) {
+                if (stall.getAndSet(false)) {
+                    try {
+                        Thread.sleep(1_000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        });
+        File frames = mFolder.newFile("sound.aac");
+        File video = mFolder.newFile("video.mp4");
+        ProAudioRecorder recorder = new ProAudioRecorder(audio, frames, video, 0, () -> { });
+
+        long startedNs = System.nanoTime();
+        assertTrue(recorder.start());
+        Thread.sleep(300);
+        stall.set(true);
+        Thread.sleep(500);
+        // The recording's clock runs as the microphone did.
+        ShadowSystemClock.advanceBy(Duration.ofNanos(System.nanoTime() - startedNs));
+        recorder.stop();
+        ShadowLooper.idleMainLooper();
+
+        // 800 ms of sound is 16 readings of 50 ms; the stall began after about 6.
+        assertTrue("readings: " + heard.get(), heard.get() >= 14);
+        recorder.discard();
     }
 
     /** Sound that never got its decoder configuration is not written into the movie. */
