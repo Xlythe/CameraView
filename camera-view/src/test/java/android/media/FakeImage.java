@@ -4,6 +4,7 @@ import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 /**
  * An {@link Image} a test can build, carrying bytes it chose.
@@ -118,6 +119,25 @@ public final class FakeImage extends Image {
         }
         return new FakeImage(ImageFormat.YUV_420_888, width, height,
                 new Plane[] {lumaPlane, uPlane, vPlane});
+    }
+
+    /**
+     * A planar YUV_420_888 frame showing this picture's brightness, with grey colour, for a
+     * reader that looks at what a frame shows.
+     *
+     * @param luma a byte a pixel, rows {@code rowStride} bytes apart
+     */
+    public static FakeImage yuv420Luma(int width, int height, int rowStride, byte[] luma) {
+        int chromaWidth = width / 2;
+        int chromaHeight = height / 2;
+        byte[] u = new byte[chromaWidth * chromaHeight];
+        byte[] v = new byte[chromaWidth * chromaHeight];
+        Arrays.fill(u, (byte) 128);
+        Arrays.fill(v, (byte) 128);
+        return new FakeImage(ImageFormat.YUV_420_888, width, height, new Plane[] {
+                new FakePlane(ByteBuffer.wrap(luma), 1, rowStride),
+                new FakePlane(ByteBuffer.wrap(u), 1, chromaWidth),
+                new FakePlane(ByteBuffer.wrap(v), 1, chromaWidth)});
     }
 
     /** As {@link #yuv420(int, int, int, int)}, taken at a chosen time on the camera's clock. */

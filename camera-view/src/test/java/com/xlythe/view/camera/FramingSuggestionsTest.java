@@ -1,0 +1,424 @@
+package com.xlythe.view.camera;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.PointF;
+import android.hardware.Camera;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.FakeImage;
+import android.media.ImageReader;
+import android.os.Looper;
+
+import androidx.annotation.NonNull;
+
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
+import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.v2.FakeCamera2;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.ShadowSystemClock;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.io.File;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Detections through a whole camera: frames from the old camera API's preview callback and from
+ * a camera2 frame stream, found, steadied and reported on the view, held off by a capture, and
+ * given up to whatever else takes the frames.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 37}, shadows = {
+        ShadowAvailableTextureView.class,
+        ShadowInjectableImageReader.class,
+        ShadowListingCamcorderProfile.class,
+})
+public class FramingSuggestionsTest {
+    private static final int VIEW_WIDTH = 1080;
+    private static final int VIEW_HEIGHT = 1920;
+
+    /** Long enough between frames that the pacer looks at each. */
+    private static final long FRAME_GAP_MILLIS = AnalysisPacer.MAX_INTERVAL_MILLIS + 10;
+
+    private static final long TIMEOUT_MILLIS = 5000;
+
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    private Context context;
+    private FakeCamera2.TestCameraView cameraView;
+    private final List<List<Suggestion>> heard = new ArrayList<>();
+    private final CameraView.SuggestionListener listener = heard::add;
+
+    @Before
+    public void setUp() {
+        context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((android.app.Application) context).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        ShadowInjectableImageReader.reset();
+    }
+
+    @After
+    public void tearDown() {
+        if (cameraView != null) {
+            cameraView.close();
+            idle();
+            cameraView.release();
+        }
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+        ShadowCamera.clearCameraInfo();
+    }
+
+    @Test
+    public void aPageInTheOldCamerasFramesIsSuggestedWhereItShows() throws Exception {
+        Legacy legacy = openLegacy();
+        assertEquals(Suggestion.DOCUMENT, cameraView.setDetections(Suggestion.DOCUMENT));
+        cameraView.addSuggestionListener(listener);
+        float[] page = legacy.page();
+
+        legacy.deliver(page);
+        assertTrue("one frame is a glimpse", heard.isEmpty());
+        legacy.deliver(page);
+
+        assertEquals(1, heard.size());
+        Suggestion suggestion = heard.get(0).get(0);
+        assertEquals(Suggestion.DOCUMENT, suggestion.getKind());
+        assertEquals(Suggestion.DOCUMENT_PAGE, suggestion.getDocumentType());
+        assertNull(suggestion.getBarcode());
+        assertTrue(suggestion.getConfidence() > 0.5f);
+        assertCornersNear(onView(page, legacy.width, legacy.height, 90),
+                suggestion.getCorners());
+        assertSame(heard.get(0), cameraView.getSuggestions());
+    }
+
+    @Test
+    public void aPageThatGoesIsForgottenAfterAFewFrames() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.addSuggestionListener(listener);
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+        assertEquals(1, heard.size());
+
+        for (int i = 0; i < SuggestionTracker.MISSES_TO_FORGET; i++) {
+            legacy.deliver(null);
+        }
+
+        assertTrue(heard.get(heard.size() - 1).isEmpty());
+        assertTrue(cameraView.getSuggestions().isEmpty());
+    }
+
+    @Test
+    public void aPageInACamera2FrameStreamIsSuggestedWhereItShows() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.addSuggestionListener(listener);
+        cameraView.open();
+        idle();
+        assertTrue(cameraView.isOpen());
+        ImageReader reader = awaitReader();
+        int width = reader.getWidth();
+        int height = reader.getHeight();
+        assertTrue("frames are asked for small: " + width + "x" + height,
+                width <= 640 && height <= 480);
+        float[] page = {width * 0.3f, height * 0.25f, width * 0.7f, height * 0.25f,
+                width * 0.7f, height * 0.75f, width * 0.3f, height * 0.75f};
+
+        for (int frame = 0; frame < 2; frame++) {
+            int before = analysisCount();
+            ShadowSystemClock.advanceBy(Duration.ofMillis(FRAME_GAP_MILLIS));
+            ShadowInjectableImageReader.offerImage(reader,
+                    FakeImage.yuv420Luma(width, height, width, render(page, width, height)));
+            awaitAnalysis(before);
+        }
+
+        assertEquals(1, heard.size());
+        Suggestion suggestion = heard.get(0).get(0);
+        assertEquals(Suggestion.DOCUMENT, suggestion.getKind());
+        assertCornersNear(onView(page, width, height, backSensorOrientation()),
+                suggestion.getCorners());
+    }
+
+    @Test
+    public void detectionsWaitWhileTheAppAnalyzesFramesAndCarryOnAfter() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.open();
+        idle();
+        assertNotNull("detections start with the camera", framingAnalysis());
+
+        assertTrue(cameraView.startFrameAnalysis(frame -> {}));
+        assertNull("the app's analyzer takes the frames", framingAnalysis());
+
+        cameraView.stopFrameAnalysis();
+        assertNotNull("and detections carry on after", framingAnalysis());
+    }
+
+    @Test
+    public void detectionsWaitForSubjectTrackingAndForAScannerThatCouldNotStart() throws Exception {
+        Legacy legacy = openLegacy();
+        Camera.Parameters parameters = legacy.camera.getParameters();
+        parameters.set("max-num-focus-areas", "1");
+        parameters.set("max-num-metering-areas", "1");
+        parameters.set("focus-mode-values", "auto,continuous-picture");
+        legacy.camera.setParameters(parameters);
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        assertNotNull(framingAnalysis());
+        assertTrue(cameraView.isSubjectTrackingSupported());
+
+        cameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull android.graphics.RectF bounds) {}
+
+            @Override
+            public void onSubjectLost() {}
+        });
+        assertNull("tracking takes the frames", framingAnalysis());
+        cameraView.setSubjectTrackingListener(null);
+        assertNotNull(framingAnalysis());
+
+        // ML Kit isn't set up under test, so the scanner declines and the frames are left free.
+        @SuppressWarnings("deprecation")
+        boolean scanning = cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE);
+        assertFalse(scanning);
+        assertNotNull(framingAnalysis());
+    }
+
+    @Test
+    public void closingStopsDetectionsAndOpeningStartsThemAgain() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.addSuggestionListener(listener);
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+        assertEquals(1, cameraView.getSuggestions().size());
+
+        cameraView.close();
+        idle();
+        assertNull(framingAnalysis());
+        assertTrue("closing forgets what was in view", cameraView.getSuggestions().isEmpty());
+        assertTrue(heard.get(heard.size() - 1).isEmpty());
+
+        cameraView.open();
+        idle();
+        assertNotNull(framingAnalysis());
+        assertEquals(Suggestion.DOCUMENT, cameraView.getDetections());
+    }
+
+    @Test
+    public void turningDetectionsOffForgetsWhatWasInView() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.addSuggestionListener(listener);
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+
+        assertEquals(0, cameraView.setDetections(0));
+
+        assertNull(framingAnalysis());
+        assertTrue(heard.get(heard.size() - 1).isEmpty());
+        cameraView.removeSuggestionListener(listener);
+        int calls = heard.size();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+        assertEquals("a removed listener hears nothing", calls, heard.size());
+    }
+
+    @Test
+    public void aPictureHoldsAnalysisOffUntilItIsSavedAndAMomentMore() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        legacy.deliver(null);
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
+
+        cameraView.takePicture(folder.newFile("picture.jpg"));
+        idle();
+        Thread.sleep(200);
+        idle();
+
+        int before = analysisCount();
+        legacy.offer(null, AnalysisPacer.MIN_INTERVAL_MILLIS / 2);
+        Thread.sleep(100);
+        idle();
+        assertEquals("a frame just after the picture is left alone", before, analysisCount());
+        legacy.deliver(null);
+        assertEquals(before + 1, analysisCount());
+    }
+
+    @Test
+    public void unknownDetectionsAreLeftOut() {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        assertEquals(Suggestion.DOCUMENT, cameraView.setDetections(Suggestion.DOCUMENT | 1 << 8)
+                & Suggestion.DOCUMENT);
+        assertEquals(0, cameraView.setDetections(1 << 8));
+    }
+
+    /** The old camera API's camera, open, and frames delivered through its preview callback. */
+    private Legacy openLegacy() {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        info.facing = Camera.CameraInfo.CAMERA_FACING_BACK;
+        info.orientation = 90;
+        ShadowCamera.addCameraInfo(0, info);
+        CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
+        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView.open();
+        idle();
+        assertTrue(cameraView.isOpen());
+        assertEquals(CameraView.Backend.LEGACY, cameraView.getBackend());
+        Camera camera = ReflectionHelpers.getField(
+                ReflectionHelpers.getField(cameraView, "mCameraModule"), "mCamera");
+        return new Legacy(camera);
+    }
+
+    private final class Legacy {
+        final Camera camera;
+        final int width;
+        final int height;
+
+        Legacy(Camera camera) {
+            this.camera = camera;
+            Camera.Size size = camera.getParameters().getPreviewSize();
+            width = size.width;
+            height = size.height;
+        }
+
+        /** A page in the middle of the frame, a little turned. */
+        float[] page() {
+            return new float[] {width * 0.3f, height * 0.2f, width * 0.72f, height * 0.24f,
+                    width * 0.7f, height * 0.8f, width * 0.28f, height * 0.76f};
+        }
+
+        /** Hands the camera a frame showing a page here, or none, and waits for it to be read. */
+        void deliver(float[] page) throws InterruptedException {
+            int before = analysisCount();
+            offer(page, FRAME_GAP_MILLIS);
+            awaitAnalysis(before);
+        }
+
+        /** Hands the camera a frame this long after the last. */
+        void offer(float[] page, long afterMillis) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(afterMillis));
+            byte[] luma = render(page, width, height);
+            byte[] nv21 = new byte[width * height * 3 / 2];
+            System.arraycopy(luma, 0, nv21, 0, luma.length);
+            for (int i = luma.length; i < nv21.length; i++) {
+                nv21[i] = (byte) 128;
+            }
+            ShadowCamera shadowCamera = Shadow.extract(camera);
+            shadowCamera.invokePreviewCallback(nv21);
+        }
+    }
+
+    private int analysisCount() {
+        FramingAnalysis analysis = framingAnalysis();
+        return analysis == null ? 0 : analysis.getAnalysisCount();
+    }
+
+    private void awaitAnalysis(int before) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (analysisCount() <= before && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5);
+            idle();
+        }
+        assertTrue("the frame was never looked at", analysisCount() > before);
+    }
+
+    private FramingAnalysis framingAnalysis() {
+        return ReflectionHelpers.getField(cameraView, "mFramingAnalysis");
+    }
+
+    private ImageReader awaitReader() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (System.currentTimeMillis() < deadline) {
+            idle();
+            ImageReader reader = ShadowInjectableImageReader.latestReader(
+                    ImageFormat.YUV_420_888);
+            if (reader != null) {
+                return reader;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("framing analysis never asked for frames");
+    }
+
+    private int backSensorOrientation() throws Exception {
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        Integer orientation = manager.getCameraCharacteristics(FakeCamera2.BACK_ID)
+                .get(CameraCharacteristics.SENSOR_ORIENTATION);
+        return orientation == null ? 0 : orientation;
+    }
+
+    /** Where frame points land on the view, put clockwise from the top left. */
+    private static float[] onView(float[] inFrame, int width, int height, int orientation) {
+        float[] points = inFrame.clone();
+        SubjectTracking.frameToView(
+                new SubjectTracking.FrameShape(width, height, orientation, false),
+                new SubjectTracking.Geometry(VIEW_WIDTH, VIEW_HEIGHT, 0)).mapPoints(points);
+        return FramingAnalysis.clockwiseFromTopLeft(points);
+    }
+
+    private static void assertCornersNear(float[] expected, PointF[] corners) {
+        // The detector reads the frame shrunk to 256 pixels across, and the view is larger.
+        float tolerance = VIEW_HEIGHT / 256f * 4;
+        for (int i = 0; i < 4; i++) {
+            assertEquals("x of corner " + i, expected[i * 2], corners[i].x, tolerance);
+            assertEquals("y of corner " + i, expected[i * 2 + 1], corners[i].y, tolerance);
+        }
+    }
+
+    /** A dark frame with a bright page at these corners, or none. */
+    private static byte[] render(float[] page, int width, int height) {
+        byte[] luma = new byte[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                luma[y * width + x] = (byte) (page != null && inside(page, x + 0.5f, y + 0.5f)
+                        ? 225 : 35);
+            }
+        }
+        return luma;
+    }
+
+    /** Whether a point is inside a convex quadrilateral whose corners go round clockwise. */
+    private static boolean inside(float[] quad, float x, float y) {
+        for (int i = 0; i < 4; i++) {
+            int j = (i + 1) % 4;
+            float cross = (quad[j * 2] - quad[i * 2]) * (y - quad[i * 2 + 1])
+                    - (quad[j * 2 + 1] - quad[i * 2 + 1]) * (x - quad[i * 2]);
+            if (cross < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void idle() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+}

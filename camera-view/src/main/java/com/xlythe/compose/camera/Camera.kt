@@ -39,8 +39,10 @@ import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
+import com.xlythe.view.camera.suggestionFlow
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FaceMask
@@ -336,6 +338,8 @@ interface CameraController {
 
     /** Discards a video awaiting confirmation, deleting its file. */
     fun rejectVideo()
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions, which offer each code in view once, with its corners.")
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
     fun exitBarcodeScanner()
 
@@ -654,6 +658,9 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions.")
+    @Suppress("DEPRECATION")
     @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
@@ -1060,6 +1067,8 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
  *  counting down and then once a second, with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param onSuggestions Called with everything in view that [CameraSettings.detections] notices,
+ *  each time it changes, as [CameraView.SuggestionListener] hears it.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1083,6 +1092,7 @@ fun Camera(
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1138,6 +1148,8 @@ fun Camera(
         captureDelayMillis = settings.captureDelayMillis,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
+        detections = settings.detections,
+        onSuggestions = onSuggestions,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         controller = bound,
@@ -1346,6 +1358,8 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         controller = controller,
@@ -1639,6 +1653,8 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
         gridEnabled = false,
         levelEnabled = false,
         controller = controller,
@@ -1765,6 +1781,8 @@ private fun CameraImpl(
     captureDelayMillis: Long,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
+    @Suggestion.Kind detections: Int,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     controller: MutableState<CameraController?>,
@@ -1806,6 +1824,7 @@ private fun CameraImpl(
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnSuggestions by rememberUpdatedState(onSuggestions)
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -1907,6 +1926,11 @@ private fun CameraImpl(
     }
 
     val frameEffects = remember { FrameEffectSync() }
+
+    // What detections notice goes to the latest onSuggestions, for as long as the view is shown.
+    LaunchedEffect(cameraView) {
+        cameraView.suggestionFlow().collect { suggestions -> currentOnSuggestions(suggestions) }
+    }
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
@@ -2045,6 +2069,9 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        if (view.detections != detections) {
+            view.setDetections(detections)
+        }
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

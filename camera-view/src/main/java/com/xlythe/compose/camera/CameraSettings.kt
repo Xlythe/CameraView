@@ -12,7 +12,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 
 /**
  * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
@@ -144,6 +146,15 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * What the camera notices while a shot is framed, for [Camera]'s onSuggestions:
+     * [Suggestion.BARCODE], [Suggestion.DOCUMENT], both, or 0 for nothing. See
+     * [CameraView.setDetections].
+     */
+    @get:Suggestion.Kind
+    @setparam:Suggestion.Kind
+    var detections by mutableIntStateOf(0)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -161,7 +172,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
-                    it.captureDelayMillis,
+                    it.captureDelayMillis, it.detections,
                 )
             },
             restore = { saved ->
@@ -195,6 +206,7 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
+                    detections = saved[28] as Int
                 }
             },
         )

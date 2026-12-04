@@ -130,7 +130,7 @@ final class SubjectTracking {
      *
      * @return whether frames are running. False where this camera cannot track, or where its
      *     frames are already taken by frame analysis, the barcode scanner, a sweep, a
-     *     replaced background or a face mask.
+     *     replaced background or a face mask. Framing analysis gives them up to tracking.
      */
     @MainThread
     boolean prepare() {
@@ -141,7 +141,12 @@ final class SubjectTracking {
                 || mView.isReplacingBackground() || mView.isShowingFaceMask()) {
             return false;
         }
+        // Tracking takes the frames framing analysis was reading, until it lets them go.
+        mView.suspendDetections();
         mFramesRunning = startFrames();
+        if (!mFramesRunning) {
+            mView.updateDetections();
+        }
         return mFramesRunning;
     }
 

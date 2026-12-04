@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -103,6 +104,7 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            detections = Suggestion.BARCODE or Suggestion.DOCUMENT
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -138,6 +140,7 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(Suggestion.BARCODE or Suggestion.DOCUMENT, after.detections)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -154,6 +157,31 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertEquals("nothing is noticed unless asked for", 0, settings!!.detections)
+    }
+
+    /**
+     * Detections in the settings reach the camera, and what it notices comes back through
+     * onSuggestions, starting with nothing in view.
+     */
+    @Test
+    fun detectionsReachTheCameraAndSuggestionsComeBack() {
+        val settings = CameraSettings()
+        val heard = mutableListOf<List<Suggestion>>()
+        compose.setContent { Camera(settings = settings, onSuggestions = { heard += it }) }
+        awaitUntil { requireCameraView().isOpen }
+        assertEquals(0, requireCameraView().detections)
+
+        settings.detections = Suggestion.DOCUMENT
+        compose.waitForIdle()
+
+        assertEquals(Suggestion.DOCUMENT, requireCameraView().detections)
+        awaitUntil { heard.isNotEmpty() }
+        assertEquals("the list starts empty", emptyList<Suggestion>(), heard.first())
+
+        settings.detections = 0
+        compose.waitForIdle()
+        assertEquals(0, requireCameraView().detections)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
