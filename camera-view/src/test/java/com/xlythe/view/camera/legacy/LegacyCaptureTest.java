@@ -661,6 +661,16 @@ public class LegacyCaptureTest {
                 module.shapedVideoSize(sizes, 1280, 720));
     }
 
+    /** The old camera API has no unbinned readout, so MAX is never full resolution. */
+    @Test
+    public void theOldApiHasNoFullResolution() {
+        module.open();
+        idle();
+        module.setQuality(CameraView.Quality.MAX);
+
+        assertFalse(module.isFullResolutionSupported());
+    }
+
     private File savePicture() throws IOException {
         return savePicture(EMPTY_JPEG);
     }

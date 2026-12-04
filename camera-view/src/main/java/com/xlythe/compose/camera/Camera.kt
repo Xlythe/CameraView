@@ -242,7 +242,12 @@ data class CameraState(
      * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
      * where there is no choice. See [CameraView.getLenses].
      */
-    val lenses: List<CameraLens> = emptyList()
+    val lenses: List<CameraLens> = emptyList(),
+    /**
+     * Whether [Quality.MAX] takes pictures from every pixel of this camera's sensor. See
+     * [CameraView.isFullResolutionSupported].
+     */
+    val isFullResolutionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -1113,7 +1118,8 @@ private fun CameraView.readCameraState(): CameraState {
         isCapturingPanorama = isCapturingPanorama,
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
         isSubjectTrackingSupported = isSubjectTrackingSupported,
-        lenses = lenses
+        lenses = lenses,
+        isFullResolutionSupported = isFullResolutionSupported
     )
 }
 

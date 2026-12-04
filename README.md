@@ -110,6 +110,7 @@ minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
+isFullResolutionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
 isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates and lenses.
 
@@ -326,6 +327,13 @@ setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart fro
 which keeps filling the view. AUTO, the default, leaves it to matchPreviewAspectRatio as before;
 VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of that shape the
 quality allows, on every backend.
+
+At quality max on the camera2 backend, a picture is read from every pixel of a sensor that
+combines neighbouring pixels by default, as 50 and 200 megapixel ones do, where the camera allows
+apps to: isFullResolutionSupported() says whether the camera now open does. CameraX and the old
+camera API take max from the binned sensor, and say not. Such a picture takes longer and
+is noisier in dim light, and it is binned again while frames are drawn, beside a RAW picture or a
+recording, and while another camera streams.
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
