@@ -11,7 +11,6 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
-import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureResult;
@@ -23,6 +22,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
+import android.media.MediaFormat;
 import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Bundle;
@@ -83,6 +83,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.video.ExperimentalMimeTypeApi;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
 import androidx.camera.video.PendingRecording;
@@ -118,6 +119,7 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
+import com.xlythe.view.camera.CameraXTextAnalyzer;
 import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
@@ -133,11 +135,13 @@ import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.RenderedMotionInput;
 import com.xlythe.view.camera.stream.VideoRecorder;
+import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
@@ -311,6 +315,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mMeteredIso;
     /** The exposure time it last chose, in nanoseconds, or 0 before it has. Main thread. */
     private long mMeteredTimeNanos;
+    /**
+     * Whether {@link #mVideoRecording} is paused. Meaningful only while there is one, and
+     * cleared as the next starts.
+     */
+    private boolean mRecordingPaused;
     /** Output file associated with the active recording. */
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
@@ -593,6 +602,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mSnapshotPaused;
     /** Snapshot of recording state guarded by mSnapshotLock. */
     private boolean mSnapshotRecording;
+    /** Snapshot of whether the recording is paused guarded by mSnapshotLock. */
+    private boolean mSnapshotRecordingPaused;
     /** Snapshot of the zoom ratio guarded by mSnapshotLock. */
     private float mSnapshotZoomRatio = 1f;
     /** Snapshot of the bound camera's minimum zoom ratio guarded by mSnapshotLock. */
@@ -727,6 +738,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotLensFacing = mLensFacing;
             mSnapshotPaused = mPaused;
             mSnapshotRecording = mVideoRecording != null;
+            mSnapshotRecordingPaused = mVideoRecording != null && mRecordingPaused;
             mSnapshotZoomRatio = mZoomRatio;
             mSnapshotMinZoomRatio = minZoomRatio;
             mSnapshotMaxZoomRatio = maxZoomRatio;
@@ -1782,8 +1794,111 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @MainThread
     @Override
+    protected void onWhiteBalanceChanged() {
+        applyRequestOptionsOnMainThread();
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? super.getSupportedWhiteBalances()
+                : WhiteBalanceRequest.supportedPresets(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isColorTemperatureSupported() {
+        return colorTemperatureRange() != null;
+    }
+
+    @MainThread
+    @Override
+    public int getMinColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The colour temperatures the bound camera balances for, or null where it can't. */
+    @MainThread
+    @Nullable
+    private Range<Integer> colorTemperatureRange() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? null
+                : WhiteBalanceRequest.colorTemperatureRange(characteristics);
+    }
+
+    @MainThread
+    @Override
     protected void onFocusDistanceChanged() {
         applyRequestOptionsOnMainThread();
+    }
+
+    /**
+     * Whether the bound camera can be told a focus distance: it can turn autofocus off, and its
+     * lens moves.
+     */
+    @MainThread
+    @Override
+    public boolean isManualFocusSupported() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        boolean canTurnOff = false;
+        if (modes != null) {
+            for (int mode : modes) {
+                canTurnOff |= mode == CameraMetadata.CONTROL_AF_MODE_OFF;
+            }
+        }
+        return canTurnOff && minimumFocusDistance(characteristics) > 0;
+    }
+
+    @MainThread
+    @Override
+    public float getMinimumFocusDistance() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? 0f : minimumFocusDistance(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isFocusDistanceCalibrated() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        Integer calibration = characteristics.get(
+                CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        return calibration != null && calibration
+                != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+    }
+
+    /** A camera's closest focus, in diopters, or 0 for a fixed focus. */
+    private static float minimumFocusDistance(@NonNull CameraCharacteristics characteristics) {
+        Float closest = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return closest == null ? 0f : closest;
+    }
+
+    /**
+     * Whether a bind needs request options of the app's: a lock, a white balance, an exposure, or
+     * a focus distance.
+     */
+    @MainThread
+    private boolean needsRequestOptions() {
+        return isExposureLocked() || isExposureManual()
+                || getWhiteBalance() != CameraView.WhiteBalance.AUTO
+                || getColorTemperature() != CameraView.COLOR_TEMPERATURE_AUTO
+                || isFocusManual();
     }
 
     @MainThread
@@ -1903,76 +2018,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Whether the bound camera can be told a focus distance: it can turn autofocus off, and its
-     * lens moves.
-     */
-    @MainThread
-    @Override
-    public boolean isManualFocusSupported() {
-        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
-        if (characteristics == null) {
-            return false;
-        }
-        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-        boolean canTurnOff = false;
-        if (modes != null) {
-            for (int mode : modes) {
-                canTurnOff |= mode == CameraMetadata.CONTROL_AF_MODE_OFF;
-            }
-        }
-        return canTurnOff && minimumFocusDistance(characteristics) > 0;
-    }
-
-    @MainThread
-    @Override
-    public float getMinimumFocusDistance() {
-        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
-        return characteristics == null ? 0f : minimumFocusDistance(characteristics);
-    }
-
-    @MainThread
-    @Override
-    public boolean isFocusDistanceCalibrated() {
-        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
-        if (characteristics == null) {
-            return false;
-        }
-        Integer calibration = characteristics.get(
-                CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
-        return calibration != null && calibration
-                != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
-    }
-
-    /** A camera's closest focus, in diopters, or 0 for a fixed focus. */
-    private static float minimumFocusDistance(@NonNull CameraCharacteristics characteristics) {
-        Float closest = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
-        return closest == null ? 0f : closest;
-    }
-
-    /**
-     * Whether a bind needs request options of the app's: a lock, a focus distance or a manual
-     * exposure.
-     */
-    @MainThread
-    private boolean needsRequestOptions() {
-        return isExposureLocked() || isFocusManual() || isExposureManual();
-    }
-
-    /**
-     * Holds or frees auto-exposure and auto white balance on the bound camera, focuses where the
-     * app asked, and exposes as it asked. CameraX has none of these of its own, so they go through
-     * Camera2 interop as one set of request options, which CameraX adds to every request; a rebind
-     * applies them again.
+     * Holds or frees auto-exposure and auto white balance on the bound camera, balances white as
+     * the app asked, exposes as it asked, held to a preview frame, and focuses where it asked.
+     * CameraX has none of these of its own, so they go through Camera2 interop as request
+     * options, which CameraX adds to every request; a rebind applies them again.
      */
     @MainThread
     private void applyRequestOptionsOnMainThread() {
-        applyRequestOptions(manualExposure());
+        // A lock or a white balance changed while a long picture is taken keeps the picture's
+        // exposure, which the preview's replaces once the picture settles.
+        ManualExposure longExposure = mLongExposureApplied ? longStillExposure() : null;
+        applyRequestOptions(longExposure != null ? longExposure : manualExposure());
     }
 
     /**
-     * Sets the bind's request options: the lock, a focus distance, and an exposure of the app's
-     * where there is one. Returns what says when they reach the camera, or null where no camera
-     * is bound.
+     * Sets the bind's request options: the lock, the white balance, a focus distance, and an
+     * exposure of the app's where there is one. Returns what says when they reach the camera, or
+     * null where no camera is bound.
      */
     @MainThread
     @Nullable
@@ -1986,6 +2048,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked);
+        CameraCharacteristics characteristics = cameraCharacteristics(camera);
+        WhiteBalanceRequest whiteBalance = characteristics == null ? null
+                : WhiteBalanceRequest.of(characteristics, getWhiteBalance(),
+                        getColorTemperature(), getColorTint());
+        if (whiteBalance != null) {
+            applyWhiteBalance(builder, whiteBalance);
+        }
         boolean manualFocus = isFocusManual();
         if (manualFocus) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE,
@@ -2013,6 +2082,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     result.get();
                     Log.i(TAG, (locked ? "The camera holds its exposure and white balance"
                             : "The camera's exposure and white balance run again")
+                            + (whiteBalance == null ? "" : ", balancing white as asked")
                             + (manualFocus ? ", focused by hand" : ""));
                 } catch (CancellationException | ExecutionException error) {
                     // A rebind cancels it, and applies it again once bound.
@@ -2025,6 +2095,41 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "This camera refused the request options", error);
             return null;
+        }
+    }
+
+    /** Puts a white balance into the options every request of the bind carries. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void applyWhiteBalance(@NonNull CaptureRequestOptions.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, request.awbMode);
+        if (request.colorCorrectionMode != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE,
+                    request.colorCorrectionMode);
+        }
+        if (request.gains != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS, request.gains);
+        }
+        if (request.transform != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                    request.transform);
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            applyColorTemperature(builder, request);
+        }
+    }
+
+    @RequiresApi(36)
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void applyColorTemperature(@NonNull CaptureRequestOptions.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        if (request.colorTemperature != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
+                    request.colorTemperature);
+        }
+        if (request.colorTint != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_COLOR_TINT,
+                    request.colorTint);
         }
     }
 
@@ -2231,6 +2336,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     private void startBarcodeScannerOnMainThread(@NonNull CameraXBarcodeAnalyzer analyzer) {
         startFrameAnalyzerOnMainThread(analyzer, "Barcode");
+    }
+
+    @Override protected boolean startTextRecognizer(
+            CameraView.TextRecognitionListener listener, @TextRecognizer.Script int script) {
+        if (listener == null) throw new NullPointerException("listener cannot be null");
+        CameraXTextAnalyzer analyzer;
+        try {
+            analyzer = new CameraXTextAnalyzer(listener, mMainExecutor, getView(), script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client reaches for the model, as the barcode client's does, so a
+            // device without it is reported here rather than in the posted task.
+            Log.w(TAG, "CameraX cannot recognise text on this device", error);
+            return false;
+        }
+        runOnMainThread(() -> startFrameAnalyzerOnMainThread(analyzer, "Text"));
+        return true;
+    }
+
+    @Override protected void stopTextRecognizer() {
+        runOnMainThread(this::stopBarcodeScannerOnMainThread);
     }
 
     /**
@@ -3071,6 +3196,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
+        mRecordingPaused = false;
         mTimeLapse = timeLapseSpeed > 1
                 ? new TimeLapse(timeLapseSpeed, TIME_LAPSE_FRAME_RATE) : null;
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
@@ -3079,7 +3205,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Bare but for its rotation and the frame times: the session refuses a recording that
             // names a mirror mode or a frame rate of its own, and has no room for stabilization
             // or HDR.
-            recorder = new Recorder.Builder()
+            recorder = newRecorderBuilder()
                     .setQualitySelector(QualitySelector.from(slowMotion.mQuality)).build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setTargetRotation(getTargetRotation());
@@ -3089,7 +3215,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
             // combinations promise.
-            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
+            recorder = newRecorderBuilder().setQualitySelector(mBesideOthers
                     ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
                     : createQualitySelector()).build();
@@ -3185,7 +3311,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         if (event instanceof VideoRecordEvent.Status) {
-            scheduleDurationStop(operationId);
+            // The duration cap counts recorded time, which stands still while paused.
+            if (!mRecordingPaused) {
+                scheduleDurationStop(operationId);
+            }
             return;
         }
         if (!(event instanceof VideoRecordEvent.Finalize)) return;
@@ -3319,6 +3448,56 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isRecording() {
         synchronized (mSnapshotLock) {
             return mSnapshotRecording;
+        }
+    }
+
+    /**
+     * CameraX's Recorder pauses on every API level CameraX runs on, but a time-lapse does not
+     * pause on any camera: it stamps the frames it keeps on a schedule, which the gap the Recorder
+     * takes out for a pause would put behind the frames before it. The recording in progress
+     * answers for itself, and the speed the next one takes otherwise.
+     */
+    @MainThread
+    @Override public boolean isRecordingPauseSupported() {
+        return mVideoRecording != null ? mTimeLapse == null : getTimeLapseSpeed() <= 1;
+    }
+
+    @MainThread
+    @Override public void pauseRecording() {
+        Recording recording = mVideoRecording;
+        if (recording == null || mState == State.STOPPING || mRecordingPaused
+                || !isRecordingPauseSupported()) return;
+        try {
+            recording.pause();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to pause CameraX recording", error);
+            return;
+        }
+        mRecordingPaused = true;
+        // A stop scheduled for the duration cap would otherwise fire on the wall clock while
+        // nothing is being recorded.
+        cancelDurationStop();
+        publishSnapshot();
+    }
+
+    @MainThread
+    @Override public void resumeRecording() {
+        Recording recording = mVideoRecording;
+        if (recording == null || mState == State.STOPPING || !mRecordingPaused) return;
+        try {
+            recording.resume();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to resume CameraX recording", error);
+            return;
+        }
+        mRecordingPaused = false;
+        scheduleDurationStop(mVideoOperationId);
+        publishSnapshot();
+    }
+
+    @Override public boolean isRecordingPaused() {
+        synchronized (mSnapshotLock) {
+            return mSnapshotRecordingPaused;
         }
     }
 
@@ -4254,7 +4433,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         List<UseCase> recording = new ArrayList<>();
         recording.add(preview);
         recording.add(VideoCapture.withOutput(
-                new Recorder.Builder().setQualitySelector(createQualitySelector()).build()));
+                newRecorderBuilder().setQualitySelector(createQualitySelector()).build()));
         recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
                 true /* beside a recording */));
         recording.addAll(streamPreviews);
@@ -4264,6 +4443,32 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (DEBUG) Log.d(TAG, "CameraX could not say whether it records with a still", error);
             return false;
         }
+    }
+
+    /**
+     * A recorder that writes its sound as AAC where the device can. Left to itself, CameraX takes
+     * the codec the camera's recording profile names, which on some devices and emulator images
+     * is AMR-NB, and it drops a little AMR sound at every resume of a paused recording, so the
+     * sound ends ahead of the picture. With AAC the two stay together.
+     *
+     * <p>AAC is asked for only where CameraX lists an encoder for it. CameraX checks the type a
+     * recorder asks for against that list as it binds, and refuses to bind one that asks for a
+     * type it has no encoder for: the recording, and the query whether a still can be taken
+     * beside one. Elsewhere the codec stays CameraX's choice.</p>
+     */
+    @OptIn(markerClass = ExperimentalMimeTypeApi.class)
+    @NonNull
+    static Recorder.Builder newRecorderBuilder() {
+        Recorder.Builder builder = new Recorder.Builder();
+        try {
+            if (Recorder.getSupportedAudioMimeTypes().contains(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+                builder.setAudioMimeType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            }
+        } catch (RuntimeException error) {
+            // The codec list would not be read, which leaves the codec to CameraX.
+            Log.w(TAG, "Unable to read which sound CameraX can encode", error);
+        }
+        return builder;
     }
 
     @NonNull private SessionConfig createSessionConfig(@NonNull List<UseCase> useCases) {

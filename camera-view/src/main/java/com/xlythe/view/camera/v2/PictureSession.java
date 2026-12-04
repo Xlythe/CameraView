@@ -726,6 +726,7 @@ class PictureSession extends PreviewSession {
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
         applyManualFocus(builder);
+        applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;
         if (Build.VERSION.SDK_INT >= 31 && mPictureSurface.isMaximumResolution()) {

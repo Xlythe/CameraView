@@ -13,12 +13,12 @@ import org.robolectric.shadows.ShadowMediaRecorder;
 
 /**
  * Remembers what a recording was told that Robolectric's shadow does not: where it was made,
- * whether it was given a microphone, and the rate a time-lapse captures at.
+ * whether it was given a microphone, the rate a time-lapse captures at, and whether it is paused.
  *
  * <p>MediaRecorder hands the location and the capture rate straight to the native recorder, and
  * Robolectric's shadow keeps no record of either, so without this neither can be seen at all. The
  * audio source is kept per recorder by Robolectric, which a test that never sees the recorder
- * cannot read.</p>
+ * cannot read. Pausing and resuming are native calls the shadow has no record of either.</p>
  *
  * <p>Its input surface is a new Surface object on every call, as the platform's is, so code that
  * tells surfaces apart by the object it was given is tested against that.</p>
@@ -39,6 +39,42 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
 
     /** The recorder this shadows. */
     @RealObject private MediaRecorder mRecorder;
+
+    /** Whether this recorder is paused. */
+    private boolean mPaused;
+
+    /** How many times this recorder has been paused. */
+    private int mPauses;
+
+    /** How many times this recorder has been resumed. */
+    private int mResumes;
+
+    @Implementation(minSdk = 24)
+    protected void pause() {
+        mPaused = true;
+        mPauses++;
+    }
+
+    @Implementation(minSdk = 24)
+    protected void resume() {
+        mPaused = false;
+        mResumes++;
+    }
+
+    /** Whether this recorder is paused. */
+    public boolean isPaused() {
+        return mPaused;
+    }
+
+    /** How many times this recorder has been paused. */
+    public int getPauseCount() {
+        return mPauses;
+    }
+
+    /** How many times this recorder has been resumed. */
+    public int getResumeCount() {
+        return mResumes;
+    }
 
     @Implementation
     @Override

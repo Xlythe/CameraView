@@ -165,6 +165,16 @@
     <string name="manual_focus">MF</string>
     <!-- What the focus slider is, for accessibility services -->
     <string name="focus_distance_description">Focus distance</string>
+    <string name="white_balance_auto">AWB</string>
+    <string name="white_balance_daylight">Daylight</string>
+    <string name="white_balance_cloudy">Cloudy</string>
+    <string name="white_balance_shade">Shade</string>
+    <string name="white_balance_twilight">Twilight</string>
+    <string name="white_balance_tungsten">Tungsten</string>
+    <string name="white_balance_fluorescent">Fluorescent</string>
+    <string name="white_balance_warm_fluorescent">Warm fluorescent</string>
+    <!-- A colour temperature the camera balances white for, such as 3200 K -->
+    <string name="white_balance_kelvin">%1$d K</string>
     <string name="iso_auto">ISO auto</string>
     <string name="iso_value">ISO %1$d</string>
     <string name="shutter_auto">Shutter auto</string>

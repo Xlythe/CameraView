@@ -166,20 +166,25 @@ class CameraSettings {
     var barcodeHighlightEnabled by mutableStateOf(false)
 
     /**
-     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
-     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
-     * camera without [CameraState.isManualFocusSupported] ignores it.
+     * The kind of light white is balanced for, one of [CameraState.supportedWhiteBalances], or
+     * [WhiteBalance.AUTO] to leave it to the camera. [colorTemperature] takes its place while set.
      */
-    var focusDistance by mutableStateOf<Float?>(null)
-
-    /** Whether the edges in focus are marked over the preview, on any camera. */
-    var focusPeakingEnabled by mutableStateOf(false)
+    var whiteBalance by mutableStateOf(WhiteBalance.AUTO)
 
     /**
-     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
-     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     * The colour temperature of the light, in kelvin, from [CameraState.minColorTemperature] to
+     * [CameraState.maxColorTemperature], or null to balance by [whiteBalance]. A camera without
+     * [CameraState.isColorTemperatureSupported] ignores it.
      */
-    var focusPeakingColor by mutableStateOf(Color.Unspecified)
+    var colorTemperature by mutableStateOf<Int?>(null)
+
+    /**
+     * How far [colorTemperature] is tinted, from -50, the greenest, to 50, the most magenta. 0 is
+     * none.
+     */
+    @get:IntRange(from = -50, to = 50)
+    @setparam:IntRange(from = -50, to = 50)
+    var colorTint by mutableIntStateOf(0)
 
     /**
      * The ISO to expose at, from [CameraState.minIso] to [CameraState.maxIso], or 0 to leave it to
@@ -197,6 +202,22 @@ class CameraSettings {
      * recordings hold their frames to a fraction of a second, and a picture takes all of it.
      */
     var exposureTime by mutableStateOf<Duration?>(null)
+
+    /**
+     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
+     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
+     * camera without [CameraState.isManualFocusSupported] ignores it.
+     */
+    var focusDistance by mutableStateOf<Float?>(null)
+
+    /** Whether the edges in focus are marked over the preview, on any camera. */
+    var focusPeakingEnabled by mutableStateOf(false)
+
+    /**
+     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
+     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     */
+    var focusPeakingColor by mutableStateOf(Color.Unspecified)
 
     companion object {
         /**
@@ -218,9 +239,10 @@ class CameraSettings {
                     it.captureDelayMillis,
                     it.timeLapseSpeed,
                     it.barcodeHighlightEnabled,
+                    it.whiteBalance.name, it.colorTemperature, it.colorTint,
+                    it.iso, it.exposureTime?.inWholeNanoseconds,
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
-                    it.iso, it.exposureTime?.inWholeNanoseconds,
                 )
             },
             restore = { saved ->
@@ -256,11 +278,14 @@ class CameraSettings {
                     captureDelayMillis = saved[27] as Long
                     timeLapseSpeed = saved[28] as Int
                     barcodeHighlightEnabled = saved[29] as Boolean
-                    focusDistance = saved[30] as Float?
-                    focusPeakingEnabled = saved[31] as Boolean
-                    focusPeakingColor = (saved[32] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    whiteBalance = WhiteBalance.valueOf(saved[30] as String)
+                    colorTemperature = saved[31] as Int?
+                    colorTint = saved[32] as Int
                     iso = saved[33] as Int
                     exposureTime = (saved[34] as Long?)?.nanoseconds
+                    focusDistance = saved[35] as Float?
+                    focusPeakingEnabled = saved[36] as Boolean
+                    focusPeakingColor = (saved[37] as Int?)?.let { Color(it) } ?: Color.Unspecified
                 }
             },
         )

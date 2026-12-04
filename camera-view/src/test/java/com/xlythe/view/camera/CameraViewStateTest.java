@@ -79,6 +79,9 @@ public class CameraViewStateTest {
         cameraView.setExposureCompensation(3);
         cameraView.setFocusDistance(2.5f);
         cameraView.setFocusPeakingEnabled(true);
+        cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        cameraView.setColorTemperature(4500);
+        cameraView.setColorTint(-12);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
         cameraView.setShutterSound(0x7f120001);
@@ -101,6 +104,9 @@ public class CameraViewStateTest {
         assertEquals(3, restored.getExposureCompensation());
         assertEquals(2.5f, restored.getFocusDistance(), 0f);
         assertTrue(restored.isFocusPeakingEnabled());
+        assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
+        assertEquals(4500, restored.getColorTemperature());
+        assertEquals(-12, restored.getColorTint());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());

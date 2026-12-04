@@ -21,6 +21,7 @@ import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -343,6 +344,48 @@ abstract class SessionImpl implements Camera2Module.Session {
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
         builder.set(CaptureRequest.LENS_FOCUS_DISTANCE,
                 Math.min(mCamera2Module.getFocusDistance(), closest));
+    }
+
+    /**
+     * Balances white as the app asked, on every request so that a still and a recording are
+     * coloured as the preview was. Asking for nothing leaves it to the camera.
+     */
+    void applyWhiteBalance(@NonNull CaptureRequest.Builder builder) {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        if (characteristics == null) {
+            return;
+        }
+        WhiteBalanceRequest request = WhiteBalanceRequest.of(characteristics,
+                mCamera2Module.getWhiteBalance(), mCamera2Module.getColorTemperature(),
+                mCamera2Module.getColorTint());
+        if (request == null) {
+            return;
+        }
+        builder.set(CaptureRequest.CONTROL_AWB_MODE, request.awbMode);
+        if (request.colorCorrectionMode != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, request.colorCorrectionMode);
+        }
+        if (request.gains != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, request.gains);
+        }
+        if (request.transform != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, request.transform);
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            applyColorTemperature(builder, request);
+        }
+    }
+
+    @RequiresApi(36)
+    private static void applyColorTemperature(@NonNull CaptureRequest.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        if (request.colorTemperature != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
+                    request.colorTemperature);
+        }
+        if (request.colorTint != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, request.colorTint);
+        }
     }
 
     /**
