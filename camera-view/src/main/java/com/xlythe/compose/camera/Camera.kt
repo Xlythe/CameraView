@@ -37,7 +37,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.ICameraModule
@@ -48,6 +50,8 @@ import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val TAG = "Camera"
 
@@ -246,6 +250,20 @@ interface CameraController {
     fun takePicture(file: File)
 
     /**
+     * Takes a picture and suspends until it is written or has failed: a [CaptureResult.Success]
+     * with where it went and its metadata, or a [CaptureResult.Failure] with the
+     * [com.xlythe.view.camera.CameraError] that says why. Given a [file], the picture is written
+     * there; without one it is filed where the gallery looks, as takePicture() does. With image
+     * confirmation on, it resumes once the picture is confirmed or rejected. [Camera]'s image
+     * callbacks hear of the picture too.
+     *
+     * Cancelling the call stops the wait, not the picture. A controller written before this
+     * existed reports [com.xlythe.view.camera.CameraError.UnsupportedFeature].
+     */
+    suspend fun capturePicture(file: File? = null): CaptureResult =
+        CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot capture"))
+
+    /**
      * Takes up to [count] pictures in quick succession and files each where the gallery looks, as
      * takePicture() does, until [count] is reached or [stopBurst] is called. [onImageSaved] hears
      * each picture as it is filed, and [onFinished] then how many there were.
@@ -295,6 +313,18 @@ interface CameraController {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     fun startRecording(file: File)
     fun stopRecording()
+
+    /**
+     * Records a video and suspends until the recording ends, at [stopRecording] or a duration or
+     * size limit, and is written or has failed, as [capturePicture] reports a picture. Given a
+     * [file], the video is written there; without one it is filed where the gallery looks.
+     *
+     * Cancelling the call stops the wait, not the recording. A controller written before this
+     * existed reports [com.xlythe.view.camera.CameraError.UnsupportedFeature].
+     */
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    suspend fun recordVideo(file: File? = null): CaptureResult =
+        CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot record"))
 
     /**
      * A stream carries audio as well as video, so it needs the microphone too - the implementation
@@ -614,6 +644,26 @@ private class CameraControllerImpl(
     override fun stopBurst() {
         getView()?.stopBurst()
             ?: Log.e(TAG, "View not available for stopBurst")
+    }
+
+    override suspend fun capturePicture(file: File?): CaptureResult {
+        val view = getView() ?: return CaptureResult.Failure(
+            CameraError.Cancelled("The camera has left the composition"))
+        return view.capturePicture(file)
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override suspend fun recordVideo(file: File?): CaptureResult {
+        val view = getView() ?: return CaptureResult.Failure(
+            CameraError.Cancelled("The camera has left the composition"))
+        return suspendCancellableCoroutine { continuation ->
+            val listener =
+                CameraView.OnCaptureResultListener { result -> continuation.resume(result) }
+            if (file == null) view.startRecording(listener) else view.startRecording(file, listener)
+            // As startRecording does: the recording is something CameraState reports. Its end
+            // republishes through the video listener.
+            onCameraStateChanged()
+        }
     }
 
     override fun cancelCapture() {
