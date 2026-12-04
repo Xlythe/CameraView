@@ -10,6 +10,7 @@ import android.app.Instrumentation;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -53,6 +54,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * taps is taken out, so that a scene that brightens or darkens by itself, as the emulator's does,
  * can't pass for the camera following the taps.</p>
  *
+ * <p>A camera whose exposure doesn't follow a region, as no emulator's does, is checked another
+ * way: by the region itself. The camera service reports the region each tap reached the camera
+ * with, in the sensor's coordinates, whichever API sent it. A frame read straight from the camera
+ * is matched against a screenshot of the preview to find how the preview shows it, and each
+ * region's middle, placed on the view that way, has to be under the finger. That needs only a
+ * scene with detail, which the emulator's virtual scene has, and API 31 for the camera service.</p>
+ *
  * <p>Each lens is measured with the screen upright and turned to either side, since a lens that
  * is mirrored needs a flip where one that isn't needs a turn. The device stays where it is: only
  * the activity's orientation changes. A lens facing nothing with light and dark parts, such as a
@@ -75,6 +83,18 @@ public final class TapMeteringDeviceTest {
 
     /** How long auto-exposure is given to answer a tap. */
     private static final long METERING_MILLIS = 2_000;
+
+    /** How long a tap's region is given to reach the camera and come back in a result. */
+    private static final long REGION_MILLIS = 1_500;
+
+    /** The least match between the preview and the frame that places a region on the view. */
+    private static final double MATCHES = 0.7;
+
+    /** How much better the preview must match one turn or flip of the frame than any other. */
+    private static final double MATCH_MARGIN = 0.05;
+
+    /** The furthest, in cells, a region's middle may land from the finger. */
+    private static final double OFF_BY = 0.5;
 
     /** The least difference between the lightest and darkest middle cells worth metering. */
     private static final double CONTRAST = 40;
@@ -159,6 +179,183 @@ public final class TapMeteringDeviceTest {
     @Test
     public void aTapMetersWhereTheFingerIsInReverseLandscape() throws Exception {
         measure(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "reverse landscape");
+    }
+
+    /** The region a tap reaches the camera with is under the finger, with the screen upright. */
+    @Test
+    public void aTapsRegionIsUnderTheFinger() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, "portrait");
+    }
+
+    /** The region a tap reaches the camera with, with the screen turned onto its side. */
+    @Test
+    public void aTapsRegionIsUnderTheFingerInLandscape() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, "landscape");
+    }
+
+    /** The region a tap reaches the camera with, with the screen turned onto its other side. */
+    @Test
+    public void aTapsRegionIsUnderTheFingerInReverseLandscape() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "reverse landscape");
+    }
+
+    /**
+     * Taps each middle cell in turn with the activity in this orientation, reads back the region
+     * each tap reached the camera with, and checks that each region's middle is under the finger
+     * on the preview as a person sees it.
+     */
+    private void locate(int orientation, @NonNull String name) throws Exception {
+        String lens = (front ? "front" : "back") + " " + name;
+        int middle = GRID - 2;
+        Rect[] regions = new Rect[middle * middle];
+        Bitmap shown;
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            turn(scenario, orientation);
+            CameraView camera = open(scenario, front);
+            Log.i(TAG, backend + " " + lens + " regions: " + layout(camera));
+            shown = ShownFrames.onScreen(camera);
+            try (SentRegions sent = SentRegions.watch()) {
+                Assume.assumeTrue("the camera service can't report regions here", sent != null);
+                for (int cell : ORDER) {
+                    tap(camera, 1 + cell % middle, 1 + cell / middle);
+                    Thread.sleep(REGION_MILLIS);
+                    regions[cell] = sent.newest();
+                }
+            }
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        int reported = 0;
+        for (Rect region : regions) {
+            reported += region == null ? 0 : 1;
+        }
+        Assume.assumeTrue(backend + " " + lens + ": the camera service reported " + reported
+                + " of " + regions.length + " regions", reported == regions.length);
+
+        SensorFrame frame = SensorFrame.capture(front);
+        PreviewMap map = PreviewMap.find(shown, frame);
+        if ("true".equals(InstrumentationRegistry.getArguments().getString("keepRegionFrames"))) {
+            // For a person checking the match: the preview and the frame it was matched with.
+            String prefix = (backend + "_" + lens).replace(' ', '_');
+            ShownFrames.save(shown, prefix + "_preview");
+            ShownFrames.save(frame.toBitmap(), prefix + "_frame");
+        }
+        shown.recycle();
+        Log.i(TAG, backend + " " + lens + ": the preview shows " + map);
+        Assume.assumeTrue(backend + " " + lens + ": the preview can't be matched to the frame"
+                        + " with certainty, " + map,
+                map.match >= MATCHES && map.match - map.nextBest >= MATCH_MARGIN);
+
+        // Where each region's middle is on the view, against where the finger was, in cells.
+        double[][] tapped = new double[regions.length][];
+        double[][] landed = new double[regions.length][];
+        double worst = 0;
+        StringBuilder log = new StringBuilder();
+        for (int i = 0; i < regions.length; i++) {
+            tapped[i] = new double[] {(1.5 + i % middle) / GRID, (1.5 + i / middle) / GRID};
+            double[] centre = frame.centre(regions[i]);
+            landed[i] = map.toView(centre[0], centre[1]);
+            double off = Math.hypot((landed[i][0] - tapped[i][0]) * GRID,
+                    (landed[i][1] - tapped[i][1]) * GRID);
+            worst = Math.max(worst, off);
+            log.append(String.format(Locale.US, "(%.2f,%.2f)->(%.2f,%.2f) ", tapped[i][0],
+                    tapped[i][1], landed[i][0], landed[i][1]));
+        }
+        Landing landing = Landing.fit(tapped, landed);
+        Log.i(TAG, String.format(Locale.US, "%s %s: a tap a quarter across and down reached the"
+                        + " camera as %s, %s of its frame, which is %.0f%% across and %.0f%%"
+                        + " down the view", backend, lens, regions[0].toShortString(),
+                frame.where(regions[0]), landed[0][0] * 100, landed[0][1] * 100));
+        Log.i(TAG, String.format(Locale.US, "%s %s: finger -> region on the view %s; worst %.2f"
+                + " cells off; the regions land %s", backend, lens, log, worst, landing));
+        assertEquals(backend + " " + lens + " turned or flipped the regions: they land "
+                + landing, TURNS[0], TURNS[landing.turn]);
+        assertTrue(String.format(Locale.US, "%s %s sent the camera regions up to %.2f cells from"
+                        + " the finger: they land %s", backend, lens, worst, landing),
+                worst <= OFF_BY);
+    }
+
+    /**
+     * Where a tap's regions land against the taps: which of the eight turns and flips of the view
+     * best explains them, and how far each way they are spread about its middle. Regions under
+     * the finger land as tapped, 1.00 times as spread each way.
+     */
+    private static final class Landing {
+        /** Which of {@link #TURNS} best explains where the regions landed. */
+        final int turn;
+
+        /** How spread across the regions are about the middle, against the taps so turned. */
+        final double across;
+
+        /** How spread down the regions are about the middle, against the taps so turned. */
+        final double down;
+
+        /** How far, in cells, the regions are from that on average. */
+        final double residual;
+
+        private Landing(int turn, double across, double down, double residual) {
+            this.turn = turn;
+            this.across = across;
+            this.down = down;
+            this.residual = residual;
+        }
+
+        /** Fits each turn and flip, with a spread each way, and keeps the closest. */
+        @NonNull
+        static Landing fit(@NonNull double[][] tapped, @NonNull double[][] landed) {
+            Landing best = null;
+            for (int turn = 0; turn < TURNS.length; turn++) {
+                double[][] turned = new double[tapped.length][];
+                double[] dot = new double[2];
+                double[] square = new double[2];
+                for (int i = 0; i < tapped.length; i++) {
+                    turned[i] = turnPoint(tapped[i][0], tapped[i][1], turn);
+                    for (int axis = 0; axis < 2; axis++) {
+                        dot[axis] += (landed[i][axis] - 0.5) * (turned[i][axis] - 0.5);
+                        square[axis] += (turned[i][axis] - 0.5) * (turned[i][axis] - 0.5);
+                    }
+                }
+                double across = dot[0] / square[0];
+                double down = dot[1] / square[1];
+                if (across <= 0 || down <= 0) {
+                    // A spread below zero is another turn or flip, which is tried in its own right.
+                    continue;
+                }
+                double residual = 0;
+                for (int i = 0; i < tapped.length; i++) {
+                    residual += Math.hypot(landed[i][0] - 0.5 - across * (turned[i][0] - 0.5),
+                            landed[i][1] - 0.5 - down * (turned[i][1] - 0.5)) * GRID;
+                }
+                residual /= tapped.length;
+                if (best == null || residual < best.residual) {
+                    best = new Landing(turn, across, down, residual);
+                }
+            }
+            return best != null ? best : new Landing(0, 0, 0, Double.MAX_VALUE);
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return String.format(Locale.US, "%s, %.2f times as spread across and %.2f down about"
+                    + " the middle (%.2f cells off that on average)", TURNS[turn], across, down,
+                    residual);
+        }
+    }
+
+    /** Where a point of the view, as fractions, goes under one of {@link #turn}'s turns. */
+    @NonNull
+    private static double[] turnPoint(double x, double y, int turn) {
+        switch (turn) {
+            case 1: return new double[] {1 - y, x};
+            case 2: return new double[] {1 - x, 1 - y};
+            case 3: return new double[] {y, 1 - x};
+            case 4: return new double[] {1 - x, y};
+            case 5: return new double[] {x, 1 - y};
+            case 6: return new double[] {y, x};
+            case 7: return new double[] {1 - y, 1 - x};
+            default: return new double[] {x, y};
+        }
     }
 
     /**
