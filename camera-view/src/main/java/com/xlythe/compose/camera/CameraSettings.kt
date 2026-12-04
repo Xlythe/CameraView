@@ -162,8 +162,8 @@ class CameraSettings {
     var barcodeHighlightEnabled by mutableStateOf(false)
 
     /**
-     * What the camera notices while a shot is framed, for [Camera]'s onSuggestions:
-     * [Suggestion.BARCODE], [Suggestion.DOCUMENT], both, or 0 for nothing. See
+     * What the camera notices while a shot is framed, for [Camera]'s onSuggestions: any of
+     * [Suggestion.BARCODE], [Suggestion.DOCUMENT] and [Suggestion.TEXT], or 0 for nothing. See
      * [CameraView.setDetections].
      */
     @get:Suggestion.Kind

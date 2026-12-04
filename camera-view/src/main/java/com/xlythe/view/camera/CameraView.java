@@ -105,6 +105,9 @@ public class CameraView extends FrameLayout {
     static final String TAG = CameraView.class.getSimpleName();
     static final boolean DEBUG = false;
 
+    /** What {@link #detectionScript()} says where the app has no text recognition model. */
+    private static final int NO_SCRIPT = -1;
+
     /**
      * Which implementation of the camera a {@link CameraView} drives.
      *
@@ -2735,11 +2738,12 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Notices codes and documents while a shot is framed, so the app can offer an action on
-     * them: opening a link, joining a Wi-Fi network, scanning a receipt. What's in view goes to
-     * each {@link SuggestionListener}, one {@link Suggestion} a thing, with its corners on this
-     * view: steady, so a passing glimpse is not offered, and once, so a code held in view is one
-     * suggestion however many frames read it. Off by default.
+     * Notices codes, documents and text while a shot is framed, so the app can offer an action on
+     * them: opening a link, joining a Wi-Fi network, scanning a receipt, adding a business card as
+     * a contact. What's in view goes to each {@link SuggestionListener}, one {@link Suggestion} a
+     * thing, with its corners on this view: steady, so a passing glimpse is not offered, and
+     * once, so a code held in view is one suggestion however many frames read it. Off by
+     * default.
      *
      * <p>Two to five frames a second are looked at, at a size well below the preview's, and none
      * while a picture, a burst or the start of a recording is being taken, so detections take
@@ -2748,13 +2752,23 @@ public class CameraView extends FrameLayout {
      * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
      * background, a {@link #applyFaceMask face mask} or a
      * {@link #setSubjectTrackingListener subject tracking listener} reads them, detections wait,
-     * and carry on after.</p>
+     * and carry on after. {@link #enterTextRecognizer Text recognition} reads them too, and
+     * detections wait for it the same way.</p>
      *
-     * @param detections what to notice: {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT},
-     *     both, or 0 for nothing
+     * <p>Text is read off a page, a card, a receipt or a sticker in view, one
+     * {@link Suggestion#TEXT} a page, whether or not {@link Suggestion#DOCUMENT} is asked for too;
+     * with {@link Suggestion#TEXT} alone, it is read wherever it is. Reading text takes several
+     * times as long as finding a code, so it is read at most once a second, and less often on a
+     * slower device.</p>
+     *
+     * @param detections what to notice: any of {@link Suggestion#BARCODE},
+     *     {@link Suggestion#DOCUMENT} and {@link Suggestion#TEXT}, or 0 for nothing
      * @return those of the detections asked for that this device can make.
      *     {@link Suggestion#BARCODE} needs API 21 and ML Kit's
      *     {@code com.google.mlkit:barcode-scanning}, which the app adds.
+     *     {@link Suggestion#TEXT} needs API 21 and one of ML Kit's text recognition models,
+     *     which the app adds: see {@link TextRecognizer}. Latin script's is read with where the
+     *     app has it, and otherwise the first script's it has.
      */
     @MainThread
     @Suggestion.Kind
@@ -2810,11 +2824,31 @@ public class CameraView extends FrameLayout {
     /** The detections asked for that this device can make. */
     @Suggestion.Kind
     private static int supportedDetections(@Suggestion.Kind int detections) {
-        int supported = detections & (Suggestion.BARCODE | Suggestion.DOCUMENT);
+        int supported = detections
+                & (Suggestion.BARCODE | Suggestion.DOCUMENT | Suggestion.TEXT);
         if (Build.VERSION.SDK_INT < 21 || !BarcodeScanner.isAvailable()) {
             supported &= ~Suggestion.BARCODE;
         }
+        if (Build.VERSION.SDK_INT < 21 || detectionScript() == NO_SCRIPT) {
+            supported &= ~Suggestion.TEXT;
+        }
         return supported;
+    }
+
+    /**
+     * The script detections read text in: Latin, where the app has its model, or else the first
+     * whose model it has, since each reads Latin script too. {@link #NO_SCRIPT} where it has none.
+     */
+    private static int detectionScript() {
+        int[] scripts = {TextRecognizer.SCRIPT_LATIN, TextRecognizer.SCRIPT_CHINESE,
+                TextRecognizer.SCRIPT_DEVANAGARI, TextRecognizer.SCRIPT_JAPANESE,
+                TextRecognizer.SCRIPT_KOREAN};
+        for (int script : scripts) {
+            if (TextRecognizer.isAvailable(script)) {
+                return script;
+            }
+        }
+        return NO_SCRIPT;
     }
 
     /**
@@ -2836,6 +2870,7 @@ public class CameraView extends FrameLayout {
         }
         FramingAnalysis analysis = new FramingAnalysis(this, mCameraModule, detections,
                 (detections & Suggestion.BARCODE) != 0 ? newCodeReader() : null,
+                (detections & Suggestion.TEXT) != 0 ? createTextReader() : null,
                 this::onFramingAnalyzed);
         if (analysis.start()) {
             mFramingAnalysis = analysis;
@@ -2865,6 +2900,11 @@ public class CameraView extends FrameLayout {
     /** Forgets what is in view, as when the lens changes, telling the listeners if anything was. */
     @MainThread
     private void forgetSuggestions() {
+        FramingAnalysis analysis = mFramingAnalysis;
+        if (analysis != null) {
+            // Text read through one lens is not in the other's view.
+            analysis.forgetText();
+        }
         if (mSuggestionTracker.clear()) {
             notifySuggestions();
         }
@@ -2916,6 +2956,23 @@ public class CameraView extends FrameLayout {
         } catch (RuntimeException | LinkageError error) {
             // Building the client is what reaches for the model.
             Log.w(TAG, "Codes cannot be read on this device", error);
+            return null;
+        }
+    }
+
+    /** ML Kit's text reader, or null where it can't be built. */
+    @VisibleForTesting
+    @Nullable
+    FramingAnalysis.TextReader createTextReader() {
+        int script = detectionScript();
+        if (Build.VERSION.SDK_INT < 21 || script == NO_SCRIPT) {
+            return null;
+        }
+        try {
+            return new FramingText(script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model.
+            Log.w(TAG, "Text cannot be read on this device", error);
             return null;
         }
     }

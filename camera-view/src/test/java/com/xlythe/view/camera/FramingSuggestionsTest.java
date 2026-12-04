@@ -15,14 +15,18 @@ import android.hardware.Camera;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.FakeImage;
+import android.media.Image;
 import android.media.ImageReader;
 import android.os.Looper;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.After;
@@ -43,12 +47,15 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Detections through a whole camera: frames from the old camera API's preview callback and from
  * a camera2 frame stream, found, steadied and reported on the view, held off by a capture, and
- * given up to whatever else takes the frames.
+ * given up to whatever else takes the frames. Text is read by a stand-in for ML Kit, which can't
+ * run on the JVM.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, shadows = {
@@ -72,6 +79,7 @@ public class FramingSuggestionsTest {
     private FakeCamera2.TestCameraView cameraView;
     private final List<List<Suggestion>> heard = new ArrayList<>();
     private final CameraView.SuggestionListener listener = heard::add;
+    private final FakeTextReader textReader = new FakeTextReader();
 
     @Before
     public void setUp() {
@@ -134,7 +142,7 @@ public class FramingSuggestionsTest {
     @Test
     public void aPageInACamera2FrameStreamIsSuggestedWhereItShows() throws Exception {
         FakeCamera2.addBackAndFrontCameras(context);
-        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView = laidOut();
         cameraView.setDetections(Suggestion.DOCUMENT);
         cameraView.addSuggestionListener(listener);
         cameraView.open();
@@ -166,7 +174,7 @@ public class FramingSuggestionsTest {
     @Test
     public void detectionsWaitWhileTheAppAnalyzesFramesAndCarryOnAfter() throws Exception {
         FakeCamera2.addBackAndFrontCameras(context);
-        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView = laidOut();
         cameraView.setDetections(Suggestion.DOCUMENT);
         cameraView.open();
         idle();
@@ -290,12 +298,220 @@ public class FramingSuggestionsTest {
     }
 
     @Test
+    public void textOnAPageInTheOldCamerasFramesIsSuggestedWhereItShowsWithItsNetwork()
+            throws Exception {
+        Legacy legacy = openLegacy();
+        assertEquals(Suggestion.DOCUMENT | Suggestion.TEXT,
+                cameraView.setDetections(Suggestion.DOCUMENT | Suggestion.TEXT));
+        cameraView.addSuggestionListener(listener);
+        float[] page = legacy.page();
+        // A sticker's two lines in the middle of the page, as the camera wrote the frame.
+        float w = legacy.width;
+        float h = legacy.height;
+        float[] lines = {w * 0.4f, h * 0.4f, w * 0.6f, h * 0.4f, w * 0.6f, h * 0.6f,
+                w * 0.4f, h * 0.6f};
+        textReader.text = text(toUpright(lines, legacy.width, legacy.height, 90),
+                "SSID: CameraView-Lab", "Password: framing-2026");
+
+        legacy.deliver(page);
+
+        assertEquals("text read is offered at once, the page after two frames", 1,
+                heard.size());
+        Suggestion text = heard.get(0).get(0);
+        assertEquals(Suggestion.TEXT, text.getKind());
+        assertEquals(2, text.getText().getBlocks().get(0).getLines().size());
+        assertEquals(new WifiNetwork("CameraView-Lab", "framing-2026"), text.getWifiNetwork());
+        assertEquals(Suggestion.DOCUMENT_PAGE, text.getDocumentType());
+        assertNull(text.getBarcode());
+        assertCornersNear(onView(lines, legacy.width, legacy.height, 90), text.getCorners());
+        assertEquals(0.9f, text.getConfidence(), 1e-6f);
+
+        legacy.deliver(page);
+        List<Suggestion> both = cameraView.getSuggestions();
+        assertEquals(2, both.size());
+        assertEquals(Suggestion.DOCUMENT, both.get(0).getKind());
+        assertEquals("one text a page", Suggestion.TEXT, both.get(1).getKind());
+        assertEquals(text.getId(), both.get(1).getId());
+        assertTrue(textReader.reads.get() >= 1);
+    }
+
+    @Test
+    public void textAloneInACamera2FrameStreamIsReadWithoutAPage() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = laidOut();
+        assertEquals(Suggestion.TEXT, cameraView.setDetections(Suggestion.TEXT));
+        cameraView.addSuggestionListener(listener);
+        cameraView.open();
+        idle();
+        ImageReader reader = awaitReader();
+        int width = reader.getWidth();
+        int height = reader.getHeight();
+        int rotation = backSensorOrientation();
+        float[] sign = {width * 0.2f, height * 0.3f, width * 0.8f, height * 0.3f,
+                width * 0.8f, height * 0.45f, width * 0.2f, height * 0.45f};
+        textReader.text = text(toUpright(sign, width, height, rotation), "Platform 9");
+
+        int before = analysisCount();
+        ShadowSystemClock.advanceBy(Duration.ofMillis(FRAME_GAP_MILLIS));
+        ShadowInjectableImageReader.offerImage(reader,
+                FakeImage.yuv420Luma(width, height, width, render(null, width, height)));
+        awaitAnalysis(before);
+
+        assertEquals(1, heard.size());
+        Suggestion text = heard.get(0).get(0);
+        assertEquals(Suggestion.TEXT, text.getKind());
+        assertEquals("Platform 9", text.getText().getText());
+        assertEquals(Suggestion.DOCUMENT_NONE, text.getDocumentType());
+        assertNull(text.getWifiNetwork());
+        assertEquals("read turned upright as the camera's frames are", rotation,
+                textReader.lastRotation);
+        assertCornersNear(onView(sign, width, height, rotation), text.getCorners());
+    }
+
+    @Test
+    public void aPageWithNoTextOnItIsOnlyAPage() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT | Suggestion.TEXT);
+        cameraView.addSuggestionListener(listener);
+        textReader.text = new RecognizedText(Collections.<RecognizedText.Block>emptyList());
+
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+
+        assertEquals(1, cameraView.getSuggestions().size());
+        assertEquals(Suggestion.DOCUMENT, cameraView.getSuggestions().get(0).getKind());
+        assertTrue(textReader.reads.get() >= 1);
+    }
+
+    @Test
+    public void closingLetsTheTextModelGo() throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.TEXT);
+        legacy.deliver(null);
+
+        cameraView.close();
+        idle();
+
+        assertTrue(textReader.closed);
+    }
+
+    @Test
+    public void detectionsCarryOnPastATextRecognizerThatCouldNotStart() throws Exception {
+        openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT | Suggestion.TEXT);
+        assertNotNull(framingAnalysis());
+
+        // ML Kit isn't set up under test, so the recogniser declines and the frames are left
+        // free.
+        assertFalse(cameraView.enterTextRecognizer(text -> {}, TextRecognizer.SCRIPT_LATIN));
+
+        assertNotNull(framingAnalysis());
+    }
+
+    @Test
     public void unknownDetectionsAreLeftOut() {
         FakeCamera2.addBackAndFrontCameras(context);
-        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView = laidOut();
         assertEquals(Suggestion.DOCUMENT, cameraView.setDetections(Suggestion.DOCUMENT | 1 << 8)
                 & Suggestion.DOCUMENT);
         assertEquals(0, cameraView.setDetections(1 << 8));
+        assertEquals("ML Kit's Latin model is on the test's classpath", Suggestion.TEXT,
+                cameraView.setDetections(Suggestion.TEXT | 1 << 8));
+    }
+
+    /** A view laid out at the test's size, whose detections read text with {@link #textReader}. */
+    private FakeCamera2.TestCameraView laidOut() {
+        TextCameraView view = new TextCameraView(context);
+        view.layout(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+        return view;
+    }
+
+    /** A camera view whose detections read text with the test's stand-in for ML Kit. */
+    private final class TextCameraView extends FakeCamera2.TestCameraView {
+        TextCameraView(Context context) {
+            super(context);
+        }
+
+        @Nullable
+        @Override
+        FramingAnalysis.TextReader createTextReader() {
+            return textReader;
+        }
+    }
+
+    /** Reads the text a test sets out of every frame, and counts the reads. */
+    private static final class FakeTextReader implements FramingAnalysis.TextReader {
+        /** What every frame says, in the frame turned upright. */
+        volatile RecognizedText text;
+
+        /** How many frames have been read. */
+        final AtomicInteger reads = new AtomicInteger();
+
+        /** The turn the last frame was read with. */
+        volatile int lastRotation = -1;
+
+        /** Whether the model has been let go. */
+        volatile boolean closed;
+
+        @Nullable
+        @Override
+        public RecognizedText read(@NonNull Image image, int rotationDegrees) {
+            reads.incrementAndGet();
+            lastRotation = rotationDegrees;
+            return text;
+        }
+
+        @Nullable
+        @Override
+        public RecognizedText readNv21(@NonNull byte[] nv21, int width, int height,
+                int rotationDegrees) {
+            reads.incrementAndGet();
+            lastRotation = rotationDegrees;
+            return text;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+
+    /** Text of one block at these corners, a line each at the same place. */
+    private static RecognizedText text(float[] corners, String... lines) {
+        List<RecognizedText.Line> read = new ArrayList<>();
+        for (String line : lines) {
+            read.add(new RecognizedText.Line(line, corners, 0.9f, "en",
+                    Collections.<RecognizedText.Word>emptyList()));
+        }
+        return new RecognizedText(Collections.singletonList(new RecognizedText.Block(
+                String.join(" ", lines), corners, 0.9f, "en", read)));
+    }
+
+    /** Points in a frame as they are once it is turned upright, as ML Kit reports them. */
+    private static float[] toUpright(float[] inFrame, int width, int height, int rotation) {
+        float[] upright = new float[inFrame.length];
+        for (int i = 0; i < inFrame.length; i += 2) {
+            float x = inFrame[i];
+            float y = inFrame[i + 1];
+            switch (rotation) {
+                case 90:
+                    upright[i] = height - y;
+                    upright[i + 1] = x;
+                    break;
+                case 180:
+                    upright[i] = width - x;
+                    upright[i + 1] = height - y;
+                    break;
+                case 270:
+                    upright[i] = y;
+                    upright[i + 1] = width - x;
+                    break;
+                default:
+                    upright[i] = x;
+                    upright[i + 1] = y;
+            }
+        }
+        return upright;
     }
 
     /** The old camera API's camera, open, and frames delivered through its preview callback. */
@@ -305,7 +521,7 @@ public class FramingSuggestionsTest {
         info.orientation = 90;
         ShadowCamera.addCameraInfo(0, info);
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
-        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView = laidOut();
         cameraView.open();
         idle();
         assertTrue(cameraView.isOpen());
