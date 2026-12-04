@@ -5,7 +5,9 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
@@ -26,6 +28,8 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
@@ -740,6 +744,17 @@ public class CameraView extends FrameLayout {
     private BarcodeScanner mBarcodeScanner;
     /** Whether the active backend owns a native barcode analysis use case. */
     private boolean mUsingModuleBarcodeScanner;
+    /** The listener the barcode scanner was entered with, told when a code is chosen. */
+    @Nullable
+    private BarcodeDetectorListener mBarcodeListener;
+    /** Whether found codes are highlighted, and one lifted out of the scene once chosen. */
+    private boolean mBarcodeHighlightEnabled;
+    /** Draws the barcode highlight, made the first time it is turned on. */
+    @Nullable
+    private BarcodeHighlight mBarcodeHighlight;
+    /** Carries the scanner's frames to {@link #mBarcodeHighlight}, from whichever backend. */
+    @Nullable
+    private BarcodeHighlight.Feed mBarcodeFeed;
     /** Whether enterBackgroundReplacement is in force. */
     private boolean mReplacingBackground;
     /**
@@ -934,6 +949,8 @@ public class CameraView extends FrameLayout {
             setLowLightBoostEnabled(a.getBoolean(R.styleable.CameraView_lowLightBoostEnabled, isLowLightBoostEnabled()));
             setMotionPhotoEnabled(a.getBoolean(R.styleable.CameraView_motionPhotoEnabled, isMotionPhotoEnabled()));
             mFocusReticleEnabled = a.getBoolean(R.styleable.CameraView_focusReticleEnabled, true);
+            mBarcodeHighlightEnabled = a.getBoolean(
+                    R.styleable.CameraView_barcodeHighlightEnabled, false);
             mFocusReticleColor = a.getColor(
                     R.styleable.CameraView_focusReticleColor, FocusReticle.DEFAULT_FOCUSING_COLOR);
             mFocusReticleLockedColor = a.getColor(
@@ -958,6 +975,9 @@ public class CameraView extends FrameLayout {
 
         mScaleDetector = new PinchToZoomGestureDetector(context);
         ensurePreviewViews();
+        if (mBarcodeHighlightEnabled) {
+            ensureBarcodeHighlight().setHighlighting(true);
+        }
         // Focusable, so that a keyboard, a remote or a D-pad can reach the shutter keys. Not in
         // touch mode, where it would take focus from the app's own fields.
         setFocusable(true);
@@ -2420,6 +2440,52 @@ public class CameraView extends FrameLayout {
 
     public interface BarcodeDetectorListener {
         void onBarcodeFound(List<Barcode> barcodes);
+
+        /**
+         * Called on the main thread as the barcode highlight chooses a code: the only one in
+         * view once it has held still, or the one the user tapped. The code lifts out of the
+         * scene and stays up until {@link CameraView#dismissBarcode()}, or a tap beside it.
+         * Only called while {@link CameraView#setBarcodeHighlightEnabled} is on.
+         */
+        @MainThread
+        default void onBarcodeChosen(@NonNull Barcode barcode) {}
+
+        /**
+         * Called on the main thread as the code {@link #onBarcodeChosen} handed over is put
+         * back into the scene: by {@link CameraView#dismissBarcode()}, by a tap beside it, or
+         * by turning the highlight off. Whatever the app showed for it can close now.
+         */
+        @MainThread
+        default void onBarcodeDismissed(@NonNull Barcode barcode) {}
+
+        /**
+         * Called on the main thread as the barcode highlight chooses a code, after
+         * {@link #onBarcodeChosen}, for the actions to offer beside it. Each item added to
+         * {@code menu}, in order, grows out of the lifted code as a round button drawn with the
+         * item's icon, beside the code as a text selection's toolbar floats beside the
+         * selection. Nothing is drawn as text: the item's content description, or else its
+         * title, is what accessibility services read out. Items with no icon, hidden items, and
+         * any that don't fit in a row across the view are left out; disabled ones show dimmed.
+         * Add none, as by default, and the code lifts on its own.
+         *
+         * <p>The menu can be filled in code or from a menu resource, with a
+         * {@link android.view.MenuInflater}. An item's {@code android:iconTint} tints its icon,
+         * which is white otherwise.</p>
+         */
+        @MainThread
+        default void onCreateBarcodeActions(@NonNull Barcode barcode, @NonNull Menu menu) {}
+
+        /**
+         * Called on the main thread when one of the actions beside the chosen code is pressed.
+         * The code stays up until {@link CameraView#dismissBarcode()}, or a tap beside it.
+         *
+         * @return whether the press was handled. If not, the item's intent, if it has one, is
+         *     started, as an unhandled menu item's is.
+         */
+        @MainThread
+        default boolean onBarcodeActionClicked(@NonNull Barcode barcode, @NonNull MenuItem item) {
+            return false;
+        }
     }
 
     /**
@@ -2464,8 +2530,15 @@ public class CameraView extends FrameLayout {
         }
         // The scanner takes the frames tracking was reading.
         mSubjectTracking.release();
-        mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(listener, format, formats);
+        if (mBarcodeFeed == null) {
+            mBarcodeFeed = new BarcodeHighlight.Feed(mHandler);
+            mBarcodeFeed.attach(mBarcodeHighlightEnabled ? mBarcodeHighlight : null);
+        }
+        // Every backend's scanner hands its frames to the highlight through this listener.
+        BarcodeDetectorListener scanning = new BarcodeHighlight.Scanning(listener, mBarcodeFeed);
+        mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(scanning, format, formats);
         if (mUsingModuleBarcodeScanner) {
+            mBarcodeListener = listener;
             return true;
         }
         if (!mCameraModule.isFrameAnalysisSupported()) {
@@ -2475,7 +2548,7 @@ public class CameraView extends FrameLayout {
         }
         try {
             mBarcodeScanner = new BarcodeScanner(
-                    mCameraModule.getCanvas(), this, listener, format, formats);
+                    mCameraModule.getCanvas(), this, scanning, format, formats);
         } catch (RuntimeException | LinkageError error) {
             // Building the client is what reaches for the model, and it throws rather than
             // returning anything when ML Kit was never initialised.
@@ -2484,6 +2557,7 @@ public class CameraView extends FrameLayout {
             return false;
         }
         mBarcodeScanner.start();
+        mBarcodeListener = listener;
         return true;
     }
 
@@ -2785,6 +2859,123 @@ public class CameraView extends FrameLayout {
             mCameraModule.stopBarcodeScanner();
             mUsingModuleBarcodeScanner = false;
         }
+        if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.scannerStopped();
+        }
+        // A code still lifted is the app's until it is put back, which the listener hears of.
+        if (mBarcodeHighlight == null || !mBarcodeHighlight.isHolding()) {
+            mBarcodeListener = null;
+        }
+    }
+
+    /**
+     * Highlights the codes the barcode scanner finds, in the library's own look, and lifts the
+     * one chosen out of the scene. Off by default.
+     *
+     * <p>Brackets of light settle on each code's corners and follow it. The only code in view
+     * is chosen once it has held still; with several, the one the user taps is. The chosen
+     * code's pixels, cut from the frame it was found in and squared up, float enlarged above
+     * the dimmed preview, and {@link BarcodeDetectorListener#onBarcodeChosen} is called. It
+     * stays there until {@link #dismissBarcode()}, or until the user taps beside it, and
+     * {@link BarcodeDetectorListener#onBarcodeDismissed} is called as it goes back.</p>
+     *
+     * <p>Actions the app offers for the chosen code, through
+     * {@link BarcodeDetectorListener#onCreateBarcodeActions}, grow out of it as round buttons
+     * drawn with their icons, beside it where there is room, and go back into it with it.</p>
+     *
+     * <p>Colours come from the theme's {@code colorControlActivated}, and the system's animator
+     * duration scale sets the pace; with animations off, each step shows at once.</p>
+     */
+    @MainThread
+    public void setBarcodeHighlightEnabled(boolean enabled) {
+        mBarcodeHighlightEnabled = enabled;
+        if (enabled) {
+            ensureBarcodeHighlight().setHighlighting(true);
+        } else if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.setHighlighting(false);
+        }
+        if (mBarcodeFeed != null) {
+            mBarcodeFeed.attach(enabled ? mBarcodeHighlight : null);
+        }
+    }
+
+    /** Returns whether found codes are highlighted. */
+    @MainThread
+    public boolean isBarcodeHighlightEnabled() {
+        return mBarcodeHighlightEnabled;
+    }
+
+    /**
+     * Puts the code the barcode highlight lifted back where it sits in the scene, and lifts the
+     * dim from the preview. Does nothing if no code is lifted.
+     */
+    @MainThread
+    public void dismissBarcode() {
+        if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.dismiss();
+        }
+    }
+
+    /** The barcode highlight, over everything else in the view, made on first use. */
+    @NonNull
+    private BarcodeHighlight ensureBarcodeHighlight() {
+        if (mBarcodeHighlight == null) {
+            mBarcodeHighlight = new BarcodeHighlight(getContext());
+            mBarcodeHighlight.setHost(new BarcodeHighlight.Host() {
+                @Override
+                public int getDisplayRotation() {
+                    return CameraView.this.getDisplayRotation();
+                }
+
+                @Override
+                public void onBarcodeChosen(@NonNull Barcode barcode) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null) {
+                        listener.onBarcodeChosen(barcode);
+                    }
+                }
+
+                @Override
+                public void onBarcodeDismissed(@NonNull Barcode barcode) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (mBarcodeScanner == null && !mUsingModuleBarcodeScanner) {
+                        // The scanner stopped while the code was up; that was the last word.
+                        mBarcodeListener = null;
+                    }
+                    if (listener != null) {
+                        listener.onBarcodeDismissed(barcode);
+                    }
+                }
+
+                @Override
+                public void onCreateBarcodeActions(@NonNull Barcode barcode, @NonNull Menu menu) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null) {
+                        listener.onCreateBarcodeActions(barcode, menu);
+                    }
+                }
+
+                @Override
+                public void onBarcodeActionClicked(@NonNull Barcode barcode,
+                        @NonNull MenuItem item) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null && listener.onBarcodeActionClicked(barcode, item)) {
+                        return;
+                    }
+                    Intent intent = item.getIntent();
+                    if (intent == null) {
+                        return;
+                    }
+                    try {
+                        getContext().startActivity(intent);
+                    } catch (ActivityNotFoundException | SecurityException e) {
+                        Log.w(TAG, "Nothing could open the action " + item.getTitle(), e);
+                    }
+                }
+            });
+            addView(mBarcodeHighlight);
+        }
+        return mBarcodeHighlight;
     }
 
     /**
@@ -4758,6 +4949,11 @@ public class CameraView extends FrameLayout {
                     // While a capture counts down, a tap on the preview stops it.
                     cancelCapture();
                 } else if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent) {
+                    if (mBarcodeHighlight != null
+                            && mBarcodeHighlight.onTap(event.getX(), event.getY())) {
+                        // A tap on a code, or beside a lifted one, is the highlight's.
+                        break;
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();

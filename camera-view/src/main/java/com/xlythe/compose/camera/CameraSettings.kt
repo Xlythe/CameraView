@@ -153,6 +153,12 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * Whether the codes [CameraController.enterBarcodeScanner] finds are highlighted, and the
+     * chosen one lifted out of the scene until [CameraController.dismissBarcode] puts it back.
+     */
+    var barcodeHighlightEnabled by mutableStateOf(false)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -172,6 +178,7 @@ class CameraSettings {
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
                     it.timeLapseSpeed,
+                    it.barcodeHighlightEnabled,
                 )
             },
             restore = { saved ->
@@ -206,6 +213,7 @@ class CameraSettings {
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
                     timeLapseSpeed = saved[28] as Int
+                    barcodeHighlightEnabled = saved[29] as Boolean
                 }
             },
         )
