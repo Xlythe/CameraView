@@ -322,7 +322,9 @@ public final class FrameStream implements Closeable {
         // so from the main thread the camera is let go of now: a session rebuilt without the
         // stream is then on its way before anything asked for next, which waits for it.
         VideoRecorder.SurfaceProvider attached = mAttached.get();
-        if (attached != null && Looper.myLooper() == Looper.getMainLooper()) {
+        // Only the pump, from API 19, attaches anything.
+        if (attached != null && Build.VERSION.SDK_INT >= 19
+                && Looper.myLooper() == Looper.getMainLooper()) {
             mCanvas.detachSurface(attached);
         }
         Thread thread = mThread.getAndSet(null);
