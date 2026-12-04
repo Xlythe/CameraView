@@ -799,6 +799,254 @@ public class CameraMotionTest {
                 new double[] {0.1, 0.2, 0.3});
     }
 
+    // ---------- Pauses ----------
+
+    /** How much of each pause MediaRecorder keeps in its file. */
+    private static final long KEPT_NS = ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+
+    /**
+     * A paused recorder keeps no frame captured during the pause, and stamps those after it
+     * earlier by the pause, less what it keeps: the readings follow, left out while paused and
+     * moved back after, with their values as they were.
+     */
+    @Test
+    public void readingsFromAPauseAreLeftOutAndThoseAfterItMovedBack() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(10 * SECOND_NS);
+        recorder.onRecorderStarted(10 * SECOND_NS);
+        recorder.onRecorderPaused(12 * SECOND_NS);
+        // Paused already, and then not paused: neither moves the pause.
+        recorder.onRecorderPaused(13 * SECOND_NS);
+        recorder.onRecorderResumed(14 * SECOND_NS, KEPT_NS);
+        recorder.onRecorderResumed(15 * SECOND_NS, 0);
+        long[] read = {11 * SECOND_NS, 12 * SECOND_NS - 1, 12 * SECOND_NS, 13 * SECOND_NS,
+                14 * SECOND_NS - 1, 14 * SECOND_NS, 16 * SECOND_NS};
+        for (int i = 0; i < read.length; i++) {
+            recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, read[i], new float[] {i, 0, 0});
+        }
+
+        List<MotionRecorder.Reading> readings = recorder.takeReadings();
+
+        long leftOut = 2 * SECOND_NS - KEPT_NS;
+        assertEquals(4, readings.size());
+        assertEquals(11 * SECOND_NS, readings.get(0).timeNs);
+        assertEquals(12 * SECOND_NS - 1, readings.get(1).timeNs);
+        assertEquals(14 * SECOND_NS - leftOut, readings.get(2).timeNs);
+        assertEquals(16 * SECOND_NS - leftOut, readings.get(3).timeNs);
+        assertArrayEquals("each keeps what it read", new double[] {5, 0, 0},
+                readings.get(2).values, 0);
+        assertArrayEquals(new double[] {6, 0, 0}, readings.get(3).values, 0);
+        // A recorder that leaves all of a pause out moves what follows back by all of it, and a
+        // second pause adds to the first.
+        List<MotionRecorder.Pause> pauses = Arrays.asList(
+                new MotionRecorder.Pause(12 * SECOND_NS, 14 * SECOND_NS, 0),
+                new MotionRecorder.Pause(15 * SECOND_NS, 18 * SECOND_NS, KEPT_NS));
+        assertEquals(12 * SECOND_NS, MotionRecorder.recordedNs(pauses, 14 * SECOND_NS));
+        assertEquals(MotionRecorder.PAUSED, MotionRecorder.recordedNs(pauses, 17 * SECOND_NS));
+        assertEquals(19 * SECOND_NS - 5 * SECOND_NS + KEPT_NS,
+                MotionRecorder.recordedNs(pauses, 19 * SECOND_NS));
+    }
+
+    /**
+     * Paused and resumed in the middle, a recording's motion lines up with its frames on both
+     * sides of the pause: the frames heard of during it are left out, the first frame is
+     * counted back from the last over the movie's span on the recording's own clock, and a
+     * reading lands where the movie shows the frame captured with it.
+     */
+    @Test
+    public void aPausedRecordingsMotionLinesUpWithItsFramesOnBothSides() throws IOException {
+        File video = copy("androidx_h265_bframes.mp4");
+        long[] movieUs = Mp4Container.videoFrameTimesUs(video);
+        assertNotNull(movieUs);
+        assertEquals(30, movieUs.length);
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(19 * SECOND_NS);
+        recorder.onRecorderStarted(20 * SECOND_NS);
+        long now = 40 * SECOND_NS;
+        long first = 20 * SECOND_NS + 50_000_000L;
+        // The movie shows frames 0 to 14 before the pause, captured as it shows them.
+        long[] captured = new long[movieUs.length];
+        for (int i = 0; i <= 14; i++) {
+            captured[i] = first + (movieUs[i] - movieUs[0]) * 1000;
+            recorder.onFrame(captured[i], now, now, false);
+        }
+        // Paused a moment after frame 14 for two seconds, through which the camera keeps on.
+        long paused = captured[14] + 1_000_000L;
+        long resumed = paused + 2 * SECOND_NS;
+        recorder.onRecorderPaused(paused);
+        for (long frame = captured[14] + 33_333_333L; frame < resumed; frame += 33_333_333L) {
+            recorder.onFrame(frame, now, now, false);
+        }
+        recorder.onRecorderResumed(resumed, KEPT_NS);
+        // MediaRecorder moves the frames after the pause back by the pause less what it keeps.
+        long leftOut = resumed - paused - KEPT_NS;
+        for (int i = 15; i < movieUs.length; i++) {
+            captured[i] = first + (movieUs[i] - movieUs[0]) * 1000 + leftOut;
+            assertTrue(captured[i] >= resumed);
+            recorder.onFrame(captured[i], now, now, false);
+        }
+        recorder.onRecorderStopping(captured[29] + 5_000_000L);
+        recorder.onFrame(captured[29] + 33_333_333L, now, now, false);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[3], new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, paused + SECOND_NS, new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[20], new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[25] + 10_000_000L,
+                new float[3]);
+
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
+        // The movie's thirty, and the one after the stop, but none from the pause.
+        assertEquals(31, anchors.frames.length);
+        assertEquals(captured[29] - leftOut, anchors.lastFrameNs);
+        assertTrue(MotionRecorder.writeQuietly(video, recorder.takeReadings(), anchors));
+
+        assertEquals(0, Mp4Container.firstVideoFrameUs(video));
+        List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
+        assertEquals("the reading from the pause is left out", 3, samples.size());
+        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTimeUs());
+        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTimeUs());
+        assertEquals(movieUs[25] - movieUs[0] + 10_000, samples.get(2).getTimeUs());
+    }
+
+    /**
+     * A recorder times the frames after a pause by its own clock, a few milliseconds from the one
+     * the pause was noted on, so only the frames before the first pause are matched: matched with
+     * the rest, a long, even stretch after the pause fits a start some frames off better than the
+     * stretch before it fits the right one, as a CameraX recording on an emulator did.
+     */
+    @Test
+    public void onlyTheFramesBeforeAPauseAreMatched() {
+        long frame = 33_575_000L;
+        long first = 10 * SECOND_NS;
+        // A camera starting up leaves one long interval, and then captures evenly.
+        long[] before = new long[30];
+        before[0] = first;
+        for (int i = 1; i < before.length; i++) {
+            before[i] = first + 50_000_000L + (i - 1) * frame;
+        }
+        long paused = before[before.length - 1] + 1_000_000L;
+        // The recorder left out two seconds; the pause noted here is 17 ms longer, as a recorder
+        // reading its own clock on a busy thread can make it.
+        long leftOut = 2 * SECOND_NS;
+        long noted = leftOut + 2 * frame - 50_000_000L;
+        long[] after = new long[90];
+        for (int i = 0; i < after.length; i++) {
+            after[i] = paused + leftOut + 5_000_000L + i * frame;
+        }
+        long[] heard = new long[before.length + after.length];
+        long[] movieUs = new long[heard.length];
+        for (int i = 0; i < before.length; i++) {
+            heard[i] = before[i];
+            movieUs[i] = (before[i] - first) / 1000;
+        }
+        for (int i = 0; i < after.length; i++) {
+            heard[before.length + i] = after[i] - noted;
+            movieUs[before.length + i] = (after[i] - leftOut - first) / 1000;
+        }
+        long counted = heard[heard.length - 1] - movieUs[movieUs.length - 1] * 1000;
+
+        assertEquals("every frame matched, the stretch after the pause picks a later start",
+                first + 50_000_000L, MotionRecorder.matchFrames(counted, heard, movieUs, 1));
+        assertEquals(first, MotionRecorder.matchFrames(counted, heard,
+                MotionRecorder.framesBeforePause(movieUs, counted, paused, 1), 1));
+        // Without a pause, every frame is matched.
+        assertTrue(movieUs == MotionRecorder.framesBeforePause(movieUs, counted, Long.MAX_VALUE,
+                1));
+    }
+
+    /**
+     * Stopped while paused, the recorder's last frame is the last before the pause, and its stop
+     * stands where the pause began; nothing read after that is kept.
+     */
+    @Test
+    public void aRecordingStoppedWhilePausedEndsWhereThePauseBegan() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(10 * SECOND_NS);
+        recorder.onRecorderStarted(10 * SECOND_NS);
+        long now = 20 * SECOND_NS;
+        long frame = 33_333_333L;
+        for (int i = 0; i < 30; i++) {
+            recorder.onFrame(11 * SECOND_NS + i * frame, now, now, false);
+        }
+        long last = 11 * SECOND_NS + 29 * frame;
+        recorder.onRecorderPaused(last + 2_000_000L);
+        for (int i = 30; i < 60; i++) {
+            recorder.onFrame(11 * SECOND_NS + i * frame, now, now, false);
+        }
+        recorder.onRecorderStopping(13 * SECOND_NS);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, last, new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, last + 3_000_000L, new float[3]);
+
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
+        assertEquals(last, anchors.lastFrameNs);
+        assertEquals(last + 2_000_000L, anchors.stopNs);
+        assertEquals(11 * SECOND_NS, anchors.firstFrameNs);
+        assertEquals(30, anchors.frames.length);
+        List<MotionRecorder.Reading> readings = recorder.takeReadings();
+        assertEquals(1, readings.size());
+        assertEquals(last, readings.get(0).timeNs);
+    }
+
+    /**
+     * A recorder told to pause before it started starts paused: what is captured from its start
+     * to the resume is left out, and its first frame is the first after the resume. A new
+     * recording starts unpaused.
+     */
+    @Test
+    public void aRecorderPausedBeforeItStartedStartsPaused() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(10 * SECOND_NS);
+        recorder.onRecorderPaused(10 * SECOND_NS + 100_000_000L);
+        recorder.onRecorderStarted(11 * SECOND_NS);
+        long now = 20 * SECOND_NS;
+        recorder.onFrame(11 * SECOND_NS + 10_000_000L, now, now, false);
+        recorder.onRecorderResumed(12 * SECOND_NS, 0);
+        recorder.onFrame(12 * SECOND_NS + 20_000_000L, now, now, false);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 11 * SECOND_NS + 500_000_000L,
+                new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 12 * SECOND_NS + 30_000_000L,
+                new float[3]);
+
+        assertEquals("the first frame is the first after the pause, on the recording's clock",
+                11 * SECOND_NS + 20_000_000L, recorder.getAnchors(false).firstFrameNs);
+        List<MotionRecorder.Reading> readings = recorder.takeReadings();
+        assertEquals(1, readings.size());
+        assertEquals(11 * SECOND_NS + 30_000_000L, readings.get(0).timeNs);
+
+        recorder.start(0, false, 1, 0);
+        recorder.onRecorderStarted(30 * SECOND_NS);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 31 * SECOND_NS, new float[3]);
+        List<MotionRecorder.Reading> next = recorder.takeReadings();
+        assertEquals(1, next.size());
+        assertEquals(31 * SECOND_NS, next.get(0).timeNs);
+    }
+
+    /**
+     * A time-lapse that pauses leaves the pause out of the time it took, and only then shows that
+     * time at its speed: its frames after the pause follow on from those before.
+     */
+    @Test
+    public void aTimeLapseLeavesThePauseOutBeforeItsSpeed() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        // Ten times as fast.
+        recorder.start(0, false, 0.1, 0);
+        recorder.setStartNs(10 * SECOND_NS);
+        recorder.onRecorderStarted(10 * SECOND_NS);
+        recorder.onRecorderPaused(12 * SECOND_NS);
+        recorder.onRecorderResumed(15 * SECOND_NS, 0);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 11 * SECOND_NS, new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 13 * SECOND_NS, new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 16 * SECOND_NS, new float[3]);
+
+        List<MotionRecorder.Reading> readings = recorder.takeReadings();
+
+        assertArrayEquals(new long[] {100_000, 300_000},
+                MotionRecorder.timesUs(readings, 10 * SECOND_NS, 0, 0.1));
+    }
+
     // ---------- Recording ----------
 
     @Test
