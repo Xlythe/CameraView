@@ -66,6 +66,12 @@ public final class GridLevelDeviceTest {
     /** Long enough for the level to have eased into place, faded in or out, and been drawn. */
     private static final long FADE_MILLIS = 600;
 
+    /**
+     * How many times the grid is turned off and on to be found. A line is where the grid is every
+     * time, while something moving in the scene is somewhere else each time.
+     */
+    private static final int SHOWINGS = 3;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -106,22 +112,28 @@ public final class GridLevelDeviceTest {
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
             Thread.sleep(SETTLE_MILLIS);
-            Bitmap without = onScreen(camera);
-            scenario.onActivity(activity -> activity.getCameraView().setGridEnabled(true));
-            Thread.sleep(FADE_MILLIS);
-            Bitmap with = onScreen(camera);
-            save(with, "grid");
-
-            int width = with.getWidth();
-            int height = with.getHeight();
-            float[] columns = new float[width];
-            float[] rows = new float[height];
-            for (int y = 0; y < height; y += 2) {
-                for (int x = 0; x < width; x++) {
-                    float difference = difference(with.getPixel(x, y), without.getPixel(x, y));
-                    columns[x] += difference;
-                    rows[y] += difference;
+            // Something moving in the scene, such as the television playing in the emulator's
+            // virtual scene, can change more of a row than a line does. So the grid is shown a few
+            // times, and only what it changed every time counts.
+            float[] columns = null;
+            float[] rows = null;
+            int width = 0;
+            int height = 0;
+            for (int showing = 0; showing < SHOWINGS; showing++) {
+                scenario.onActivity(activity -> activity.getCameraView().setGridEnabled(false));
+                Thread.sleep(FADE_MILLIS);
+                Bitmap without = onScreen(camera);
+                scenario.onActivity(activity -> activity.getCameraView().setGridEnabled(true));
+                Thread.sleep(FADE_MILLIS);
+                Bitmap with = onScreen(camera);
+                if (showing == 0) {
+                    save(with, "grid");
                 }
+                width = with.getWidth();
+                height = with.getHeight();
+                float[][] lines = lines(with, without);
+                columns = columns == null ? lines[0] : lowest(columns, lines[0]);
+                rows = rows == null ? lines[1] : lowest(rows, lines[1]);
             }
             int[] peakColumns = twoPeaks(columns);
             int[] peakRows = twoPeaks(rows);
@@ -287,6 +299,83 @@ public final class GridLevelDeviceTest {
     private static float difference(int a, int b) {
         return Math.abs(Color.red(a) - Color.red(b)) + Math.abs(Color.green(a) - Color.green(b))
                 + Math.abs(Color.blue(a) - Color.blue(b));
+    }
+
+    /**
+     * How much the grid changed each column and row of the preview, columns first: for each,
+     * the median change along it, less that of the columns or rows 4 to 12 pixels either side. A
+     * grid line changes all of its column or row, and is thin; something moving changes only part
+     * of one, and a change across the whole preview changes the neighbours alike.
+     */
+    @NonNull
+    private static float[][] lines(@NonNull Bitmap with, @NonNull Bitmap without) {
+        int width = with.getWidth();
+        int height = with.getHeight();
+        int sampledRows = (height + 1) / 2;
+        float[][] differences = new float[sampledRows][width];
+        for (int y = 0; y < height; y += 2) {
+            for (int x = 0; x < width; x++) {
+                differences[y / 2][x] = difference(with.getPixel(x, y), without.getPixel(x, y));
+            }
+        }
+        float[] columnMedians = new float[width];
+        float[] column = new float[sampledRows];
+        for (int x = 0; x < width; x++) {
+            for (int row = 0; row < sampledRows; row++) {
+                column[row] = differences[row][x];
+            }
+            columnMedians[x] = median(column);
+        }
+        float[] rowMedians = new float[sampledRows];
+        for (int row = 0; row < sampledRows; row++) {
+            rowMedians[row] = median(differences[row]);
+        }
+        float[] sampledRowLines = aboveNeighbours(rowMedians, 2, 6);
+        float[] rows = new float[height];
+        for (int row = 0; row < sampledRows; row++) {
+            rows[row * 2] = sampledRowLines[row];
+        }
+        return new float[][] {aboveNeighbours(columnMedians, 4, 12), rows};
+    }
+
+    /** The lower of each pair of values. */
+    @NonNull
+    private static float[] lowest(@NonNull float[] a, @NonNull float[] b) {
+        float[] lowest = new float[Math.min(a.length, b.length)];
+        for (int i = 0; i < lowest.length; i++) {
+            lowest[i] = Math.min(a[i], b[i]);
+        }
+        return lowest;
+    }
+
+    /**
+     * Each value less the median of its neighbours from {@code near} to {@code far} places either
+     * side, so that what stands out is what is narrower than {@code near}.
+     */
+    @NonNull
+    private static float[] aboveNeighbours(@NonNull float[] values, int near, int far) {
+        float[] standing = new float[values.length];
+        float[] around = new float[2 * (far - near + 1)];
+        for (int i = 0; i < values.length; i++) {
+            int count = 0;
+            for (int distance = near; distance <= far; distance++) {
+                if (i - distance >= 0) {
+                    around[count++] = values[i - distance];
+                }
+                if (i + distance < values.length) {
+                    around[count++] = values[i + distance];
+                }
+            }
+            standing[i] = values[i] - median(Arrays.copyOf(around, count));
+        }
+        return standing;
+    }
+
+    /** The middle value, leaving the values as they were. */
+    private static float median(@NonNull float[] values) {
+        float[] sorted = values.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     /** The two highest peaks, in order, at least a tenth of the length apart. */

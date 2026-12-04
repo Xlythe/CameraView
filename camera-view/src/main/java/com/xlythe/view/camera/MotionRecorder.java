@@ -447,7 +447,8 @@ final class MotionRecorder implements SensorEventListener {
      * @param sensorOrientation the camera sensor's orientation, as Camera2 gives it
      * @param front whether the camera faces the same way as the screen
      * @param timeScale how much longer the movie shows a moment than it took: the capture rate
-     *     over the rate it plays at for slow motion, and 1 otherwise
+     *     over the rate it plays at for slow motion, one over the speed for a time-lapse, and 1
+     *     otherwise
      * @param uprightTurn how far the sensor's picture turns clockwise to stand upright,
      *     unmirrored, as the recording starts
      */

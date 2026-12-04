@@ -1114,7 +1114,7 @@ public final class MediaTags {
 
     /**
      * Which way the camera faced, in degrees clockwise from north, or NaN if it does not say.
-     * North is true north unless the file itself said magnetic.
+     * North is true north unless {@link #isHeadingMagnetic()} says the file named magnetic north.
      */
     @AnyThread
     public float getHeading() {
@@ -1123,6 +1123,28 @@ public final class MediaTags {
             heading = mContainer.heading();
         }
         return Float.isNaN(heading) ? xmpHeading() : heading;
+    }
+
+    /**
+     * Whether {@link #getHeading()} is from magnetic north rather than true north, as the file
+     * says: a camera that knew no location to correct its compass by writes it that way. False
+     * for true north, and for a file with no heading.
+     */
+    @AnyThread
+    public boolean isHeadingMagnetic() {
+        if (mContainer.xmpFirst() && !Float.isNaN(xmpHeading())) {
+            return xmpHeadingMagnetic();
+        }
+        if (!Float.isNaN(mContainer.heading())) {
+            return mContainer.headingMagnetic();
+        }
+        return xmpHeadingMagnetic();
+    }
+
+    /** Whether the packet says its heading is from magnetic north. */
+    private boolean xmpHeadingMagnetic() {
+        return ExifImageContainer.MAGNETIC_NORTH.equals(
+                xmpValue(Xmp.NS_EXIF, "GPSImgDirectionRef"));
     }
 
     /** The heading the packet says, or NaN. */
@@ -1140,34 +1162,50 @@ public final class MediaTags {
      */
     @WorkerThread
     public boolean setHeading(float degrees) {
+        return setHeading(degrees, false);
+    }
+
+    /**
+     * Sets which way the camera faced, in degrees clockwise from magnetic north or from true
+     * north, or removes it for NaN. A compass gives magnetic north; only where the location is
+     * known can it be turned to true north, which is the one maps use.
+     *
+     * @param magnetic whether the heading is from magnetic north, which a picture records as
+     *     Exif's GPSImgDirectionRef "M", rather than true north's "T"
+     * @return false, with nothing changed, if the file cannot keep a heading, which includes an
+     *     infinite one: it has no direction to keep
+     */
+    @WorkerThread
+    public boolean setHeading(float degrees, boolean magnetic) {
         if (!editable() || Float.isInfinite(degrees) || removesFromSidecarFile(
                 Float.isNaN(degrees), !Float.isNaN(mContainer.heading()))) {
             return false;
         }
         try {
             if (mContainer.keeps(MediaContainer.HEADING)) {
-                mContainer.setHeading(degrees);
+                mContainer.setHeading(degrees, magnetic);
                 if (mContainer.xmp().get(Xmp.NS_EXIF, "GPSImgDirection") != null) {
-                    editXmp(xmp -> putHeading(xmp, degrees));
+                    editXmp(xmp -> putHeading(xmp, degrees, magnetic));
                 }
                 return true;
             }
             return !mContainer.hasNativeHome(MediaContainer.HEADING)
-                    && editXmp(xmp -> putHeading(xmp, degrees));
+                    && editXmp(xmp -> putHeading(xmp, degrees, magnetic));
         } catch (IOException e) {
             Log.w(TAG, "Unable to stage the heading", e);
             return false;
         }
     }
 
-    private static void putHeading(@NonNull Xmp xmp, float degrees) {
+    private static void putHeading(@NonNull Xmp xmp, float degrees, boolean magnetic) {
         if (Float.isNaN(degrees)) {
             xmp.remove(Xmp.NS_EXIF, "GPSImgDirection");
             xmp.remove(Xmp.NS_EXIF, "GPSImgDirectionRef");
             return;
         }
         double normalized = ((degrees % 360) + 360) % 360;
-        xmp.set(Xmp.NS_EXIF, "GPSImgDirectionRef", "T");
+        xmp.set(Xmp.NS_EXIF, "GPSImgDirectionRef",
+                magnetic ? ExifImageContainer.MAGNETIC_NORTH : ExifImageContainer.TRUE_NORTH);
         xmp.set(Xmp.NS_EXIF, "GPSImgDirection", Math.round(normalized * 100) + "/100");
     }
 
@@ -1871,7 +1909,7 @@ public final class MediaTags {
         Location location = getLocation();
         complete &= location == null || destination.setLocation(location);
         float heading = getHeading();
-        complete &= Float.isNaN(heading) || destination.setHeading(heading);
+        complete &= Float.isNaN(heading) || destination.setHeading(heading, isHeadingMagnetic());
         int orientation = orientation();
         if (orientation != ExifInterface.ORIENTATION_NORMAL) {
             complete &= destination.setOrientation(rotationOf(orientation),
