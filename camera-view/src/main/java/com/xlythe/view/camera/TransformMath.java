@@ -60,13 +60,35 @@ public final class TransformMath {
     @NonNull
     public static Rect meteringArea(float x, float y, int viewWidth, int viewHeight,
             int relativeCameraOrientation, boolean mirrored, float coefficient) {
+        return meteringArea(x, y, viewWidth, viewHeight, relativeCameraOrientation, mirrored,
+                null /* the view shows the whole frame */, coefficient);
+    }
+
+    /**
+     * {@link #meteringArea(float, float, int, int, int, boolean, float)} for a view that shows a
+     * frame of this shape center-cropped, as the preview does. The point is placed on the part of
+     * the frame the view shows, through the same {@link #centerCrop} the preview and the faces
+     * use, rather than spread over the whole frame as if the view showed all of it.
+     *
+     * @param frame the frame the camera's areas span, in the camera's own orientation, or null
+     *     when the view shows all of it
+     */
+    @NonNull
+    public static Rect meteringArea(float x, float y, int viewWidth, int viewHeight,
+            int relativeCameraOrientation, boolean mirrored, @Nullable RectF frame,
+            float coefficient) {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return new Rect();
         }
 
-        // Across and down the view, from 0 to 1, as the preview would be unmirrored.
-        float across = mirrored ? 1f - x / viewWidth : x / viewWidth;
-        float down = y / viewHeight;
+        // Where the whole frame lies on the view: past its edges where the view crops it.
+        RectF shown = shownFrame(viewWidth, viewHeight, relativeCameraOrientation, frame);
+        // Across and down the frame as shown, from 0 to 1, as the preview would be unmirrored.
+        float across = (x - shown.left) / shown.width();
+        if (mirrored) {
+            across = 1f - across;
+        }
+        float down = (y - shown.top) / shown.height();
         // Then turned back: a quarter turn clockwise puts the frame's left on top and its bottom
         // on the left, so the view's top is the frame's left and its left the frame's bottom.
         float sensorX;
@@ -119,10 +141,26 @@ public final class TransformMath {
     @NonNull
     public static RectF viewArea(@NonNull Rect meteringArea, int viewWidth, int viewHeight,
             int relativeCameraOrientation, boolean mirrored) {
+        return viewArea(meteringArea, viewWidth, viewHeight, relativeCameraOrientation, mirrored,
+                null /* the view shows the whole frame */);
+    }
+
+    /**
+     * {@link #viewArea(Rect, int, int, int, boolean)} for a view that shows a frame of this shape
+     * center-cropped: the inverse of
+     * {@link #meteringArea(float, float, int, int, int, boolean, RectF, float)}.
+     *
+     * @param frame the frame the camera's areas span, in the camera's own orientation, or null
+     *     when the view shows all of it
+     */
+    @NonNull
+    public static RectF viewArea(@NonNull Rect meteringArea, int viewWidth, int viewHeight,
+            int relativeCameraOrientation, boolean mirrored, @Nullable RectF frame) {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return new RectF();
         }
 
+        RectF shown = shownFrame(viewWidth, viewHeight, relativeCameraOrientation, frame);
         float[] corners = {
                 normalize(meteringArea.left), normalize(meteringArea.top),
                 normalize(meteringArea.right), normalize(meteringArea.bottom)};
@@ -149,8 +187,8 @@ public final class TransformMath {
                     down = sensorY;
                     break;
             }
-            corners[i] = (mirrored ? 1f - across : across) * viewWidth;
-            corners[i + 1] = down * viewHeight;
+            corners[i] = shown.left + (mirrored ? 1f - across : across) * shown.width();
+            corners[i + 1] = shown.top + down * shown.height();
         }
 
         // A turn or a flip can swap which corner is which, so they are sorted back into a
@@ -158,6 +196,23 @@ public final class TransformMath {
         RectF area = new RectF(corners[0], corners[1], corners[2], corners[3]);
         area.sort();
         return area;
+    }
+
+    /**
+     * Where a whole frame lies on a view that shows it turned and center-cropped, in view
+     * coordinates: the view itself when there is no frame to crop.
+     */
+    @NonNull
+    private static RectF shownFrame(int viewWidth, int viewHeight,
+            int relativeCameraOrientation, @Nullable RectF frame) {
+        if (frame == null || frame.isEmpty()) {
+            return new RectF(0, 0, viewWidth, viewHeight);
+        }
+        RectF shown = new RectF(frame);
+        // Mirroring leaves where the frame lies unchanged, since it is centered on the view.
+        centerCrop(frame, within360(relativeCameraOrientation), false, viewWidth, viewHeight)
+                .mapRect(shown);
+        return shown;
     }
 
     /** A focus or metering coordinate, from -1000 to 1000, as a share of the frame. */

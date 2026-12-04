@@ -10,11 +10,14 @@ import android.app.Application;
 import android.content.Context;
 import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+
+import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
@@ -31,6 +34,7 @@ import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -39,7 +43,8 @@ import java.util.List;
  * A tap on the preview focuses and meters on the part of the camera's frame shown under the
  * finger, with the lens either way and the screen either way round. Driven on the old camera API,
  * whose documentation gives the matrix from its areas to the view: mirror a user-facing lens,
- * turn by the preview's {@code setDisplayOrientation} angle, then scale -1000..1000 onto the view.
+ * turn by the preview's {@code setDisplayOrientation} angle, then scale -1000..1000 onto the view,
+ * here onto the frame as the preview shows it, center-cropped to fill the view.
  * Every backend maps taps through the same code, with the same turn and mirroring.
  */
 @RunWith(RobolectricTestRunner.class)
@@ -166,7 +171,20 @@ public class CameraViewTapAreaTest {
         Matrix driverToView = new Matrix();
         driverToView.setScale(front ? -1 : 1, 1);
         driverToView.postRotate(displayOrientation);
-        driverToView.postScale(width / 2000f, height / 2000f);
+        // The preview shows the driver's frame center-cropped to fill the view, so -1000 to 1000
+        // spans the frame as shown, which reaches past the view's edges along one axis.
+        RectF frame = areaFrame();
+        float shownWidth = width;
+        float shownHeight = height;
+        if (frame != null) {
+            boolean sideways = displayOrientation % 180 != 0;
+            float frameWidth = sideways ? frame.height() : frame.width();
+            float frameHeight = sideways ? frame.width() : frame.height();
+            float scale = Math.max(width / frameWidth, height / frameHeight);
+            shownWidth = frameWidth * scale;
+            shownHeight = frameHeight * scale;
+        }
+        driverToView.postScale(shownWidth / 2000f, shownHeight / 2000f);
         driverToView.postTranslate(width / 2f, height / 2f);
         Matrix viewToDriver = new Matrix();
         assertTrue(driverToView.invert(viewToDriver));
@@ -187,6 +205,18 @@ public class CameraViewTapAreaTest {
             assertEquals("down, " + where, driver[1], focus.centerY(), 60);
             assertTrue("the metering area holds the focus area, " + where,
                     metering.contains(focus.centerX(), focus.centerY()));
+        }
+    }
+
+    /** The frame the open camera's areas span, as its backend reports it. */
+    @Nullable
+    private RectF areaFrame() {
+        try {
+            Field field = CameraView.class.getDeclaredField("mCameraModule");
+            field.setAccessible(true);
+            return ((ICameraModule) field.get(cameraView)).getAreaFrame();
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
         }
     }
 
