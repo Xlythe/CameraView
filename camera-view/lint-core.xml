@@ -11,5 +11,6 @@
         <ignore path="src/main/java/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java" />
         <ignore path="src/main/java/com/xlythe/view/camera/CameraXFrameAnalyzer.java" />
         <ignore path="src/main/java/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java" />
+        <ignore path="src/main/java/com/xlythe/view/camera/CameraXTextAnalyzer.java" />
     </issue>
 </lint>

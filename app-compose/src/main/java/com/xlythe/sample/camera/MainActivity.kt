@@ -39,14 +39,17 @@ import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timelapse
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -91,6 +94,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
@@ -124,6 +129,12 @@ enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
     VIEWER("Media Demo"),
     EDITOR("Edit", inDrawer = false)
 }
+
+/**
+ * The time-lapse speeds the speed button steps through, starting from a normal recording: a crowd
+ * at ten times, clouds at thirty, a sunset at a hundred and twenty.
+ */
+private val TIME_LAPSE_SPEEDS = listOf(1, 10, 30, 120)
 
 /**
  * MainActivity showcases a multi-screen Jetpack Compose application mirroring the Java sample.
@@ -265,6 +276,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * What to tell the user about a picture that failed, and what they can do about it, or null when
+ * there is nothing to tell: a cancelled capture was called off by the user (rejecting it, or
+ * taking another) or by the screen going away, so it is no news to them.
+ */
+private fun describe(error: CameraError): String? = when (error) {
+    is CameraError.UnsupportedFeature -> "This camera can't do that"
+    is CameraError.StorageFull -> "Storage is full"
+    is CameraError.CameraDisconnected -> "The camera disconnected"
+    is CameraError.PermissionDenied -> "Needs ${error.permission.substringAfterLast('.')}"
+    is CameraError.CameraBusy -> "Another app is using the camera"
+    is CameraError.Cancelled -> null
+    is CameraError.Unknown -> "Capture failed"
+}
+
 /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
 private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 
@@ -272,6 +298,7 @@ private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     // Hoisted and saved, so the lens, zoom, picture format and motion photo survive a rotation.
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
@@ -300,6 +327,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    val recordingPaused = cameraState?.isRecordingPaused == true
+    // Pausing keeps one file going, as Samsung's and Pixel's camera apps do.
+    val canPauseRecording = recording && cameraState?.isRecordingPauseSupported == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -378,12 +408,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     modifier = Modifier.fillMaxSize(),
                     onGesture = { cameraController.toggleCamera() },
                     onImageConfirmation = { uiStatusText = "Confirm Image?" },
-                    onImageSaved = { uri ->
-                        uiStatusText = "Saved: $uri"
-                        lastSaved = uri
-                        Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
-                    },
-                    onImageCaptureFailed = { uiStatusText = "Capture Failed" },
+                    // The shutter button reports its own pictures; this also hears the ones the
+                    // volume keys take, so the viewer opens the newest either way.
+                    onImageSaved = { uri -> lastSaved = uri },
                     onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
                 )
@@ -429,10 +456,35 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     )
                 }
 
+                if (canPauseRecording) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (recordingPaused) cameraController.resumeRecording() else cameraController.pauseRecording()
+                        }
+                    ) {
+                        Icon(
+                            if (recordingPaused) Icons.Default.FiberManualRecord else Icons.Default.Pause,
+                            contentDescription = if (recordingPaused) "Resume recording" else "Pause recording"
+                        )
+                    }
+                }
+
                 Button(
                     onClick = {
                         uiStatusText = "Capturing..."
-                        cameraController.takePicture()
+                        scope.launch {
+                            when (val result = cameraController.capturePicture()) {
+                                is CaptureResult.Success -> {
+                                    uiStatusText = "Saved: ${result.uri}"
+                                    lastSaved = result.uris.last()
+                                    Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                                }
+                                // An empty status hides the status line, which clears
+                                // "Capturing..." when there is nothing to report.
+                                is CaptureResult.Failure ->
+                                    uiStatusText = describe(result.error) ?: ""
+                            }
+                        }
                     },
                     enabled = cameraState != null,
                     shape = RoundedCornerShape(20.dp),
@@ -495,22 +547,34 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (slowMotionFrameRates.isNotEmpty()) {
-                    // Read when a recording starts, so it is fixed while one is under way.
-                    TextButton(
-                        onClick = {
+                // One button for the speed of the next recording: up through the time-lapse
+                // speeds, then down through the slow-motion rates this lens has, then back to
+                // normal. It is read when a recording starts, so it is fixed while one is under way.
+                TextButton(
+                    onClick = {
+                        if (slowMotion != 0) {
                             val next = slowMotionFrameRates.indexOf(slowMotion) + 1
                             settings.slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
-                        },
-                        enabled = !recording
-                    ) {
-                        Icon(Icons.Default.SlowMotionVideo, contentDescription = "Recording speed", modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                        } else {
+                            val next = TIME_LAPSE_SPEEDS.firstOrNull { it > settings.timeLapseSpeed }
+                            settings.timeLapseSpeed = next ?: TIME_LAPSE_SPEEDS[0]
+                            if (next == null) {
+                                settings.slowMotionFrameRate = slowMotionFrameRates.firstOrNull() ?: 0
+                            }
+                        }
+                    },
+                    enabled = !recording
+                ) {
+                    Icon(
+                        if (slowMotion != 0) Icons.Default.SlowMotionVideo else Icons.Default.Timelapse,
+                        contentDescription = "Recording speed",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        if (slowMotion != 0) "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x" else "${settings.timeLapseSpeed}x",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 if (motionPhotoSupported) {
                     IconToggleButton(

@@ -309,7 +309,7 @@ public class MediaStoreSaverTest {
     private List<Uri> save(List<File> files, boolean isVideo) throws InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<List<Uri>> result = new AtomicReference<>();
-        MediaStoreSaver.save(context, files, isVideo, uris -> {
+        MediaStoreSaver.save(context, files, isVideo, (uris, error) -> {
             result.set(uris);
             done.countDown();
         });
