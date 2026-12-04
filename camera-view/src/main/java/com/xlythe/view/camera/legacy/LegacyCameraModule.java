@@ -21,6 +21,7 @@ import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.xlythe.view.camera.Barcode;
@@ -1245,8 +1246,10 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         try {
+            long pausedNs = SystemClock.elapsedRealtimeNanos();
             mVideoRecorder.pause();
             mRecordingPaused = true;
+            onRecorderPaused(pausedNs);
         } catch (IllegalStateException e) {
             Log.e(TAG, "Unable to pause the recording", e);
         }
@@ -1259,8 +1262,10 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         try {
+            long resumedNs = SystemClock.elapsedRealtimeNanos();
             mVideoRecorder.resume();
             mRecordingPaused = false;
+            onRecorderResumed(resumedNs, MEDIA_RECORDER_PAUSE_KEPT_NS);
         } catch (IllegalStateException e) {
             Log.e(TAG, "Unable to resume the recording", e);
         }

@@ -24,6 +24,7 @@ import android.media.FakeImage;
 import android.media.ImageReader;
 import android.os.Build;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
@@ -49,6 +50,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.MotionRecorderAccess;
 import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
@@ -79,6 +81,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 
 
@@ -396,7 +399,8 @@ public class CameraXHarnessTest {
     /**
      * Pausing reaches CameraX's recording, once each way however often it is asked, and with no
      * recording there is nothing to pause. No recording can start here (see the class comment),
-     * so a stand-in takes the place of CameraX's.
+     * so a stand-in takes the place of CameraX's. The camera's motion leaves the pause out as
+     * CameraX's Recorder leaves out its frames: all of it.
      */
     private static void exerciseRecordingPause(CameraXModule module) {
         assertTrue("CameraX pauses on every API level it runs on",
@@ -406,16 +410,27 @@ public class CameraXHarnessTest {
 
         Recording recording = mock(Recording.class);
         ReflectionHelpers.setField(module, "mVideoRecording", recording);
+        MotionRecorderAccess.startRecordingMotion(module);
         try {
+            long before = SystemClock.elapsedRealtimeNanos();
+            MotionRecorderAccess.read(module, before);
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10));
+            long paused = SystemClock.elapsedRealtimeNanos();
             module.pauseRecording();
             module.pauseRecording();
             verify(recording, times(1)).pause();
             assertTrue(module.isRecordingPaused());
+            ShadowSystemClock.advanceBy(Duration.ofMillis(200));
+            MotionRecorderAccess.read(module, paused + 100_000_000L);
 
+            long resumed = SystemClock.elapsedRealtimeNanos();
             module.resumeRecording();
             module.resumeRecording();
             verify(recording, times(1)).resume();
             assertFalse(module.isRecordingPaused());
+            MotionRecorderAccess.read(module, resumed + 50_000_000L);
+            assertArrayEquals(new long[] {before, paused + 50_000_000L},
+                    MotionRecorderAccess.takeReadingTimes(module));
         } finally {
             ReflectionHelpers.setField(module, "mVideoRecording", null);
             ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
