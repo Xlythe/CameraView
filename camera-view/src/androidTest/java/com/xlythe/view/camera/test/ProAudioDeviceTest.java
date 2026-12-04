@@ -146,11 +146,15 @@ public final class ProAudioDeviceTest {
         assertEquals(-12.04f, level[0], 0.5f);
         assertEquals(-15.05f, level[1], 0.5f);
         Log.i(TAG, backend + String.format(Locale.US, " file: sound %.2f dBFS RMS over %d ms,"
-                + " movie %d ms, sound track %d ms", recorded.rmsDbfs, recorded.decodedMillis,
-                recorded.videoMillis, recorded.audioMillis));
+                + " movie %d ms, sound track %d ms, its frames %d ms", recorded.rmsDbfs,
+                recorded.decodedMillis, recorded.videoMillis, recorded.audioMillis,
+                recorded.framesMillis));
         assertEquals(-15.05, recorded.rmsDbfs, 1.0);
         assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
                 + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+        assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
+                + recorded.videoMillis,
+                Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
     }
 
     /** Muted, the file keeps a sound track, silent. */
@@ -158,11 +162,15 @@ public final class ProAudioDeviceTest {
     public void muteKeepsASilentTrack() throws Exception {
         Recorded recorded = record(new Tone(1000), camera -> camera.setAudioMuted(true));
         Log.i(TAG, backend + String.format(Locale.US, " muted file: sound %.2f dBFS RMS over"
-                + " %d ms, sound track %d ms of a %d ms movie", recorded.rmsDbfs,
-                recorded.decodedMillis, recorded.audioMillis, recorded.videoMillis));
+                + " %d ms, sound track %d ms of a %d ms movie, its frames %d ms",
+                recorded.rmsDbfs, recorded.decodedMillis, recorded.audioMillis,
+                recorded.videoMillis, recorded.framesMillis));
         assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
-        assertTrue("a sound track as long as the movie",
-                Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+        assertTrue("a sound track as long as the movie: " + recorded.audioMillis + " against "
+                + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+        assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
+                + recorded.videoMillis,
+                Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
     }
 
     /** Wind reduction takes a 40 Hz rumble down by 25 dB or more. */
@@ -194,6 +202,12 @@ public final class ProAudioDeviceTest {
 
         /** How long the sound track says it is. */
         long audioMillis;
+
+        /**
+         * How long the sound track's frames play, counted from them: what Android 9's extractor
+         * says the track lasts, where later ones say what its edit plays.
+         */
+        long framesMillis;
 
         /** How long the video track says it is. */
         long videoMillis;
@@ -298,6 +312,7 @@ public final class ProAudioDeviceTest {
         boolean inputDone = false;
         int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        long frames = 0;
         while (true) {
             if (!inputDone) {
                 int index = decoder.dequeueInputBuffer(10_000);
@@ -311,6 +326,7 @@ public final class ProAudioDeviceTest {
                     } else {
                         decoder.queueInputBuffer(index, 0, size, extractor.getSampleTime(), 0);
                         extractor.advance();
+                        frames++;
                     }
                 }
             }
@@ -334,6 +350,8 @@ public final class ProAudioDeviceTest {
         decoder.stop();
         decoder.release();
         extractor.release();
+        // Every AAC LC frame holds 1024 samples a channel.
+        result.framesMillis = frames * 1024 * 1000 / rate;
         int total = 0;
         for (short[] chunk : chunks) {
             total += chunk.length;
