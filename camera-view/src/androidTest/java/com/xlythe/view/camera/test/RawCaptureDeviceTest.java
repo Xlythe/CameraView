@@ -31,9 +31,8 @@ import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
-import java.io.DataInputStream;
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -164,29 +163,47 @@ public final class RawCaptureDeviceTest {
      * Whether a file is a TIFF whose first directory carries DNGVersion, which is what makes a
      * TIFF a DNG. Read by hand, because ExifInterface only looks for that tag in the Exif
      * directory, where DngCreator does not put it.
+     *
+     * <p>The directory is read wherever the header points. DngCreator writes it at the start,
+     * and an edit to the tags, such as the conditions the capture was taken in, writes a new one
+     * at the end.</p>
      */
     private static boolean hasDngVersion(@NonNull File file) throws Exception {
-        byte[] bytes = new byte[(int) Math.min(file.length(), 64 * 1024)];
-        try (DataInputStream input = new DataInputStream(new FileInputStream(file))) {
-            input.readFully(bytes);
-        }
-        ByteBuffer buffer = ByteBuffer.wrap(bytes);
-        if (bytes[0] == 'I' && bytes[1] == 'I') {
-            buffer.order(ByteOrder.LITTLE_ENDIAN);
-        } else if (bytes[0] != 'M' || bytes[1] != 'M') {
-            return false;
-        }
-        if (buffer.getShort(2) != 42) {
-            return false;
-        }
-        int directory = buffer.getInt(4);
-        int entries = buffer.getShort(directory) & 0xFFFF;
-        for (int i = 0; i < entries; i++) {
-            if ((buffer.getShort(directory + 2 + i * 12) & 0xFFFF) == TAG_DNG_VERSION) {
-                return true;
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            byte[] header = new byte[8];
+            input.readFully(header);
+            ByteOrder order;
+            if (header[0] == 'I' && header[1] == 'I') {
+                order = ByteOrder.LITTLE_ENDIAN;
+            } else if (header[0] == 'M' && header[1] == 'M') {
+                order = ByteOrder.BIG_ENDIAN;
+            } else {
+                return false;
             }
+            ByteBuffer buffer = ByteBuffer.wrap(header).order(order);
+            if (buffer.getShort(2) != 42) {
+                return false;
+            }
+            long directory = buffer.getInt(4) & 0xFFFFFFFFL;
+            if (directory + 2 > input.length()) {
+                return false;
+            }
+            Log.i(TAG, "IFD0 of " + file.getName() + " is at " + directory + " of "
+                    + input.length() + " bytes");
+            byte[] count = new byte[2];
+            input.seek(directory);
+            input.readFully(count);
+            byte[] entries = new byte[(ByteBuffer.wrap(count).order(order).getShort() & 0xFFFF)
+                    * 12];
+            input.readFully(entries);
+            ByteBuffer table = ByteBuffer.wrap(entries).order(order);
+            for (int i = 0; i < entries.length; i += 12) {
+                if ((table.getShort(i) & 0xFFFF) == TAG_DNG_VERSION) {
+                    return true;
+                }
+            }
+            return false;
         }
-        return false;
     }
 
     /** Every size DngCreator could have written, across the cameras on this device. */

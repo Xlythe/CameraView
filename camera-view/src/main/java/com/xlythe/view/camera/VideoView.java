@@ -24,6 +24,7 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -31,6 +32,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
@@ -75,8 +77,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     private int mVideoOrientation;
     // The last known info about the video being mirrored.
     private boolean mVideoMirrored;
-    /** Whether the video is letterboxed inside the view rather than filling it. */
-    private boolean mFitsInside;
+    /**
+     * Where the upright video is placed: where ImageView places a picture of its size for the
+     * same scale type. It fills the view, cropped evenly, until told otherwise.
+     */
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.CENTER_CROP;
     /** Hears whether a file or uri is ready to play. */
     @Nullable private PrepareListener mPrepareListener;
     /** Shows an HDR file as HDR, on the TextureView, where the display can. */
@@ -86,6 +92,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Whether the file now playing was prepared, so a later error is told from failing to open. */
     private boolean mPreparedFile;
+    /**
+     * Where the file is to show once it is prepared, in milliseconds from its start, asked for
+     * with {@link #seekTo} before then; or {@link #NO_SEEK} to show its first frame.
+     */
+    private long mPendingSeekMs = NO_SEEK;
     /** The volume asked for with {@link #setVolume}, which unmuting goes back to. */
     private float mVolume = 1f;
     /** Whether M has silenced the sound. */
@@ -127,11 +138,26 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     };
 
     /**
+     * Whether the uri now playing is a live feed, over the network and with no end, which has no
+     * first frame to seek to and plays only from now.
+     */
+    private boolean mLive;
+
+    /**
+     * The uri schemes the platform's player fetches over the network: a file or an HLS playlist
+     * over HTTP, and RTSP, which most IP and security cameras speak.
+     */
+    private static final String[] NETWORK_SCHEMES = {"http", "https", "rtsp"};
+
+    /**
      * The error MediaPlayer sends, as {@code what}, for a call made in a state that does not allow
      * it: the native status INVALID_OPERATION, which calls such as getDuration report as an error
      * event rather than an exception.
      */
     private static final int INVALID_OPERATION = -38;
+
+    /** What {@link #mPendingSeekMs} holds while no seek waits for the file to be prepared. */
+    private static final long NO_SEEK = -1;
 
     // ---------- File ----------
 
@@ -264,6 +290,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /**
      * Plays a video by uri rather than by file, such as the content uri
      * {@link CameraView.OnVideoCapturedListener#onVideoSaved(Uri)} reports.
+     *
+     * <p>A uri can also be a feed over the network, as far as the platform's player goes: an
+     * {@code http} or {@code https} file or HLS playlist, or an {@code rtsp} camera. That needs
+     * the {@code INTERNET} permission, and plain {@code http} needs cleartext traffic allowed
+     * too. A live feed has no first frame to show before it plays, so it shows nothing until
+     * {@link #play()}, and then plays from now.</p>
      */
     public void setUri(@Nullable Uri uri) {
         if (Objects.equals(uri, mUri) && mFile == null && mInputType == InputType.FILE) {
@@ -408,13 +440,32 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /**
      * Letterboxes the video inside the view, all of it showing, rather than filling the view and
      * cropping what overflows, which is the default.
+     *
+     * @deprecated Use {@link #setScaleType}: FIT_CENTER letterboxes and CENTER_CROP fills.
      */
+    @Deprecated
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void setFitsInside(boolean fitsInside) {
-        mFitsInside = fitsInside;
+        setScaleType(fitsInside ? ImageView.ScaleType.FIT_CENTER
+                : ImageView.ScaleType.CENTER_CROP);
+    }
+
+    /**
+     * Places the upright video where {@link ImageView} places a picture of its size for a scale
+     * type, mirrored as asked. CENTER_CROP, filling the view, until told otherwise.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        mScaleType = scaleType;
         if (mVideoWidth > 0 && mVideoHeight > 0) {
             transformPreview(mVideoWidth, mVideoHeight, mVideoOrientation, mVideoMirrored);
         }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public ImageView.ScaleType getScaleType() {
+        return mScaleType;
     }
 
     private void notifyPrepareFailed() {
@@ -453,6 +504,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // takes to parse, so neither belongs on the thread drawing the UI. Read the metadata on a
         // worker, then configure the player and let it prepare asynchronously.
         int generation = ++mPrepareGeneration;
+        if (file == null && isNetworkUri(uri)) {
+            // A feed over the network has no container to read ahead of the player: the
+            // retriever cannot open RTSP or a live playlist, and would hold the worker for as long
+            // as the network takes. The player reports the size once it knows it.
+            startPreparing(null, uri, surfaceTexture, VideoMetadata.UNKNOWN, generation);
+            return;
+        }
         prepareExecutor().execute(() -> {
             VideoMetadata metadata = readMetadata(file, uri);
             mMainHandler.post(() -> {
@@ -472,6 +530,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Container dimensions, already corrected for the rotation recorded in the file. */
     private static final class VideoMetadata {
+        /** What is known of a feed before the player has read it: nothing. */
+        static final VideoMetadata UNKNOWN = new VideoMetadata(0, 0, false);
+
         /** The width the video shows at, upright. */
         final int width;
         /** The height the video shows at, upright. */
@@ -558,6 +619,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         ensureMediaPlayer();
         transformPreview(metadata.width, metadata.height);
         holdHdr(metadata.hdr);
+        mLive = false;
 
         closePreparingInputStream();
         Surface surface = new Surface(surfaceTexture);
@@ -584,6 +646,17 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                 mMediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             }
             mPreparedFile = false;
+            if (metadata == VideoMetadata.UNKNOWN) {
+                // A feed's size comes from the player, and can change as an adaptive stream
+                // switches quality.
+                mMediaPlayer.setOnVideoSizeChangedListener((mediaPlayer, width, height) -> {
+                    if (generation == mPrepareGeneration && width > 0 && height > 0) {
+                        transformPreview(width, height);
+                    }
+                });
+            } else {
+                mMediaPlayer.setOnVideoSizeChangedListener(null);
+            }
             mMediaPlayer.setOnPreparedListener(mediaPlayer -> {
                 mediaPlayer.setOnPreparedListener(null);
                 closePreparingInputStream();
@@ -591,7 +664,14 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
                     return;
                 }
                 mPreparedFile = true;
-                seekToFirstFrame();
+                mLive = isLive(uri, mediaPlayer);
+                long pendingSeekMs = mPendingSeekMs;
+                mPendingSeekMs = NO_SEEK;
+                if (pendingSeekMs == NO_SEEK) {
+                    seekToFirstFrame();
+                } else {
+                    showFrame(pendingSeekMs);
+                }
                 if (mIsPlaying) {
                     playFile();
                 }
@@ -626,6 +706,36 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             notifyPrepareFailed();
         } finally {
             surface.release();
+        }
+    }
+
+    /** Whether a uri is fetched over the network, as a file, an HLS playlist or an RTSP feed. */
+    @VisibleForTesting
+    static boolean isNetworkUri(@Nullable Uri uri) {
+        String scheme = uri == null ? null : uri.getScheme();
+        if (scheme == null) {
+            return false;
+        }
+        for (String network : NETWORK_SCHEMES) {
+            if (network.equalsIgnoreCase(scheme)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a prepared uri is a live feed: one over the network the player gives no duration,
+     * as it does for an RTSP camera or a live HLS playlist.
+     */
+    private static boolean isLive(@Nullable Uri uri, @NonNull MediaPlayer player) {
+        if (!isNetworkUri(uri)) {
+            return false;
+        }
+        try {
+            return player.getDuration() <= 0;
+        } catch (IllegalStateException e) {
+            return true;
         }
     }
 
@@ -721,8 +831,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // has gone away, and drop the descriptor it was holding open.
         mPrepareGeneration++;
         closePreparingInputStream();
-        // Whatever plays next is prepared first.
+        // Whatever plays next is prepared first, from its start unless it is asked otherwise.
         mPreparedFile = false;
+        mPendingSeekMs = NO_SEEK;
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
@@ -824,21 +935,70 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             // Preparing shows the first frame itself, and the player cannot seek until then.
             return;
         }
-        ensureMediaPlayer();
+        if (mLive) {
+            // A live feed has only now: seeking fails, and the start before it would play the
+            // feed while paused.
+            return;
+        }
+        showFrame(1);
+    }
 
+    /**
+     * Shows a moment of the file or uri, from its start, such as where an editor's playhead is:
+     * the frame at that moment from Android 8, and the sync frame before it on older versions. A
+     * playing video plays on from there.
+     *
+     * <p>It can be asked as soon as the file is set. Asked before the file is prepared, the latest
+     * moment asked for is kept and shown once it is, because the player cannot seek until then. A
+     * stream, which plays live, cannot seek, and is left where it is.</p>
+     */
+    @UiThread
+    public void seekTo(long time, @NonNull TimeUnit unit) {
+        if (DEBUG) Log.d(TAG, "seekTo(" + time + " " + unit + ")");
+        if (mInputType != InputType.FILE) {
+            return;
+        }
+        long timeMs = Math.max(0, unit.toMillis(time));
+        if (!mPreparedFile) {
+            mPendingSeekMs = timeMs;
+            return;
+        }
+        ensureMediaPlayer();
+        try {
+            seekPlayer(Objects.requireNonNull(mMediaPlayer), timeMs);
+        } catch (IllegalStateException e) {
+            if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /**
+     * Shows a prepared file's frame at a moment: started, so its surface is drawn, and paused
+     * again once the seek lands unless the video is to play.
+     */
+    private void showFrame(long timeMs) {
+        ensureMediaPlayer();
         try {
             Objects.requireNonNull(mMediaPlayer).setOnSeekCompleteListener(mediaPlayer -> {
                 if (DEBUG) Log.d(TAG, "Seek completed");
-                mMediaPlayer.setOnSeekCompleteListener(null);
+                mediaPlayer.setOnSeekCompleteListener(null);
                 if (!mIsPlaying) {
                     mediaPlayer.pause();
                 }
             });
             mMediaPlayer.start();
-            mMediaPlayer.seekTo(1);
+            seekPlayer(mMediaPlayer, timeMs);
             mMediaPlayer.setLooping(isLooping());
         } catch (IllegalStateException e) {
             if (DEBUG) e.printStackTrace();
+        }
+    }
+
+    /** Seeks a player to a moment: to its exact frame where the platform can. */
+    private static void seekPlayer(@NonNull MediaPlayer player, long timeMs) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            player.seekTo(timeMs, MediaPlayer.SEEK_CLOSEST);
+        } else {
+            player.seekTo((int) Math.min(Integer.MAX_VALUE, timeMs));
         }
     }
 
@@ -1136,12 +1296,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /**
-     * Fits the video to the view, upright and filling it.
+     * Places the video in the view upright, by the scale type.
      *
-     * <p>The same centre-crop every camera preview in this library goes through, rather than a
-     * second copy of the arithmetic: this method used to hand-roll the scale, the translation and
-     * the rotation, down to a one-pixel correction for the difference between 90 and 270 degrees,
-     * and it got a different answer from the previews it sat next to.</p>
+     * <p>It is turned upright by the same arithmetic every camera preview in this library goes
+     * through, rather than a second copy of it: this method used to hand-roll the scale, the
+     * translation and the rotation, down to a one-pixel correction for the difference between 90
+     * and 270 degrees, and it got a different answer from the previews it sat next to.</p>
      *
      * @param cameraOrientation how far the video has to be rotated to be upright
      * @param flipped whether the video was recorded mirrored, as a front camera records it
@@ -1165,9 +1325,8 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         boolean mirrored = flipped != isMirrored();
         RectF whole = new RectF(0f, 0f, videoWidth, videoHeight);
         int rotation = TransformMath.within360(cameraOrientation);
-        mTextureView.setTransform(TransformMath.asTextureTransform(mFitsInside
-                ? TransformMath.centerInside(whole, rotation, mirrored, viewWidth, viewHeight)
-                : TransformMath.centerCrop(whole, rotation, mirrored, viewWidth, viewHeight),
+        mTextureView.setTransform(TransformMath.asTextureTransform(
+                TransformMath.place(whole, rotation, mirrored, viewWidth, viewHeight, mScaleType),
                 videoWidth, videoHeight, viewWidth, viewHeight));
     }
 

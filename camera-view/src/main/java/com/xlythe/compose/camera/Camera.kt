@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.DisplayListener
 import android.net.Uri
@@ -15,12 +16,17 @@ import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import androidx.annotation.RawRes
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -31,7 +37,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.ICameraModule
@@ -39,8 +47,11 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val TAG = "Camera"
 
@@ -60,7 +71,26 @@ enum class Flash {
 
 enum class LensFacing {
     BACK,
-    FRONT
+    FRONT,
+    /**
+     * A camera plugged into the device, such as a USB webcam, where the device offers one to
+     * apps. [CameraController.hasCamera] says whether one is plugged in now.
+     */
+    EXTERNAL
+}
+
+/** A gesture on the preview that [Camera] reports to onGesture once it is in gestures. */
+enum class Gesture {
+    /**
+     * A swipe up or down across the preview, at least a tenth of its height and mostly vertical.
+     * Samsung's camera switches between the front and back cameras on it.
+     */
+    SWIPE_VERTICAL,
+    /**
+     * Two taps in quick succession at about the same place, on which Instagram and Snapchat switch
+     * cameras. The first tap still focuses; the second only reports the gesture.
+     */
+    DOUBLE_TAP
 }
 
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
@@ -196,10 +226,20 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
+    val isSubjectTrackingSupported: Boolean = false
 )
 
 interface CameraController {
+    /**
+     * What the camera can do and what it is doing, or null while it is closed, read as state so
+     * a composable reading it recomposes when it changes. The controller [rememberCameraController]
+     * makes publishes it while a [Camera] shows it; one written before this existed has none.
+     */
+    val state: CameraState?
+        get() = null
+
     /**
      * Takes a picture and files it where the gallery looks, reporting it to [Camera]'s
      * onImageSaved. Only this overload files into MediaStore. Below API 29 that needs
@@ -208,6 +248,20 @@ interface CameraController {
      */
     fun takePicture()
     fun takePicture(file: File)
+
+    /**
+     * Takes a picture and suspends until it is written or has failed: a [CaptureResult.Success]
+     * with where it went and its metadata, or a [CaptureResult.Failure] with the
+     * [com.xlythe.view.camera.CameraError] that says why. Given a [file], the picture is written
+     * there; without one it is filed where the gallery looks, as takePicture() does. With image
+     * confirmation on, it resumes once the picture is confirmed or rejected. [Camera]'s image
+     * callbacks hear of the picture too.
+     *
+     * Cancelling the call stops the wait, not the picture. A controller written before this
+     * existed reports [com.xlythe.view.camera.CameraError.UnsupportedFeature].
+     */
+    suspend fun capturePicture(file: File? = null): CaptureResult =
+        CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot capture"))
 
     /**
      * Takes up to [count] pictures in quick succession and files each where the gallery looks, as
@@ -242,6 +296,12 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
+     * then calls [Camera]'s onCountdownCancelled. Does nothing when nothing is counting down.
+     */
+    fun cancelCapture() {}
+
+    /**
      * Records a video and files it where the gallery looks, reporting it to [Camera]'s
      * onVideoSaved. Only this overload files into MediaStore. Below API 29 that needs
      * WRITE_EXTERNAL_STORAGE, and without it onVideoCaptureFailed is called instead.
@@ -253,6 +313,18 @@ interface CameraController {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     fun startRecording(file: File)
     fun stopRecording()
+
+    /**
+     * Records a video and suspends until the recording ends, at [stopRecording] or a duration or
+     * size limit, and is written or has failed, as [capturePicture] reports a picture. Given a
+     * [file], the video is written there; without one it is filed where the gallery looks.
+     *
+     * Cancelling the call stops the wait, not the recording. A controller written before this
+     * existed reports [com.xlythe.view.camera.CameraError.UnsupportedFeature].
+     */
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    suspend fun recordVideo(file: File? = null): CaptureResult =
+        CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot record"))
 
     /**
      * A stream carries audio as well as video, so it needs the microphone too - the implementation
@@ -270,6 +342,24 @@ interface CameraController {
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     fun stream(params: VideoStream.Params): VideoStream? = null
     fun toggleCamera()
+
+    /**
+     * Whether the device has a camera facing that way now. [LensFacing.EXTERNAL] is true while a
+     * camera is plugged in that the device offers to apps. Read in a composition, it recomposes
+     * when a camera is plugged in or out, so a lens picker offers what is there.
+     */
+    fun hasCamera(lensFacing: LensFacing): Boolean = false
+
+    /**
+     * Whether a second [Camera] on the [other] lens can open beside this one, with both showing
+     * their previews and each able to record or stream at the same time. Ask before showing the
+     * second one: where this is false, it may not open, or may take this one's camera.
+     *
+     * False where both could preview but only one could record at a time, and for this camera's
+     * own lens or one the device lacks. While both are open, each streams at most a 720p preview
+     * and 1440p pictures and recordings. Open the second before this one starts recording.
+     */
+    fun canStreamWith(other: LensFacing): Boolean = false
     fun confirmPicture()
     fun confirmVideo()
 
@@ -279,6 +369,57 @@ interface CameraController {
     /** Discards a video awaiting confirmation, deleting its file. */
     fun rejectVideo()
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
+
+    /**
+     * Starts reporting the codes the camera can see, as the overload without the barcode
+     * highlight's callbacks does, and hears what the highlight does with them.
+     *
+     * Both callbacks run on the main thread, and only while the camera's
+     * barcodeHighlightEnabled is on.
+     *
+     * @param onBarcodeChosen called as a code is chosen and lifts out of the scene: the only one
+     *     in view once it holds still, or the one tapped
+     * @param onBarcodeDismissed called as that code is put back, by [dismissBarcode], a tap beside
+     *     it, or turning the highlight off
+     */
+    fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) = enterBarcodeScanner(listener, *formats)
+
+    /**
+     * Starts reporting the codes the camera can see, hears what the barcode highlight does with
+     * them, as the overload with onBarcodeChosen and onBarcodeDismissed does, and offers actions
+     * beside the code it lifts.
+     *
+     * Every callback runs on the main thread, and all but [listener] only while the camera's
+     * barcodeHighlightEnabled is on.
+     *
+     * @param onCreateBarcodeActions called as a code is chosen, after onBarcodeChosen, to add an
+     *     item to the menu for each action to offer for it. Each grows out of the lifted code as a
+     *     round button drawn with the item's icon, beside it where there is room. Nothing is drawn
+     *     as text: the item's content description, or else its title, is what accessibility
+     *     services read out. Items with no icon, and any that don't fit in a row, are left out.
+     * @param onBarcodeActionClicked called as one of those actions is pressed, returning whether
+     *     it was handled. If not, the item's intent, if it has one, is started. The code stays up
+     *     until [dismissBarcode], or a tap beside it.
+     */
+    fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) = enterBarcodeScanner(listener, onBarcodeChosen, onBarcodeDismissed, *formats)
+
+    /**
+     * Puts the code the barcode highlight lifted back where it sits in the scene. Does nothing
+     * if none is lifted.
+     */
+    fun dismissBarcode() {}
     fun exitBarcodeScanner()
 
     /**
@@ -319,6 +460,22 @@ interface CameraController {
     fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean
+
+    /**
+     * Makes a tap on the preview follow what it lands on, keeping focus and exposure on it, or
+     * focus once again when [onTracked] is null.
+     *
+     * [onTracked] hears where the subject is, in the preview's coordinates, each time it is found
+     * in a new frame, and [onLost] once it is gone. Nothing is drawn over the preview, so an app
+     * that wants a box draws its own. [CameraState.isSubjectTrackingSupported] says in advance
+     * whether a tap can follow anything on this camera.
+     *
+     * A controller written before this existed calls neither, as a camera that cannot track does.
+     */
+    fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit = {}
+    ) {}
 
     /**
      * Sweeps a panorama or a photosphere, with the guide drawn over the preview, and files it
@@ -376,6 +533,23 @@ interface CameraController {
     fun exitBackgroundReplacement()
 
     /**
+     * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
+     * frameRenderer, or with null stops painting it and draws through the frameRenderer again.
+     * Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see [FaceMask]. The model loads off the main thread, so faces are masked a moment after the
+     * call, and a model MediaPipe refuses takes the mask off again.
+     *
+     * @return whether the mask is now as asked: true once null clears it. Returns false,
+     *     changing nothing, while [startFrameAnalysis], the barcode scanner or a background
+     *     replacement is running, since they read the same frames. False also on a camera that
+     *     cannot draw frames, which [CameraState.isFrameEffectSupported] says in advance, below
+     *     API 24, and where MediaPipe or the mask's model is missing.
+     * @throws IllegalStateException if a mask is given while the camera is not open
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    fun applyFaceMask(mask: FaceMask?): Boolean = false
+
+    /**
      * Hands the camera a key, as a phone's camera app hears them: the camera key, Space, Enter
      * and a headset's button take a picture, held they do what [setKeyHoldAction] says, and the
      * volume keys do the same once [setVolumeKeysEnabled] turns them on. Pass on what
@@ -404,7 +578,9 @@ private class CameraControllerImpl(
      * the camera rather than announced by it, so nothing else would notice that a recording has
      * started, or that a lens switch has left another camera's capabilities published.
      */
-    private val onCameraStateChanged: () -> Unit
+    private val onCameraStateChanged: () -> Unit,
+    /** Counts cameras being plugged in or out, read by [hasCamera] to be recomposed by it. */
+    private val camerasChanged: MutableIntState = mutableIntStateOf(0)
 ) : CameraController {
     private fun getView(): CameraView? {
         return viewProvider()
@@ -470,6 +646,35 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for stopBurst")
     }
 
+    override suspend fun capturePicture(file: File?): CaptureResult {
+        val view = getView() ?: return CaptureResult.Failure(
+            CameraError.Cancelled("The camera has left the composition"))
+        return view.capturePicture(file)
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override suspend fun recordVideo(file: File?): CaptureResult {
+        val view = getView() ?: return CaptureResult.Failure(
+            CameraError.Cancelled("The camera has left the composition"))
+        return suspendCancellableCoroutine { continuation ->
+            val listener =
+                CameraView.OnCaptureResultListener { result -> continuation.resume(result) }
+            if (file == null) view.startRecording(listener) else view.startRecording(file, listener)
+            // As startRecording does: the recording is something CameraState reports. Its end
+            // republishes through the video listener.
+            onCameraStateChanged()
+        }
+    }
+
+    override fun cancelCapture() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for cancelCapture")
+            return
+        }
+        view.cancelCapture()
+    }
+
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     override fun startRecording() {
         val view = getView()
@@ -522,6 +727,16 @@ private class CameraControllerImpl(
         onCameraStateChanged()
     }
 
+    override fun hasCamera(lensFacing: LensFacing): Boolean {
+        // Read so that a composition asking is recomposed when the cameras change.
+        camerasChanged.intValue
+        return getView()?.hasCamera(lensFacing.toCameraView()) ?: false
+    }
+
+    override fun canStreamWith(other: LensFacing): Boolean {
+        return getView()?.canStreamWith(other.toCameraView()) ?: false
+    }
+
     override fun confirmPicture() {
         getView()?.confirmPicture()
             ?: Log.e(TAG, "View not available for confirmPicture")
@@ -542,9 +757,54 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
-    @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
+        startBarcodeScanner(CameraView.BarcodeDetectorListener { barcodes -> listener(barcodes) },
+            formats)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        startBarcodeScanner(object : CameraView.BarcodeDetectorListener {
+            override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
+            override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
+            override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+        }, formats)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        startBarcodeScanner(object : CameraView.BarcodeDetectorListener {
+            override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
+            override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
+            override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+            override fun onCreateBarcodeActions(barcode: Barcode, menu: Menu) =
+                onCreateBarcodeActions(barcode, menu)
+            override fun onBarcodeActionClicked(barcode: Barcode, item: MenuItem) =
+                onBarcodeActionClicked(barcode, item)
+        }, formats)
+    }
+
+    override fun dismissBarcode() {
+        getView()?.dismissBarcode()
+            ?: Log.e(TAG, "View not available for dismissBarcode")
+    }
+
+    @SuppressLint("WrongConstant")
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener, formats: IntArray) {
         val view = getView()
         if (view == null) {
             Log.e(TAG, "View not available for enterBarcodeScanner")
@@ -560,7 +820,7 @@ private class CameraControllerImpl(
         } else {
             IntArray(0)
         }
-        if (!view.enterBarcodeScanner({ barcodes -> listener(barcodes) }, requested[0], *rest)) {
+        if (!view.enterBarcodeScanner(listener, requested[0], *rest)) {
             Log.w(TAG, "Barcode scanning is unavailable on this device")
         }
     }
@@ -612,6 +872,26 @@ private class CameraControllerImpl(
             return view.setFaceDetectionListener(null)
         }
         return view.setFaceDetectionListener { faces, faceToView -> listener(faces, faceToView) }
+    }
+
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for setSubjectTrackingListener")
+            return
+        }
+        if (onTracked == null) {
+            view.setSubjectTrackingListener(null)
+            return
+        }
+        view.setSubjectTrackingListener(object : CameraView.SubjectTrackingListener {
+            override fun onSubjectTracked(bounds: RectF) = onTracked(bounds)
+
+            override fun onSubjectLost() = onLost()
+        })
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -720,6 +1000,23 @@ private class CameraControllerImpl(
         onCameraStateChanged()
     }
 
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for applyFaceMask")
+            return false
+        }
+        val applied = view.applyFaceMask(mask)
+        if (mask == null || !applied) {
+            // A cleared mask hands the frames back to the caller's renderer, and a refusal can
+            // clear the view's renderer, which was the caller's.
+            frameEffects.restore(view)
+        }
+        onCameraStateChanged()
+        return applied
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val view = getView() ?: return false
         // Straight to the view's own handling: a view group only dispatches a key to itself
@@ -800,7 +1097,8 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isSubjectTrackingSupported = isSubjectTrackingSupported
     )
 }
 
@@ -820,6 +1118,17 @@ private fun Flash.toCameraView() = when (this) {
 private fun LensFacing.toCameraView() = when (this) {
     LensFacing.BACK -> CameraView.LensFacing.BACK
     LensFacing.FRONT -> CameraView.LensFacing.FRONT
+    LensFacing.EXTERNAL -> CameraView.LensFacing.EXTERNAL
+}
+
+private fun Gesture.toCameraView() = when (this) {
+    Gesture.SWIPE_VERTICAL -> CameraView.Gesture.SWIPE_VERTICAL
+    Gesture.DOUBLE_TAP -> CameraView.Gesture.DOUBLE_TAP
+}
+
+private fun CameraView.Gesture.toCompose() = when (this) {
+    CameraView.Gesture.SWIPE_VERTICAL -> Gesture.SWIPE_VERTICAL
+    CameraView.Gesture.DOUBLE_TAP -> Gesture.DOUBLE_TAP
 }
 
 private fun ColorSpace.toCameraView() = when (this) {
@@ -860,6 +1169,151 @@ private fun Extension.toCameraView() = when (this) {
 }
 
 /**
+ * A Composable that displays a preview of the camera, asked what to do by hoisted [settings] and
+ * worked through a hoisted [controller].
+ *
+ * **Important:** This composable requires [Manifest.permission.CAMERA] to be granted *before* it
+ * is included in the composition. The underlying view will not be opened or functional otherwise.
+ *
+ * Every request the camera takes is a property of [settings], which the caller reads and changes
+ * as state and which survive a rotation and process death. The camera writes back what it changes
+ * itself: a pinch sets [CameraSettings.zoomRatio], and [CameraController.toggleCamera] sets
+ * [CameraSettings.lensFacing]. What the camera can do in answer is [CameraController.state].
+ *
+ * ```
+ * val settings = rememberCameraSettings()
+ * val controller = rememberCameraController()
+ * Camera(settings = settings, controller = controller, modifier = Modifier.fillMaxSize())
+ * Button(onClick = { controller.takePicture() }, enabled = controller.state != null) { ... }
+ * ```
+ *
+ * @param settings What the camera is asked to do. See [rememberCameraSettings].
+ * @param controller Takes pictures and recordings, and says what the camera can do. See
+ *  [rememberCameraController]. Another implementation works the camera only through [settings].
+ * @param modifier Modifier for layout.
+ * @param frameRenderer Draws every frame on its way to the preview, the recording and the
+ *  pictures, or null for the camera's own frames. Objects like this one are not saved, so they are
+ *  parameters rather than settings.
+ * @param cameraTextureProvider Creates the texture the camera writes its frames into, or null for
+ *  the library's own.
+ * @param onShutter Called as a picture is exposed, before it is saved.
+ * @param onImageCaptured Receives a picture from [CameraController.takePicture] given a file.
+ * @param onImageSaved Receives where a picture from [CameraController.takePicture] without a file
+ *  was filed.
+ * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
+ * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
+ *  file was filed.
+ * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
+ *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
+ * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
+ *  counting down and then once a second, with how long is left.
+ * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ */
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    settings: CameraSettings = rememberCameraSettings(),
+    controller: CameraController = rememberCameraController(),
+    modifier: Modifier = Modifier,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
+) {
+    val zoomSync = remember { ZoomSync() }
+    val hoisted = controller as? HoistedCameraController
+    // A controller from elsewhere, such as a test's fake, is not bound to anything; the camera
+    // still runs from the settings.
+    val unbound = remember { mutableStateOf<CameraController?>(null) }
+    val unpublished = remember { mutableStateOf<CameraState?>(null) }
+    val bound = hoisted?.bound ?: unbound
+    val published = hoisted?.published ?: unpublished
+    DisposableEffect(hoisted, settings) {
+        hoisted?.settings = settings
+        onDispose {
+            if (hoisted?.settings === settings) {
+                hoisted.settings = null
+            }
+        }
+    }
+    // Key settings asked of the controller before this camera showed reach it once it binds.
+    val boundController = hoisted?.bound?.value
+    LaunchedEffect(boundController) {
+        if (boundController != null) {
+            hoisted?.applyKeySettings(boundController)
+        }
+    }
+    CameraImpl(
+        modifier = modifier,
+        quality = settings.quality,
+        flash = settings.flash,
+        lensFacing = settings.lensFacing,
+        pinchToZoom = settings.pinchToZoom,
+        gestures = settings.gestures,
+        maxVideoDuration = settings.maxVideoDuration,
+        maxVideoSize = settings.maxVideoSize,
+        imageConfirmationEnabled = settings.imageConfirmationEnabled,
+        videoConfirmationEnabled = settings.videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = settings.matchPreviewAspectRatioEnabled,
+        applyZoom = { view -> zoomSync.update(view, settings.zoomRatio, settings.animateZoom) },
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        exposureCompensation = settings.exposureCompensation,
+        torchEnabled = settings.torchEnabled,
+        colorSpace = settings.colorSpace,
+        pictureFormat = settings.pictureFormat,
+        dynamicRange = settings.dynamicRange,
+        extension = settings.extension,
+        pictureQuality = settings.pictureQuality,
+        stabilizationEnabled = settings.stabilizationEnabled,
+        lowLightBoostEnabled = settings.lowLightBoostEnabled,
+        motionPhotoEnabled = settings.motionPhotoEnabled,
+        timeLapseSpeed = settings.timeLapseSpeed,
+        slowMotionFrameRate = settings.slowMotionFrameRate,
+        shutterSoundEnabled = settings.shutterSoundEnabled,
+        shutterSound = settings.shutterSound,
+        captureDelayMillis = settings.captureDelayMillis,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
+        gridEnabled = settings.gridEnabled,
+        levelEnabled = settings.levelEnabled,
+        barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
+        controller = bound,
+        state = published,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = { ratio ->
+            // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
+            // ratio as the view's own and does not push it back.
+            zoomSync.onReported(ratio)
+            settings.zoomRatio = ratio
+        },
+    )
+}
+
+/**
  * A Composable that displays a preview of the camera.
  *
  * **Important:** This composable requires [Manifest.permission.CAMERA] to be granted *before* it
@@ -880,6 +1334,8 @@ private fun Extension.toCameraView() = when (this) {
  * @param flash The active flash strategy.
  * @param lensFacing Which camera (front or back) to use.
  * @param pinchToZoom Allows the user to pinch the camera to zoom in/out.
+ * @param gestures The gestures on the preview reported to [onGesture], none by default. Each that
+ *  is left out leaves the touches it would use to tap-to-focus and [pinchToZoom].
  * @param maxVideoDuration The maximum video duration in milliseconds.
  * @param maxVideoSize The maximum video size in bytes.
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
@@ -918,6 +1374,10 @@ private fun Extension.toCameraView() = when (this) {
  *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
+ * @param timeLapseSpeed How many times faster than real time a recording plays back, where 1
+ *  records normally. Above 1, a recording keeps one frame in that many, plays them at the normal
+ *  frame rate and has no sound. Read when [CameraController.startRecording] is called. A
+ *  recording that is asked for a [slowMotionFrameRate] as well fails.
  * @param slowMotionFrameRate How many frames a second a recording is taken at for slow motion, one
  *  of [CameraState.supportedSlowMotionFrameRates], or 0 to record normally. A slow-motion
  *  recording plays back at 30 frames a second without sound, so 240 plays eight times slower.
@@ -926,6 +1386,17 @@ private fun Extension.toCameraView() = when (this) {
  * @param shutterSoundEnabled Plays the platform's click and recording tones. Where the law
  *  requires them, they play regardless.
  * @param shutterSound A raw resource played in place of the platform's click, or 0 for the click.
+ * @param gridEnabled Draws a grid over the preview, two lines each way dividing what the user sees
+ *  of it into thirds, in the theme's colorControlNormal.
+ * @param levelEnabled Shows a level over the preview: a ring with a line along the horizon and a
+ *  pitch ladder while the phone is held nearly upright, in portrait or landscape, and the ring
+ *  with a dot marking straight down while it points at the floor or the ceiling. Within a degree
+ *  of level, or of pointing level, each part lights up amber.
+ * @param barcodeHighlightEnabled Highlights the codes [CameraController.enterBarcodeScanner]
+ *  finds, with light on each code's corners, and lifts the chosen one out of the scene above the
+ *  dimmed preview until [CameraController.dismissBarcode], or a tap beside it, puts it back. The
+ *  overload of [CameraController.enterBarcodeScanner] that takes onBarcodeChosen and
+ *  onBarcodeDismissed hears of both.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.
@@ -944,9 +1415,333 @@ private fun Extension.toCameraView() = when (this) {
  * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
  * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
  *  file was filed.
+ * @param onGesture Called as one of [gestures] finishes. The camera does nothing with it itself:
+ *  switching cameras on it, say, is a change of lensFacing.
  * @param onZoomChanged Called with the zoom ratio whenever it changes, a pinch included, which is
  *  what keeps buttons for [CameraState.zoomPresets] in step with the gesture.
  */
+@Deprecated("The controller and the camera's answers come out through MutableState handed in, " +
+    "and the settings are not saved. Hoist them: Camera(settings = rememberCameraSettings(), " +
+    "controller = rememberCameraController()), with each setting a property of CameraSettings and " +
+    "the answers in CameraController.state.")
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    timeLapseSpeed: Int = 1,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    barcodeHighlightEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    val zoomSync = remember { ZoomSync() }
+    CameraImpl(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        applyZoom = { view -> zoomSync.update(view, zoomRatio, animateZoom) },
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        timeLapseSpeed = timeLapseSpeed,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        barcodeHighlightEnabled = barcodeHighlightEnabled,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = { ratio ->
+            zoomSync.onReported(ratio)
+            onZoomChanged(ratio)
+        },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with barcodeHighlightEnabled replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    timeLapseSpeed: Int = 1,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        timeLapseSpeed = timeLapseSpeed,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = onZoomChanged,
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with timeLapseSpeed replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = onZoomChanged,
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with gestures and onGesture replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -975,6 +1770,8 @@ fun Camera(
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
     controller: MutableState<CameraController?>,
@@ -992,21 +1789,20 @@ fun Camera(
     onCameraClosed: () -> Unit = {},
     onZoomChanged: (ratio: Float) -> Unit = {},
 ) {
-    val zoomSync = remember { ZoomSync() }
-    CameraImpl(
+    Camera(
         modifier = modifier,
         quality = quality,
         flash = flash,
         lensFacing = lensFacing,
         pinchToZoom = pinchToZoom,
+        gestures = emptySet(),
         maxVideoDuration = maxVideoDuration,
         maxVideoSize = maxVideoSize,
         imageConfirmationEnabled = imageConfirmationEnabled,
         videoConfirmationEnabled = videoConfirmationEnabled,
         matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
-        applyZoom = { view -> zoomSync.update(view, zoomRatio, animateZoom) },
-        frameRenderer = frameRenderer,
-        cameraTextureProvider = cameraTextureProvider,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
         exposureCompensation = exposureCompensation,
         torchEnabled = torchEnabled,
         colorSpace = colorSpace,
@@ -1020,6 +1816,10 @@ fun Camera(
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1033,10 +1833,98 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
-        onZoomChanged = { ratio ->
-            zoomSync.onReported(ratio)
-            onZoomChanged(ratio)
-        },
+        onGesture = {},
+        onZoomChanged = onZoomChanged,
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with gridEnabled and levelEnabled replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onZoomChanged = onZoomChanged,
     )
 }
 
@@ -1095,6 +1983,7 @@ fun Camera(
         flash = flash,
         lensFacing = lensFacing,
         pinchToZoom = pinchToZoom,
+        gestures = emptySet(),
         maxVideoDuration = maxVideoDuration,
         maxVideoSize = maxVideoSize,
         imageConfirmationEnabled = imageConfirmationEnabled,
@@ -1113,9 +2002,16 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = false,
+        timeLapseSpeed = 1,
         slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
+        captureDelayMillis = 0,
+        onCountdown = {},
+        onCountdownCancelled = {},
+        gridEnabled = false,
+        levelEnabled = false,
+        barcodeHighlightEnabled = false,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1129,6 +2025,7 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
+        onGesture = {},
         onZoomChanged = {},
     )
 }
@@ -1171,9 +2068,9 @@ private class ZoomSync {
 
 /**
  * Pushes [Camera]'s frameRenderer and cameraTextureProvider to the view when they change, rather
- * than on every recomposition. A background replacement draws in the renderer's place, and neither
- * an unrelated recomposition nor a new renderer may undo it; once it ends, [restore] puts the
- * latest renderer back.
+ * than on every recomposition. A background replacement or a face mask draws in the renderer's
+ * place, and neither an unrelated recomposition nor a new renderer may undo it; once it ends,
+ * [restore] puts the latest renderer back.
  */
 private class FrameEffectSync {
     /** The frameRenderer [Camera] was last given, which the view starts out matching as null. */
@@ -1190,7 +2087,7 @@ private class FrameEffectSync {
         }
         if (renderer !== this.renderer) {
             this.renderer = renderer
-            if (!view.isReplacingBackground) {
+            if (!view.isReplacingBackground && !view.isShowingFaceMask) {
                 view.frameRenderer = renderer
             }
         }
@@ -1214,6 +2111,7 @@ private fun CameraImpl(
     flash: Flash,
     lensFacing: LensFacing,
     pinchToZoom: Boolean,
+    gestures: Set<Gesture>,
     maxVideoDuration: Long?,
     maxVideoSize: Long?,
     imageConfirmationEnabled: Boolean,
@@ -1232,9 +2130,16 @@ private fun CameraImpl(
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
+    timeLapseSpeed: Int,
     slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
+    captureDelayMillis: Long,
+    onCountdown: (remainingMillis: Long) -> Unit,
+    onCountdownCancelled: () -> Unit,
+    gridEnabled: Boolean,
+    levelEnabled: Boolean,
+    barcodeHighlightEnabled: Boolean,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1248,6 +2153,7 @@ private fun CameraImpl(
     onVideoCaptureFailed: () -> Unit,
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
+    onGesture: (gesture: Gesture) -> Unit,
     onZoomChanged: (ratio: Float) -> Unit,
 ) {
     // Grab system variables
@@ -1270,6 +2176,9 @@ private fun CameraImpl(
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnCountdown by rememberUpdatedState(onCountdown)
+    val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
+    val currentOnGesture by rememberUpdatedState(onGesture)
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -1277,6 +2186,9 @@ private fun CameraImpl(
     val publishState = { camera: CameraView ->
         currentState.value = if (camera.isOpen) camera.readCameraState() else null
     }
+
+    // Counts cameras plugged in or out, which the controller's hasCamera reads.
+    val camerasChanged = remember { mutableIntStateOf(0) }
 
     // Initialize and then cache our CameraView.
     val cameraView = remember {
@@ -1307,6 +2219,16 @@ private fun CameraImpl(
 
                 override fun onFailure() {
                     currentOnImageCaptureFailed()
+                }
+            })
+
+            this.setOnCountdownListener(object : CameraView.OnCountdownListener {
+                override fun onCountdown(remainingMillis: Long) {
+                    currentOnCountdown(remainingMillis)
+                }
+
+                override fun onCountdownCancelled() {
+                    currentOnCountdownCancelled()
                 }
             })
 
@@ -1344,9 +2266,16 @@ private fun CameraImpl(
                     publishState(this@apply)
                     currentOnCameraClosed()
                 }
+
+                override fun onCamerasChanged() {
+                    // The view may have moved off a lens that went away.
+                    publishState(this@apply)
+                    camerasChanged.intValue++
+                }
             })
 
             this.setOnZoomChangedListener { ratio -> currentOnZoomChanged(ratio) }
+            this.setOnGestureListener { gesture -> currentOnGesture(gesture.toCompose()) }
         }
     }
 
@@ -1354,7 +2283,8 @@ private fun CameraImpl(
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
-        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) })
+        CameraControllerImpl({ cameraView }, frameEffects, { publishState(cameraView) },
+            camerasChanged)
     }
     DisposableEffect(cameraController) {
         controller.value = cameraController
@@ -1434,15 +2364,24 @@ private fun CameraImpl(
             cameraView.setOnVideoCapturedListener(null)
             cameraView.setOnCameraStateChangedListener(null)
             cameraView.setOnZoomChangedListener(null)
+            cameraView.setOnGestureListener(null)
         }
     }
 
     // Wrap our View in a Composable, and then keep it up to date on updates.
     AndroidView(factory = { _ -> cameraView }, update = { view ->
-        view.quality = quality.toCameraView()
+        // This runs again on every recomposition, every step of a pinch included, and some
+        // backends rebuild the session for these even when given the value they hold. So each
+        // reaches the view only when it differs from what the view has.
+        if (view.quality != quality.toCameraView()) {
+            view.quality = quality.toCameraView()
+        }
         view.flash = flash.toCameraView()
         view.lensFacing = lensFacing.toCameraView()
         view.isPinchToZoomEnabled = pinchToZoom
+        for (gesture in Gesture.entries) {
+            view.setGestureEnabled(gesture.toCameraView(), gesture in gestures)
+        }
         if (maxVideoDuration != null) {
             view.maxVideoDuration = maxVideoDuration
         } else {
@@ -1455,21 +2394,34 @@ private fun CameraImpl(
         }
         view.isImageConfirmationEnabled = imageConfirmationEnabled
         view.isVideoConfirmationEnabled = videoConfirmationEnabled
-        view.setMatchPreviewAspectRatio(matchPreviewAspectRatioEnabled)
+        if (view.isMatchPreviewAspectRatioEnabled != matchPreviewAspectRatioEnabled) {
+            view.setMatchPreviewAspectRatio(matchPreviewAspectRatioEnabled)
+        }
         applyZoom(view)
         view.exposureCompensation = exposureCompensation
         view.isTorchEnabled = torchEnabled
         view.colorSpace = colorSpace.toCameraView()
         view.pictureFormat = pictureFormat.toCameraView()
-        view.dynamicRange = dynamicRange.toCameraView()
-        view.extension = extension.toCameraView()
+        if (view.dynamicRange != dynamicRange.toCameraView()) {
+            view.dynamicRange = dynamicRange.toCameraView()
+        }
+        if (view.extension != extension.toCameraView()) {
+            view.extension = extension.toCameraView()
+        }
         view.pictureQuality = pictureQuality
-        view.isStabilizationEnabled = stabilizationEnabled
+        if (view.isStabilizationEnabled != stabilizationEnabled) {
+            view.isStabilizationEnabled = stabilizationEnabled
+        }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
+        view.timeLapseSpeed = timeLapseSpeed
         view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
+        view.captureDelay = captureDelayMillis
+        view.isGridEnabled = gridEnabled
+        view.isLevelEnabled = levelEnabled
+        view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

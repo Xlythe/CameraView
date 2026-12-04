@@ -1,8 +1,10 @@
 package com.xlythe.view.camera.edit;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -18,7 +20,10 @@ import com.google.mlkit.vision.segmentation.SegmentationMask;
 import com.google.mlkit.vision.segmentation.Segmenter;
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
 
+import com.xlythe.view.camera.MediaPipeModels;
+
 import java.io.Closeable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -39,6 +44,12 @@ import java.util.concurrent.ExecutionException;
  * geometry. Both block, so call them off the main thread. The full build includes the segmenter;
  * on the core build the app adds {@code com.google.mlkit:segmentation-selfie}, and
  * {@link #isAvailable()} says whether it is there.</p>
+ *
+ * <p>Built with a {@link Context}, it selects any object, not only people, where the app adds
+ * MediaPipe's interactive segmenter: {@code com.google.mediapipe:tasks-vision}, and Google's
+ * {@code interactive_segmentation.task} model, in the app's assets under {@link #DEFAULT_MODEL_ASSET} or in
+ * a file. The model segments whatever is under the tap, or at the middle of the loop, so each
+ * selection runs it again. Without MediaPipe or the model it selects people, as above.</p>
  */
 @RequiresApi(21)
 public final class ObjectSelector implements Closeable {
@@ -48,6 +59,33 @@ public final class ObjectSelector implements Closeable {
     /** Loaded to learn whether ML Kit's segmenter is on the classpath. */
     private static final String ML_KIT_CLASS =
             "com.google.mlkit.vision.segmentation.Segmentation";
+
+    /** Where the interactive segmenter's model is looked for in the app's assets. */
+    public static final String DEFAULT_MODEL_ASSET = "interactive_segmentation.task";
+
+    /** The longest side of the picture the interactive segmenter is given. */
+    private static final int MAX_INTERACTIVE_SIDE = 1024;
+
+    /**
+     * Finds the object at a point of a picture, which a test stands in for. MediaPipe's
+     * interactive segmenter, outside tests.
+     */
+    @VisibleForTesting
+    interface PointSource extends Closeable {
+        /**
+         * Segments the object at a point.
+         *
+         * @param x the point, as a fraction of the picture's width
+         * @param y the point, as a fraction of the picture's height
+         * @return the object's confidence, a grid stretched over the whole picture
+         */
+        @WorkerThread
+        @NonNull
+        Grid segmentAt(@NonNull Bitmap picture, float x, float y) throws IOException;
+
+        @Override
+        void close();
+    }
 
     /** Finds the subjects in a picture, which a test stands in for. */
     @VisibleForTesting
@@ -88,8 +126,18 @@ public final class ObjectSelector implements Closeable {
 
     /** The picture the objects are picked from. */
     private final Bitmap mPicture;
-    /** Segments it. */
+    /** Segments it for people, or null where {@link #mPointSource} picks out any object. */
+    @Nullable
     private final MaskSource mSource;
+    /** Segments the object at each selection's point, or null to select people. */
+    @Nullable
+    private final PointSource mPointSource;
+    /**
+     * The picture as the interactive segmenter is given it, made by the first selection and no
+     * longer than {@link #MAX_INTERACTIVE_SIDE}. Guarded by this.
+     */
+    @Nullable
+    private Bitmap mInteractivePicture;
     /** The picture's segmentation, made by the first selection. Guarded by this. */
     @Nullable
     private Grid mGrid;
@@ -105,10 +153,52 @@ public final class ObjectSelector implements Closeable {
         this(picture, newMlKitSource());
     }
 
+    /**
+     * Selects any object, through MediaPipe's interactive segmenter and the model in the app's
+     * assets under {@link #DEFAULT_MODEL_ASSET}; people only, as {@link #ObjectSelector(Bitmap)}
+     * does, where MediaPipe or the model is missing.
+     *
+     * @param picture the picture, which has to stay unrecycled until this is closed
+     * @throws IllegalStateException if neither segmenter is there; see {@link #isAvailable()}
+     */
+    public ObjectSelector(@NonNull Context context, @NonNull Bitmap picture) {
+        this(picture, newPointSource(context, null));
+    }
+
+    /**
+     * Selects any object, through MediaPipe's interactive segmenter and a model the app
+     * downloaded; people only where MediaPipe or the model is missing.
+     *
+     * @param picture the picture, which has to stay unrecycled until this is closed
+     * @throws IllegalStateException if neither segmenter is there; see {@link #isAvailable()}
+     */
+    public ObjectSelector(@NonNull Context context, @NonNull Bitmap picture,
+            @NonNull File model) {
+        this(picture, newPointSource(context, model));
+    }
+
+    /** Selects with the interactive segmenter when there is one, and people otherwise. */
+    @VisibleForTesting
+    ObjectSelector(@NonNull Bitmap picture, @Nullable PointSource pointSource) {
+        mPicture = picture;
+        mPointSource = pointSource;
+        mSource = pointSource == null ? newMlKitSource() : null;
+    }
+
     @VisibleForTesting
     ObjectSelector(@NonNull Bitmap picture, @NonNull MaskSource source) {
         mPicture = picture;
         mSource = source;
+        mPointSource = null;
+    }
+
+    /**
+     * Whether MediaPipe's interactive segmenter is in this app, on a device it runs on, so a
+     * selector built with a {@link Context} selects any object rather than people. The model is
+     * the app's too, and is read when the selector is built.
+     */
+    public static boolean isInteractiveAvailable() {
+        return MediaPipeModels.isAvailable(MediaPipeInteractiveSegmenter.MEDIAPIPE_CLASS);
     }
 
     /**
@@ -137,6 +227,9 @@ public final class ObjectSelector implements Closeable {
     @WorkerThread
     @Nullable
     public synchronized Selection selectAt(float x, float y) {
+        if (mPointSource != null) {
+            return selectInteractively(x, y, null);
+        }
         if (!segment()) {
             return null;
         }
@@ -161,7 +254,15 @@ public final class ObjectSelector implements Closeable {
     @WorkerThread
     @Nullable
     public synchronized Selection selectWithin(@NonNull float[] loop) {
-        if (loop.length < 6 || !segment()) {
+        if (loop.length < 6) {
+            return null;
+        }
+        if (mPointSource != null) {
+            float[] centre = SelectionMath.centroid(loop);
+            Selection selection = selectInteractively(centre[0], centre[1], loop);
+            return selection != null ? selection : selectEnclosed(loop);
+        }
+        if (!segment()) {
             return null;
         }
         Grid grid = mGrid;
@@ -175,7 +276,76 @@ public final class ObjectSelector implements Closeable {
             return select(SelectionMath.pictureMask(grid.confidence, mLabels, grid.width,
                     grid.height, taken, 0, mPicture.getWidth(), mPicture.getHeight()), true);
         }
-        // Nothing the model knows is inside, so the loop itself is the selection.
+        return selectEnclosed(loop);
+    }
+
+    /**
+     * Picks the object the interactive segmenter finds at a point: the one under it, or for a
+     * loop, the objects it finds mostly inside the loop.
+     *
+     * @param x the point, in the picture's pixels
+     * @param y the point, in the picture's pixels
+     * @param loop the loop the point is the middle of, or null for a tap
+     * @return the selection, or null where it finds nothing there
+     */
+    @WorkerThread
+    @Nullable
+    private Selection selectInteractively(float x, float y, @Nullable float[] loop) {
+        Grid grid;
+        try {
+            grid = mPointSource.segmentAt(interactivePicture(), x / mPicture.getWidth(),
+                    y / mPicture.getHeight());
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "The picture could not be segmented", error);
+            return null;
+        }
+        int[] labels = SelectionMath.label(grid.confidence, grid.width, grid.height);
+        if (loop == null) {
+            int label = SelectionMath.objectAt(labels, grid.width, grid.height,
+                    x * grid.width / mPicture.getWidth(), y * grid.height / mPicture.getHeight());
+            if (label == 0) {
+                return null;
+            }
+            return select(SelectionMath.pictureMask(grid.confidence, labels, grid.width,
+                    grid.height, null, label, mPicture.getWidth(), mPicture.getHeight()), true);
+        }
+        float[] inGrid = new float[loop.length - loop.length % 2];
+        for (int i = 0; i < inGrid.length; i += 2) {
+            inGrid[i] = loop[i] * grid.width / mPicture.getWidth();
+            inGrid[i + 1] = loop[i + 1] * grid.height / mPicture.getHeight();
+        }
+        boolean[] taken = SelectionMath.objectsWithin(labels, grid.width, grid.height, inGrid);
+        if (!SelectionMath.anyTaken(taken)) {
+            return null;
+        }
+        return select(SelectionMath.pictureMask(grid.confidence, labels, grid.width,
+                grid.height, taken, 0, mPicture.getWidth(), mPicture.getHeight()), true);
+    }
+
+    /** The picture no longer than the interactive segmenter needs, made once. */
+    @NonNull
+    private Bitmap interactivePicture() {
+        if (mInteractivePicture == null) {
+            Bitmap readable = readablePicture();
+            int longer = Math.max(readable.getWidth(), readable.getHeight());
+            if (longer <= MAX_INTERACTIVE_SIDE) {
+                mInteractivePicture = readable;
+            } else {
+                float scale = (float) MAX_INTERACTIVE_SIDE / longer;
+                mInteractivePicture = Bitmap.createScaledBitmap(readable,
+                        Math.max(1, Math.round(readable.getWidth() * scale)),
+                        Math.max(1, Math.round(readable.getHeight() * scale)), true);
+                if (readable != mPicture) {
+                    readable.recycle();
+                }
+            }
+        }
+        return mInteractivePicture;
+    }
+
+    /** Selects exactly what a loop encloses, for a loop with no object inside it. */
+    @Nullable
+    private Selection selectEnclosed(@NonNull float[] loop) {
         boolean[] enclosed = SelectionMath.fill(loop, mPicture.getWidth(), mPicture.getHeight());
         byte[] alpha = new byte[enclosed.length];
         for (int i = 0; i < enclosed.length; i++) {
@@ -186,8 +356,18 @@ public final class ObjectSelector implements Closeable {
 
     /** Releases the segmenter. */
     @Override
-    public void close() {
-        mSource.close();
+    public synchronized void close() {
+        if (mSource != null) {
+            mSource.close();
+        }
+        if (mPointSource != null) {
+            mPointSource.close();
+        }
+        Bitmap interactive = mInteractivePicture;
+        mInteractivePicture = null;
+        if (interactive != null && interactive != mPicture) {
+            interactive.recycle();
+        }
     }
 
     /** Segments the picture once, and labels its objects. */
@@ -196,8 +376,12 @@ public final class ObjectSelector implements Closeable {
         if (mGrid != null) {
             return true;
         }
+        MaskSource source = mSource;
+        if (source == null) {
+            return false;
+        }
         try {
-            Grid grid = mSource.segment(mPicture);
+            Grid grid = source.segment(mPicture);
             mLabels = SelectionMath.label(grid.confidence, grid.width, grid.height);
             mGrid = grid;
             return true;
@@ -246,6 +430,12 @@ public final class ObjectSelector implements Closeable {
         return new Selection(alpha, width, height, bounds, mask, cutout, found);
     }
 
+    /** Whether MediaPipe's interactive segmenter picks the objects, rather than ML Kit's. */
+    @VisibleForTesting
+    boolean isInteractive() {
+        return mPointSource != null;
+    }
+
     /** The picture in a form its pixels can be read from: a hardware bitmap is copied. */
     @NonNull
     private Bitmap readablePicture() {
@@ -253,6 +443,42 @@ public final class ObjectSelector implements Closeable {
             return mPicture.copy(Bitmap.Config.ARGB_8888, false);
         }
         return mPicture;
+    }
+
+    /**
+     * MediaPipe's interactive segmenter with the app's model, or null, logged, where MediaPipe or
+     * the model is missing and people are selected instead.
+     */
+    @Nullable
+    private static PointSource newPointSource(@NonNull Context context, @Nullable File model) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInteractiveAvailable()) {
+            Log.i(TAG, "MediaPipe's interactive segmenter is not in this app; selecting people");
+            return null;
+        }
+        // MediaPipe reads the model itself, from the file or the assets: one handed over in
+        // memory reaches its native side empty.
+        try (ParcelFileDescriptor descriptor = model == null ? null
+                : ParcelFileDescriptor.open(model, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            PointSource source;
+            if (descriptor != null) {
+                source = MediaPipeInteractiveSegmenter.create(context, descriptor.getFd());
+            } else {
+                context.getAssets().open(DEFAULT_MODEL_ASSET).close();
+                source = MediaPipeInteractiveSegmenter.createFromAsset(context,
+                        DEFAULT_MODEL_ASSET);
+            }
+            Log.i(TAG, "Selecting any object with MediaPipe's interactive segmenter");
+            return source;
+        } catch (IOException error) {
+            Log.w(TAG, "No interactive segmenter model; selecting people", error);
+            return null;
+        } catch (RuntimeException | LinkageError error) {
+            // MediaPipe and a model are both there, so this is a fault for the app to see, not
+            // a quiet downgrade to people.
+            Log.e(TAG, "MediaPipe would not build the interactive segmenter; selecting people"
+                    + " instead", error);
+            return null;
+        }
     }
 
     @NonNull

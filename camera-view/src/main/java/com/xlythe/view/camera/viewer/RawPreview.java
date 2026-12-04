@@ -23,9 +23,12 @@ import java.util.Set;
  *
  * <p>A DNG 1.7 may keep its previews in JPEG XL, as Apple ProRAW and Samsung Expert RAW can, in
  * strips or tiles that are each a JPEG XL codestream. Where the JPEG XL add-on is, such a preview
- * is a candidate too, if it is a rendered picture (RGB or YCbCr). A reduced-resolution image in
- * linear raw or CFA form, as Lightroom keeps beside an enhanced raw, is sensor data that needs
- * developing, so it is not a preview.</p>
+ * is a candidate too, if it is a rendered picture (RGB or YCbCr). A JPEG XL image in linear raw
+ * form, the main image or a reduced-resolution one as Lightroom keeps beside an enhanced raw, is
+ * sensor data: it is a candidate only where the add-on can develop it, and it is chosen over the
+ * rendered previews only when it is larger than all of them. So is a JPEG XL CFA raw, the main
+ * image as a Bayer mosaic, as Expert RAW and Lightroom keep it, where the add-on demosaics. A
+ * raw's size is the part of it the DNG shows: its DefaultCrop inside its ActiveArea.</p>
  */
 final class RawPreview {
     /** The charset of box and chunk names, by name, which every release has. */
@@ -76,6 +79,24 @@ final class RawPreview {
     /** The photometric interpretation of a rendered YCbCr picture. */
     private static final int PHOTOMETRIC_YCBCR = 6;
 
+    /** DNG's photometric interpretation of demosaiced sensor data, which needs developing. */
+    private static final int PHOTOMETRIC_LINEAR_RAW = 34892;
+
+    /** TIFF/EP's photometric interpretation of a colour filter array, which needs demosaicing. */
+    private static final int PHOTOMETRIC_CFA = 32803;
+
+    /** The DNG tag of the sensor's unmasked pixels: top, left, bottom and right. */
+    private static final int TAG_ACTIVE_AREA = 50829;
+
+    /** The DNG tag of where the picture shown starts, across and down from the active area's. */
+    private static final int TAG_DEFAULT_CROP_ORIGIN = 50719;
+
+    /** The DNG tag of the picture shown's width and height. */
+    private static final int TAG_DEFAULT_CROP_SIZE = 50720;
+
+    /** The TIFF tag of how many samples each pixel has. */
+    private static final int TAG_SAMPLES_PER_PIXEL = 0x0115;
+
     /** NewSubFileType's bit for a reduced-resolution version of another image. */
     private static final int SUBFILE_REDUCED = 1;
 
@@ -115,6 +136,9 @@ final class RawPreview {
     /** The TIFF type of a 32-bit unsigned number. */
     private static final int TYPE_LONG = 4;
 
+    /** The TIFF type of an unsigned fraction. */
+    private static final int TYPE_RATIONAL = 5;
+
     /** The TIFF type of bytes with no type. */
     private static final int TYPE_UNDEFINED = 7;
 
@@ -142,11 +166,23 @@ final class RawPreview {
         /** How many bytes it is, all its pieces together for a JPEG XL. */
         final long length;
 
-        /** Its width, or 0 if its header could not be read. */
+        /** Its width as shown: a raw's crop, or the whole picture; 0 if its header is unread. */
         final int width;
 
-        /** Its height, or 0. */
+        /** Its height as shown, or 0. */
         final int height;
+
+        /** The width of the image its IFD holds, which its pieces tile. */
+        final int imageWidth;
+
+        /** The height of the image its IFD holds. */
+        final int imageHeight;
+
+        /** Where the part shown starts in that image, across: a raw's crop's left, or 0. */
+        final int left;
+
+        /** Where the part shown starts in that image, down: a raw's crop's top, or 0. */
+        final int top;
 
         /** Whether its pieces are JPEG XL codestreams rather than one JPEG. */
         final boolean jpegXl;
@@ -165,33 +201,74 @@ final class RawPreview {
         /** How tall each piece is: the tile length, or the rows in each strip. */
         final int pieceHeight;
 
+        /** Whether it is a linear raw, which is developed rather than decoded. */
+        final boolean linearRaw;
+
+        /** Whether it is a CFA raw, a Bayer mosaic, which is demosaiced and developed. */
+        final boolean cfaRaw;
+
+        /** Where its IFD starts, for a JPEG XL one, whose tags say how to develop it; or 0. */
+        final long ifd;
+
         Found(long offset, long length, int width, int height) {
             this.offset = offset;
             this.length = length;
             this.width = width;
             this.height = height;
+            this.imageWidth = width;
+            this.imageHeight = height;
+            this.left = 0;
+            this.top = 0;
             this.jpegXl = false;
             this.pieceOffsets = new long[] {offset};
             this.pieceLengths = new long[] {length};
             this.pieceWidth = width;
             this.pieceHeight = height;
+            this.linearRaw = false;
+            this.cfaRaw = false;
+            this.ifd = 0;
         }
 
+        /** A JPEG XL preview or linear raw shown whole. */
         Found(@NonNull long[] pieceOffsets, @NonNull long[] pieceLengths, int width, int height,
-                int pieceWidth, int pieceHeight) {
+                int pieceWidth, int pieceHeight, boolean linearRaw, long ifd) {
+            this(pieceOffsets, pieceLengths, width, height, pieceWidth, pieceHeight, linearRaw,
+                    false, ifd, new int[] {0, 0, width, height});
+        }
+
+        /**
+         * A JPEG XL image of an IFD.
+         *
+         * @param shown the part shown: its left, top, width and height in the image
+         */
+        Found(@NonNull long[] pieceOffsets, @NonNull long[] pieceLengths, int imageWidth,
+                int imageHeight, int pieceWidth, int pieceHeight, boolean linearRaw,
+                boolean cfaRaw, long ifd, @NonNull int[] shown) {
             long total = 0;
             for (long length : pieceLengths) {
                 total += length;
             }
             this.offset = pieceOffsets[0];
             this.length = total;
-            this.width = width;
-            this.height = height;
+            this.left = shown[0];
+            this.top = shown[1];
+            this.width = shown[2];
+            this.height = shown[3];
+            this.imageWidth = imageWidth;
+            this.imageHeight = imageHeight;
             this.jpegXl = true;
             this.pieceOffsets = pieceOffsets;
             this.pieceLengths = pieceLengths;
             this.pieceWidth = pieceWidth;
             this.pieceHeight = pieceHeight;
+            this.linearRaw = linearRaw;
+            this.cfaRaw = cfaRaw;
+            this.ifd = ifd;
+        }
+
+        /** Whether it is sensor data, which is developed rather than decoded. */
+        boolean isRaw() {
+            return linearRaw || cfaRaw;
         }
     }
 
@@ -211,13 +288,22 @@ final class RawPreview {
     /** Whether JPEG XL previews are candidates, since something here can decode them. */
     private final boolean mJpegXl;
 
+    /** Whether JPEG XL linear raws are candidates, since something here can develop them. */
+    private final boolean mDevelopLinear;
+
+    /** Whether JPEG XL CFA raws are candidates, since something here can develop them. */
+    private final boolean mDevelopCfa;
+
     /** Whether a main image (NewSubFileType 0) of the file is JPEG XL compressed. */
     private boolean mJpegXlRaw;
 
-    private RawPreview(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
+    private RawPreview(@NonNull FileChannel channel, boolean jpegXl, boolean developLinear,
+            boolean developCfa) throws IOException {
         mChannel = channel;
         mLength = channel.size();
         mJpegXl = jpegXl;
+        mDevelopLinear = developLinear;
+        mDevelopCfa = developCfa;
     }
 
     /** The largest JPEG a raw file embeds, or null if it has none or is not a raw file. */
@@ -236,16 +322,73 @@ final class RawPreview {
     @WorkerThread
     @Nullable
     static Found find(@NonNull FileChannel channel, boolean jpegXl) throws IOException {
-        RawPreview search = new RawPreview(channel, jpegXl);
-        search.search();
+        return find(channel, jpegXl, false, false);
+    }
+
+    /**
+     * The largest preview a raw file embeds, or a JPEG XL raw to develop where one is larger than
+     * every rendered preview; or null if it has neither or is not a raw file.
+     *
+     * @param jpegXl whether JPEG XL previews count
+     * @param developLinear whether JPEG XL linear raws count, which they do only where the add-on
+     *     can develop them
+     * @param developCfa whether JPEG XL CFA raws count, which they do only where the add-on can
+     *     demosaic them
+     */
+    @WorkerThread
+    @Nullable
+    static Found find(@NonNull FileChannel channel, boolean jpegXl, boolean developLinear,
+            boolean developCfa) throws IOException {
+        List<Found> choices = choices(channel, jpegXl, developLinear, developCfa);
+        return choices.isEmpty() ? null : choices.get(0);
+    }
+
+    /**
+     * What a raw file can show, best first: each JPEG XL raw to develop that is larger than every
+     * rendered preview, the largest first, and then the largest rendered preview. A raw that
+     * can't be developed after all gives way to the next.
+     */
+    @WorkerThread
+    @NonNull
+    static List<Found> choices(@NonNull FileChannel channel, boolean jpegXl,
+            boolean developLinear, boolean developCfa) throws IOException {
         Found best = null;
-        for (Found found : search.mFound) {
-            if (best == null || pixels(found) > pixels(best)
+        List<Found> raws = new ArrayList<>();
+        for (Found found : candidates(channel, jpegXl, developLinear, developCfa)) {
+            if (found.isRaw()) {
+                // Largest first, and of two the same size, the first found.
+                int at = raws.size();
+                while (at > 0 && pixels(raws.get(at - 1)) < pixels(found)) {
+                    at--;
+                }
+                raws.add(at, found);
+            } else if (best == null || pixels(found) > pixels(best)
                     || (pixels(found) == pixels(best) && found.length > best.length)) {
                 best = found;
             }
         }
-        return best;
+        // A rendered preview is the camera's own look, so a raw must be larger to be worth
+        // developing.
+        List<Found> choices = new ArrayList<>();
+        for (Found raw : raws) {
+            if (best == null || pixels(raw) > pixels(best)) {
+                choices.add(raw);
+            }
+        }
+        if (best != null) {
+            choices.add(best);
+        }
+        return choices;
+    }
+
+    /** Every preview and JPEG XL raw a raw file holds that counts here, in the file's order. */
+    @WorkerThread
+    @NonNull
+    static List<Found> candidates(@NonNull FileChannel channel, boolean jpegXl,
+            boolean developLinear, boolean developCfa) throws IOException {
+        RawPreview search = new RawPreview(channel, jpegXl, developLinear, developCfa);
+        search.search();
+        return search.mFound;
     }
 
     /**
@@ -254,7 +397,7 @@ final class RawPreview {
      */
     @WorkerThread
     static boolean isJpegXlRaw(@NonNull FileChannel channel) throws IOException {
-        RawPreview search = new RawPreview(channel, false);
+        RawPreview search = new RawPreview(channel, false, false, false);
         search.search();
         return search.mJpegXlRaw;
     }
@@ -345,6 +488,9 @@ final class RawPreview {
                     case TAG_PHOTOMETRIC:
                         image.photometric = (int) value;
                         break;
+                    case TAG_SAMPLES_PER_PIXEL:
+                        image.samplesPerPixel = value;
+                        break;
                     case TAG_ROWS_PER_STRIP:
                         image.rowsPerStrip = value;
                         break;
@@ -356,6 +502,15 @@ final class RawPreview {
                         break;
                     case TAG_COMPRESSION:
                         compression = (int) value;
+                        break;
+                    case TAG_ACTIVE_AREA:
+                        image.activeArea = i;
+                        break;
+                    case TAG_DEFAULT_CROP_ORIGIN:
+                        image.cropOrigin = i;
+                        break;
+                    case TAG_DEFAULT_CROP_SIZE:
+                        image.cropSize = i;
                         break;
                     case TAG_MAKER_NOTE:
                         olympus(value, n);
@@ -380,8 +535,17 @@ final class RawPreview {
             if (compression == COMPRESSION_JPEG_XL) {
                 if (image.subfileType == 0) {
                     mJpegXlRaw = true;
-                } else if (mJpegXl) {
-                    considerJpegXl(image, entries, little);
+                }
+                if (image.photometric == PHOTOMETRIC_LINEAR_RAW) {
+                    if (mDevelopLinear) {
+                        considerLinearRaw(image, entries, little, ifd);
+                    }
+                } else if (image.photometric == PHOTOMETRIC_CFA) {
+                    if (mDevelopCfa) {
+                        considerCfaRaw(image, entries, little, ifd);
+                    }
+                } else if (mJpegXl && image.subfileType != 0) {
+                    considerJpegXl(image, entries, little, ifd);
                 }
             }
             if (depth < 4) {
@@ -407,6 +571,9 @@ final class RawPreview {
         /** How its samples are read, as TIFF's PhotometricInterpretation. */
         int photometric;
 
+        /** How many samples each pixel has. TIFF's default is 1. */
+        long samplesPerPixel = 1;
+
         /** The rows in each strip, or 0 if it does not say. */
         long rowsPerStrip;
 
@@ -427,19 +594,72 @@ final class RawPreview {
 
         /** Where its TileByteCounts entry is, or -1. */
         int tileLengths = -1;
+
+        /** Where its ActiveArea entry is, or -1. */
+        int activeArea = -1;
+
+        /** Where its DefaultCropOrigin entry is, or -1. */
+        int cropOrigin = -1;
+
+        /** Where its DefaultCropSize entry is, or -1. */
+        int cropSize = -1;
     }
 
     /**
      * Keeps a JPEG XL preview: a reduced-resolution rendered picture whose every strip or tile
      * lies inside the file, the first starting as a JPEG XL does.
      */
-    private void considerJpegXl(@NonNull Image image, @NonNull byte[] entries, boolean little)
-            throws IOException {
-        if ((image.subfileType & SUBFILE_REDUCED) == 0
-                || (image.photometric != PHOTOMETRIC_RGB && image.photometric != PHOTOMETRIC_YCBCR)
-                || image.width <= 0 || image.height <= 0 || image.width > Integer.MAX_VALUE
+    private void considerJpegXl(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            long ifd) throws IOException {
+        if ((image.subfileType & SUBFILE_REDUCED) == 0 || (image.photometric != PHOTOMETRIC_RGB
+                && image.photometric != PHOTOMETRIC_YCBCR)) {
+            return;
+        }
+        considerPieces(image, entries, little, false, false, ifd);
+    }
+
+    /**
+     * Keeps a JPEG XL linear raw to develop: the main image or a reduced-resolution one, of
+     * three samples a pixel, in strips or tiles as a preview's are. An enhanced or other image
+     * isn't one.
+     */
+    private void considerLinearRaw(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            long ifd) throws IOException {
+        if ((image.subfileType != 0 && image.subfileType != SUBFILE_REDUCED)
+                || image.samplesPerPixel != 3) {
+            return;
+        }
+        considerPieces(image, entries, little, true, false, ifd);
+    }
+
+    /** Keeps a JPEG XL CFA raw to demosaic: the main image, of one sample a pixel. */
+    private void considerCfaRaw(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            long ifd) throws IOException {
+        if (image.subfileType != 0 || image.samplesPerPixel != 1) {
+            return;
+        }
+        considerPieces(image, entries, little, false, true, ifd);
+    }
+
+    /**
+     * Keeps a JPEG XL image whose every strip or tile lies inside the file, the first starting
+     * as a JPEG XL does. A raw's ActiveArea and DefaultCrop say which part of it is shown.
+     */
+    private void considerPieces(@NonNull Image image, @NonNull byte[] entries, boolean little,
+            boolean linearRaw, boolean cfaRaw, long ifd) throws IOException {
+        if (image.width <= 0 || image.height <= 0 || image.width > Integer.MAX_VALUE
                 || image.height > Integer.MAX_VALUE) {
             return;
+        }
+        int[] shown = {0, 0, (int) image.width, (int) image.height};
+        if (linearRaw || cfaRaw) {
+            shown = shown(image.width, image.height,
+                    numbersEntry(entries, image.activeArea, little),
+                    numbersEntry(entries, image.cropOrigin, little),
+                    numbersEntry(entries, image.cropSize, little));
+            if (shown == null) {
+                return;
+            }
         }
         boolean tiled = image.tileOffsets >= 0;
         int offsetsEntry = tiled ? image.tileOffsets : image.stripOffsets;
@@ -472,7 +692,90 @@ final class RawPreview {
             return;
         }
         mFound.add(new Found(offsets, lengths, (int) image.width, (int) image.height,
-                (int) pieceWidth, (int) pieceHeight));
+                (int) pieceWidth, (int) pieceHeight, linearRaw, cfaRaw, ifd, shown));
+    }
+
+    /**
+     * The part of a raw image shown, as its left, top, width and height in the image:
+     * DefaultCropOrigin (across, then down) and DefaultCropSize from the ActiveArea's top left,
+     * cut to the active area and rounded to whole pixels; the whole active area without them,
+     * and the whole image without that. Null if they make no sense.
+     *
+     * @param activeArea the ActiveArea's top, left, bottom and right, or null
+     * @param cropOrigin DefaultCropOrigin, or null
+     * @param cropSize DefaultCropSize, or null
+     */
+    @VisibleForTesting
+    @Nullable
+    static int[] shown(long width, long height, @Nullable double[] activeArea,
+            @Nullable double[] cropOrigin, @Nullable double[] cropSize) {
+        double[] active = activeArea == null ? new double[] {0, 0, height, width} : activeArea;
+        if (active.length != 4 || !(active[0] >= 0) || !(active[1] >= 0)
+                || !(active[2] > active[0]) || !(active[3] > active[1]) || active[2] > height
+                || active[3] > width) {
+            return null;
+        }
+        long activeWidth = (long) (active[3] - active[1]);
+        long activeHeight = (long) (active[2] - active[0]);
+        long x = 0;
+        long y = 0;
+        if (cropOrigin != null) {
+            if (cropOrigin.length != 2 || !(cropOrigin[0] >= 0) || !(cropOrigin[1] >= 0)) {
+                return null;
+            }
+            x = Math.round(cropOrigin[0]);
+            y = Math.round(cropOrigin[1]);
+        }
+        long shownWidth = activeWidth - x;
+        long shownHeight = activeHeight - y;
+        if (cropSize != null) {
+            if (cropSize.length != 2 || !(cropSize[0] > 0) || !(cropSize[1] > 0)) {
+                return null;
+            }
+            shownWidth = Math.min(shownWidth, Math.round(cropSize[0]));
+            shownHeight = Math.min(shownHeight, Math.round(cropSize[1]));
+        }
+        if (shownWidth <= 0 || shownHeight <= 0) {
+            return null;
+        }
+        return new int[] {(int) (active[1] + x), (int) (active[0] + y), (int) shownWidth,
+                (int) shownHeight};
+    }
+
+    /**
+     * The numbers of a SHORT, LONG or RATIONAL entry of up to four values, inline or where it
+     * points; null if there is no entry, or it is another type, longer, or past the file's end.
+     */
+    @Nullable
+    private double[] numbersEntry(@NonNull byte[] entries, int entry, boolean little)
+            throws IOException {
+        if (entry < 0) {
+            return null;
+        }
+        int type = u16(entries, entry + 2, little);
+        long count = u32(entries, entry + 4, little);
+        int size = type == TYPE_SHORT ? 2 : type == TYPE_LONG ? 4 : type == TYPE_RATIONAL ? 8 : 0;
+        if (size == 0 || count <= 0 || count > 4) {
+            return null;
+        }
+        byte[] bytes = size * count <= 4 ? Arrays.copyOfRange(entries, entry + 8, entry + 12)
+                : read(u32(entries, entry + 8, little), (int) (size * count));
+        if (bytes.length < size * count) {
+            return null;
+        }
+        double[] values = new double[(int) count];
+        for (int i = 0; i < count; i++) {
+            if (type == TYPE_SHORT) {
+                values[i] = u16(bytes, i * 2, little);
+            } else if (type == TYPE_LONG) {
+                values[i] = u32(bytes, i * 4, little);
+            } else {
+                long denominator = u32(bytes, i * 8 + 4, little);
+                values[i] = denominator == 0 ? 0
+                        : (double) u32(bytes, i * 8, little) / denominator;
+            }
+        }
+        return values;
     }
 
     /**

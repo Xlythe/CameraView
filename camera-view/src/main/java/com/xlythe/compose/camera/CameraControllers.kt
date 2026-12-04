@@ -1,0 +1,281 @@
+package com.xlythe.compose.camera
+
+import android.Manifest
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
+import android.net.Uri
+import android.util.Log
+import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
+import androidx.annotation.RequiresPermission
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Face
+import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.VideoStream
+import com.xlythe.view.camera.gl.BackgroundReplacer
+import com.xlythe.view.camera.gl.FaceMask
+import java.io.File
+
+private const val TAG = "CameraController"
+
+/**
+ * Remembers a [CameraController] to hand to [Camera] and call from anywhere in the composition.
+ * It exists from the first composition, before the camera does: a call made while no [Camera]
+ * shows it, or before the camera opens, is logged and dropped, as the controller [Camera] used to
+ * publish dropped it. [CameraController.state] says what the camera can do once it opens.
+ */
+@Composable
+fun rememberCameraController(): CameraController = remember { HoistedCameraController() }
+
+/**
+ * The controller [rememberCameraController] remembers. [Camera] binds the controller it makes for
+ * its view to this one, publishes what the camera can do through it, and gives it the settings, so
+ * that [toggleCamera] changes the lens there rather than behind their back.
+ */
+@Stable
+internal class HoistedCameraController : CameraController {
+    /** The controller [Camera] made for its view, or null while no [Camera] shows this one. */
+    val bound: MutableState<CameraController?> = mutableStateOf(null)
+
+    /** What the camera can do, published by [Camera]; null while it is closed. */
+    val published: MutableState<CameraState?> = mutableStateOf(null)
+
+    /** The settings of the [Camera] showing this controller, or null for none. */
+    var settings: CameraSettings? = null
+
+    /**
+     * Whether the volume keys work the shutter, as last asked, or null if never asked. Kept so a
+     * camera that shows this controller later, or after a rotation, is given it too.
+     */
+    private var volumeKeysEnabled: Boolean? = null
+
+    /** What holding a shutter key does, as last asked, or null if never asked; kept likewise. */
+    private var keyHoldAction: KeyHoldAction? = null
+
+    override val state: CameraState?
+        get() = published.value
+
+    /** The bound controller, or null with the call logged as dropped. */
+    private fun target(call: String): CameraController? =
+        bound.value ?: null.also { Log.e(TAG, "No camera is showing for $call") }
+
+    /** What a capture reports when it is asked for while no camera shows this controller. */
+    private fun unbound(): CaptureResult =
+        CaptureResult.Failure(CameraError.Cancelled("No camera is showing"))
+
+    override fun takePicture() {
+        target("takePicture")?.takePicture()
+    }
+
+    override fun takePicture(file: File) {
+        target("takePicture")?.takePicture(file)
+    }
+
+    override suspend fun capturePicture(file: File?): CaptureResult =
+        target("capturePicture")?.capturePicture(file) ?: unbound()
+
+    override fun startBurst(count: Int, onImageSaved: (uri: Uri) -> Unit,
+            onFinished: (count: Int) -> Unit) {
+        target("startBurst")?.startBurst(count, onImageSaved, onFinished) ?: onFinished(0)
+    }
+
+    override fun startBurst(directory: File, count: Int, onImageCaptured: (file: File) -> Unit,
+            onFinished: (count: Int) -> Unit) {
+        target("startBurst")?.startBurst(directory, count, onImageCaptured, onFinished)
+            ?: onFinished(0)
+    }
+
+    override fun stopBurst() {
+        target("stopBurst")?.stopBurst()
+    }
+
+    override fun cancelCapture() {
+        target("cancelCapture")?.cancelCapture()
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override fun startRecording() {
+        target("startRecording")?.startRecording()
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override fun startRecording(file: File) {
+        target("startRecording")?.startRecording(file)
+    }
+
+    override fun stopRecording() {
+        target("stopRecording")?.stopRecording()
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override suspend fun recordVideo(file: File?): CaptureResult =
+        target("recordVideo")?.recordVideo(file) ?: unbound()
+
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    override fun stream(): VideoStream? = target("stream")?.stream()
+
+    @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
+    override fun stream(params: VideoStream.Params): VideoStream? =
+        target("stream")?.stream(params)
+
+    /**
+     * Switches the lens in the settings, which are the source of truth, so a recomposition keeps
+     * it. Without settings, as for a [Camera] given none of these, the view switches itself.
+     */
+    override fun toggleCamera() {
+        val current = settings
+        if (current == null) {
+            target("toggleCamera")?.toggleCamera()
+            return
+        }
+        if (published.value?.hasFrontFacingCamera == false) {
+            return
+        }
+        current.lensFacing =
+            if (current.lensFacing == LensFacing.BACK) LensFacing.FRONT else LensFacing.BACK
+    }
+
+    /** Knows of no camera while no camera shows this controller. */
+    override fun hasCamera(lensFacing: LensFacing): Boolean =
+        bound.value?.hasCamera(lensFacing) ?: false
+
+    /** Promises no second camera while no camera shows this controller. */
+    override fun canStreamWith(other: LensFacing): Boolean =
+        bound.value?.canStreamWith(other) ?: false
+
+    override fun confirmPicture() {
+        target("confirmPicture")?.confirmPicture()
+    }
+
+    override fun confirmVideo() {
+        target("confirmVideo")?.confirmVideo()
+    }
+
+    override fun rejectPicture() {
+        target("rejectPicture")?.rejectPicture()
+    }
+
+    override fun rejectVideo() {
+        target("rejectVideo")?.rejectVideo()
+    }
+
+    override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit,
+            @Barcode.Format vararg formats: Int) {
+        target("enterBarcodeScanner")?.enterBarcodeScanner(listener, *formats)
+    }
+
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        target("enterBarcodeScanner")
+            ?.enterBarcodeScanner(listener, onBarcodeChosen, onBarcodeDismissed, *formats)
+    }
+
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        target("enterBarcodeScanner")?.enterBarcodeScanner(listener, onBarcodeChosen,
+            onBarcodeDismissed, onCreateBarcodeActions, onBarcodeActionClicked, *formats)
+    }
+
+    override fun dismissBarcode() {
+        target("dismissBarcode")?.dismissBarcode()
+    }
+
+    override fun exitBarcodeScanner() {
+        target("exitBarcodeScanner")?.exitBarcodeScanner()
+    }
+
+    override fun focus(focusArea: Rect, meteringArea: Rect) {
+        target("focus")?.focus(focusArea, meteringArea)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun startFrameAnalysis(analyzer: (frame: FrameStream.Frame) -> Unit,
+            params: FrameStream.Params): Boolean =
+        target("startFrameAnalysis")?.startFrameAnalysis(analyzer, params) ?: false
+
+    override fun stopFrameAnalysis() {
+        target("stopFrameAnalysis")?.stopFrameAnalysis()
+    }
+
+    override fun setFaceDetectionListener(
+        listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
+    ): Boolean = target("setFaceDetectionListener")?.setFaceDetectionListener(listener) ?: false
+
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        target("setSubjectTrackingListener")?.setSubjectTrackingListener(onTracked, onLost)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun startPanorama(mode: PanoramaMode, onProgress: (progress: Float) -> Unit,
+            onSaved: (uri: Uri) -> Unit, onFailed: () -> Unit): Boolean =
+        target("startPanorama")?.startPanorama(mode, onProgress, onSaved, onFailed) ?: false
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun startPanorama(file: File, mode: PanoramaMode,
+            onProgress: (progress: Float) -> Unit, onCaptured: (file: File) -> Unit,
+            onFailed: () -> Unit): Boolean =
+        target("startPanorama")?.startPanorama(file, mode, onProgress, onCaptured, onFailed)
+            ?: false
+
+    override fun stopPanorama() {
+        target("stopPanorama")?.stopPanorama()
+    }
+
+    override fun cancelPanorama() {
+        target("cancelPanorama")?.cancelPanorama()
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBackgroundReplacement(replacer: BackgroundReplacer): Boolean =
+        target("enterBackgroundReplacement")?.enterBackgroundReplacement(replacer) ?: false
+
+    override fun exitBackgroundReplacement() {
+        target("exitBackgroundReplacement")?.exitBackgroundReplacement()
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun applyFaceMask(mask: FaceMask?): Boolean =
+        target("applyFaceMask")?.applyFaceMask(mask) ?: false
+
+    /** A key while no camera shows this controller is not taken, and goes elsewhere. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        bound.value?.dispatchKeyEvent(event) ?: false
+
+    override fun setVolumeKeysEnabled(enabled: Boolean) {
+        volumeKeysEnabled = enabled
+        bound.value?.setVolumeKeysEnabled(enabled)
+    }
+
+    override fun setKeyHoldAction(action: KeyHoldAction) {
+        keyHoldAction = action
+        bound.value?.setKeyHoldAction(action)
+    }
+
+    /** Gives a camera that has just bound the key settings asked of this controller before. */
+    fun applyKeySettings(controller: CameraController) {
+        volumeKeysEnabled?.let(controller::setVolumeKeysEnabled)
+        keyHoldAction?.let(controller::setKeyHoldAction)
+    }
+}
