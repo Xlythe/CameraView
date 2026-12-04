@@ -67,6 +67,8 @@ import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.viewer.MediaListener;
@@ -83,6 +85,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -179,6 +182,16 @@ public class CameraView extends FrameLayout {
     public static final int INDEFINITE_VIDEO_DURATION = -1;
     public static final int INDEFINITE_VIDEO_SIZE = -1;
 
+    /**
+     * The colour temperature that leaves white balance to the preset from
+     * {@link #setWhiteBalance}. See {@link #setColorTemperature}.
+     */
+    public static final int COLOR_TEMPERATURE_AUTO = 0;
+    /** Leaves the ISO to the camera. See {@link #setIso}. */
+    public static final int ISO_AUTO = 0;
+    /** Leaves the exposure time to the camera. See {@link #setExposureTime}. */
+    public static final long EXPOSURE_TIME_AUTO = 0;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -267,6 +280,16 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_TIME_LAPSE_SPEED = "time_lapse_speed";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
+    /** Saved-state key for the white balance preset. */
+    private static final String EXTRA_WHITE_BALANCE = "white_balance";
+    /** Saved-state key for the colour temperature. */
+    private static final String EXTRA_COLOR_TEMPERATURE = "color_temperature";
+    /** Saved-state key for the colour tint. */
+    private static final String EXTRA_COLOR_TINT = "color_tint";
+    /** Saved-state key for the app's ISO. */
+    private static final String EXTRA_ISO = "iso";
+    /** Saved-state key for the app's exposure time, in nanoseconds. */
+    private static final String EXTRA_EXPOSURE_TIME = "exposure_time";
     /** Saved-state key for torch state. */
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
@@ -348,6 +371,41 @@ public class CameraView extends FrameLayout {
         static Quality fromId(int id) {
             for (Quality q : values()) {
                 if (q.id == id) return q;
+            }
+            throw new IllegalArgumentException();
+        }
+    }
+
+    /**
+     * The kind of light the camera balances white for. See {@link #setWhiteBalance}.
+     */
+    public enum WhiteBalance {
+        /** The camera judges the light itself. */
+        AUTO(0),
+        /** Direct sunlight, about 5500 K. */
+        DAYLIGHT(1),
+        /** An overcast sky, about 6500 K. */
+        CLOUDY(2),
+        /** Open shade under a clear sky, about 7500 K. */
+        SHADE(3),
+        /** The light after sunset, which is warm and low. */
+        TWILIGHT(4),
+        /** Household and studio bulbs, about 2800 K. */
+        TUNGSTEN(5),
+        /** Cool white fluorescent tubes, about 4000 K. */
+        FLUORESCENT(6),
+        /** Warm white fluorescent tubes, about 3000 K. */
+        WARM_FLUORESCENT(7);
+
+        private final int id;
+
+        WhiteBalance(int id) {
+            this.id = id;
+        }
+
+        static WhiteBalance fromId(int id) {
+            for (WhiteBalance whiteBalance : values()) {
+                if (whiteBalance.id == id) return whiteBalance;
             }
             throw new IllegalArgumentException();
         }
@@ -574,6 +632,9 @@ public class CameraView extends FrameLayout {
     // For tap-to-focus
     @Nullable
     private FocusListener mFocusListener;
+    /** Hears the camera's readings, or null. */
+    @Nullable
+    private OnCameraReadingsListener mCameraReadingsListener;
     /** Where the outstanding focus request was aimed, in view coordinates, or null for none. */
     @Nullable
     private RectF mPendingFocusArea;
@@ -698,6 +759,9 @@ public class CameraView extends FrameLayout {
     /** Follows the ambient sensors while the camera is open, for the backend to record. */
     private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
+    /** Follows which way the device points while the camera is open, for captures to record. */
+    private final CameraAttitude mCameraAttitude = new CameraAttitude(getContext());
+
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
@@ -763,6 +827,11 @@ public class CameraView extends FrameLayout {
     private BarcodeScanner mBarcodeScanner;
     /** Whether the active backend owns a native barcode analysis use case. */
     private boolean mUsingModuleBarcodeScanner;
+    /** The text recogniser reading frames from a stream, or null. */
+    @Nullable
+    private TextScanner mTextScanner;
+    /** Whether the active backend recognises text in an analysis use case of its own. */
+    private boolean mUsingModuleTextRecognizer;
     /** The listener the barcode scanner was entered with, told when a code is chosen. */
     @Nullable
     private BarcodeDetectorListener mBarcodeListener;
@@ -1086,6 +1155,11 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
+        state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
+        state.putInt(EXTRA_COLOR_TEMPERATURE, getColorTemperature());
+        state.putInt(EXTRA_COLOR_TINT, getColorTint());
+        state.putInt(EXTRA_ISO, getIso());
+        state.putLong(EXTRA_EXPOSURE_TIME, getExposureTime(TimeUnit.NANOSECONDS));
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
@@ -1136,6 +1210,13 @@ public class CameraView extends FrameLayout {
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
+            setWhiteBalance(WhiteBalance.fromId(
+                    state.getInt(EXTRA_WHITE_BALANCE, WhiteBalance.AUTO.id)));
+            setColorTemperature(state.getInt(EXTRA_COLOR_TEMPERATURE));
+            setColorTint(state.getInt(EXTRA_COLOR_TINT));
+            setIso(state.getInt(EXTRA_ISO, ISO_AUTO));
+            setExposureTime(state.getLong(EXTRA_EXPOSURE_TIME, EXPOSURE_TIME_AUTO),
+                    TimeUnit.NANOSECONDS);
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
@@ -2003,6 +2084,12 @@ public class CameraView extends FrameLayout {
         return mAmbientSensors;
     }
 
+    /** Read by {@link ICameraModule} for the way a capture's lens pointed. */
+    @NonNull
+    CameraAttitude getCameraAttitude() {
+        return mCameraAttitude;
+    }
+
     @MainThread
     protected void onOpen() {
         if (postedToMainThread("onOpen", () -> onOpen())) {
@@ -2019,6 +2106,7 @@ public class CameraView extends FrameLayout {
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
         mAmbientSensors.start();
+        mCameraAttitude.start();
         if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
             mPlugWatcher.start();
         }
@@ -2049,10 +2137,12 @@ public class CameraView extends FrameLayout {
         stopPanorama();
         stopBurst();
         exitBarcodeScanner();
+        exitTextRecognizer();
         stopFrameAnalysis();
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
+        mCameraAttitude.stop();
         if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
             mPlugWatcher.stop();
         }
@@ -2203,6 +2293,7 @@ public class CameraView extends FrameLayout {
                 mCameraModule.pause();
             }
 
+            mCameraModule.noteCaptureStarting(file);
             mCameraModule.takePicture(file);
         } finally {
             mPictureRequests.end(request);
@@ -2552,6 +2643,7 @@ public class CameraView extends FrameLayout {
         mSubjectTracking.stop();
         CaptureRequests.Request request = mRecordingRequests.begin(file, listener);
         try {
+            mCameraModule.noteCaptureStarting(file);
             mCameraModule.noteRecordingCamera();
             // The sensors start first, so a backend whose recorder starts at once can say when.
             mCameraModule.startRecordingMotion();
@@ -2812,6 +2904,10 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Barcodes cannot be scanned while the background is being replaced");
             return false;
         }
+        if (isRecognizingText()) {
+            Log.w(TAG, "Barcodes cannot be scanned while text is being recognised");
+            return false;
+        }
         if (mFaceMask != null) {
             Log.w(TAG, "Barcodes cannot be scanned while a face mask is shown");
             return false;
@@ -2859,6 +2955,107 @@ public class CameraView extends FrameLayout {
         return true;
     }
 
+    /** Told what text the camera can see, as often as the model keeps up. */
+    public interface TextRecognitionListener {
+        /**
+         * The text in the newest frame read, with its corners in this view's coordinates, so it
+         * can be drawn over the preview or handed to a {@link
+         * com.xlythe.view.camera.text.TextSelectionView} laid over it. Empty when there is none.
+         * Called on the main thread.
+         */
+        @MainThread
+        void onTextRecognized(@NonNull RecognizedText text);
+    }
+
+    /**
+     * Starts recognising the text the camera can see, on the device, until
+     * {@link #exitTextRecognizer()}.
+     *
+     * @param script which model to read with. Each is an optional dependency the app includes:
+     *     see {@link TextRecognizer}.
+     * @return whether recognition started. False below API 21, while the background is being
+     *     replaced, barcodes are being scanned or a face mask is shown, when the app does not
+     *     include the script's model, or when the model is not available on this device.
+     * @throws IllegalStateException if the camera is not open, text is already being recognised,
+     *     or the camera's frames are going to a panorama
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean enterTextRecognizer(@NonNull TextRecognitionListener listener,
+            @TextRecognizer.Script int script) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before recognising text");
+        }
+        if (isRecognizingText()) {
+            throw new IllegalStateException("Text recognition cannot be started twice");
+        }
+        if (mPanoramaSession != null) {
+            throw new IllegalStateException("The camera's frames are going to a panorama");
+        }
+        if (mReplacingBackground || mBarcodeScanner != null || mUsingModuleBarcodeScanner) {
+            Log.w(TAG, "Text cannot be recognised while the frames are being segmented or"
+                    + " scanned for barcodes");
+            return false;
+        }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Text cannot be recognised while a face mask is shown");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 21 || !TextRecognizer.isAvailable(script)) {
+            Log.w(TAG, "Text recognition needs API 21 and the script's ML Kit model");
+            return false;
+        }
+        if (postedToMainThread("enterTextRecognizer",
+                () -> enterTextRecognizer(listener, script))) {
+            return true;
+        }
+        mUsingModuleTextRecognizer = mCameraModule.startTextRecognizer(listener, script);
+        if (mUsingModuleTextRecognizer) {
+            return true;
+        }
+        TextScanner scanner;
+        try {
+            scanner = new TextScanner(this, listener, script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model, and it throws rather than
+            // returning anything when ML Kit was never initialised.
+            Log.w(TAG, "Text recognition is unavailable on this device", error);
+            return false;
+        }
+        if (mCameraModule.isFrameAnalysisSupported()) {
+            scanner.startFrames(mCameraModule.getCanvas());
+        } else if (!scanner.startPreviewFrames(mCameraModule)) {
+            // The original camera API hands its frames over directly, as a sweep reads them.
+            Log.w(TAG, "The " + getBackend() + " backend cannot hand frames to a recogniser");
+            scanner.stop();
+            return false;
+        }
+        mTextScanner = scanner;
+        return true;
+    }
+
+    /** Stops recognising text. */
+    @MainThread
+    public void exitTextRecognizer() {
+        if (postedToMainThread("exitTextRecognizer", () -> exitTextRecognizer())) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 21 && mTextScanner != null) {
+            mTextScanner.stop();
+            mTextScanner = null;
+        }
+        if (mUsingModuleTextRecognizer) {
+            mCameraModule.stopTextRecognizer();
+            mUsingModuleTextRecognizer = false;
+        }
+    }
+
+    /** Whether text is being recognised. */
+    @MainThread
+    public boolean isRecognizingText() {
+        return mTextScanner != null || mUsingModuleTextRecognizer;
+    }
+
     /** Receives which parts of each frame are the subject, as often as the segmenter manages. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public interface SegmentationListener {
@@ -2876,8 +3073,8 @@ public class CameraView extends FrameLayout {
      * instead.</p>
      *
      * @return whether it started. Returns false, changing nothing, while
-     *     {@link #startFrameAnalysis frame analysis} or the barcode scanner is running, since it
-     *     reads the same frames. False also where frames cannot be drawn, which
+     *     {@link #startFrameAnalysis frame analysis}, the barcode scanner or text recognition is
+     *     running, since it reads the same frames. False also where frames cannot be drawn, which
      *     {@link #isFrameEffectSupported()} says in advance, when the app does not include ML
      *     Kit's {@code com.google.mlkit:segmentation-selfie}, or when its model is not available
      *     on this device.
@@ -2985,10 +3182,11 @@ public class CameraView extends FrameLayout {
      * @param mask the mask to paint, or null to clear the one shown
      * @return whether the mask is now as asked: true once null clears it. Returns false,
      *     changing nothing, while {@link #startFrameAnalysis frame analysis}, the barcode scanner,
-     *     a sweep or a background replacement is running, since they read the same frames. False
-     *     also where frames cannot be drawn, which {@link #isFrameEffectSupported()} says in
-     *     advance; below API 24; when the app does not include MediaPipe's
-     *     {@code com.google.mediapipe:tasks-vision}; and when the mask's model is missing.
+     *     text recognition, a sweep or a background replacement is running, since they read the
+     *     same frames. False also where frames cannot be drawn, which
+     *     {@link #isFrameEffectSupported()} says in advance; below API 24; when the app does not
+     *     include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when the mask's model
+     *     is missing.
      * @throws IllegalStateException if a mask is given while the camera is not open
      */
     @MainThread
@@ -3138,10 +3336,10 @@ public class CameraView extends FrameLayout {
         }
     }
 
-    /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
+    /** Whether frame analysis, the barcode scanner, text recognition or a sweep reads frames. */
     boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
-                || mPanoramaSession != null;
+                || isRecognizingText() || mPanoramaSession != null;
     }
 
     @MainThread
@@ -3449,7 +3647,8 @@ public class CameraView extends FrameLayout {
      *     camera that does not publish its angle of view, before API 19, and while the background
      *     is being replaced.
      * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
-     *     camera's frames are already going to a barcode scanner, a frame analyzer or a recording
+     *     camera's frames are already going to a barcode scanner, text recognition, a frame
+     *     analyzer or a recording
      */
     @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -3472,7 +3671,7 @@ public class CameraView extends FrameLayout {
             throw new IllegalStateException("A panorama cannot be started twice");
         }
         if (mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
-                || isRecording()) {
+                || isRecognizingText() || isRecording()) {
             throw new IllegalStateException("The camera's frames are already in use");
         }
         if (mReplacingBackground) {
@@ -4795,6 +4994,274 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Balances white for a kind of light, or with {@link WhiteBalance#AUTO}, the default, leaves
+     * it to the camera. It applies to the preview, to pictures and to recordings alike.
+     *
+     * <p>A colour temperature from {@link #setColorTemperature} takes the place of the preset
+     * while it is set. A camera that doesn't offer the preset, as
+     * {@link #getSupportedWhiteBalances()} says, balances white itself, and the next camera that
+     * offers it applies it.</p>
+     *
+     * <p>It is kept from before the camera opens and across a lens switch, and saved with the
+     * view's state.</p>
+     */
+    @MainThread
+    public void setWhiteBalance(@NonNull WhiteBalance whiteBalance) {
+        if (postedToMainThread("setWhiteBalance", () -> setWhiteBalance(whiteBalance))) {
+            return;
+        }
+        mCameraModule.setWhiteBalance(whiteBalance);
+    }
+
+    /**
+     * Returns the white balance preset asked for, whether or not the active camera offers it.
+     * See {@link #setWhiteBalance}.
+     */
+    @MainThread
+    @NonNull
+    public WhiteBalance getWhiteBalance() {
+        return mCameraModule.getWhiteBalance();
+    }
+
+    /**
+     * Returns the white balance presets the active camera offers, which always include
+     * {@link WhiteBalance#AUTO}. Read it once the camera has opened, and again after a lens
+     * switch.
+     */
+    @MainThread
+    @NonNull
+    public Set<WhiteBalance> getSupportedWhiteBalances() {
+        return mCameraModule.getSupportedWhiteBalances();
+    }
+
+    /**
+     * Balances white for light of a colour temperature, in kelvin, as a pro camera's K setting
+     * does: about 2800 K for household bulbs, 5500 K for daylight and 7500 K for shade. The
+     * camera's own white balance is off while it is set, and {@link #COLOR_TEMPERATURE_AUTO} hands
+     * white balance back to the preset from {@link #setWhiteBalance}.
+     *
+     * <p>A lower temperature makes the picture bluer, to make up for warm light, and a higher one
+     * makes it warmer. The active camera takes temperatures from
+     * {@link #getMinColorTemperature()} to {@link #getMaxColorTemperature()}, and one outside
+     * them at the nearer end. Where {@link #isColorTemperatureSupported()} is false, the camera
+     * balances white by the preset, and the next camera that can applies the temperature.</p>
+     *
+     * <p>It is kept from before the camera opens and across a lens switch, and saved with the
+     * view's state.</p>
+     *
+     * @param kelvin the colour temperature of the light, or {@link #COLOR_TEMPERATURE_AUTO}
+     */
+    @MainThread
+    public void setColorTemperature(@IntRange(from = 0) int kelvin) {
+        if (postedToMainThread("setColorTemperature", () -> setColorTemperature(kelvin))) {
+            return;
+        }
+        mCameraModule.setColorTemperature(kelvin);
+    }
+
+    /**
+     * Returns the colour temperature asked for, in kelvin, as it was given, or
+     * {@link #COLOR_TEMPERATURE_AUTO}. See {@link #setColorTemperature}.
+     */
+    @MainThread
+    public int getColorTemperature() {
+        return mCameraModule.getColorTemperature();
+    }
+
+    /**
+     * Returns the lowest colour temperature the active camera balances white for, in kelvin, or 0
+     * where {@link #isColorTemperatureSupported()} is false.
+     */
+    @MainThread
+    public int getMinColorTemperature() {
+        return mCameraModule.getMinColorTemperature();
+    }
+
+    /**
+     * Returns the highest colour temperature the active camera balances white for, in kelvin, or
+     * 0 where {@link #isColorTemperatureSupported()} is false.
+     */
+    @MainThread
+    public int getMaxColorTemperature() {
+        return mCameraModule.getMaxColorTemperature();
+    }
+
+    /**
+     * Returns whether the active camera balances white for a colour temperature from
+     * {@link #setColorTemperature}. Cameras on one device can differ, so read it once the camera
+     * has opened, and again after a lens switch.
+     */
+    @MainThread
+    public boolean isColorTemperatureSupported() {
+        return mCameraModule.isColorTemperatureSupported();
+    }
+
+    /**
+     * Tints a colour temperature from {@link #setColorTemperature} towards green or magenta, as a
+     * photo editor's tint does, for light that is off a black body's, such as a fluorescent
+     * tube's: from -50, the greenest, to 50, the most magenta. 0, the default, is none, and a tint
+     * outside the range is taken at the nearer end. 50 balances for light 0.01 D_uv greener than a
+     * black body's, as Camera2 defines it.
+     *
+     * <p>It applies only with a colour temperature, and is kept and saved as that is.</p>
+     */
+    @MainThread
+    public void setColorTint(@IntRange(from = -50, to = 50) int tint) {
+        if (postedToMainThread("setColorTint", () -> setColorTint(tint))) {
+            return;
+        }
+        mCameraModule.setColorTint(tint);
+    }
+
+    /** Returns the tint to a colour temperature, from -50 to 50. See {@link #setColorTint}. */
+    @MainThread
+    public int getColorTint() {
+        return mCameraModule.getColorTint();
+    }
+
+    /**
+     * Exposes at this ISO, from {@link #getMinIso()} to {@link #getMaxIso()}, or leaves it to the
+     * camera with {@link #ISO_AUTO}, the default.
+     *
+     * <p>With the exposure time also set ({@link #setExposureTime}), both are the app's, as in a
+     * camera app's manual mode. With only one set, the other is worked out to keep the exposure the
+     * camera's own metering last chose, shifted by {@link #setExposureCompensation}; it does not
+     * follow the scene after that. It takes a camera that exposes as told
+     * ({@link #isManualExposureSupported()}); on one that cannot, the request is kept and does
+     * nothing. A value outside the range is held to it. It is kept before the camera opens and
+     * across a lens switch, and saved with the view's state. While the ISO or exposure time is
+     * set, {@link Flash#AUTO} does not fire.</p>
+     */
+    @MainThread
+    public void setIso(int iso) {
+        if (postedToMainThread("setIso", () -> setIso(iso))) {
+            return;
+        }
+        if (iso < 0) {
+            throw new IllegalArgumentException("ISO must be ISO_AUTO or positive, not " + iso);
+        }
+        mCameraModule.setIso(iso);
+    }
+
+    /** Returns the ISO {@link #setIso} asked for, or {@link #ISO_AUTO}. */
+    @MainThread
+    public int getIso() {
+        return mCameraModule.getIso();
+    }
+
+    /** Returns the lowest ISO the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public int getMinIso() {
+        return mCameraModule.getMinIso();
+    }
+
+    /** Returns the highest ISO the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public int getMaxIso() {
+        return mCameraModule.getMaxIso();
+    }
+
+    /**
+     * Exposes each frame for this long, from {@link #getMinExposureTime} to
+     * {@link #getMaxExposureTime}, or leaves it to the camera with {@link #EXPOSURE_TIME_AUTO}, the
+     * default. See {@link #setIso} for how the two work together.
+     *
+     * <p>A preview and a recording can't expose a frame for longer than they show one, so a time
+     * longer than that is the picture's: for a night sky or light trails, up to the camera's
+     * longest. The preview meanwhile exposes as long as a frame allows and makes up the rest of the
+     * light with ISO, as far as the camera's range goes. A recording holds its exposure time to
+     * the frame's, so 1/48 s at 24 frames a second is a 180 degree shutter.</p>
+     *
+     * @param time how long, or {@link #EXPOSURE_TIME_AUTO}
+     * @param unit the unit {@code time} is in
+     */
+    @MainThread
+    public void setExposureTime(long time, @NonNull TimeUnit unit) {
+        if (postedToMainThread("setExposureTime", () -> setExposureTime(time, unit))) {
+            return;
+        }
+        if (time < 0) {
+            throw new IllegalArgumentException(
+                    "Exposure time must be EXPOSURE_TIME_AUTO or positive, not " + time);
+        }
+        mCameraModule.setExposureTimeNanos(unit.toNanos(time));
+    }
+
+    /**
+     * Returns the exposure time {@link #setExposureTime} asked for, in the unit asked for, or
+     * {@link #EXPOSURE_TIME_AUTO}. A coarser unit rounds down.
+     */
+    @MainThread
+    public long getExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /** Returns the shortest exposure time the active camera takes, or 0 where it takes none. */
+    @MainThread
+    public long getMinExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getMinExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * Returns the longest exposure time the active camera takes for a picture, or 0 where it takes
+     * none. A preview and a recording expose for at most a frame's time.
+     */
+    @MainThread
+    public long getMaxExposureTime(@NonNull TimeUnit unit) {
+        return unit.convert(mCameraModule.getMaxExposureTimeNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * Returns whether the active camera exposes at an ISO and for a time of the app's, which
+     * {@link #setIso} and {@link #setExposureTime} need. Cameras on one device can differ.
+     */
+    @MainThread
+    public boolean isManualExposureSupported() {
+        return mCameraModule.isManualExposureSupported();
+    }
+
+    /** Hears what the camera is doing as it frames. See {@link #setOnCameraReadingsListener}. */
+    public interface OnCameraReadingsListener {
+        /** Called on the main thread with the camera's latest readings. */
+        @MainThread
+        void onCameraReadings(@NonNull CameraReadings readings);
+    }
+
+    /**
+     * Reports what the camera is doing as it frames, for a pro camera's readout: the ISO and
+     * exposure time, where it is focused and the colour temperature, whether the camera chose
+     * them or the app did. At most four times a second, and only when something changed; a
+     * camera that reports none of them is never heard from. Null stops it.
+     */
+    @MainThread
+    public void setOnCameraReadingsListener(@Nullable OnCameraReadingsListener listener) {
+        if (postedToMainThread("setOnCameraReadingsListener",
+                () -> setOnCameraReadingsListener(listener))) {
+            return;
+        }
+        boolean changed = (mCameraReadingsListener == null) != (listener == null);
+        mCameraReadingsListener = listener;
+        if (changed) {
+            mCameraModule.onReadingsWanted();
+        }
+    }
+
+    /** Whether something listens to the camera's readings. */
+    @MainThread
+    boolean hasCameraReadingsListener() {
+        return mCameraReadingsListener != null;
+    }
+
+    /** Called by the active backend, on the main thread. */
+    @MainThread
+    void onCameraReadings(@NonNull CameraReadings readings) {
+        OnCameraReadingsListener listener = mCameraReadingsListener;
+        if (listener != null) {
+            listener.onCameraReadings(readings);
+        }
+    }
+
+    /**
      * Turns the flash on as a steady light, or off.
      *
      * <p>A lit torch stays on until it is turned off: through the preview, while a picture is
@@ -5310,7 +5777,8 @@ public class CameraView extends FrameLayout {
     /** The area a camera should focus or meter on for a touch at this point on the view. */
     private Rect meteringArea(float x, float y, float coefficient) {
         return TransformMath.meteringArea(x, y, getWidth(), getHeight(),
-                mCameraModule.getAreaOrientation(), coefficient);
+                mCameraModule.getAreaOrientation(), mCameraModule.isAreaMirrored(),
+                mCameraModule.getAreaFrame(), coefficient);
     }
 
     /**

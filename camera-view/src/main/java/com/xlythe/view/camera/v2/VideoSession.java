@@ -28,6 +28,7 @@ import android.view.Surface;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -311,7 +312,10 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        // A recording's frames are shown at 30 a second, so none is exposed for longer.
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -343,6 +347,7 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -1252,6 +1257,9 @@ class VideoSession extends PictureSession {
          * the time-lapse's compressed one. Its maximum duration's countdown stops too.
          */
         private void pauseRecorder() {
+            // Read just before the recorder is told, and passed on once it has paused, so the
+            // camera's motion is left out from the moment its frames are.
+            long pausedNs = SystemClock.elapsedRealtimeNanos();
             try {
                 if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                     mHlgRecorder.pause();
@@ -1259,31 +1267,46 @@ class VideoSession extends PictureSession {
                     mTimeLapse.pause();
                 } else if (Build.VERSION.SDK_INT >= 24) {
                     mMediaRecorder.pause();
+                } else {
+                    return;
                 }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to pause the recording", e);
                 return;
             }
+            mCameraView.onRecorderPaused(pausedNs);
             if (mSessionDurationLimitMillis > 0) {
                 mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
                 mLimitRemainingMillis -= SystemClock.uptimeMillis() - mLimitCountedFrom;
             }
         }
 
-        /** Carries on whatever writes the file, and its maximum duration's countdown. */
+        /**
+         * Carries on whatever writes the file, and its maximum duration's countdown. MediaRecorder
+         * keeps a little of each pause in its file; an HlgRecorder, and a time-lapse whose
+         * schedule paused while the recorder ran on, keep none of it.
+         */
         private void resumeRecorder() {
+            long resumedNs = SystemClock.elapsedRealtimeNanos();
+            long keptNs;
             try {
                 if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                     mHlgRecorder.resume();
+                    keptNs = 0;
                 } else if (mTimeLapse != null) {
                     mTimeLapse.resume();
+                    keptNs = 0;
                 } else if (Build.VERSION.SDK_INT >= 24) {
                     mMediaRecorder.resume();
+                    keptNs = ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+                } else {
+                    return;
                 }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to resume the recording", e);
                 return;
             }
+            mCameraView.onRecorderResumed(resumedNs, keptNs);
             if (mSessionDurationLimitMillis > 0) {
                 mLimitCountedFrom = SystemClock.uptimeMillis();
                 mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,

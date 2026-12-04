@@ -1,14 +1,22 @@
 package com.xlythe.view.camera.test;
 
 import static com.xlythe.view.camera.test.DeviceState.onMain;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -20,6 +28,8 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.MotionAccess;
 import com.xlythe.view.camera.gl.ColorFilter;
 import com.xlythe.view.camera.gl.ColorMatrix;
 
@@ -109,6 +119,55 @@ public final class PauseRecordingDeviceTest {
      * few; the pause left in would be a gap of the pause at the time-lapse's speed, 400 ms.
      */
     private static final long MAX_TIME_LAPSE_GAP_US = 150_000;
+
+    /** How long the recording runs on either side of the pause the motion is measured across. */
+    private static final long MOTION_RECORD_MILLIS = 4_000;
+
+    /** How long the recording whose motion is measured pauses. */
+    private static final long MOTION_PAUSE_MILLIS = 2_000;
+
+    /** How much of the start and of the end of a track or a movie is matched: a second. */
+    private static final long STRETCH_NS = 1_000_000_000L;
+
+    /**
+     * The fewest frames a stretch of the movie holds, however long they take: the old camera
+     * API records an emulator's scene at about eight frames a second.
+     */
+    private static final int MIN_STRETCH_FRAMES = 24;
+
+    /** The fewest of a stretch's times that must land on the clock for a fit to count. */
+    private static final int MIN_MATCHED = 6;
+
+    /** How many of a stretch's first telling times each offset tried lands on a clock time. */
+    private static final int MATCH_SEEDS = 3;
+
+    /**
+     * The fewest gyroscope samples with motion in them a stretch must have for the test to tell
+     * its events apart.
+     */
+    private static final int MIN_TELLING = 20;
+
+    /**
+     * How fast the device must turn, in radians a second, for a gyroscope sample to tell its
+     * event from another. An emulator's virtual device reads exactly nothing at rest.
+     */
+    private static final double MIN_SPEED = 1e-6;
+
+    /**
+     * How close a sample must land to a gyroscope event to match it: 2 us. The track keeps each
+     * sample's time from its event to the microsecond.
+     */
+    private static final long SAMPLE_TOLERANCE_NS = 2_000;
+
+    /**
+     * How close a frame must land to a frame heard of to match it, tightest first: 30 us, and
+     * where that matches nothing clearly, 300 us. A movie keeps its frames' times on a 90 kHz
+     * clock. A camera that stamps frames on the monotonic clock has them put on the
+     * elapsed-realtime clock by two clock reads, which a busy emulator can hold apart for tens of
+     * microseconds; its frames come milliseconds unevenly, so the looser fit still tells them
+     * apart.
+     */
+    private static final long[] FRAME_TOLERANCES_NS = {30_000, 300_000};
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -211,16 +270,8 @@ public final class PauseRecordingDeviceTest {
         assertTrue(backend + " left a hole in the sound: " + tracks,
                 tracks.largestGap(tracks.audio) <= MAX_GAP_US);
         long drift = Math.abs(tracks.end(tracks.video) - tracks.end(tracks.audio));
-        if (backend == CameraView.Backend.CAMERA_X && tracks.isAmr()) {
-            // CameraX loses about a tenth of a second of AMR audio at each resume and closes the
-            // gap, which sets the sound ahead of the picture; with AAC it stays in sync. That is
-            // CameraX's to fix, so for this one case the drift is logged rather than asserted.
-            Log.w(TAG, "CameraX recorded " + tracks.audioMime + ", whose sound ended " + drift
-                    + " us from the picture");
-        } else {
-            assertTrue(backend + " picture and sound drifted apart: " + tracks,
-                    drift <= MAX_DRIFT_US);
-        }
+        assertTrue(backend + " picture and sound drifted apart: " + tracks,
+                drift <= MAX_DRIFT_US);
         // Longer than the stretches recorded would be a pause in the file. The first stretch can
         // run longer by the time the recording took to start, since the file starts at its first
         // frame; recording starts a moment after the request, so the file can be a little
@@ -432,6 +483,409 @@ public final class PauseRecordingDeviceTest {
         }
     }
 
+    /**
+     * The camera's motion lines up with the frames on both sides of a pause: the motion track
+     * leaves out what was read while paused, and moves what was read after the resume back as
+     * the recorder moves its frames.
+     *
+     * <p>The file's own times say where everything landed. A gyroscope listener of the test's
+     * own hears the same events the track was made from, each at its sensor time, and the
+     * backend's frames are heard at the camera's capture times. Matching the track's first and
+     * last stretches of samples against the events, and the movie's first and last stretches of
+     * frames against the captures, gives how far the motion sits from the frames before the
+     * pause and after it. A pause the track kept would put them two seconds apart. Where the
+     * motion starts against the frames, the same on both sides, is the track's matching of its
+     * first frame, which a pause leaves as it was; that is logged, not asserted. Frames that come
+     * too evenly to place leave only the samples to check.</p>
+     *
+     * <p>Frames come unevenly enough that their times alone match. An emulator's gyroscope
+     * events come exactly evenly, so a sample is matched by what it read as well: how fast the
+     * device turned, which the turn into the camera's axes leaves as it was. That takes motion:
+     * on an emulator, turn the virtual device over the emulator's controls while this runs.
+     * Where the gyroscope reads none, the test is skipped.</p>
+     */
+    @Test
+    public void theMotionLinesUpWithTheFramesOnBothSidesOfAPause() throws Exception {
+        SensorManager sensors = (SensorManager) ApplicationProvider.getApplicationContext()
+                .getSystemService(Context.SENSOR_SERVICE);
+        Sensor gyroscope = sensors == null ? null
+                : sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        Assume.assumeTrue("this device has no gyroscope", gyroscope != null);
+        GyroscopeLog events = new GyroscopeLog(sensors, gyroscope);
+        File file = newFile();
+        Recording recording = new Recording();
+        long[] heard;
+        long paused;
+        long resuming;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            Assume.assumeTrue(backend + " cannot pause a recording on this device",
+                    onMain(camera::isRecordingPauseSupported));
+            events.start();
+            startRecording(camera, file);
+            hold(MOTION_RECORD_MILLIS);
+            onMain(camera::pauseRecording);
+            paused = SystemClock.elapsedRealtimeNanos();
+            assertTrue(onMain(camera::isRecordingPaused));
+            hold(MOTION_PAUSE_MILLIS);
+            resuming = SystemClock.elapsedRealtimeNanos();
+            onMain(camera::resumeRecording);
+            hold(MOTION_RECORD_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the recording never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            heard = onMain(() -> MotionAccess.framesHeard(camera));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        } finally {
+            events.stop();
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a paused recording", saved);
+        keep(saved, "motion");
+
+        long[] frameNs = toArray(Tracks.of(saved).video);
+        for (int i = 0; i < frameNs.length; i++) {
+            frameNs[i] *= 1000;
+        }
+        List<MediaTags.MotionSample> gyro = new ArrayList<>();
+        for (MediaTags.MotionSample sample : MediaTags.open(saved).getMotionSamples()) {
+            if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+                gyro.add(sample);
+            }
+        }
+        long[] sampleNs = new long[gyro.size()];
+        double[] sampleSpeeds = new double[gyro.size()];
+        for (int i = 0; i < sampleNs.length; i++) {
+            sampleNs[i] = gyro.get(i).getTimeUs() * 1000;
+            sampleSpeeds[i] = length(gyro.get(i).getValues());
+        }
+        Log.i(TAG, String.format(Locale.US, "%s: %d frames, %d gyroscope samples, %d frames"
+                        + " heard, %d gyroscope events; paused by %d ns, resumed from %d ns",
+                backend, frameNs.length, sampleNs.length, heard.length, events.size(), paused,
+                resuming));
+        assertTrue(backend + " wrote too few frames", frameNs.length > 4);
+        assertTrue(backend + " wrote too few gyroscope samples", sampleNs.length > 4);
+
+        Match samplesBefore = Match.of(sampleNs, sampleSpeeds, true, 0, events.timesNs,
+                events.speeds, SAMPLE_TOLERANCE_NS);
+        Match samplesAfter = Match.of(sampleNs, sampleSpeeds, false, 0, events.timesNs,
+                events.speeds, SAMPLE_TOLERANCE_NS);
+        Match framesBefore = Match.clearest(frameNs, true, MIN_STRETCH_FRAMES, heard,
+                FRAME_TOLERANCES_NS);
+        Match framesAfter = Match.clearest(frameNs, false, MIN_STRETCH_FRAMES, heard,
+                FRAME_TOLERANCES_NS);
+        long frameIntervalNs = medianInterval(frameNs);
+        // How much later each sample was read than the frame the movie shows with it was
+        // captured.
+        long before = samplesBefore.offsetNs - framesBefore.offsetNs;
+        long after = samplesAfter.offsetNs - framesAfter.offsetNs;
+        // Samples read during the pause, which the recorder kept no frame of. Only a sample with
+        // motion in it tells which event it was.
+        int duringPause = 0;
+        for (int i = 0; i < sampleNs.length; i++) {
+            if (sampleSpeeds[i] <= MIN_SPEED) {
+                continue;
+            }
+            long readNs = samplesBefore.clockTime(sampleNs[i], sampleSpeeds[i], events.timesNs,
+                    events.speeds);
+            if (readNs < 0) {
+                readNs = samplesAfter.clockTime(sampleNs[i], sampleSpeeds[i], events.timesNs,
+                        events.speeds);
+            }
+            if (readNs > paused && readNs < resuming) {
+                duringPause++;
+            }
+        }
+        Log.i(TAG, String.format(Locale.US, "%s: the motion sits %+.1f ms from the frames before"
+                        + " the pause and %+.1f ms after it (a frame is %.1f ms); the track left"
+                        + " %.1f ms out at the pause, the movie %.1f ms; %d samples from the pause;"
+                        + " samples %s / %s, frames %s / %s",
+                backend, before / 1e6, after / 1e6, frameIntervalNs / 1e6,
+                (samplesAfter.offsetNs - samplesBefore.offsetNs) / 1e6,
+                (framesAfter.offsetNs - framesBefore.offsetNs) / 1e6, duringPause, samplesBefore,
+                samplesAfter, framesBefore, framesAfter));
+
+        Assume.assumeTrue("the gyroscope read too little motion to tell its events apart: turn"
+                        + " the device while this records",
+                samplesBefore.of >= MIN_TELLING && samplesAfter.of >= MIN_TELLING);
+        samplesBefore.assertClear(backend + "'s first gyroscope samples");
+        samplesAfter.assertClear(backend + "'s last gyroscope samples");
+        assertEquals(backend + " kept motion read while paused", 0, duringPause);
+        // A camera that holds its frame time captures so evenly that its frames fit every offset
+        // alike, and then where the movie's frames came from cannot be told.
+        Assume.assumeTrue(backend + " kept no motion from the pause, but its frames come too"
+                        + " evenly to place: " + framesBefore + " / " + framesAfter,
+                framesBefore.isClear() && framesAfter.isClear());
+        assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
+                        + " pause", backend, (after - before) / 1e6),
+                Math.abs(after - before) <= frameIntervalNs);
+    }
+
+    /** How long a vector is. */
+    private static double length(@NonNull double[] values) {
+        double sum = 0;
+        for (double value : values) {
+            sum += value * value;
+        }
+        return Math.sqrt(sum);
+    }
+
+    /** Every gyroscope event a listener of the test's own hears: its sensor time and speed. */
+    private static final class GyroscopeLog implements SensorEventListener {
+        /** The sensors. */
+        private final SensorManager mSensors;
+        /** The gyroscope. */
+        private final Sensor mGyroscope;
+        /** Where the events arrive. */
+        private final HandlerThread mThread = new HandlerThread("GyroscopeLog");
+        /** Each event's sensor time, in nanoseconds, and how fast it says the device turned. */
+        private final List<double[]> mEvents = new ArrayList<>();
+        /** Each event's sensor time, in nanoseconds, rising, once stopped. */
+        long[] timesNs = new long[0];
+        /** How fast each event says the device turned, in radians a second, once stopped. */
+        double[] speeds = new double[0];
+
+        GyroscopeLog(@NonNull SensorManager sensors, @NonNull Sensor gyroscope) {
+            mSensors = sensors;
+            mGyroscope = gyroscope;
+        }
+
+        /**
+         * Listens as often as the motion recorder does, every 5 ms or as often as the gyroscope
+         * goes, so this hears the same events it does.
+         */
+        void start() {
+            mThread.start();
+            int periodUs = mGyroscope.getMinDelay() > 0
+                    ? Math.max(5_000, mGyroscope.getMinDelay()) : 5_000;
+            mSensors.registerListener(this, mGyroscope, periodUs,
+                    new Handler(mThread.getLooper()));
+        }
+
+        /** Stops listening, and lays out what was heard. */
+        void stop() {
+            mSensors.unregisterListener(this);
+            mThread.quitSafely();
+            synchronized (this) {
+                timesNs = new long[mEvents.size()];
+                speeds = new double[mEvents.size()];
+                for (int i = 0; i < timesNs.length; i++) {
+                    timesNs[i] = (long) mEvents.get(i)[0];
+                    speeds[i] = mEvents.get(i)[1];
+                }
+            }
+        }
+
+        synchronized int size() {
+            return mEvents.size();
+        }
+
+        @Override
+        public synchronized void onSensorChanged(SensorEvent event) {
+            double speed = 0;
+            for (float value : event.values) {
+                speed += (double) value * value;
+            }
+            // A double holds a timestamp to the nanosecond for over a hundred days of uptime.
+            mEvents.add(new double[] {event.timestamp, Math.sqrt(speed)});
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    }
+
+    /**
+     * Where a stretch of a file's times lands on a clock: the offset from the file's clock that
+     * lands the most of them on times the clock heard, within a tolerance, and on the same speed
+     * where both say one.
+     */
+    private static final class Match {
+        /** The clock's time less the file's, in nanoseconds, at the best fit. */
+        final long offsetNs;
+        /** How many of the stretch's telling times land on the clock's at the best fit. */
+        final int matched;
+        /** How many land at the next best fit, which is a tolerance or more from the best. */
+        final int runnerUp;
+        /**
+         * How many telling times the stretch has: all of them, or where speeds are compared,
+         * those with a speed, which one still moment cannot be told from another by.
+         */
+        final int of;
+        /** How close a time must land to a clock time to match it, in nanoseconds. */
+        private final long mToleranceNs;
+
+        private Match(long offsetNs, int matched, int runnerUp, int of, long toleranceNs) {
+            this.offsetNs = offsetNs;
+            this.matched = matched;
+            this.runnerUp = runnerUp;
+            this.of = of;
+            mToleranceNs = toleranceNs;
+        }
+
+        /**
+         * Matches the first or the last {@link #STRETCH_NS} of a file's times: tries every offset
+         * that lands one of the stretch's first few telling times on a clock time, and keeps the
+         * one that lands the most.
+         *
+         * @param fileNs the file's times, in nanoseconds, rising
+         * @param fileSpeeds the speed at each of the file's times, or null to match by time alone
+         * @param first whether to match the first stretch, rather than the last
+         * @param minCount the fewest of the file's times the stretch holds, however long they take
+         * @param clockNs the clock's times, in nanoseconds, rising
+         * @param clockSpeeds the speed at each of the clock's times, or null
+         */
+        @NonNull
+        static Match of(@NonNull long[] fileNs, @Nullable double[] fileSpeeds, boolean first,
+                int minCount, @NonNull long[] clockNs, @Nullable double[] clockSpeeds,
+                long toleranceNs) {
+            List<Integer> telling = new ArrayList<>();
+            for (int i = 0; i < fileNs.length; i++) {
+                boolean inStretch = first
+                        ? fileNs[i] - fileNs[0] <= STRETCH_NS || i < minCount
+                        : fileNs[fileNs.length - 1] - fileNs[i] <= STRETCH_NS
+                                || i >= fileNs.length - minCount;
+                if (inStretch && (fileSpeeds == null || fileSpeeds[i] > MIN_SPEED)) {
+                    telling.add(i);
+                }
+            }
+            List<long[]> scores = new ArrayList<>();
+            for (int seed = 0; seed < Math.min(MATCH_SEEDS, telling.size()); seed++) {
+                int at = telling.get(seed);
+                for (int k = 0; k < clockNs.length; k++) {
+                    if (fileSpeeds != null && clockSpeeds != null
+                            && !sameSpeed(fileSpeeds[at], clockSpeeds[k])) {
+                        continue;
+                    }
+                    long offset = clockNs[k] - fileNs[at];
+                    int score = 0;
+                    for (int i : telling) {
+                        if (landing(fileNs[i] + offset, fileSpeeds == null ? 0 : fileSpeeds[i],
+                                clockNs, clockSpeeds, toleranceNs) >= 0) {
+                            score++;
+                        }
+                    }
+                    scores.add(new long[] {offset, score});
+                }
+            }
+            long best = 0;
+            int bestScore = 0;
+            for (long[] score : scores) {
+                if (score[1] > bestScore) {
+                    best = score[0];
+                    bestScore = (int) score[1];
+                }
+            }
+            int runnerUp = 0;
+            for (long[] score : scores) {
+                if (Math.abs(score[0] - best) > toleranceNs * 2) {
+                    runnerUp = Math.max(runnerUp, (int) score[1]);
+                }
+            }
+            return new Match(best, bestScore, runnerUp, telling.size(), toleranceNs);
+        }
+
+        /**
+         * Matches a stretch of a file's times by time alone, at the tightest of the tolerances
+         * that matches it clearly, or where none does, at the one that comes closest.
+         *
+         * @param tolerancesNs how close a time must land to a clock time, tightest first
+         */
+        @NonNull
+        static Match clearest(@NonNull long[] fileNs, boolean first, int minCount,
+                @NonNull long[] clockNs, @NonNull long[] tolerancesNs) {
+            Match closest = null;
+            for (long toleranceNs : tolerancesNs) {
+                Match match = of(fileNs, null, first, minCount, clockNs, null, toleranceNs);
+                if (match.isClear()) {
+                    return match;
+                }
+                if (closest == null || match.margin() > closest.margin()) {
+                    closest = match;
+                }
+            }
+            return closest;
+        }
+
+        /** How far the best fit stands above the next best, in times landed. */
+        private int margin() {
+            return matched - 2 * runnerUp;
+        }
+
+        /**
+         * Where a file time lands on the clock at this fit, in nanoseconds, or -1 where no clock
+         * time with the same speed is there.
+         */
+        long clockTime(long fileNs, double speed, @NonNull long[] clockNs,
+                @NonNull double[] clockSpeeds) {
+            long timeNs = fileNs + offsetNs;
+            return landing(timeNs, speed, clockNs, clockSpeeds, mToleranceNs) >= 0 ? timeNs : -1;
+        }
+
+        /**
+         * The index of a clock time within a tolerance of a time, with the same speed where the
+         * clock says one, or -1.
+         */
+        private static int landing(long timeNs, double speed, @NonNull long[] clockNs,
+                @Nullable double[] clockSpeeds, long toleranceNs) {
+            int at = Arrays.binarySearch(clockNs, timeNs - toleranceNs);
+            for (int k = at >= 0 ? at : -at - 1;
+                    k < clockNs.length && clockNs[k] <= timeNs + toleranceNs; k++) {
+                if (clockSpeeds == null || sameSpeed(speed, clockSpeeds[k])) {
+                    return k;
+                }
+            }
+            return -1;
+        }
+
+        /**
+         * Whether enough of the stretch fits, and fits nowhere else nearly as well. A third will
+         * do: the old camera API hears of frames only as the preview shows them, and the preview
+         * skips some.
+         */
+        boolean isClear() {
+            return matched >= Math.max(MIN_MATCHED, of / 3) && runnerUp * 2 <= matched;
+        }
+
+        /** Fails unless enough of the stretch fits, and fits only here. */
+        void assertClear(@NonNull String what) {
+            assertTrue(what + " land nowhere clearly: " + this, isClear());
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return String.format(Locale.US, "%d/%d at %d ns within %d us (next best %d)",
+                    matched, of, offsetNs, mToleranceNs / 1000, runnerUp);
+        }
+
+        /**
+         * Whether two speeds are one reading: the track keeps a reading as single precision, so
+         * they agree to a part in a million or so.
+         */
+        private static boolean sameSpeed(double a, double b) {
+            return Math.abs(a - b) <= 1e-4 * Math.max(Math.abs(a), Math.abs(b)) + 1e-7;
+        }
+    }
+
+    @NonNull
+    private static long[] toArray(@NonNull List<Long> list) {
+        long[] array = new long[list.size()];
+        for (int i = 0; i < array.length; i++) {
+            array[i] = list.get(i);
+        }
+        return array;
+    }
+
+    /** The median gap between neighbouring times, in their unit. */
+    private static long medianInterval(@NonNull long[] times) {
+        long[] gaps = new long[times.length - 1];
+        for (int i = 1; i < times.length; i++) {
+            gaps[i - 1] = times[i] - times[i - 1];
+        }
+        Arrays.sort(gaps);
+        return gaps[gaps.length / 2];
+    }
+
     /** What a test hears from the camera, and the camera it hears it from. */
     private static final class Recording {
         /** The camera on screen. */
@@ -618,12 +1072,6 @@ public final class PauseRecordingDeviceTest {
             }
             extractor.unselectTrack(track);
             Collections.sort(times);
-        }
-
-        /** Whether the sound is AMR, narrow or wide band. */
-        boolean isAmr() {
-            return MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(audioMime)
-                    || MediaFormat.MIMETYPE_AUDIO_AMR_WB.equals(audioMime);
         }
 
         /** The longest gap between two neighbouring samples, in microseconds. */
