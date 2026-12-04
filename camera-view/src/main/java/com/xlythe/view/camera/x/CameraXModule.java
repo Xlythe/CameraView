@@ -3307,13 +3307,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Each set of use cases is asked about once: an answer takes CameraX tens of
             // milliseconds, about 45 on a Pixel 6 Pro, and a recording starts only once its bind
             // is done.
-            Combinations camera = new AskedOnce(useCases -> cameraInfo.isSessionConfigSupported(
-                    createSessionConfig(useCases)));
+            Combinations combinations = new AskedOnce(
+                    useCases -> cameraInfo.isSessionConfigSupported(createSessionConfig(useCases)));
 
             // An HDR viewfinder is worth less than any of the outputs, so where the camera cannot
             // stream one beside them it is the part that gives way: the preview is left
             // unspecified, which matches whatever the outputs settle on.
-            if (hdrPreviewRange != null && !camera.holds(requested)) {
+            if (hdrPreviewRange != null && !combinations.holds(requested)) {
                 Log.d(TAG, "This camera cannot stream an HDR preview beside its other outputs");
                 hdrPreviewRange = null;
                 requested.removeAll(streamPreviews.values());
@@ -3327,7 +3327,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
             // with it, so the still is the part that gives way, as it does to a recording.
             if ((imageAnalysis != null || streamAnalyzing) && !streamPreviews.isEmpty()
-                    && !mBesideOthers && !camera.holds(requested)) {
+                    && !mBesideOthers && !combinations.holds(requested)) {
                 Log.d(TAG, "This camera cannot take a picture while it analyzes a stream");
                 requested.remove(imageCapture);
                 imageCapture = null;
@@ -3336,7 +3336,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mVideoCapture != null) {
                 RecordingFit fit = fitBesideRecording(requested, imageCapture,
                         streamAnalysis == null ? null : streamAnalysis.useCase, imageAnalysis,
-                        camera);
+                        combinations);
                 if (imageCapture != null && !fit.still) {
                     Log.d(TAG, "This camera cannot take a picture while recording");
                     imageCapture = null;
