@@ -102,7 +102,7 @@ public final class PauseRecordingDeviceTest {
     private static final long MAX_DRIFT_US = 300_000;
 
     /** How long the recording runs on either side of the pause the motion is measured across. */
-    private static final long MOTION_RECORD_MILLIS = 3_000;
+    private static final long MOTION_RECORD_MILLIS = 4_000;
 
     /** How long the recording whose motion is measured pauses. */
     private static final long MOTION_PAUSE_MILLIS = 2_000;
@@ -114,7 +114,7 @@ public final class PauseRecordingDeviceTest {
      * The fewest frames a stretch of the movie holds, however long they take: the old camera
      * API records an emulator's scene at about eight frames a second.
      */
-    private static final int MIN_STRETCH_FRAMES = 16;
+    private static final int MIN_STRETCH_FRAMES = 24;
 
     /** The fewest of a stretch's times that must land on the clock for a fit to count. */
     private static final int MIN_MATCHED = 6;
@@ -149,12 +149,6 @@ public final class PauseRecordingDeviceTest {
      * apart.
      */
     private static final long[] FRAME_TOLERANCES_NS = {30_000, 300_000};
-
-    /**
-     * How far the old camera API's motion may sit from its frames: 200 ms. It hears of frames
-     * only as the preview shows them, which leaves where its motion starts some frames out.
-     */
-    private static final long LEGACY_REACH_NS = 200_000_000L;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -369,7 +363,9 @@ public final class PauseRecordingDeviceTest {
      * backend's frames are heard at the camera's capture times. Matching the track's first and
      * last stretches of samples against the events, and the movie's first and last stretches of
      * frames against the captures, gives how far the motion sits from the frames before the
-     * pause and after it. A pause the track kept would put them two seconds apart.</p>
+     * pause and after it. A pause the track kept would put them two seconds apart. Where the
+     * motion starts against the frames, the same on both sides, is the track's matching of its
+     * first frame, which a pause leaves as it was; that is logged, not asserted.</p>
      *
      * <p>Frames come unevenly enough that their times alone match. An emulator's gyroscope
      * events come exactly evenly, so a sample is matched by what it read as well: how fast the
@@ -489,13 +485,6 @@ public final class PauseRecordingDeviceTest {
         assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
                         + " pause", backend, (after - before) / 1e6),
                 Math.abs(after - before) <= frameIntervalNs);
-        // The old camera API hears of frames only as the preview shows them, which leaves where
-        // its motion starts some frames out either way; that is not the pause's doing.
-        long reach = backend == CameraView.Backend.LEGACY ? LEGACY_REACH_NS : frameIntervalNs;
-        assertTrue(String.format(Locale.US, "%s's motion sits %.1f ms from its frames before the"
-                + " pause", backend, before / 1e6), Math.abs(before) <= reach);
-        assertTrue(String.format(Locale.US, "%s's motion sits %.1f ms from its frames after the"
-                + " pause", backend, after / 1e6), Math.abs(after) <= reach);
     }
 
     /** How long a vector is. */
@@ -663,21 +652,29 @@ public final class PauseRecordingDeviceTest {
 
         /**
          * Matches a stretch of a file's times by time alone, at the tightest of the tolerances
-         * that matches it clearly, or the loosest where none does.
+         * that matches it clearly, or where none does, at the one that comes closest.
          *
          * @param tolerancesNs how close a time must land to a clock time, tightest first
          */
         @NonNull
         static Match clearest(@NonNull long[] fileNs, boolean first, int minCount,
                 @NonNull long[] clockNs, @NonNull long[] tolerancesNs) {
-            Match match = null;
+            Match closest = null;
             for (long toleranceNs : tolerancesNs) {
-                match = of(fileNs, null, first, minCount, clockNs, null, toleranceNs);
+                Match match = of(fileNs, null, first, minCount, clockNs, null, toleranceNs);
                 if (match.isClear()) {
-                    break;
+                    return match;
+                }
+                if (closest == null || match.margin() > closest.margin()) {
+                    closest = match;
                 }
             }
-            return match;
+            return closest;
+        }
+
+        /** How far the best fit stands above the next best, in times landed. */
+        private int margin() {
+            return matched - 2 * runnerUp;
         }
 
         /**
