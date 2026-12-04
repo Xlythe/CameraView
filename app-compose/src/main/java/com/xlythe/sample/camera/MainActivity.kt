@@ -316,7 +316,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
     // Flat log video for grading, where the camera can record it, and the LUT that grades it.
     val logSupported = cameraState?.supportedDynamicRanges?.contains(DynamicRange.LOG) == true
-    val scope = rememberCoroutineScope()
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
     val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
     // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
