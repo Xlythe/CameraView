@@ -212,6 +212,18 @@ public class TextSelectionEntityTest {
     }
 
     @Test
+    public void entitiesFoundWithNothingSelectedBringOutNoToolbar() {
+        view.setText(card());
+        // The classifier's answer, as it arrives for new text, with nothing selected.
+        org.robolectric.shadows.ShadowLooper.idleMainLooper();
+        view.onEntitiesFound(Collections.singletonList(phone(true)));
+
+        assertEquals("", view.getSelectedText());
+        assertTrue(view.getActions().isEmpty());
+        assertTrue("no toolbar for nothing", !view.isToolbarShowing());
+    }
+
+    @Test
     public void newTextPutsTheActionsAwayAndForgetsTheEntities() {
         tap(150, 110);
 
