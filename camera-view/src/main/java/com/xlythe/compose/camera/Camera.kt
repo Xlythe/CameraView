@@ -219,7 +219,12 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /**
+     * Whether [Quality.MAX] takes pictures from every pixel of this camera's sensor. See
+     * [CameraView.isFullResolutionSupported].
+     */
+    val isFullResolutionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -910,7 +915,8 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isFullResolutionSupported = isFullResolutionSupported
     )
 }
 

@@ -107,6 +107,7 @@ minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
+isFullResolutionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
 isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
 
@@ -303,6 +304,13 @@ Each attribute has a matching setter. The last eight describe things not every c
 each also has a companion that reports whether the camera now open supports it, for example
 isDynamicRangeSupported(DynamicRange) or isLowLightBoostSupported(). Ask before relying on one; an
 unsupported request is logged and dropped rather than applied.
+
+At quality max on the camera2 backend, a picture is read from every pixel of a sensor that
+combines neighbouring pixels by default, as 50 and 200 megapixel ones do, where the camera allows
+apps to: isFullResolutionSupported() says whether the camera now open does. CameraX and the old
+camera API take max from the binned sensor, and say not. Such a picture takes longer and
+is noisier in dim light, and it is binned again while frames are drawn, beside a RAW picture or a
+recording, and while another camera streams.
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth

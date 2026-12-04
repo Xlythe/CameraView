@@ -53,6 +53,8 @@
     <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can
          show it -->
     <string name="hdr">HDR</string>
+    <!-- Takes pictures from every pixel of the sensor, where it can be read out in full -->
+    <string name="full_resolution">Full res</string>
     <string name="motion_photo">Motion photo</string>
     <!-- Starts the self-timer when a palm is raised -->
     <string name="palm_timer">Palm timer</string>

@@ -86,6 +86,34 @@ public class MaximumResolutionTest {
         FakeCamera2.idleMainLooper();
     }
 
+    /** A camera whose sensor reads out larger unbinned says so, for MAX to use. */
+    @Test
+    public void aCameraThatReadsOutLargerSupportsFullResolution() {
+        open(true /* capability */, CameraView.Quality.HIGH);
+
+        assertTrue(module.isFullResolutionSupported());
+        assertTrue(Camera2Module.readsOutLarger(module.getCameraCharacteristics()));
+    }
+
+    /** An unbinned map published without the capability is a placeholder, so it says not. */
+    @Test
+    public void aPlaceholderMapIsNotFullResolution() {
+        open(false /* capability */, CameraView.Quality.MAX);
+
+        assertFalse(module.isFullResolutionSupported());
+    }
+
+    /** The front camera, whose sensor has no unbinned readout, says not either. */
+    @Test
+    public void aCameraWithNoUnbinnedReadoutIsNotFullResolution() {
+        open(true /* capability */, CameraView.Quality.MAX);
+        module.toggleCamera();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(module.isUsingFrontFacingCamera());
+        assertFalse(module.isFullResolutionSupported());
+    }
+
     @Test
     public void aMaxStillTakesTheUnbinnedSize() {
         open(true /* capability */, CameraView.Quality.MAX);

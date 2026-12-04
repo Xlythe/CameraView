@@ -587,6 +587,8 @@ class CameraComposableTest {
         assertEquals(setOf(DynamicRange.SDR), published.supportedDynamicRanges)
         assertEquals(setOf(Extension.NONE), published.supportedExtensions)
         assertEquals(setOf(PictureFormat.JPEG), published.supportedPictureFormats)
+        assertFalse("the plain fake camera's sensor has no unbinned readout",
+            published.isFullResolutionSupported)
         assertFalse(published.isRecording)
         assertFalse(published.isAnalyzingFrames)
         assertTrue("the fake camera publishes its optics",

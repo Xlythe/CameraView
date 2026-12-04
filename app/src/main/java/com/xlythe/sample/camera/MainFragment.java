@@ -78,6 +78,13 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mHdr;
 
+    /**
+     * Takes pictures at MAX, from every pixel of the sensor, shown only where the camera can read
+     * it out in full. Off, pictures are taken at the layout's HIGH.
+     */
+    @Nullable
+    private CheckBox mFullResolution;
+
     /** Makes pictures motion photos, shown only where the camera can take them. */
     @Nullable
     private CheckBox mMotionPhoto;
@@ -125,6 +132,16 @@ public class MainFragment extends CameraFragment {
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
+        mFullResolution = view.findViewById(R.id.full_resolution);
+        if (mFullResolution != null) {
+            mFullResolution.setOnCheckedChangeListener((button, checked) -> {
+                CameraView cameraView = mCameraView;
+                if (cameraView != null) {
+                    cameraView.setQuality(checked
+                            ? CameraView.Quality.MAX : CameraView.Quality.HIGH);
+                }
+            });
+        }
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
@@ -282,6 +299,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = null;
         mRaw = null;
         mHdr = null;
+        mFullResolution = null;
         mMotionPhoto = null;
         if (mPalmTimer != null) {
             mPalmTimer.release();
@@ -303,6 +321,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showFullResolution();
         showMotionPhoto();
         showSpeed();
     }
@@ -316,6 +335,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showFullResolution();
         showMotionPhoto();
         showSpeed();
     }
@@ -416,6 +436,20 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto.setChecked(cameraView.isMotionPhotoEnabled());
         mMotionPhoto.setVisibility(
                 cameraView.isMotionPhotoSupported() ? View.VISIBLE : View.GONE);
+    }
+
+    /** Offers full resolution where this lens can read its sensor out in full. */
+    @MainThread
+    private void showFullResolution() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mFullResolution == null) {
+            return;
+        }
+        boolean supported = cameraView.isFullResolutionSupported();
+        if (!supported) {
+            mFullResolution.setChecked(false);
+        }
+        mFullResolution.setVisibility(supported ? View.VISIBLE : View.GONE);
     }
 
     /** Offers RAW where this lens can write it, and turns it off where it cannot. */

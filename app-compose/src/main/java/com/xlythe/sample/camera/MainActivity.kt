@@ -97,6 +97,7 @@ import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
+import com.xlythe.compose.camera.Quality
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.VideoController
@@ -286,6 +287,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
+    // Pictures from every pixel of the sensor, where MAX can read it out in full.
+    val fullResolutionSupported = cameraState?.isFullResolutionSupported == true
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
     val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
     // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
@@ -507,6 +510,22 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("View", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // On a row of its own, so the controls above keep their room.
+            if (fullResolutionSupported) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = settings.quality == Quality.MAX,
+                        onCheckedChange = {
+                            settings.quality = if (it) Quality.MAX else Quality.HIGH
+                        })
+                    Text("Full res", color = Color.White)
                 }
             }
         } else {
