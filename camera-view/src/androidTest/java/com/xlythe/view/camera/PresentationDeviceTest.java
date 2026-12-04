@@ -170,6 +170,9 @@ public final class PresentationDeviceTest {
                 activity.getCameraView().close();
                 mPresentation = new Presentation(activity, tv);
                 CameraView camera = new CameraView(mPresentation.getContext());
+                // The whole frame, so a picture's shape is the device's way round, not the TV
+                // view's: a picture matching a landscape TV is landscape however it is held.
+                camera.setMatchPreviewAspectRatio(false);
                 camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
                     @Override public void onCameraOpened() {
                         opened.countDown();
