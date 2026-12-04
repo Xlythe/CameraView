@@ -1381,6 +1381,7 @@ public abstract class ICameraModule {
     }
 
     /** What the camera said of a frame, by its timestamp, or null. Holds mFrameDetails. */
+    @RequiresApi(21)
     @Nullable
     private FrameCalibration.Frame frameDetails(long timestampNs) {
         for (Object details : mFrameDetails) {
