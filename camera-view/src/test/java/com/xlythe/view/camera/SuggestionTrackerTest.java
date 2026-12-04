@@ -135,6 +135,54 @@ public class SuggestionTrackerTest {
     }
 
     @Test
+    public void turningFromAPageToACardNamesTheCardWithinThreeFrames() {
+        // Long enough on the page that a vote over the document's whole life would keep calling
+        // the card a page for thirty frames more.
+        for (int i = 0; i < 30; i++) {
+            tracker.update(frame(document(Suggestion.DOCUMENT_PAGE, 100, 0.9f)), VIEW_SIZE);
+        }
+        long id = tracker.getSuggestions().get(0).getId();
+        assertEquals(Suggestion.DOCUMENT_PAGE, tracker.getSuggestions().get(0).getDocumentType());
+
+        tracker.update(frame(document(Suggestion.DOCUMENT_CARD, 400, 0.9f)), VIEW_SIZE);
+        tracker.update(frame(document(Suggestion.DOCUMENT_CARD, 400, 0.9f)), VIEW_SIZE);
+        assertEquals("two frames of a card could be a misread page", Suggestion.DOCUMENT_PAGE,
+                tracker.getSuggestions().get(0).getDocumentType());
+
+        assertTrue("the card is told of",
+                tracker.update(frame(document(Suggestion.DOCUMENT_CARD, 400, 0.9f)), VIEW_SIZE));
+        Suggestion card = tracker.getSuggestions().get(0);
+        assertEquals(Suggestion.DOCUMENT_CARD, card.getDocumentType());
+        assertEquals("the document in view keeps its id", id, card.getId());
+
+        // And back again, as quickly.
+        for (int i = 0; i < 3; i++) {
+            tracker.update(frame(document(Suggestion.DOCUMENT_PAGE, 100, 0.9f)), VIEW_SIZE);
+        }
+        assertEquals(Suggestion.DOCUMENT_PAGE, tracker.getSuggestions().get(0).getDocumentType());
+    }
+
+    @Test
+    public void aTieBetweenShapesGoesToTheLatest() {
+        tracker.update(frame(document(Suggestion.DOCUMENT_PAGE, 100, 0.9f)), VIEW_SIZE);
+        tracker.update(frame(document(Suggestion.DOCUMENT_RECEIPT, 100, 0.9f)), VIEW_SIZE);
+        assertEquals(Suggestion.DOCUMENT_RECEIPT,
+                tracker.getSuggestions().get(0).getDocumentType());
+    }
+
+    @Test
+    public void framesThatMissADocumentDontVoteOnItsShape() {
+        for (int i = 0; i < 3; i++) {
+            tracker.update(frame(document(Suggestion.DOCUMENT_CARD, 100, 0.9f)), VIEW_SIZE);
+        }
+        tracker.update(frame(), VIEW_SIZE);
+        tracker.update(frame(), VIEW_SIZE);
+        tracker.update(frame(document(Suggestion.DOCUMENT_PAGE, 100, 0.9f)), VIEW_SIZE);
+        assertEquals("three cards outvote one page, misses or not", Suggestion.DOCUMENT_CARD,
+                tracker.getSuggestions().get(0).getDocumentType());
+    }
+
+    @Test
     public void clearingForgetsEverythingAndSaysWhetherAnythingWasOffered() {
         assertFalse(tracker.clear());
         tracker.update(frame(code("a", 100)), VIEW_SIZE);
