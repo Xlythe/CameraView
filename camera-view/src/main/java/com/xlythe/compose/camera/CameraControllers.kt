@@ -16,11 +16,15 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.FaceMask
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextRecognizer
 import java.io.File
 
 private const val TAG = "CameraController"
@@ -66,6 +70,10 @@ internal class HoistedCameraController : CameraController {
     private fun target(call: String): CameraController? =
         bound.value ?: null.also { Log.e(TAG, "No camera is showing for $call") }
 
+    /** What a capture reports when it is asked for while no camera shows this controller. */
+    private fun unbound(): CaptureResult =
+        CaptureResult.Failure(CameraError.Cancelled("No camera is showing"))
+
     override fun takePicture() {
         target("takePicture")?.takePicture()
     }
@@ -73,6 +81,9 @@ internal class HoistedCameraController : CameraController {
     override fun takePicture(file: File) {
         target("takePicture")?.takePicture(file)
     }
+
+    override suspend fun capturePicture(file: File?): CaptureResult =
+        target("capturePicture")?.capturePicture(file) ?: unbound()
 
     override fun startBurst(count: Int, onImageSaved: (uri: Uri) -> Unit,
             onFinished: (count: Int) -> Unit) {
@@ -105,6 +116,18 @@ internal class HoistedCameraController : CameraController {
 
     override fun stopRecording() {
         target("stopRecording")?.stopRecording()
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    override suspend fun recordVideo(file: File?): CaptureResult =
+        target("recordVideo")?.recordVideo(file) ?: unbound()
+
+    override fun pauseRecording() {
+        target("pauseRecording")?.pauseRecording()
+    }
+
+    override fun resumeRecording() {
+        target("resumeRecording")?.resumeRecording()
     }
 
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
@@ -188,6 +211,15 @@ internal class HoistedCameraController : CameraController {
 
     override fun exitBarcodeScanner() {
         target("exitBarcodeScanner")?.exitBarcodeScanner()
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterTextRecognizer(@TextRecognizer.Script script: Int,
+            listener: (RecognizedText) -> Unit): Boolean =
+        target("enterTextRecognizer")?.enterTextRecognizer(script, listener) ?: false
+
+    override fun exitTextRecognizer() {
+        target("exitTextRecognizer")?.exitTextRecognizer()
     }
 
     override fun focus(focusArea: Rect, meteringArea: Rect) {
