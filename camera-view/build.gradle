@@ -311,6 +311,9 @@ dependencies {
         // The device tests load the real model, which is pushed to the device rather than kept
         // here. Not in the core build, whose test app's minSdk MediaPipe's is above.
         androidTestImplementation 'com.google.mediapipe:tasks-vision:[1.2.3,)'
+        // SubjectSelectionDeviceTest runs the real subject segmenter; Play services brings its
+        // model.
+        androidTestImplementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
     }
     // The test dependencies stay exact. They reach no consumer, and a suite that silently
     // changed runner underneath a failure is a worse trade than one that needs bumping.

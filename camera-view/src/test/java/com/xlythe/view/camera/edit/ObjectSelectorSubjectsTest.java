@@ -287,7 +287,7 @@ public class ObjectSelectorSubjectsTest {
 
     @Test
     public void subjectSegmentationIsOnThisClasspath() {
-        assertTrue(MlKitSubjectSource.isAvailable());
+        assertTrue(ObjectSelector.isSubjectSegmentationAvailable());
         assertTrue(ObjectSelector.isAvailable());
     }
 

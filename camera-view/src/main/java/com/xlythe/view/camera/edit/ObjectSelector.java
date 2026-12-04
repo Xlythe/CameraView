@@ -67,6 +67,10 @@ public final class ObjectSelector implements Closeable {
     private static final String ML_KIT_CLASS =
             "com.google.mlkit.vision.segmentation.Segmentation";
 
+    /** Loaded to learn whether ML Kit's subject segmentation is on the classpath. */
+    private static final String ML_KIT_SUBJECT_CLASS =
+            "com.google.mlkit.vision.segmentation.subject.SubjectSegmentation";
+
     /** Where the interactive segmenter's model is looked for in the app's assets. */
     public static final String DEFAULT_MODEL_ASSET = "interactive_segmentation.task";
 
@@ -239,13 +243,24 @@ public final class ObjectSelector implements Closeable {
      * here rather than a NoClassDefFoundError out of the constructor.</p>
      */
     public static boolean isAvailable() {
-        return isSelfieAvailable() || MlKitSubjectSource.isAvailable();
+        return isSelfieAvailable() || isSubjectSegmentationAvailable();
     }
 
     /** Whether ML Kit's selfie segmentation is in this app. */
     private static boolean isSelfieAvailable() {
+        return isPresent(ML_KIT_CLASS);
+    }
+
+    /** Whether ML Kit's subject segmentation is in this app, on a release it runs on. */
+    @VisibleForTesting
+    static boolean isSubjectSegmentationAvailable() {
+        return Build.VERSION.SDK_INT >= 24 && isPresent(ML_KIT_SUBJECT_CLASS);
+    }
+
+    /** Whether a class is on the classpath, without initializing it. */
+    private static boolean isPresent(@NonNull String name) {
         try {
-            Class.forName(ML_KIT_CLASS, false, ObjectSelector.class.getClassLoader());
+            Class.forName(name, false, ObjectSelector.class.getClassLoader());
             return true;
         } catch (ClassNotFoundException | LinkageError error) {
             return false;
@@ -567,7 +582,7 @@ public final class ObjectSelector implements Closeable {
      */
     @NonNull
     private static MaskSource newMaskSource() {
-        if (MlKitSubjectSource.isAvailable()) {
+        if (Build.VERSION.SDK_INT >= 24 && isPresent(ML_KIT_SUBJECT_CLASS)) {
             try {
                 MaskSource subjects = new MlKitSubjectSource();
                 Log.i(TAG, "Finding subjects with ML Kit's subject segmentation");

@@ -29,10 +29,6 @@ import java.util.concurrent.ExecutionException;
  */
 @RequiresApi(24)
 final class MlKitSubjectSource implements ObjectSelector.MaskSource {
-    /** Loaded to learn whether ML Kit's subject segmentation is on the classpath. */
-    static final String ML_KIT_CLASS =
-            "com.google.mlkit.vision.segmentation.subject.SubjectSegmentation";
-
     /** The longest side of the picture the segmenter is given. */
     @VisibleForTesting
     static final int MAX_SIDE = 1024;
@@ -53,21 +49,6 @@ final class MlKitSubjectSource implements ObjectSelector.MaskSource {
         mSegmenter = segmenter;
     }
 
-    /**
-     * Whether ML Kit's subject segmentation is in this app, on a release it runs on. Checked by
-     * name and without initializing the class.
-     */
-    static boolean isAvailable() {
-        if (Build.VERSION.SDK_INT < 24) {
-            return false;
-        }
-        try {
-            Class.forName(ML_KIT_CLASS, false, MlKitSubjectSource.class.getClassLoader());
-            return true;
-        } catch (ClassNotFoundException | LinkageError error) {
-            return false;
-        }
-    }
 
     @WorkerThread
     @NonNull
