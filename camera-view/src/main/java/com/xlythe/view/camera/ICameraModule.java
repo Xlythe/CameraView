@@ -31,14 +31,19 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
+import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -51,6 +56,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public abstract class ICameraModule {
+    /** The shortest time between two readings handed to the view: four a second. */
+    private static final long READINGS_INTERVAL_MILLIS = 250;
+
     public static final String TAG = CameraView.TAG;
     public static final boolean DEBUG = CameraView.DEBUG;
     /** Maximum wait for a backend to detach a custom encoder surface on the main thread. */
@@ -78,6 +86,11 @@ public abstract class ICameraModule {
     private CameraView.Extension mExtension = CameraView.Extension.NONE;
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
+    /**
+     * How many times faster than it happened the next recording plays, where 1 records normally.
+     * Read once when a recording starts. See {@link CameraView#setTimeLapseSpeed}.
+     */
+    private int mTimeLapseSpeed = 1;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /**
@@ -85,8 +98,25 @@ public abstract class ICameraModule {
      * for autofocus. See {@link CameraView#setFocusDistance}.
      */
     private float mFocusDistance = CameraView.FOCUS_DISTANCE_AUTO;
+    /** The white balance preset asked for. See {@link CameraView#setWhiteBalance}. */
+    private CameraView.WhiteBalance mWhiteBalance = CameraView.WhiteBalance.AUTO;
+    /**
+     * The colour temperature asked for, in kelvin, or {@link CameraView#COLOR_TEMPERATURE_AUTO}
+     * for the preset. See {@link CameraView#setColorTemperature}.
+     */
+    private int mColorTemperature = CameraView.COLOR_TEMPERATURE_AUTO;
+    /** The tint asked for with a colour temperature, from -50 to 50. */
+    private int mColorTint;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
+    /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
+    private int mIso = ManualExposure.AUTO_ISO;
+    /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
+    private long mExposureTimeNanos = ManualExposure.AUTO_TIME;
+    /** When the last readings went to the view, in uptime milliseconds. Main thread. */
+    private long mLastReadingsMillis;
+    /** The last readings that went to the view, or null. Main thread. */
+    @Nullable private CameraReadings mLastReadings;
     /** Whether continuous torch illumination is requested. */
     private boolean mTorchEnabled;
     /** Whether low-light boost is requested. */
@@ -146,6 +176,16 @@ public abstract class ICameraModule {
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
 
+    /** How many captures' attitudes are kept at most: more than are ever in flight at once. */
+    private static final int MAX_CAPTURE_ATTITUDES = 16;
+
+    /**
+     * The way the device pointed as each capture started, by the file it is written to, until
+     * it is handed on. A capture that fails leaves its own behind, so only the latest few are
+     * kept. Guarded by itself.
+     */
+    private final Map<File, CameraAttitude.Reading> mCaptureAttitudes = new LinkedHashMap<>();
+
     public ICameraModule(CameraView view) {
         mView = view;
         mPreviewTransition = new PreviewTransition(view::setTransform,
@@ -192,6 +232,80 @@ public abstract class ICameraModule {
     @Nullable
     public final AmbientConditions getAmbientConditions() {
         return mView.getAmbientSensors().getConditions();
+    }
+
+    /**
+     * Notes the way the device points as a capture into this file starts, which is what it
+     * records rather than the way it points by the time it is handed on: the shutter fires at
+     * once, and the device is often lowered straight after.
+     */
+    @MainThread
+    void noteCaptureStarting(@Nullable File file) {
+        if (file == null) {
+            return;
+        }
+        CameraAttitude.Reading attitude = readAttitude();
+        synchronized (mCaptureAttitudes) {
+            mCaptureAttitudes.remove(file);
+            if (attitude != null) {
+                mCaptureAttitudes.put(file, attitude);
+            }
+            Iterator<File> eldest = mCaptureAttitudes.keySet().iterator();
+            while (mCaptureAttitudes.size() > MAX_CAPTURE_ATTITUDES) {
+                eldest.next();
+                eldest.remove();
+            }
+        }
+    }
+
+    /**
+     * The way the device pointed as the capture into this file started, or the way it points now
+     * for a capture that did not start through the view, or null when that is not known.
+     */
+    @Nullable
+    private CameraAttitude.Reading attitudeOf(@Nullable File file) {
+        if (file != null) {
+            synchronized (mCaptureAttitudes) {
+                if (mCaptureAttitudes.containsKey(file)) {
+                    return mCaptureAttitudes.remove(file);
+                }
+            }
+        }
+        return readAttitude();
+    }
+
+    /**
+     * The way the active lens points now, or null when gravity is not known or the lens is not
+     * built into the device, so the device's sensors say nothing of it.
+     */
+    @Nullable
+    private CameraAttitude.Reading readAttitude() {
+        CameraAttitude attitude = mView.getCameraAttitude();
+        // Before asking the backend about its lens, which a device without the sensors never
+        // needs to.
+        if (!attitude.hasGravity()) {
+            return null;
+        }
+        try {
+            if (!isLensInDevice()) {
+                return null;
+            }
+            return attitude.read(isUsingFrontFacingCamera(), getDisplayRotation(),
+                    getLocation());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to tell which way the lens points", e);
+            return null;
+        }
+    }
+
+    /**
+     * Whether the active lens is built into the device, so that the device's own sensors say
+     * which way it points. True here; a backend that can open a camera plugged into the device
+     * says otherwise for it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected boolean isLensInDevice() {
+        return true;
     }
 
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
@@ -352,6 +466,20 @@ public abstract class ICameraModule {
     }
 
     protected void stopBarcodeScanner() {}
+
+    /**
+     * Recognises text in an analysis stream of the backend's own, for a backend whose frames are
+     * not read through a {@link FrameStream}.
+     *
+     * @return whether the backend took it on; false has CameraView read frames itself
+     */
+    protected boolean startTextRecognizer(CameraView.TextRecognitionListener listener,
+            @TextRecognizer.Script int script) {
+        return false;
+    }
+
+    /** Stops what {@link #startTextRecognizer} started, and releases the model. */
+    protected void stopTextRecognizer() {}
 
     /** Receives preview frames as the original camera API delivers them. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -636,7 +764,7 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(files, () -> {
+        attachAmbientConditions(file, files, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
             if (motionPhotos != null
                     && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -646,12 +774,34 @@ public abstract class ICameraModule {
         });
     }
 
+    /**
+     * Reports a picture that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onImageFailed(CameraError)}.
+     */
+    @Deprecated
     public void onImageFailed() {
+        onImageFailed(new CameraError.Unknown("The picture failed"));
+    }
+
+    /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onImageFailed(@NonNull CameraError error) {
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null) {
             motionPhotos.fail();
         }
-        mView.onImageFailed();
+        mView.onImageFailed(error);
+    }
+
+    /**
+     * The error for a capture asked of a camera that is not open: the missing camera permission,
+     * why the camera failed, or that the capture was called off while it is closed or opening.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError notOpenError(@NonNull String message) {
+        return mView.notOpenError(message);
     }
 
     /** Called as a picture is exposed: the click plays, and the listener hears of it. */
@@ -815,6 +965,33 @@ public abstract class ICameraModule {
     public abstract boolean isRecording();
 
     /**
+     * Whether a recording on this camera can be paused and resumed into the same file. See
+     * {@link CameraView#isRecordingPauseSupported}.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public abstract boolean isRecordingPauseSupported();
+
+    /**
+     * Pauses the recording, keeping its file open. Called on the main thread, only while a
+     * recording runs unpaused on a camera that supports pausing.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public abstract void pauseRecording();
+
+    /**
+     * Carries a paused recording on into the same file. Called on the main thread, only while a
+     * recording is paused.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public abstract void resumeRecording();
+
+    /** Whether a recording is running and paused. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public abstract boolean isRecordingPaused();
+
+    /**
      * Informs the CameraView to pause and show the taken video
      */
     public void showVideoConfirmation(File file) {
@@ -847,7 +1024,7 @@ public abstract class ICameraModule {
      */
     @NonNull
     private Runnable videoConfirmation(@Nullable File file) {
-        return () -> attachAmbientConditions(Collections.singletonList(file),
+        return () -> attachAmbientConditions(file, Collections.singletonList(file),
                 () -> mView.showVideoConfirmation(file));
     }
 
@@ -926,14 +1103,14 @@ public abstract class ICameraModule {
 
     /**
      * How much longer the next recording shows a moment than it took: a slow-motion recording's
-     * capture rate over the rate it plays at, and 1 for any other.
+     * capture rate over the rate it plays at, one over a time-lapse's speed, and 1 for any other.
      */
     private double recordingTimeScale() {
         int frameRate = getSlowMotionFrameRate();
-        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
-            return 1;
+        if (frameRate > 0 && Build.VERSION.SDK_INT >= 21) {
+            return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
         }
-        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+        return 1d / getTimeLapseSpeed();
     }
 
     /**
@@ -1075,8 +1252,9 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Records the conditions a capture was taken in, from the ambient sensors, in each of its
-     * files that can keep them, then hands the capture on, on the main thread.
+     * Records the conditions a capture was taken in, from the ambient sensors, and the way its
+     * lens pointed as it started, in each of its files that can keep them, then hands the capture
+     * on, on the main thread.
      *
      * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
      * thread of its own rather than the main one, one capture at a time and in the order they
@@ -1089,16 +1267,23 @@ public abstract class ICameraModule {
      * {@code stopRecording}, which lint takes for a worker thread, so a main-thread annotation
      * here would fail every backend's video path. A picture's hand-off is held to the main
      * thread by the view's own {@code showImageConfirmation}.</p>
+     *
+     * @param capture the file the capture is reported as, which its attitude is noted under
      */
-    private void attachAmbientConditions(@NonNull List<File> files, @NonNull Runnable then) {
-        AmbientConditions conditions = getAmbientConditions();
-        if (conditions == null && mPendingAmbientWrites.get() == 0) {
+    private void attachAmbientConditions(@Nullable File capture, @NonNull List<File> files,
+            @NonNull Runnable then) {
+        CameraAttitude.Reading attitude = attitudeOf(capture);
+        AmbientConditions conditions = withElevation(getAmbientConditions(),
+                attitude == null ? Double.NaN : attitude.elevation);
+        float heading = attitude == null ? Float.NaN : attitude.heading;
+        boolean magnetic = attitude != null && attitude.magnetic;
+        if (conditions == null && Float.isNaN(heading) && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
-            writeAmbientConditions(files, conditions);
+            writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
                 then.run();
@@ -1106,11 +1291,41 @@ public abstract class ICameraModule {
         });
     }
 
-    /** Writes the conditions into each file that can keep them, logging those that cannot. */
+    /**
+     * The ambient conditions with the camera's elevation among them, or null when there is
+     * neither.
+     */
+    @Nullable
+    @AnyThread
+    static AmbientConditions withElevation(@Nullable AmbientConditions ambient,
+            double elevation) {
+        if (Double.isNaN(elevation)) {
+            return ambient;
+        }
+        AmbientConditions.Builder builder = new AmbientConditions.Builder()
+                .setCameraElevationAngle(elevation);
+        if (ambient != null) {
+            builder.setTemperature(ambient.getTemperature())
+                    .setHumidity(ambient.getHumidity())
+                    .setPressure(ambient.getPressure())
+                    .setWaterDepth(ambient.getWaterDepth())
+                    .setAcceleration(ambient.getAcceleration())
+                    .setIlluminance(ambient.getIlluminance());
+        }
+        return builder.build();
+    }
+
+    /**
+     * Writes the conditions and the heading into each file that can keep them, logging those
+     * that cannot.
+     *
+     * @param heading which way the lens faced, in degrees clockwise from north, or NaN
+     * @param magnetic whether the heading is from magnetic north rather than true north
+     */
     @WorkerThread
     private static void writeAmbientConditions(@NonNull List<File> files,
-            @Nullable AmbientConditions conditions) {
-        if (conditions == null) {
+            @Nullable AmbientConditions conditions, float heading, boolean magnetic) {
+        if (conditions == null && Float.isNaN(heading)) {
             return;
         }
         for (File file : files) {
@@ -1119,7 +1334,9 @@ public abstract class ICameraModule {
             }
             try {
                 MediaTags tags = MediaTags.open(file);
-                if (tags.setAmbientConditions(conditions)) {
+                boolean changed = conditions != null && tags.setAmbientConditions(conditions);
+                changed |= !Float.isNaN(heading) && tags.setHeading(heading, magnetic);
+                if (changed) {
                     tags.save();
                 }
             } catch (IOException | RuntimeException e) {
@@ -1152,11 +1369,38 @@ public abstract class ICameraModule {
         return new SimpleDateFormat("yyyy", Locale.US).format(new Date(timestamp));
     }
 
+    /**
+     * Reports a recording that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onVideoFailed(CameraError)}.
+     */
+    @Deprecated
     public void onVideoFailed() {
+        onVideoFailed(new CameraError.Unknown("The recording failed"));
+    }
+
+    /** Reports a recording that failed, and why. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onVideoFailed(@NonNull CameraError error) {
         if (mMotion != null) {
             mMotion.discard();
         }
-        mView.onVideoFailed();
+        mView.onVideoFailed(error);
+    }
+
+    /**
+     * The error for a recorder that could not be prepared or started: the missing microphone
+     * permission, if it is missing, since a recorder asked for sound refuses without it; then the
+     * volume, if it is full; then the cause.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError recordingError(@NonNull String message, @Nullable File file,
+            @Nullable Throwable cause) {
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) {
+            return new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO, cause);
+        }
+        return CameraErrors.writeFailed(message, file, cause);
     }
 
     protected void onCameraError(Throwable error) {
@@ -1269,6 +1513,25 @@ public abstract class ICameraModule {
         return getRelativeCameraOrientation();
     }
 
+    /**
+     * Whether the preview shows the camera's frame mirrored after turning it by
+     * {@link #getAreaOrientation}, so that a tap is unmirrored before it is turned into the
+     * camera's coordinates, which never are. Every backend mirrors a user-facing lens's preview.
+     */
+    protected boolean isAreaMirrored() {
+        return isUsingFrontFacingCamera();
+    }
+
+    /**
+     * The frame focus and metering areas span, in the camera's own orientation and coordinates,
+     * which the preview shows turned and center-cropped to fill the view. A tap is placed on the
+     * part of it the view shows. Null for a backend whose areas already span what the view shows.
+     */
+    @Nullable
+    protected RectF getAreaFrame() {
+        return null;
+    }
+
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
     }
@@ -1364,6 +1627,24 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** See {@link CameraView#setTimeLapseSpeed}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        mTimeLapseSpeed = speed;
+    }
+
+    /** How many times faster than it happened the next recording plays; 1 records normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 1)
+    public synchronized int getTimeLapseSpeed() {
+        return mTimeLapseSpeed;
+    }
+
     public synchronized void setStabilizationEnabled(boolean enabled) {
         mStabilizationEnabled = enabled;
     }
@@ -1400,6 +1681,86 @@ public abstract class ICameraModule {
     public synchronized boolean isExposureCompensationSupported() {
         return false;
     }
+
+    /** Asks for a white balance preset. See {@link CameraView#setWhiteBalance}. */
+    @MainThread
+    public void setWhiteBalance(@NonNull CameraView.WhiteBalance whiteBalance) {
+        if (mWhiteBalance != whiteBalance) {
+            mWhiteBalance = whiteBalance;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The white balance preset asked for, whether or not the camera offers it. */
+    @MainThread
+    @NonNull
+    public CameraView.WhiteBalance getWhiteBalance() {
+        return mWhiteBalance;
+    }
+
+    /** The presets the open camera offers, which always include auto. */
+    @MainThread
+    @NonNull
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        return EnumSet.of(CameraView.WhiteBalance.AUTO);
+    }
+
+    /**
+     * Asks for a colour temperature, or {@link CameraView#COLOR_TEMPERATURE_AUTO} for the preset.
+     * See {@link CameraView#setColorTemperature}.
+     */
+    @MainThread
+    public void setColorTemperature(int kelvin) {
+        int temperature = Math.max(CameraView.COLOR_TEMPERATURE_AUTO, kelvin);
+        if (mColorTemperature != temperature) {
+            mColorTemperature = temperature;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The colour temperature asked for, as given, or 0 for the preset. */
+    @MainThread
+    public int getColorTemperature() {
+        return mColorTemperature;
+    }
+
+    /** Asks for a tint to a colour temperature, held to -50 to 50. */
+    @MainThread
+    public void setColorTint(int tint) {
+        int clamped = Math.max(-50, Math.min(50, tint));
+        if (mColorTint != clamped) {
+            mColorTint = clamped;
+            onWhiteBalanceChanged();
+        }
+    }
+
+    /** The tint asked for with a colour temperature. */
+    @MainThread
+    public int getColorTint() {
+        return mColorTint;
+    }
+
+    /** Whether the open camera balances white for a colour temperature of the app's. */
+    @MainThread
+    public boolean isColorTemperatureSupported() {
+        return false;
+    }
+
+    /** The warmest light the open camera balances for, in kelvin, or 0 where it can't. */
+    @MainThread
+    public int getMinColorTemperature() {
+        return 0;
+    }
+
+    /** The coolest light the open camera balances for, in kelvin, or 0 where it can't. */
+    @MainThread
+    public int getMaxColorTemperature() {
+        return 0;
+    }
+
+    /** Called when the preset, the colour temperature or the tint changes, to apply it. */
+    @MainThread
+    protected void onWhiteBalanceChanged() {}
 
     /**
      * Asks the lens to focus at a distance, in diopters, or {@link CameraView#FOCUS_DISTANCE_AUTO}
@@ -1468,6 +1829,131 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /** Exposes at this ISO, or as worked out for {@link ManualExposure#AUTO_ISO}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setIso(int iso) {
+        synchronized (this) {
+            if (mIso == iso) {
+                return;
+            }
+            mIso = iso;
+        }
+        onManualExposureChanged();
+    }
+
+    /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized int getIso() {
+        return mIso;
+    }
+
+    /** Exposes for this long, or as worked out for {@link ManualExposure#AUTO_TIME}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setExposureTimeNanos(long nanos) {
+        synchronized (this) {
+            if (mExposureTimeNanos == nanos) {
+                return;
+            }
+            mExposureTimeNanos = nanos;
+        }
+        onManualExposureChanged();
+    }
+
+    /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized long getExposureTimeNanos() {
+        return mExposureTimeNanos;
+    }
+
+    /** Whether the app has fixed the ISO, the exposure time or both. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isExposureManual() {
+        return mIso != ManualExposure.AUTO_ISO || mExposureTimeNanos != ManualExposure.AUTO_TIME;
+    }
+
+    /**
+     * Called on the main thread when the app fixes or frees the ISO or exposure time, for the
+     * backend to apply. A camera that opens later applies whatever is asked then.
+     */
+    @MainThread
+    protected void onManualExposureChanged() {}
+
+    /** Whether the open camera takes an ISO and exposure time of the app's. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isManualExposureSupported() {
+        return false;
+    }
+
+    /** The lowest ISO the open camera takes, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMinIso() {
+        return 0;
+    }
+
+    /** The highest ISO the open camera takes, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMaxIso() {
+        return 0;
+    }
+
+    /** The shortest exposure time the open camera takes, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMinExposureTimeNanos() {
+        return 0;
+    }
+
+    /** The longest exposure time the open camera takes for a picture, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMaxExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
+     * Hands what the camera reports of a frame to the view's readings listener, at most four times
+     * a second and only when something changed. Called on the main thread.
+     */
+    @MainThread
+    protected final void onCaptureReadings(int iso, long exposureTimeNanos, float focusDistance,
+            int colorTemperature) {
+        long now = SystemClock.uptimeMillis();
+        if (mLastReadings != null && now - mLastReadingsMillis < READINGS_INTERVAL_MILLIS) {
+            return;
+        }
+        CameraReadings readings =
+                new CameraReadings(iso, exposureTimeNanos, focusDistance, colorTemperature);
+        if (readings.equals(mLastReadings)) {
+            return;
+        }
+        mLastReadingsMillis = now;
+        mLastReadings = readings;
+        mView.onCameraReadings(readings);
+    }
+
+    /**
+     * Called when the view starts or stops listening to the camera's readings, for a backend that
+     * only asks the camera for its results while someone listens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void onReadingsWanted() {}
+
+    /** Whether the view has a readings listener, so a backend asks the camera for its results. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean wantsReadings() {
+        return mView.hasCameraReadingsListener();
     }
 
     /**
@@ -1640,6 +2126,28 @@ public abstract class ICameraModule {
         return true;
     }
 
+    /**
+     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
+     * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return false;
+    }
+
+    /**
+     * Keeps focus and exposure on an area that moves, given as {@link #focus} takes it: -1000 to
+     * 1000 across the sensor, in the sensor's own orientation.
+     *
+     * <p>Unlike {@link #focus}, nothing is announced and no reticle is drawn: the area follows a
+     * subject several times a second, and the app hears about the subject instead. Null hands the
+     * choice back to the camera.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void setSubjectArea(@Nullable Rect area) {}
+
     /** What draws each camera frame on its way out, or null to leave the frames alone. */
     @Nullable private FrameRenderer mFrameRenderer;
 
@@ -1727,7 +2235,8 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getAreaOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation(), isAreaMirrored(),
+                getAreaFrame());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 

@@ -1,6 +1,8 @@
 package com.xlythe.view.camera;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -69,6 +71,14 @@ import java.util.List;
  * <p>A slow-motion movie shows each moment for longer than it took, by its capture rate over the
  * rate it plays at, and its readings are spread out by as much, so they still line up with its
  * frames. Their values stay as the sensors read them, per second of capture.</p>
+ *
+ * <p>An app that holds {@code HIGH_SAMPLING_RATE_SENSORS} has both sensors read as fast as they
+ * go, typically 400 to 1,000 times a second, which gives a rolling shutter's rows ten readings or
+ * more a frame. Without it, Android caps them at 200 a second, and the rates stay as they are.
+ * The readings kept are capped either way: once a recording reaches the cap, each sensor's
+ * readings so far are merged in pairs, and from then on each pair as it arrives, so the track
+ * still covers the whole recording, at half the rate, and keeps what the readings integrate
+ * to.</p>
  */
 final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
@@ -78,6 +88,16 @@ final class MotionRecorder implements SensorEventListener {
 
     /** How often the accelerometer is read: 50 times a second, enough for which way is down. */
     private static final int ACCELEROMETER_PERIOD_US = 20_000;
+
+    /**
+     * The permission that lifts Android 12's cap of 200 readings a second on motion sensors. A
+     * normal permission: an app that declares it in its manifest holds it.
+     */
+    static final String HIGH_SAMPLING_RATE_SENSORS =
+            "android.permission.HIGH_SAMPLING_RATE_SENSORS";
+
+    /** How many sample types CAMM numbers, which index the readings being merged. */
+    private static final int TYPE_COUNT = 8;
 
     /**
      * The longest the frames heard of as the preview showed them may stop short of the
@@ -221,6 +241,36 @@ final class MotionRecorder implements SensorEventListener {
     /** The readings so far, guarded by itself. */
     private final List<Reading> mReadings = new ArrayList<>();
 
+    /**
+     * How many of each sensor's readings make one that is kept: 1, doubled each time the
+     * readings reach their cap and are merged in pairs. Guarded by {@link #mReadings}.
+     */
+    private int mStride = 1;
+
+    /**
+     * The readings each sensor gave since its last kept one, by CAMM type, summed: how many, and
+     * their times and values, merged into one when there are {@link #mStride} of them. Guarded
+     * by {@link #mReadings}.
+     */
+    private final int[] mHeldCounts = new int[TYPE_COUNT];
+
+    /** See {@link #mHeldCounts}. */
+    private final long[] mHeldTimes = new long[TYPE_COUNT];
+
+    /** See {@link #mHeldCounts}, three values to a type. */
+    private final double[] mHeldValues = new double[TYPE_COUNT * 3];
+
+    /** The app, which says whether it may read the sensors at their full rate. */
+    @NonNull
+    private final Context mContext;
+
+    /**
+     * Whether the app may read the sensors faster than 200 times a second, or null until first
+     * asked. Neither its manifest nor a normal permission changes while it runs. Guarded by this.
+     */
+    @Nullable
+    private Boolean mFullRate;
+
     /** Where a recording's motion is timed from, as it stood when the recording ended. */
     static final class Anchors {
         /**
@@ -299,7 +349,58 @@ final class MotionRecorder implements SensorEventListener {
     }
 
     MotionRecorder(@NonNull Context context) {
+        Context application = context.getApplicationContext();
+        mContext = application == null ? context : application;
         mSensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+    }
+
+    /**
+     * Whether the app may read motion sensors at their full rate: from Android 12, whether it
+     * holds {@code HIGH_SAMPLING_RATE_SENSORS}; before, when nothing capped the rate, whether
+     * its manifest asks for it, which is how an app asks for the full rate.
+     */
+    @AnyThread
+    static boolean mayReadAtFullRate(@NonNull Context context) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return context.checkSelfPermission(HIGH_SAMPLING_RATE_SENSORS)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(
+                    context.getPackageName(), PackageManager.GET_PERMISSIONS);
+            if (info.requestedPermissions != null) {
+                for (String permission : info.requestedPermissions) {
+                    if (HIGH_SAMPLING_RATE_SENSORS.equals(permission)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.w(TAG, "Unable to read the app's permissions", e);
+        }
+        return false;
+    }
+
+    /**
+     * How often to read a sensor, in microseconds: as fast as it goes when the app may read it at
+     * its full rate, and otherwise as often as it is read without the permission, within what
+     * the sensor can do, as {@link #periodUs(Sensor, int)} has it.
+     *
+     * @param cappedUs how often it is read without the permission
+     */
+    @AnyThread
+    static int periodUs(@NonNull Sensor sensor, int cappedUs, boolean fullRate) {
+        int fastestUs = sensor.getMinDelay();
+        return fullRate && fastestUs > 0 ? fastestUs : periodUs(sensor, cappedUs);
+    }
+
+    /** Whether the app may read the sensors at their full rate, asked once. */
+    @AnyThread
+    private synchronized boolean fullRate() {
+        if (mFullRate == null) {
+            mFullRate = mayReadAtFullRate(mContext);
+        }
+        return mFullRate;
     }
 
     /**
@@ -308,7 +409,8 @@ final class MotionRecorder implements SensorEventListener {
      * @param sensorOrientation the camera sensor's orientation, as Camera2 gives it
      * @param front whether the camera faces the same way as the screen
      * @param timeScale how much longer the movie shows a moment than it took: the capture rate
-     *     over the rate it plays at for slow motion, and 1 otherwise
+     *     over the rate it plays at for slow motion, one over the speed for a time-lapse, and 1
+     *     otherwise
      * @param uprightTurn how far the sensor's picture turns clockwise to stand upright,
      *     unmirrored, as the recording starts
      */
@@ -316,9 +418,7 @@ final class MotionRecorder implements SensorEventListener {
     synchronized void start(int sensorOrientation, boolean front, double timeScale,
             int uprightTurn) {
         stop();
-        synchronized (mReadings) {
-            mReadings.clear();
-        }
+        clearReadings();
         mAxes = axes(sensorOrientation, front);
         mTimeScale = timeScale > 0 ? timeScale : 1;
         mUprightTurn = uprightTurn;
@@ -343,15 +443,16 @@ final class MotionRecorder implements SensorEventListener {
         mThread = new HandlerThread(TAG);
         mThread.start();
         Handler handler = new Handler(mThread.getLooper());
+        boolean fullRate = fullRate();
         if (gyroscope != null) {
-            int periodUs = periodUs(gyroscope, GYROSCOPE_PERIOD_US);
+            int periodUs = periodUs(gyroscope, GYROSCOPE_PERIOD_US, fullRate);
             mSensorManager.registerListener(this, gyroscope, periodUs, handler);
             if (periodUs != GYROSCOPE_PERIOD_US) {
                 Log.d(TAG, "Reading the gyroscope every " + periodUs + " us");
             }
         }
         if (accelerometer != null) {
-            int periodUs = periodUs(accelerometer, ACCELEROMETER_PERIOD_US);
+            int periodUs = periodUs(accelerometer, ACCELEROMETER_PERIOD_US, fullRate);
             mSensorManager.registerListener(this, accelerometer, periodUs, handler);
             if (periodUs != ACCELEROMETER_PERIOD_US) {
                 Log.d(TAG, "Reading the accelerometer every " + periodUs + " us");
@@ -398,8 +499,18 @@ final class MotionRecorder implements SensorEventListener {
     @AnyThread
     void discard() {
         stop();
+        clearReadings();
+    }
+
+    /** Forgets the readings, and those held to be merged. */
+    @AnyThread
+    private void clearReadings() {
         synchronized (mReadings) {
             mReadings.clear();
+            mStride = 1;
+            Arrays.fill(mHeldCounts, 0);
+            Arrays.fill(mHeldTimes, 0);
+            Arrays.fill(mHeldValues, 0);
         }
     }
 
@@ -410,7 +521,13 @@ final class MotionRecorder implements SensorEventListener {
         stop();
         synchronized (mReadings) {
             List<Reading> readings = new ArrayList<>(mReadings);
-            mReadings.clear();
+            // A sensor's last few readings, short of a whole merge, go in as one.
+            for (int type = 0; type < TYPE_COUNT; type++) {
+                if (mHeldCounts[type] > 0) {
+                    readings.add(heldReading(type));
+                }
+            }
+            clearReadings();
             return readings;
         }
     }
@@ -652,14 +769,108 @@ final class MotionRecorder implements SensorEventListener {
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    /** Keeps a reading, turned into the camera's axes. */
+    /**
+     * Keeps a reading, turned into the camera's axes, or, once the readings have been merged, adds
+     * it to those its sensor gave since the last kept one.
+     */
     @VisibleForTesting
     void record(@MediaTags.MotionSample.Type int type, long timeNs, @NonNull float[] device) {
+        record(type, timeNs, device, MAX_READINGS);
+    }
+
+    /**
+     * Keeps a reading as {@link #record(int, long, float[])} does, with the readings capped at
+     * the most given.
+     */
+    @VisibleForTesting
+    void record(@MediaTags.MotionSample.Type int type, long timeNs, @NonNull float[] device,
+            int maxReadings) {
         double[] camera = toCamera(mAxes, device);
         synchronized (mReadings) {
-            if (mReadings.size() < MAX_READINGS) {
-                mReadings.add(new Reading(type, timeNs, camera));
+            Reading reading;
+            if (mStride > 1) {
+                hold(type, timeNs, camera);
+                if (mHeldCounts[type] < mStride) {
+                    return;
+                }
+                reading = heldReading(type);
+                release(type);
+            } else {
+                reading = new Reading(type, timeNs, camera);
             }
+            if (mReadings.size() >= maxReadings) {
+                halveReadings();
+            }
+            mReadings.add(reading);
+        }
+    }
+
+    /**
+     * Merges each sensor's readings so far in pairs, in the order they came, and doubles how
+     * many make one from now on, so the readings stay within their cap and still cover the
+     * whole recording. Called holding {@link #mReadings}.
+     */
+    private void halveReadings() {
+        List<Reading> merged = new ArrayList<>(mReadings.size() / 2 + TYPE_COUNT);
+        Reading[] unpaired = new Reading[TYPE_COUNT];
+        for (Reading reading : mReadings) {
+            Reading first = unpaired[reading.type];
+            if (first == null) {
+                unpaired[reading.type] = reading;
+            } else {
+                merged.add(mean(first, reading));
+                unpaired[reading.type] = null;
+            }
+        }
+        for (Reading reading : unpaired) {
+            if (reading != null) {
+                merged.add(reading);
+            }
+        }
+        mReadings.clear();
+        mReadings.addAll(merged);
+        mStride *= 2;
+        Log.d(TAG, "Merged the readings in pairs to keep within the cap: one in " + mStride
+                + " is kept now");
+    }
+
+    /** Two readings of a sensor as one, at the moment between them, reading their mean. */
+    @NonNull
+    private static Reading mean(@NonNull Reading first, @NonNull Reading second) {
+        double[] values = new double[first.values.length];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = (first.values[i] + second.values[i]) / 2;
+        }
+        return new Reading(first.type, first.timeNs + (second.timeNs - first.timeNs) / 2,
+                values);
+    }
+
+    /** Adds a reading to those its sensor gave since its last kept one. Holding the readings. */
+    private void hold(int type, long timeNs, @NonNull double[] camera) {
+        mHeldCounts[type]++;
+        mHeldTimes[type] += timeNs;
+        for (int i = 0; i < 3; i++) {
+            mHeldValues[type * 3 + i] += camera[i];
+        }
+    }
+
+    /** The readings a sensor gave since its last kept one, as one. Holding the readings. */
+    @NonNull
+    private Reading heldReading(int type) {
+        int count = mHeldCounts[type];
+        double[] values = new double[3];
+        for (int i = 0; i < 3; i++) {
+            values[i] = mHeldValues[type * 3 + i] / count;
+        }
+        return new Reading(type, mHeldTimes[type] / count, values);
+    }
+
+    /** Forgets the readings a sensor gave since its last kept one. Holding the readings. */
+    private void release(int type) {
+        mHeldCounts[type] = 0;
+        mHeldTimes[type] = 0;
+        for (int i = 0; i < 3; i++) {
+            mHeldValues[type * 3 + i] = 0;
         }
     }
 

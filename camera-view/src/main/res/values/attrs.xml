@@ -75,6 +75,7 @@
         <attr name="levelGuideColor" format="color" />
         <!-- The colour focus peaking marks edges in; the theme's colorAccent when unset. -->
         <attr name="focusPeakingColor" format="color" />
+        <attr name="barcodeHighlightEnabled" format="boolean" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />
