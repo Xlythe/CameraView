@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
@@ -157,11 +158,38 @@ public class TimeLapseTest {
                 timeLapse.presentationTime(STARTED, false, last, last));
     }
 
-    /** A speed of one is a normal recording, and a frame rate has to be a rate. */
+    /**
+     * Given a maximum duration, a time-lapse keeps no frame that would play past it, however long
+     * the camera carries on, so a recorder stopped late adds nothing to the file.
+     */
+    @Test
+    public void noFrameIsKeptPastTheMaximumDuration() {
+        TimeLapse timeLapse = new TimeLapse(10, 30, 1_000);
+        timeLapse.start(STARTED, STARTED + ASLEEP);
+
+        List<Long> stamps = new ArrayList<>();
+        for (int frame = 0; frame < 600; frame++) {
+            long stamp = stamp(timeLapse, STARTED + frame * FRAME, false);
+            if (stamp != TimeLapse.SKIP) {
+                stamps.add(stamp);
+            }
+        }
+
+        assertEquals("twenty seconds of frames, cut at a second of video", 30, stamps.size());
+        long lastPlays = stamps.get(stamps.size() - 1) - stamps.get(0);
+        assertTrue("the last frame plays at " + lastPlays + " ns", lastPlays < SECOND);
+        assertEquals("before it, each a frame apart", 29 * FRAME, lastPlays, 30);
+    }
+
+    /**
+     * A speed of one is a normal recording, a frame rate has to be a rate, and a maximum duration
+     * cannot be negative.
+     */
     @Test
     public void onlyASpeedUpIsATimeLapse() {
         assertThrows(IllegalArgumentException.class, () -> new TimeLapse(1, 30));
         assertThrows(IllegalArgumentException.class, () -> new TimeLapse(10, 0));
+        assertThrows(IllegalArgumentException.class, () -> new TimeLapse(10, 30, -1));
     }
 
     /**

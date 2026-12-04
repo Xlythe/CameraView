@@ -5,9 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.media.MediaRecorder;
+import android.os.Looper;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
@@ -23,10 +25,13 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowMediaRecorder;
 
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.time.Duration;
 
 /**
  * Who keeps a Camera2 time-lapse's frames, and what the recorder is told.
@@ -44,6 +49,12 @@ import java.lang.reflect.Method;
 public class TimeLapseRecordingTest {
     /** The name Camera2Module gives the render thread a recording has to itself. */
     private static final String RECORDING_RENDERER = "CameraViewCamera2Recorder";
+
+    /** The maximum duration the limit tests record to, in milliseconds of video. */
+    private static final int MAX_DURATION_MILLIS = 1_000;
+
+    /** How many times faster than it happened the limit tests' time-lapse plays. */
+    private static final int SPEED = 10;
 
     private FakeCamera2.TestCameraView cameraView;
     private Camera2Module module;
@@ -121,6 +132,53 @@ public class TimeLapseRecordingTest {
         assertNull(ShadowGeotaggingMediaRecorder.getLastAudioSource());
     }
 
+    /**
+     * Before Android 12, the session ends a time-lapse at its maximum duration instead of the
+     * recorder, whose own stop there can crash mediaserver, and its renderer keeps no frame past
+     * the limit.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeAndroid12TheSessionEndsATimeLapseAtItsMaximumDuration() {
+        startATimeLapseWithAMaximumDuration();
+
+        assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
+        assertEquals("the renderer keeps no frame past it", MAX_DURATION_MILLIS * 1_000_000L,
+                (long) field(recordingTimeLapse().getClass(), recordingTimeLapse(), "mLimitNanos"));
+        idleFor(MAX_DURATION_MILLIS * SPEED - 100);
+        assertTrue("a second of video takes ten seconds to record", module.isRecording());
+
+        idleFor(200);
+
+        assertFalse("and then the recording ends", module.isRecording());
+    }
+
+    /** Where GL will not run, the session still ends a time-lapse before Android 12. */
+    @Test
+    @Config(sdk = 29, shadows = {ShadowUnavailableEgl.class})
+    public void beforeAndroid12ATimeLapseWithoutARendererEndsToo() {
+        startATimeLapseWithAMaximumDuration();
+        assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
+        assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
+
+        idleFor(MAX_DURATION_MILLIS * SPEED + 100);
+
+        assertFalse(module.isRecording());
+    }
+
+    /** From Android 12, the recorder ends a time-lapse at its maximum duration, as any other. */
+    @Test
+    @Config(sdk = 37)
+    public void fromAndroid12TheRecorderEndsATimeLapseAtItsMaximumDuration() {
+        startATimeLapseWithAMaximumDuration();
+
+        assertEquals(MAX_DURATION_MILLIS, recorderMaxDuration());
+        assertEquals("and the renderer keeps every frame it schedules", 0L,
+                (long) field(recordingTimeLapse().getClass(), recordingTimeLapse(), "mLimitNanos"));
+        idleFor(MAX_DURATION_MILLIS * SPEED * 2);
+        assertTrue("the session leaves the recorder to stop", module.isRecording());
+    }
+
     /** A recording at normal speed still has its sound, and the recorder keeps every frame. */
     @Test
     public void aNormalRecordingKeepsItsSound() {
@@ -172,6 +230,30 @@ public class TimeLapseRecordingTest {
             discard.setAccessible(true);
             discard.invoke(motion);
         }
+    }
+
+    /** Starts a time-lapse at {@link #SPEED} with a maximum of {@link #MAX_DURATION_MILLIS}. */
+    private void startATimeLapseWithAMaximumDuration() {
+        module.setTimeLapseSpeed(SPEED);
+        module.setMaxVideoDuration(MAX_DURATION_MILLIS);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertTrue("the recording should have started", module.isRecording());
+    }
+
+    /** The maximum duration the last recorder was given, 0 or less for none. */
+    private static int recorderMaxDuration() {
+        MediaRecorder recorder = ShadowGeotaggingMediaRecorder.getLastRecorder();
+        assertNotNull("a recorder should have been set up", recorder);
+        ShadowMediaRecorder shadow = Shadow.extract(recorder);
+        return shadow.getMaxDuration();
+    }
+
+    /** Runs the main looper's clock this far ahead, running what comes due. */
+    private static void idleFor(long millis) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
     }
 
     /** The session the module is recording through. */
