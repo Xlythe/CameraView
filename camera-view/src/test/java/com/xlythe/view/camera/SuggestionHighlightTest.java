@@ -203,6 +203,24 @@ public class SuggestionHighlightTest {
     }
 
     @Test
+    public void aSmallCodesCornersWaveringAFewPixelsIsStillHeldStill() {
+        view.onSuggestionsChanged(Collections.singletonList(code(1, 500, 800, 120)));
+        idle(SuggestionHighlight.STEADY_MILLIS);
+        draw();
+        assertEquals(1f, view.presence(now() + 5 * Motion.SETTLE_MILLIS), 0.01f);
+
+        // 20 px is a sixth of the code, and 2% of the view: a code read afresh, not a hand.
+        for (int i = 1; i <= 4; i++) {
+            idle(200);
+            view.onSuggestionsChanged(Collections.singletonList(
+                    code(1, 500 + (i % 2 == 0 ? 20 : 0), 800, 120)));
+        }
+        draw();
+
+        assertEquals(1f, view.presence(now() + 5 * Motion.SETTLE_MILLIS), 0.01f);
+    }
+
+    @Test
     public void whenItLeavesViewItsActionsGoBackIntoIt() {
         view.onSuggestionsChanged(Collections.singletonList(code(1, 340, 800, 400)));
         idle(OUT);
