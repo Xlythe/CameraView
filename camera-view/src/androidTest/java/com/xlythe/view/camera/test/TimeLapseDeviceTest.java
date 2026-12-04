@@ -419,6 +419,7 @@ public final class TimeLapseDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             scenario.onActivity(activity -> activity.setRequestedOrientation(plan.orientation));
+            awaitOrientation(scenario, plan.orientation);
             CameraView camera = open(scenario, plan);
             DeviceState.turnTheFlashOff(camera);
             if (plan.renderer != null) {
@@ -579,6 +580,29 @@ public final class TimeLapseDeviceTest {
         CameraView camera = held.get();
         assertNotNull(camera);
         return camera;
+    }
+
+    /**
+     * Waits until the camera view is laid out the way round asked for. Turning makes the activity
+     * again, which closes a camera opened on the one before it.
+     */
+    private static void awaitOrientation(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            int orientation) throws InterruptedException {
+        boolean landscape = orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        long deadline = SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        AtomicBoolean turned = new AtomicBoolean();
+        while (true) {
+            scenario.onActivity(activity -> {
+                CameraView view = activity.getCameraView();
+                turned.set(view.getWidth() > 0
+                        && (view.getWidth() > view.getHeight()) == landscape);
+            });
+            if (turned.get()) {
+                return;
+            }
+            assertTrue("the activity never turned", SystemClock.elapsedRealtime() < deadline);
+            Thread.sleep(50);
+        }
     }
 
     /** Opens the camera again and records a short time-lapse, saying whether one came out. */
