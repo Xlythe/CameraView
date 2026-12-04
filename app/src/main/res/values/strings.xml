@@ -10,6 +10,17 @@
     <string name="stream_chipmunk_voice">Chipmunk</string>
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
+    <string name="qr_action_open">Open link</string>
+    <string name="qr_action_wifi">Join Wi-Fi network</string>
+    <string name="qr_action_call">Call</string>
+    <string name="qr_action_email">Send email</string>
+    <string name="qr_action_sms">Send message</string>
+    <string name="qr_action_map">Show on map</string>
+    <string name="qr_action_search">Search the web</string>
+    <string name="qr_action_copy">Copy</string>
+    <string name="qr_action_share">Share</string>
+    <string name="qr_copied">Copied</string>
+    <string name="qr_joining_wifi">Joining %1$s</string>
     <string name="app_name_wear">Wear Companion</string>
     <string name="app_name_panorama">Panorama Demo</string>
     <string name="panorama_mode_flat">Panorama</string>
