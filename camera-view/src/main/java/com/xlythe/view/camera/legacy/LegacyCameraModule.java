@@ -1183,6 +1183,13 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
+                // A recording turns off the camera's preview callback, though it is still set on
+                // this side, and the camera restarts its preview as the recorder stops. Turned
+                // back on before then, the callback is part of that restart; turned on after, it
+                // makes the camera build its streams once more, which holds the main thread for
+                // 380 ms on a Pixel 6 Pro, and the recording's hand-over behind it. The camera
+                // takes calls from this side while the recorder records.
+                installPreviewCallback();
                 // MediaRecorder keeps the frames captured until stop() is called.
                 onRecorderStopping();
                 mVideoRecorder.stop();
@@ -1198,9 +1205,9 @@ public class LegacyCameraModule extends ICameraModule {
             if (mCamera != null) {
                 applyPreviewFpsRange(mCamera);
             }
-            // A recording turns off the camera's preview callback and leaves it off once stopped,
-            // though it is still set on this side, so nothing reading preview frames would get
-            // another until the camera reopened. Setting it again turns it back on.
+            // A camera that turned the callback off again as the recorder stopped would leave
+            // everything reading preview frames without another until it reopened. Setting it
+            // again turns it back on there, and changes nothing where it is on.
             installPreviewCallback();
         } else {
             onVideoFailed(new CameraError.Unknown("No recording was running"));

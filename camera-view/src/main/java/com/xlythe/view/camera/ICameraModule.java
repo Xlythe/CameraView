@@ -35,6 +35,7 @@ import com.xlythe.view.camera.stream.VideoRecorder;
 import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
@@ -423,14 +424,14 @@ public abstract class ICameraModule {
                 synchronized (mPendingAttaches) {
                     mPendingAttaches.add(surfaceProvider);
                 }
-                new Handler(Looper.getMainLooper()).post(() -> {
+                new Handler(Looper.getMainLooper()).post(() -> afterPictures(() -> {
                     synchronized (mPendingAttaches) {
                         if (!mPendingAttaches.remove(surfaceProvider)) {
                             return;
                         }
                     }
                     ICameraModule.this.attachSurface(surfaceProvider);
-                });
+                }));
             }
 
             @Override
@@ -442,18 +443,19 @@ public abstract class ICameraModule {
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     // The main thread cannot wait on itself for the camera to let go.
-                    ICameraModule.this.detachSurface(surfaceProvider, () -> {});
+                    afterPictures(() -> ICameraModule.this.detachSurface(surfaceProvider,
+                            () -> {}));
                     return;
                 }
                 CountDownLatch detached = new CountDownLatch(1);
-                new Handler(Looper.getMainLooper()).post(() -> {
+                new Handler(Looper.getMainLooper()).post(() -> afterPictures(() -> {
                     try {
                         ICameraModule.this.detachSurface(surfaceProvider, detached::countDown);
                     } catch (RuntimeException error) {
                         detached.countDown();
                         throw error;
                     }
-                });
+                }));
                 // The caller closes the surface once this returns, so it waits out an interrupt
                 // too: a stream stopping interrupts its own thread, and returning early let the
                 // camera fill a surface that had been closed. The interrupt is kept for after.
@@ -621,6 +623,75 @@ public abstract class ICameraModule {
     public abstract void takePicture(File file);
 
     /**
+     * Pictures {@link #requestPicture} asked for that haven't been reported yet. Main thread
+     * only.
+     */
+    private int mPicturesInFlight;
+
+    /**
+     * Streams coming or going that wait for the pictures in flight to be reported. Main thread
+     * only.
+     */
+    private final List<Runnable> mWaitingForPictures = new ArrayList<>();
+
+    /** Where the wait for pictures is timed. */
+    private final Handler mPicturesHandler = new Handler(Looper.getMainLooper());
+
+    /** Lets the streams waiting for pictures go ahead, for pictures never reported. */
+    private final Runnable mPicturesTimeout = this::runWaitingForPictures;
+
+    /**
+     * Takes a picture as {@link #takePicture} does, for the view, counting it until it is
+     * reported, so that a stream coming or going meanwhile waits for it.
+     */
+    @MainThread
+    final void requestPicture(File file) {
+        mPicturesInFlight++;
+        takePicture(file);
+    }
+
+    /**
+     * Runs a stream's coming or going now, or once the pictures in flight are reported. Either
+     * rebuilds a camera2 session or rebinds CameraX's use cases, which would cut a picture being
+     * taken short; a stream such as detections' can arrive just after a picture was asked for.
+     * A picture never reported holds it back no longer than {@link #FINISH_PICTURE_TIMEOUT_MILLIS}.
+     */
+    @MainThread
+    private void afterPictures(@NonNull Runnable change) {
+        if (mPicturesInFlight == 0) {
+            change.run();
+            return;
+        }
+        mWaitingForPictures.add(change);
+        mPicturesHandler.removeCallbacks(mPicturesTimeout);
+        mPicturesHandler.postDelayed(mPicturesTimeout, FINISH_PICTURE_TIMEOUT_MILLIS);
+    }
+
+    /** Notes a picture reported, saved or failed, on whichever thread the backend reports it. */
+    @AnyThread
+    private void onPictureReported() {
+        onMainThread(() -> {
+            if (mPicturesInFlight > 0) {
+                mPicturesInFlight--;
+            }
+            if (mPicturesInFlight == 0) {
+                runWaitingForPictures();
+            }
+        });
+    }
+
+    /** Runs the streams' changes that were waiting for pictures, in the order they came. */
+    @MainThread
+    private void runWaitingForPictures() {
+        mPicturesHandler.removeCallbacks(mPicturesTimeout);
+        List<Runnable> waiting = new ArrayList<>(mWaitingForPictures);
+        mWaitingForPictures.clear();
+        for (Runnable change : waiting) {
+            change.run();
+        }
+    }
+
+    /**
      * Informs the CameraView to pause and show the taken photo
      */
     public void showImageConfirmation(File file) {
@@ -635,6 +706,7 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        onPictureReported();
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
         attachAmbientConditions(files, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
@@ -659,6 +731,7 @@ public abstract class ICameraModule {
     /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void onImageFailed(@NonNull CameraError error) {
+        onPictureReported();
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null) {
             motionPhotos.fail();
