@@ -79,12 +79,17 @@ public final class FacePropDeviceTest {
     private static final long SETTLE_MILLIS = 400;
     /** How far the head is from the camera, in centimetres. */
     private static final float DISTANCE = 42f;
+    /**
+     * How far the head tips back, in degrees, so the camera sees the halo from below: its front
+     * crosses the forehead and its back passes behind the face.
+     */
+    private static final float TILT = -14f;
     /** The halo's colour, which neither scene has. */
     private static final int GOLD = Color.rgb(255, 200, 40);
     /** The face's colour, so the face shows where the halo doesn't. */
     private static final int TEAL = Color.argb(150, 0, 180, 170);
     /** The halo: around the head at the forehead's height, wider than the head. */
-    private static final float HALO_HEIGHT = 6.5f;
+    private static final float HALO_HEIGHT = 5f;
     private static final float HALO_DEPTH = -1f;
     private static final float HALO_RADIUS = 10f;
     private static final float HALO_TUBE = 0.7f;
@@ -126,14 +131,14 @@ public final class FacePropDeviceTest {
             scenario.onActivity(activity -> activity.getCameraView().setFrameRenderer(mask));
             int frame = 0;
             for (int yaw = -50; yaw <= 50; yaw += 5) {
-                mask.setFaces(head(topology, yaw, 8f));
+                mask.setFaces(head(topology, yaw, TILT));
                 Thread.sleep(SETTLE_MILLIS);
                 Bitmap shown = ShownFrames.onScreen(camera);
                 ShownFrames.save(shown, String.format(Locale.US, "prop-%s-%02d", backend,
                         frame++));
                 shown.recycle();
             }
-            mask.setFaces(head(topology, 0, 8f));
+            mask.setFaces(head(topology, 0, TILT));
             Thread.sleep(SETTLE_MILLIS);
             captured.set(takePicture(camera));
         });
@@ -141,7 +146,7 @@ public final class FacePropDeviceTest {
         Bitmap picture = ShownFrames.ofPicture(captured.get());
         ShownFrames.save(picture, "prop-" + backend + "-picture");
         try {
-            TrackedFaces faces = head(topology, 0, 8f);
+            TrackedFaces faces = head(topology, 0, TILT);
             float[] matrix = FacePropGeometry.faceToClip(faces.getTransforms().get(0), faces,
                     picture.getWidth(), picture.getHeight(), 1f);
             int[] front = pixelOf(matrix, picture, 0f, HALO_HEIGHT, HALO_DEPTH + HALO_RADIUS);
