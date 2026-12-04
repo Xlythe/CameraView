@@ -36,9 +36,18 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class SystemTextActionsDeviceTest {
     private static final String TAG = "SystemTextActions";
 
-    /** A business card, as text recognition reads it. */
+    /**
+     * A business card, as text recognition reads it. Its number is in Ofcom's drama range, of a
+     * real number's shape but ringing no one.
+     */
     private static final String CARD = "Ada Example\nCamera Engineer\nExample Optics\n"
-            + "+1 650 555 0100\nada@example.com";
+            + "+44 20 7946 0958\nada@example.com";
+
+    /**
+     * The same card with a number in the US's fictional 555-01XX range, which the classifier's
+     * number check may turn down.
+     */
+    private static final String FICTIONAL = "Ada Example\n+1 650 555 0100\nada@example.com";
 
     @Test
     public void aCardsNumberAndAddressComeWithTheSystemsActions() {
@@ -64,6 +73,12 @@ public final class SystemTextActionsDeviceTest {
         }
         assertTrue("no phone number with an action among " + links.size(), phone);
         assertTrue("no email address with an action among " + links.size(), email);
+
+        // Logged for the record: whether a 555-01XX number counts.
+        for (SystemTextActions.Link link : SystemTextActions.find(context, FICTIONAL, false)) {
+            Log.i(TAG, "fictional card: type " + link.type + " " + FICTIONAL.substring(link.start,
+                    link.end));
+        }
     }
 
     @Test
@@ -90,7 +105,7 @@ public final class SystemTextActionsDeviceTest {
         List<TextEntity> entities = found.get();
         Log.i(TAG, "TextEntities found " + entities);
         assertTrue(entities != null && entities.size() >= 2);
-        assertEquals("+1 650 555 0100", textOf(entities, TextEntity.TYPE_PHONE));
+        assertEquals("+44 20 7946 0958", textOf(entities, TextEntity.TYPE_PHONE));
         assertEquals("ada@example.com", textOf(entities, TextEntity.TYPE_EMAIL));
     }
 
