@@ -211,6 +211,8 @@ public class FocusReticle extends View {
             mAlpha = 0f;
             mLockedAt = -1;
         });
+        // A lock's colour and bloom show now; nothing animates through the hold to draw them.
+        invalidate();
     }
 
     /**

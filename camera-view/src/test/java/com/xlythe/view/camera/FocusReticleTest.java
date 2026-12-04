@@ -63,6 +63,17 @@ public class FocusReticleTest {
     }
 
     @Test
+    public void aLockIsDrawnAsItComesRatherThanAfterTheHold() {
+        reticle.showAt(AREA);
+        idle(Motion.MORPH_MILLIS);
+        shadowOf(reticle).clearWasInvalidated();
+
+        reticle.settle(true);
+
+        assertTrue("redrawn in the locked colour at once", shadowOf(reticle).wasInvalidated());
+    }
+
+    @Test
     public void aFocusThatDidNotLockDoesNotTick() {
         reticle.showAt(AREA);
         idle(Motion.MORPH_MILLIS);
