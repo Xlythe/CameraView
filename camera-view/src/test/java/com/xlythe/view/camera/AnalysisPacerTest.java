@@ -24,9 +24,16 @@ public class AnalysisPacerTest {
     }
 
     @Test
-    public void aBusyPhoneAnalyzesNoLessThanTwiceASecond() {
+    public void aSlowAnalysisTakesNoMoreThanAFifthOfTheTime() {
         AnalysisPacer pacer = new AnalysisPacer();
-        assertEquals(2, analysesOverOneSecond(pacer, 400));
+        assertEquals("the first frame goes at once", 1, analysesOverOneSecond(pacer, 300));
+        assertEquals(1500, pacer.getIntervalMillis());
+    }
+
+    @Test
+    public void evenTheSlowestAnalysisRunsEveryTwoSeconds() {
+        AnalysisPacer pacer = new AnalysisPacer();
+        analysesOverOneSecond(pacer, 900);
         assertEquals(AnalysisPacer.MAX_INTERVAL_MILLIS, pacer.getIntervalMillis());
     }
 
@@ -35,9 +42,9 @@ public class AnalysisPacerTest {
         AnalysisPacer pacer = new AnalysisPacer();
         pacer.shouldAnalyze(0);
         pacer.onAnalyzed(0, 300);
-        assertEquals(AnalysisPacer.MAX_INTERVAL_MILLIS, pacer.getIntervalMillis());
-        pacer.shouldAnalyze(500);
-        pacer.onAnalyzed(500, 510);
+        assertEquals(1500, pacer.getIntervalMillis());
+        pacer.shouldAnalyze(1500);
+        pacer.onAnalyzed(1500, 1510);
         assertEquals(AnalysisPacer.MIN_INTERVAL_MILLIS, pacer.getIntervalMillis());
     }
 
