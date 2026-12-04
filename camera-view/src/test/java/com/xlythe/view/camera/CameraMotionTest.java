@@ -947,8 +947,9 @@ public class CameraMotionTest {
         long counted = heard[heard.length - 1] - movieUs[movieUs.length - 1] * 1000;
 
         assertEquals("every frame matched, the stretch after the pause picks a later start",
-                first + 50_000_000L, MotionRecorder.matchFrames(counted, heard, movieUs, 1));
-        assertEquals(first, MotionRecorder.matchFrames(counted, heard,
+                first + 50_000_000L,
+                MotionRecorder.matchFrames(counted, counted + SECOND_NS, heard, movieUs, 1));
+        assertEquals(first, MotionRecorder.matchFrames(counted, counted + SECOND_NS, heard,
                 MotionRecorder.framesBeforePause(movieUs, counted, paused, 1), 1));
         // Without a pause, every frame is matched.
         assertTrue(movieUs == MotionRecorder.framesBeforePause(movieUs, counted, Long.MAX_VALUE,
