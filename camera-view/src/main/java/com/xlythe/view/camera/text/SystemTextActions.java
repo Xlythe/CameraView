@@ -70,8 +70,8 @@ public final class SystemTextActions {
         @NonNull
         public final List<Drawable> icons;
 
-        Link(@TextEntity.Type int type, int start, int end, @NonNull List<RemoteAction> actions,
-                @NonNull List<Drawable> icons) {
+        public Link(@TextEntity.Type int type, int start, int end,
+                @NonNull List<RemoteAction> actions, @NonNull List<Drawable> icons) {
             this.type = type;
             this.start = start;
             this.end = end;
