@@ -120,6 +120,14 @@ internal class HoistedCameraController : CameraController {
     override suspend fun recordVideo(file: File?): CaptureResult =
         target("recordVideo")?.recordVideo(file) ?: unbound()
 
+    override fun pauseRecording() {
+        target("pauseRecording")?.pauseRecording()
+    }
+
+    override fun resumeRecording() {
+        target("resumeRecording")?.resumeRecording()
+    }
+
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? = target("stream")?.stream()
 

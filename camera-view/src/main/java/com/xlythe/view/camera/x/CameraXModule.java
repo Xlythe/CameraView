@@ -311,6 +311,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mMeteredIso;
     /** The exposure time it last chose, in nanoseconds, or 0 before it has. Main thread. */
     private long mMeteredTimeNanos;
+    /**
+     * Whether {@link #mVideoRecording} is paused. Meaningful only while there is one, and
+     * cleared as the next starts.
+     */
+    private boolean mRecordingPaused;
     /** Output file associated with the active recording. */
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
@@ -593,6 +598,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mSnapshotPaused;
     /** Snapshot of recording state guarded by mSnapshotLock. */
     private boolean mSnapshotRecording;
+    /** Snapshot of whether the recording is paused guarded by mSnapshotLock. */
+    private boolean mSnapshotRecordingPaused;
     /** Snapshot of the zoom ratio guarded by mSnapshotLock. */
     private float mSnapshotZoomRatio = 1f;
     /** Snapshot of the bound camera's minimum zoom ratio guarded by mSnapshotLock. */
@@ -727,6 +734,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotLensFacing = mLensFacing;
             mSnapshotPaused = mPaused;
             mSnapshotRecording = mVideoRecording != null;
+            mSnapshotRecordingPaused = mVideoRecording != null && mRecordingPaused;
             mSnapshotZoomRatio = mZoomRatio;
             mSnapshotMinZoomRatio = minZoomRatio;
             mSnapshotMaxZoomRatio = maxZoomRatio;
@@ -3092,6 +3100,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
+        mRecordingPaused = false;
         mTimeLapse = timeLapseSpeed > 1
                 ? new TimeLapse(timeLapseSpeed, TIME_LAPSE_FRAME_RATE) : null;
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
@@ -3206,7 +3215,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         if (event instanceof VideoRecordEvent.Status) {
-            scheduleDurationStop(operationId);
+            // The duration cap counts recorded time, which stands still while paused.
+            if (!mRecordingPaused) {
+                scheduleDurationStop(operationId);
+            }
             return;
         }
         if (!(event instanceof VideoRecordEvent.Finalize)) return;
@@ -3340,6 +3352,56 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isRecording() {
         synchronized (mSnapshotLock) {
             return mSnapshotRecording;
+        }
+    }
+
+    /**
+     * CameraX's Recorder pauses on every API level CameraX runs on, but a time-lapse does not
+     * pause on any camera: it stamps the frames it keeps on a schedule, which the gap the Recorder
+     * takes out for a pause would put behind the frames before it. The recording in progress
+     * answers for itself, and the speed the next one takes otherwise.
+     */
+    @MainThread
+    @Override public boolean isRecordingPauseSupported() {
+        return mVideoRecording != null ? mTimeLapse == null : getTimeLapseSpeed() <= 1;
+    }
+
+    @MainThread
+    @Override public void pauseRecording() {
+        Recording recording = mVideoRecording;
+        if (recording == null || mState == State.STOPPING || mRecordingPaused
+                || !isRecordingPauseSupported()) return;
+        try {
+            recording.pause();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to pause CameraX recording", error);
+            return;
+        }
+        mRecordingPaused = true;
+        // A stop scheduled for the duration cap would otherwise fire on the wall clock while
+        // nothing is being recorded.
+        cancelDurationStop();
+        publishSnapshot();
+    }
+
+    @MainThread
+    @Override public void resumeRecording() {
+        Recording recording = mVideoRecording;
+        if (recording == null || mState == State.STOPPING || !mRecordingPaused) return;
+        try {
+            recording.resume();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to resume CameraX recording", error);
+            return;
+        }
+        mRecordingPaused = false;
+        scheduleDurationStop(mVideoOperationId);
+        publishSnapshot();
+    }
+
+    @Override public boolean isRecordingPaused() {
+        synchronized (mSnapshotLock) {
+            return mSnapshotRecordingPaused;
         }
     }
 

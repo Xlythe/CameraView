@@ -563,6 +563,35 @@ class CameraSettingsTest {
         assertFalse(requireCameraView().isShowingFaceMask)
     }
 
+    /**
+     * The remembered controller pauses and resumes a recording, and the state Camera publishes
+     * through it says so.
+     */
+    @Test
+    fun theRememberedControllerPausesAndResumesARecording() {
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        awaitUntil { controller.state != null }
+        assertEquals(true, controller.state?.isRecordingPauseSupported)
+        controller.startRecording()
+        compose.waitForIdle()
+
+        controller.pauseRecording()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecordingPaused)
+        assertEquals(true, controller.state?.isRecordingPaused)
+
+        controller.resumeRecording()
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isRecordingPaused)
+        assertEquals(false, controller.state?.isRecordingPaused)
+        controller.stopRecording()
+        compose.waitForIdle()
+    }
+
     /** A controller from elsewhere, such as a test's fake, still shows a camera run by settings. */
     @Test
     fun anotherControllerStillShowsTheCamera() {

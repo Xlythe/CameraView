@@ -2674,6 +2674,67 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Pauses the recording in progress. Its file stays open, and {@link #resumeRecording()}
+     * carries on into it: the video plays straight through the pause, sound and picture
+     * together, with nothing of the pause in it.
+     *
+     * <p>Does nothing when no recording is running, when it is already paused, and where
+     * {@link #isRecordingPauseSupported()} is false. A paused recording is still recording:
+     * {@link #isRecording()} stays true, and {@link #stopRecording()} finishes it as it does
+     * any other, as does closing the camera.</p>
+     */
+    @MainThread
+    public void pauseRecording() {
+        if (postedToMainThread("pauseRecording", () -> pauseRecording())) {
+            return;
+        }
+        if (!mCameraModule.isRecording() || mCameraModule.isRecordingPaused()) {
+            return;
+        }
+        if (!mCameraModule.isRecordingPauseSupported()) {
+            Log.w(TAG, "This camera cannot pause a recording");
+            return;
+        }
+        mCameraModule.pauseRecording();
+    }
+
+    /**
+     * Carries a paused recording on into the same file. Does nothing unless a recording is
+     * paused. See {@link #pauseRecording()}.
+     */
+    @MainThread
+    public void resumeRecording() {
+        if (postedToMainThread("resumeRecording", () -> resumeRecording())) {
+            return;
+        }
+        if (!mCameraModule.isRecordingPaused()) {
+            return;
+        }
+        mCameraModule.resumeRecording();
+    }
+
+    /** Returns whether a recording is running and paused. See {@link #pauseRecording()}. */
+    @MainThread
+    public boolean isRecordingPaused() {
+        return mCameraModule.isRecordingPaused();
+    }
+
+    /**
+     * Returns whether a recording on this camera can be paused and resumed into the same file.
+     * Every camera can from API 30. Before then some cannot, and one that cannot carries on
+     * recording when asked to pause.
+     *
+     * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
+     * an HDR recording while frames are drawn. While one of those records this is false, and
+     * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
+     * nothing records, this answers for a recording started with the settings as they stand.</p>
+     */
+    @MainThread
+    public boolean isRecordingPauseSupported() {
+        return mCameraModule.isRecordingPauseSupported();
+    }
+
+    /**
      * Confirms a video that is currently being displayed on the preview.
      */
     @MainThread
