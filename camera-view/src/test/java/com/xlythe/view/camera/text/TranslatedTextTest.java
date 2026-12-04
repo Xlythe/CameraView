@@ -232,6 +232,28 @@ public class TranslatedTextTest {
         assertEquals(-pad, translated.covers()[0].left, 0.01f);
     }
 
+    /**
+     * A panel of another colour just below the box, as a sign's next panel can be, is no part
+     * of its text: the fill reaches no further down than its padding.
+     */
+    @Test
+    public void aPanelJustBelowTheBoxIsLeftAlone() {
+        Bitmap picture = lettered(42, 158);
+        for (int y = 63; y < 100; y++) {
+            for (int x = 0; x < 200; x++) {
+                picture.setPixel(x, y, 0xFFFAC81E);
+            }
+        }
+        RecognizedText.Block block = block("Ausgang", box(40, 30, 160, 60));
+        RecognizedText text = new RecognizedText(Collections.singletonList(block));
+
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(block, "Exit").build();
+
+        float pad = TranslatedText.PAD_FRACTION * 30;
+        assertEquals(30 + pad, translated.covers()[0].bottom, 0.01f);
+    }
+
     /** The fill is the original's, whether its translation is shorter or longer. */
     @Test
     public void theFillIsTheOriginalsWhateverTheTranslationsLength() {

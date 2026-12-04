@@ -78,10 +78,6 @@ public final class TranslatedText {
     @VisibleForTesting
     static final float INK_REACH_ACROSS = 1f;
 
-    /** How far above and below the box, as a share of a line, its ink is looked for. */
-    @VisibleForTesting
-    static final float INK_REACH_DOWN = 0.5f;
-
     /**
      * The widest gap in the ink, as a share of a line, that still belongs to the block's text:
      * wider than the space between letters, narrower than the space between words.
@@ -497,11 +493,13 @@ public final class TranslatedText {
     }
 
     /**
-     * Where a block's ink is, in the box's units: the box itself, grown to take in ink of the
-     * block's that reaches past it. Each side is followed out from the box's edge while ink
-     * keeps coming within a {@link #INK_GAP} of the last, up to {@link #INK_REACH_ACROSS} of a
-     * line past the sides and {@link #INK_REACH_DOWN} above and below. A box that sits on its
-     * text comes back as it is; one that starts a letter late takes in that letter.
+     * Where a block's ink is, in the box's units: the box itself, grown along its text to take in
+     * ink of the block's that reaches past its sides. Each side is followed out from the box's
+     * edge while ink keeps coming within a {@link #INK_GAP} of the last, up to
+     * {@link #INK_REACH_ACROSS} of a line. A box that sits on its text comes back as it is; one
+     * that starts a letter late takes in that letter. Above and below, the box's padding covers
+     * ascenders and descenders, and reading further would take in a sign's panel edge or the
+     * line of another block.
      *
      * @param ink the ink's colour; points nearer it than the background, by half the way
      *     between them, are ink
@@ -514,42 +512,36 @@ public final class TranslatedText {
         int threshold = Math.max(MIN_INK_DIFFERENCE, difference(ink, background) / 2);
         float gap = INK_GAP * line;
         // Columns are read down the box's own height, so the lines above and below it count
-        // for nothing; rows across whatever width the columns found.
-        float left = -outward(picture, boxToText, threshold, background, gap,
-                INK_REACH_ACROSS * line, 0f, -1f, 0f, height, true);
-        float right = width + outward(picture, boxToText, threshold, background, gap,
-                INK_REACH_ACROSS * line, width, 1f, 0f, height, true);
-        float top = -outward(picture, boxToText, threshold, background, gap,
-                INK_REACH_DOWN * line, 0f, -1f, left, right, false);
-        float bottom = height + outward(picture, boxToText, threshold, background, gap,
-                INK_REACH_DOWN * line, height, 1f, left, right, false);
-        return new RectF(left, top, right, bottom);
+        // for nothing.
+        float reach = INK_REACH_ACROSS * line;
+        float left = -outward(picture, boxToText, threshold, background, gap, reach, 0f, -1f,
+                height);
+        float right = width + outward(picture, boxToText, threshold, background, gap, reach,
+                width, 1f, height);
+        return new RectF(left, 0f, right, height);
     }
 
     /**
-     * How far past one edge of a box its ink reaches: lines of points parallel to the edge are
-     * read outward, one box unit apart, until more than a gap of them hold no ink, and the
-     * furthest that held ink is the answer, or 0 for none.
+     * How far past one side of a box its ink reaches: columns of points down the box are read
+     * outward, one box unit apart, until more than a gap of them hold no ink, and the furthest
+     * that held ink is the answer, or 0 for none.
      *
-     * @param edge where the edge is, across for a side and down for the top or bottom
-     * @param direction 1 to read away from the box's origin, -1 towards it
-     * @param from where each line of points starts, along the edge
-     * @param to where each ends
-     * @param side whether the edge is a side, so the lines run down, or else across
+     * @param edge where the side is, across the box
+     * @param direction 1 to read rightwards, -1 leftwards
+     * @param height the box's height, down which each column is read
      */
     private static float outward(@NonNull Bitmap picture, @NonNull Matrix boxToText,
             int threshold, @ColorInt int background, float gap, float reach, float edge,
-            float direction, float from, float to, boolean side) {
+            float direction, float height) {
         float furthest = 0f;
-        int samples = Math.max(2, (int) Math.ceil(to - from));
+        int samples = Math.max(2, (int) Math.ceil(height));
         float[] point = new float[2];
         // A gap is the run of lines between two that hold ink.
         for (float out = 0.5f; out <= reach && out - furthest - 1f <= gap; out += 1f) {
             float at = edge + direction * out;
             for (int i = 0; i < samples; i++) {
-                float along = from + (i + 0.5f) * (to - from) / samples;
-                point[0] = side ? at : along;
-                point[1] = side ? along : at;
+                point[0] = at;
+                point[1] = (i + 0.5f) * height / samples;
                 boxToText.mapPoints(point);
                 int px = (int) Math.floor(point[0]);
                 int py = (int) Math.floor(point[1]);
