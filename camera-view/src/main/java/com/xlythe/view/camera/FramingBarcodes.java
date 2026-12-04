@@ -60,7 +60,7 @@ final class FramingBarcodes implements FramingAnalysis.CodeReader {
     @Override
     @WorkerThread
     @NonNull
-    public List<Found> read(@NonNull Image image, int rotationDegrees) {
+    public List<FramingAnalysis.Code> read(@NonNull Image image, int rotationDegrees) {
         return await(mScanner.process(InputImage.fromMediaImage(image, rotationDegrees)));
     }
 
@@ -68,7 +68,7 @@ final class FramingBarcodes implements FramingAnalysis.CodeReader {
     @Override
     @WorkerThread
     @NonNull
-    public List<Found> readNv21(@NonNull byte[] nv21, int width, int height,
+    public List<FramingAnalysis.Code> readNv21(@NonNull byte[] nv21, int width, int height,
             int rotationDegrees) {
         InputImage image;
         try {
@@ -87,7 +87,7 @@ final class FramingBarcodes implements FramingAnalysis.CodeReader {
      */
     @WorkerThread
     @NonNull
-    private List<Found> await(
+    private List<FramingAnalysis.Code> await(
             @NonNull Task<List<com.google.mlkit.vision.barcode.common.Barcode>> task) {
         if (mClosed.get()) {
             return Collections.emptyList();
@@ -99,7 +99,7 @@ final class FramingBarcodes implements FramingAnalysis.CodeReader {
             Log.w(TAG, "Barcode processing failed", error);
             return Collections.emptyList();
         }
-        List<Found> barcodes = new ArrayList<>(found.size());
+        List<FramingAnalysis.Code> barcodes = new ArrayList<>(found.size());
         for (com.google.mlkit.vision.barcode.common.Barcode barcode : found) {
             Point[] corners = barcode.getCornerPoints();
             if (corners == null || corners.length != 4) {
@@ -111,25 +111,9 @@ final class FramingBarcodes implements FramingAnalysis.CodeReader {
                 upright[i * 2] = corners[i].x;
                 upright[i * 2 + 1] = corners[i].y;
             }
-            barcodes.add(new Found(new Barcode(barcode), upright));
+            barcodes.add(new FramingAnalysis.Code(new Barcode(barcode), upright));
         }
         return barcodes;
-    }
-
-    /** A code found in a frame. */
-    static final class Found {
-        /** What the code says. */
-        @NonNull
-        final Barcode barcode;
-
-        /** Its corners in the frame turned upright, in order round the code, each x then y. */
-        @NonNull
-        final float[] corners;
-
-        Found(@NonNull Barcode barcode, @NonNull float[] corners) {
-            this.barcode = barcode;
-            this.corners = corners;
-        }
     }
 
     @Override

@@ -69,7 +69,7 @@ public class FramingAnalysisTest {
         float[] inFrame = {300, 200, 380, 200, 380, 280, 300, 280};
         float[] upright = {FRAME_HEIGHT - 200, 300, FRAME_HEIGHT - 200, 380,
                 FRAME_HEIGHT - 280, 380, FRAME_HEIGHT - 280, 300};
-        FramingBarcodes.Found found = new FramingBarcodes.Found(barcode("hello"), upright);
+        FramingAnalysis.Code found = new FramingAnalysis.Code(barcode("hello"), upright);
 
         List<FramingAnalysis.Finding> findings = analysis.analyze(blank(), FRAME_WIDTH,
                 FRAME_HEIGHT, FRAME_WIDTH, 90, false, () -> Collections.singletonList(found));
@@ -86,7 +86,7 @@ public class FramingAnalysisTest {
         FramingAnalysis analysis = analysis(Suggestion.BARCODE, 0);
         float[] inFrame = {100, 100, 200, 100, 200, 160, 100, 160};
         float[] upright = toUpright(inFrame, 270);
-        FramingBarcodes.Found found = new FramingBarcodes.Found(barcode("front"), upright);
+        FramingAnalysis.Code found = new FramingAnalysis.Code(barcode("front"), upright);
 
         List<FramingAnalysis.Finding> findings = analysis.analyze(blank(), FRAME_WIDTH,
                 FRAME_HEIGHT, FRAME_WIDTH, 270, true /* mirrored */,

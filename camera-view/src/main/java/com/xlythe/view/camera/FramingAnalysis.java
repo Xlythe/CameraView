@@ -68,12 +68,12 @@ final class FramingAnalysis {
         @RequiresApi(19)
         @WorkerThread
         @NonNull
-        List<FramingBarcodes.Found> read(@NonNull Image image, int rotationDegrees);
+        List<Code> read(@NonNull Image image, int rotationDegrees);
 
         /** The codes in an NV21 preview frame, with corners in the frame turned upright. */
         @WorkerThread
         @NonNull
-        List<FramingBarcodes.Found> readNv21(@NonNull byte[] nv21, int width, int height,
+        List<Code> readNv21(@NonNull byte[] nv21, int width, int height,
                 int rotationDegrees);
 
         /** Lets the reader's model go. */
@@ -310,7 +310,7 @@ final class FramingAnalysis {
     interface Codes {
         @WorkerThread
         @NonNull
-        List<FramingBarcodes.Found> read();
+        List<Code> read();
     }
 
     /**
@@ -340,7 +340,7 @@ final class FramingAnalysis {
             }
         }
         if ((mKinds & Suggestion.BARCODE) != 0 && codes != null) {
-            for (FramingBarcodes.Found found : codes.read()) {
+            for (Code found : codes.read()) {
                 float[] inFrame = uprightToFrame(found.corners, width, height,
                         sensorOrientation);
                 findings.add(new Finding(Suggestion.BARCODE, keyOf(found.barcode),
@@ -462,6 +462,22 @@ final class FramingAnalysis {
             sorted[i * 2 + 1] = points[at * 2 + 1];
         }
         return sorted;
+    }
+
+    /** A code read in a frame, as a {@link CodeReader} found it. */
+    static final class Code {
+        /** What the code says. */
+        @NonNull
+        final Barcode barcode;
+
+        /** Its corners in the frame turned upright, in order round the code, each x then y. */
+        @NonNull
+        final float[] corners;
+
+        Code(@NonNull Barcode barcode, @NonNull float[] corners) {
+            this.barcode = barcode;
+            this.corners = corners;
+        }
     }
 
     /** Something one frame held, with its corners on the view. */
