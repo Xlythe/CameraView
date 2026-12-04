@@ -225,21 +225,16 @@ public final class ProcessingLevelDeviceTest {
                 waitFor(scenario, activity -> activity.getCameraView().isOpen()));
     }
 
-    /** The settings of the last request the camera service sent a camera, as it prints them. */
+    /**
+     * The camera service's dump from the last request it sent a camera on: its settings, each key
+     * printed once, and then the rest of the device's dump, which names no key in full.
+     */
     @NonNull
     private static String lastRequest() throws Exception {
         String dump = HdrDeviceEvidence.shell("dumpsys media.camera");
         int start = dump.indexOf("Last request sent");
         assertTrue("the camera service printed no request sent", start >= 0);
-        // The settings are indented further than the next section of the device's dump.
-        StringBuilder settings = new StringBuilder();
-        for (String line : dump.substring(start).split("\n")) {
-            if (settings.length() > 0 && line.startsWith("    ") && !line.startsWith("      ")) {
-                break;
-            }
-            settings.append(line).append('\n');
-        }
-        return settings.toString();
+        return dump.substring(start);
     }
 
     /**
@@ -251,6 +246,8 @@ public final class ProcessingLevelDeviceTest {
     private static String value(@NonNull String request, @NonNull String key) {
         int at = request.indexOf(key + " ");
         if (at < 0) {
+            Log.w(TAG, "no " + key + " in\n"
+                    + request.substring(0, Math.min(request.length(), 3000)));
             return null;
         }
         int open = request.indexOf('[', request.indexOf('\n', at));
