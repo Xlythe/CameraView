@@ -17,6 +17,12 @@
 // Only the tiles under the part developed are decoded, and only the rows that demosaicing still
 // needs are held. At a sample size above 1 each pixel averages each colour's samples in its
 // block instead of demosaicing.
+//
+// A raw with corrections (interleaving and the DNG opcode lists) is developed a part at a time
+// instead, everything the part reads gathered at once with the margins the corrections reach:
+// a CFA raw's stored samples, fixed, linearized, through OpcodeList2, demosaiced or averaged; or
+// a linear raw's, linearized, through OpcodeList2, averaged; then either through OpcodeList3's
+// vignettes and warp, the matrix and the tone table.
 
 #include <android/bitmap.h>
 #include <android/log.h>
