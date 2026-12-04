@@ -3,6 +3,8 @@ package com.xlythe.compose.camera
 import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -174,6 +176,30 @@ class CameraSettingsTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, requireCameraView().colorTemperature)
+    }
+
+    /** The state Camera publishes offers the camera's own white balance presets, as the view does. */
+    @Test
+    fun theStateOffersTheCamerasWhiteBalances() {
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+            CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, intArrayOf(
+                CameraMetadata.CONTROL_AWB_MODE_AUTO,
+                CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+                CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT))
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        val offered = setOf(WhiteBalance.AUTO, WhiteBalance.DAYLIGHT, WhiteBalance.TUNGSTEN)
+
+        awaitUntil { controller.state?.supportedWhiteBalances == offered }
+
+        val camera = requireCameraView()
+        val state = controller.state!!
+        assertEquals(camera.isColorTemperatureSupported, state.isColorTemperatureSupported)
+        assertEquals(camera.minColorTemperature, state.minColorTemperature)
+        assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
