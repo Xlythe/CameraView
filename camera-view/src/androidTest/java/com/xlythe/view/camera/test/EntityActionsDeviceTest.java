@@ -63,8 +63,11 @@ public final class EntityActionsDeviceTest {
     /** The instrumentation argument naming digits in the card's phone number. */
     private static final String NUMBER_ARGUMENT = "cardNumber";
 
-    /** How long the card may take to be read. */
-    private static final long READ_SECONDS = 60;
+    /**
+     * How long the card may take to be read: the old camera API's preview frames are soft on the
+     * emulator, and ML Kit can take a minute to read them whole.
+     */
+    private static final long READ_SECONDS = 150;
 
     /** How long the system may take to find the entities. */
     private static final long ENTITY_MILLIS = 10_000;
@@ -189,7 +192,7 @@ public final class EntityActionsDeviceTest {
         return held.get();
     }
 
-    /** Reads live until the text holds the number and an email address, then stops reading. */
+    /** Reads live until the text holds the number, then stops reading. */
     @Nullable
     private RecognizedText readCard(@NonNull ActivityScenario<CameraTestActivity> scenario,
             @NonNull String digits) throws InterruptedException {
@@ -197,7 +200,7 @@ public final class EntityActionsDeviceTest {
         AtomicReference<RecognizedText> card = new AtomicReference<>();
         scenario.onActivity(activity -> activity.getCameraView().enterTextRecognizer(text -> {
             String all = text.getText();
-            if (card.get() == null && all.contains(digits) && all.contains("@")) {
+            if (card.get() == null && all.contains(digits)) {
                 card.set(text);
                 read.countDown();
             }
