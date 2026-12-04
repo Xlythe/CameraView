@@ -51,8 +51,8 @@ import com.xlythe.view.camera.Suggestion
 
 /**
  * What the camera noticed while framing, shown as phone cameras show it: an outline on each
- * code or page, and a chip offering the first one's action. [onScan] takes a picture for a
- * document, which the viewer can then crop square.
+ * code or page, and a chip offering the first code's action, or the first page's. [onScan]
+ * takes a picture for a document, which the viewer can then crop square.
  */
 @Composable
 fun SuggestionOverlay(suggestions: List<Suggestion>, onScan: () -> Unit,
@@ -71,9 +71,11 @@ fun SuggestionOverlay(suggestions: List<Suggestion>, onScan: () -> Unit,
                 drawPath(path, outline, style = Stroke(width = 3.dp.toPx()))
             }
         }
-        // The chip follows the first thing noticed, and changes as it does, without flicker:
-        // the stream only says something new when something comes, goes or moves.
-        val first = suggestions.firstOrNull()
+        // The chip offers the first code, whose action is the most specific, or else the first
+        // page; it changes without flicker, since the stream only says something new when
+        // something comes, goes or moves.
+        val first = suggestions.firstOrNull { it.kind == Suggestion.BARCODE }
+            ?: suggestions.firstOrNull()
         AnimatedContent(
             targetState = first?.let { actionFor(context, it, onScan) },
             transitionSpec = {
@@ -110,8 +112,10 @@ data class SuggestedAction(val label: String, val icon: ImageVector, val run: ()
 fun actionFor(context: Context, suggestion: Suggestion, onScan: () -> Unit): SuggestedAction {
     if (suggestion.kind == Suggestion.DOCUMENT) {
         return when (suggestion.documentType) {
-            Suggestion.DOCUMENT_RECEIPT -> SuggestedAction("Scan receipt", Icons.Default.Receipt, onScan)
-            Suggestion.DOCUMENT_CARD -> SuggestedAction("Scan card", Icons.Default.ContactPage, onScan)
+            Suggestion.DOCUMENT_RECEIPT ->
+                SuggestedAction("Scan receipt", Icons.Default.Receipt, onScan)
+            Suggestion.DOCUMENT_CARD ->
+                SuggestedAction("Scan card", Icons.Default.ContactPage, onScan)
             else -> SuggestedAction("Scan document", Icons.Default.Description, onScan)
         }
     }
@@ -151,8 +155,10 @@ fun actionFor(context: Context, suggestion: Suggestion, onScan: () -> Unit): Sug
             start(context, Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)
                 .putExtra(ContactsContract.Intents.Insert.NAME, contact.name?.formattedName)
                 .putExtra(ContactsContract.Intents.Insert.COMPANY, contact.organization)
-                .putExtra(ContactsContract.Intents.Insert.PHONE, contact.phones.firstOrNull()?.number)
-                .putExtra(ContactsContract.Intents.Insert.EMAIL, contact.emails.firstOrNull()?.address))
+                .putExtra(ContactsContract.Intents.Insert.PHONE,
+                    contact.phones.firstOrNull()?.number)
+                .putExtra(ContactsContract.Intents.Insert.EMAIL,
+                    contact.emails.firstOrNull()?.address))
         }
         else -> copyAction(context, barcode.displayValue ?: barcode.rawValue ?: "")
     }
