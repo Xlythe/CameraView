@@ -49,8 +49,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A recording through the library's colour filter with HDR asked for, on Camera2: it is SDR,
- * tagged as an SDR recording through the same filter is, and looks like one.
+ * A recording through the library's colour filter with HDR asked for, on Camera2, where it
+ * cannot be HDR: it is SDR, tagged as an SDR recording through the same filter is, and looks
+ * like one.
  *
  * <p>On a display that shows HDR the camera streams HLG into the effect for the preview, and the
  * recording is tone-mapped from it; on one that does not, nothing HDR is drawn and the camera
@@ -167,6 +168,12 @@ public final class HdrEffectRecordingSdrDeviceTest {
             });
             assertTrue("the camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
                     waitForOpen(scenario));
+            AtomicReference<Boolean> recordsHdr = new AtomicReference<>(false);
+            scenario.onActivity(activity -> recordsHdr.set(activity.getCameraView()
+                    .isDynamicRangeSupported(CameraView.DynamicRange.HDR)));
+            // Where a filtered recording can be HDR, asking for HDR makes it so, which
+            // HdrEffectRecordingDeviceTest looks at.
+            Assume.assumeFalse("this camera records HDR through the filter", recordsHdr.get());
             AtomicReference<Boolean> hdrDisplay = new AtomicReference<>(false);
             scenario.onActivity(activity -> hdrDisplay.set(
                     activity.getCameraView().getDisplay().isHdr()));

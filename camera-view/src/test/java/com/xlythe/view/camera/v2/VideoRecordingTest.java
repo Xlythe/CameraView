@@ -235,6 +235,7 @@ public class VideoRecordingTest {
 
     /** A running recorder pauses and resumes, and stays the one recorder throughout. */
     @Test
+    @Config(sdk = 37)
     public void aRecordingPausesAndResumesIntoTheSameRecorder() {
         module.open();
         FakeCamera2.idleMainLooper();
@@ -260,6 +261,7 @@ public class VideoRecordingTest {
      * recording what came between the pause and the first frame.
      */
     @Test
+    @Config(sdk = 37)
     public void aRecordingPausedBeforeItsFirstFrameStartsPaused() {
         module.open();
         FakeCamera2.idleMainLooper();
@@ -272,8 +274,29 @@ public class VideoRecordingTest {
         assertTrue("the recorder starts paused", lastRecorder().isPaused());
     }
 
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertFalse(module.isRecordingPauseSupported());
+
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(module.isRecordingPaused());
+        assertEquals(0, lastRecorder().getPauseCount());
+    }
+
     /** Stopping a paused recording finishes it, and the next recording starts unpaused. */
     @Test
+    @Config(sdk = 37)
     public void stoppingAPausedRecordingLeavesTheNextUnpaused() {
         AtomicReference<File> captured = new AtomicReference<>();
         cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {

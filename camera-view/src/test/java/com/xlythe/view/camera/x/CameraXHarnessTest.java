@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -43,10 +44,12 @@ import androidx.annotation.NonNull;
 import androidx.camera.core.ImageCapture;
 
 import com.xlythe.view.camera.Burst;
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
@@ -63,6 +66,7 @@ import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
@@ -156,6 +160,7 @@ public class CameraXHarnessTest {
             assertTrue("CameraX should bind against the shadowed camera service",
                     FakeCameraXHost.awaitBind(module));
             assertNotNull(module.getLifecycle());
+            exerciseNoRebindForNothing(module);
             exercisePreviewBufferAcrossAResize(host);
 
             // Capabilities come from the camera that was actually bound. The fake back camera
@@ -205,6 +210,7 @@ public class CameraXHarnessTest {
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
             exerciseExposureLock(module);
+            exerciseSubjectArea(module);
             exerciseColorSpace(module);
             exerciseCloseDuringAPicture(module, host);
 
@@ -227,6 +233,27 @@ public class CameraXHarnessTest {
      * fails one before its shutter at once. No frame comes out of this camera, so the picture's
      * state is set as the capture's callbacks set it, and its end is reported as theirs do.
      */
+    /**
+     * Once bound, the camera isn't bound again by the extensions becoming known when none is
+     * wanted, nor by a layout settling at the size it was bound for. Each bind hands the camera,
+     * for a moment, back to a view beside this one that it took the camera from.
+     */
+    private static void exerciseNoRebindForNothing(CameraXModule module) {
+        long generation = ReflectionHelpers.getField(module, "mGeneration");
+
+        assertTrue("the extensions should become known", FakeCameraXHost.await(() -> {
+            Future<?> extensions = ReflectionHelpers.getField(module, "mExtensionsManagerFuture");
+            return extensions != null && extensions.isDone();
+        }));
+        FakeCameraXHost.idle();
+        module.onLayoutSettled();
+        FakeCameraXHost.idle();
+
+        assertEquals("bound again for nothing", generation,
+                (long) ReflectionHelpers.getField(module, "mGeneration"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseCloseDuringAPicture(CameraXModule module, FakeCameraXHost host)
             throws Exception {
         AtomicInteger failures = new AtomicInteger();
@@ -359,7 +386,7 @@ public class CameraXHarnessTest {
         File video = File.createTempFile("harness", ".mp4");
         video.deleteOnExit();
 
-        module.onRecordingFinalized(video, false /* success */);
+        module.onRecordingFinalized(video, new CameraError.Unknown("test"));
         FakeCameraXHost.idle();
 
         assertTrue("the caller hears how the recording ended", heard.get());
@@ -394,6 +421,26 @@ public class CameraXHarnessTest {
             ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
         }
         assertFalse(module.isRecording());
+
+        // A time-lapse doesn't pause. The next recording's speed answers until one runs, and then
+        // the speed the running one started at.
+        module.setTimeLapseSpeed(10);
+        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        module.setTimeLapseSpeed(1);
+        Recording timeLapse = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
+        ReflectionHelpers.setField(module, "mTimeLapse", new TimeLapse(10, 30));
+        try {
+            assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+            module.pauseRecording();
+            verify(timeLapse, never()).pause();
+            assertFalse(module.isRecordingPaused());
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.setField(module, "mTimeLapse", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertTrue(module.isRecordingPauseSupported());
     }
 
     /**
@@ -933,6 +980,37 @@ public class CameraXHarnessTest {
      * Holding exposure and white balance reaches every repeating request, through Camera2
      * interop, survives a rebind, and lets go again.
      */
+    /**
+     * A followed subject's area is a focus and metering action the camera keeps until told
+     * otherwise. Each is a focus search, so one that arrives while the last is still running waits
+     * for it, newest only; letting the subject go cancels what is held.
+     */
+    private static void exerciseSubjectArea(CameraXModule module) {
+        boolean supported = module.isSubjectTrackingSupported();
+        assertTrue("asking must not cost the bind", module.isCameraBoundForTesting());
+
+        Rect first = new Rect(-300, -300, -100, -100);
+        Rect second = new Rect(100, 100, 300, 300);
+        Rect third = new Rect(200, 200, 400, 400);
+        module.setSubjectArea(first);
+        module.setSubjectArea(second);
+        module.setSubjectArea(third);
+        if (supported) {
+            assertTrue(ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+            if (ReflectionHelpers.<Boolean>getField(module, "mSubjectActionRunning")) {
+                assertEquals("only the newest area waits", third,
+                        ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+            }
+        }
+
+        module.setSubjectArea(null);
+        FakeCameraXHost.idle();
+        assertFalse("nothing is held once the subject goes",
+                ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+        assertNull(ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseExposureLock(CameraXModule module) throws Exception {
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());

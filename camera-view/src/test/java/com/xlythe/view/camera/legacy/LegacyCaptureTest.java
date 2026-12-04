@@ -2,6 +2,7 @@ package com.xlythe.view.camera.legacy;
 
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -113,7 +114,7 @@ public class LegacyCaptureTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, 1080, 1920);
         module = new LegacyCameraModule(cameraView);
-        ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowGeotaggingMediaRecorder.forgetEverything();
     }
 
     @After
@@ -390,6 +391,7 @@ public class LegacyCaptureTest {
 
     /** A recording pauses and resumes through the view, into the same recorder. */
     @Test
+    @Config(sdk = 37)
     public void aRecordingPausesAndResumesIntoTheSameRecorder() throws IOException {
         cameraView.open();
         idle();
@@ -419,8 +421,66 @@ public class LegacyCaptureTest {
         idle();
     }
 
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause: it carries on, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertFalse(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
+     * answers while it records, not a speed set since.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTimeLapseDoesNotPause() throws IOException {
+        cameraView.setTimeLapseSpeed(10);
+        cameraView.open();
+        idle();
+        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.setTimeLapseSpeed(1);
+        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+        assertTrue("the next recording, at normal speed, pauses",
+                cameraView.isRecordingPauseSupported());
+    }
+
     /** A recording stopped while paused is delivered, and the next one starts unpaused. */
     @Test
+    @Config(sdk = 37)
     public void aRecordingStoppedWhilePausedIsDelivered() throws IOException {
         AtomicReference<File> captured = new AtomicReference<>();
         cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
@@ -469,6 +529,49 @@ public class LegacyCaptureTest {
         cameraView.resumeRecording();
         assertFalse(cameraView.isRecordingPaused());
         assertNull("no recorder was made", ShadowGeotaggingMediaRecorder.getLastRecorder());
+    }
+
+    /**
+     * A time-lapse is kept by the recorder, since the camera hands its frames straight to it:
+     * told to capture one frame in the speed's worth of the profile's rate, and given no
+     * microphone.
+     */
+    @Test
+    public void aTimeLapseIsKeptByTheRecorderWithoutSound() throws IOException {
+        module.setTimeLapseSpeed(10);
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertTrue(module.isRecording());
+        Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+        assertNotNull("the recorder is told to keep one frame in ten", captureRate);
+        assertEquals("three frames a second, played at thirty", 3.0, captureRate, 1e-9);
+        assertNull("a time-lapse has no sound", ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        module.stopRecording();
+        idle();
+    }
+
+    /** A recording at normal speed keeps its sound and every frame. */
+    @Test
+    public void aNormalRecordingKeepsItsSound() throws IOException {
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-sound", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertEquals(Integer.valueOf(MediaRecorder.AudioSource.CAMCORDER),
+                ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        assertNull(ShadowGeotaggingMediaRecorder.getLastCaptureRate());
+        module.stopRecording();
+        idle();
     }
 
     /**
@@ -689,6 +792,19 @@ public class LegacyCaptureTest {
         ShadowCamera.addCameraInfo(id, info);
     }
 
+    /** Makes the back camera list these preview frame rate ranges, and start at one of them. */
+    private static void givenTheCameraOffersFrameRates(String ranges, String current) {
+        Camera camera = Camera.open(0);
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            parameters.set("preview-fps-range-values", ranges);
+            parameters.set("preview-fps-range", current);
+            camera.setParameters(parameters);
+        } finally {
+            camera.release();
+        }
+    }
+
     /** Recorder profiles for both cameras, which MediaRecorder setup reads. */
     private static void addRecorderProfiles() {
         for (int cameraId : new int[] {0, 1}) {
@@ -715,5 +831,39 @@ public class LegacyCaptureTest {
                                 /* audioChannels= */ 1));
             }
         }
+    }
+
+    /**
+     * A recording leaves the preview's frame rate range where it was. MediaRecorder resets it to
+     * the camera's widest as it records, as on the API 37 emulator, where the preview then ran
+     * brighter and as slowly as 5 fps once the recording was over.
+     */
+    @Test
+    public void aRecordingLeavesThePreviewsFrameRateWhereItWas() throws IOException {
+        givenTheCameraOffersFrameRates("(15000,15000),(5000,30000),(15000,30000),(30000,30000)",
+                "5000,30000");
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        // What MediaRecorder leaves the camera with.
+        Camera.Parameters recording = camera.getParameters();
+        recording.setPreviewFpsRange(5000, 30000);
+        camera.setParameters(recording);
+        module.stopRecording();
+        idle();
+
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+    }
+
+    private static int[] previewFpsRange(Camera camera) {
+        int[] range = new int[2];
+        camera.getParameters().getPreviewFpsRange(range);
+        return range;
     }
 }

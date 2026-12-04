@@ -20,6 +20,8 @@ import android.util.Size;
 import android.view.Surface;
 
 import androidx.annotation.OptIn;
+import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ExperimentalLensFacing;
 import androidx.camera.core.ExperimentalZeroShutterLag;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageCapture;
@@ -191,6 +193,28 @@ public final class CameraXModuleTest {
         assertFalse(CameraXModule.lensToOpen(false, true, true));
         assertTrue("with neither, the request stands",
                 CameraXModule.lensToOpen(true, false, false));
+    }
+
+    /**
+     * An external camera asked for but not plugged in gives way to the back lens, or the front
+     * with no back, as Camera2 opens the camera there is; one plugged in is opened.
+     */
+    @Test
+    @OptIn(markerClass = ExperimentalLensFacing.class)
+    public void aMissingExternalCameraGivesWayToABuiltInOne() {
+        int external = CameraSelector.LENS_FACING_EXTERNAL;
+        assertEquals(external, CameraXModule.lensToOpen(external, true, true, true));
+        assertEquals(CameraSelector.LENS_FACING_BACK,
+                CameraXModule.lensToOpen(external, true, true, false));
+        assertEquals(CameraSelector.LENS_FACING_FRONT,
+                CameraXModule.lensToOpen(external, true, false, false));
+        assertEquals("with no camera at all, the request stands",
+                external, CameraXModule.lensToOpen(external, false, false, false));
+        assertEquals("a missing front lens gives way to the back one",
+                CameraSelector.LENS_FACING_BACK, CameraXModule.lensToOpen(
+                        CameraSelector.LENS_FACING_FRONT, false, true, true));
+        assertEquals(CameraSelector.LENS_FACING_FRONT, CameraXModule.lensToOpen(
+                CameraSelector.LENS_FACING_BACK, true, false, false));
     }
 
     @Test
