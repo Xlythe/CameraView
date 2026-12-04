@@ -3,6 +3,7 @@ package com.xlythe.compose.camera
 import android.Manifest
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
@@ -177,6 +178,13 @@ internal class HoistedCameraController : CameraController {
     override fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean = target("setFaceDetectionListener")?.setFaceDetectionListener(listener) ?: false
+
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        target("setSubjectTrackingListener")?.setSubjectTrackingListener(onTracked, onLost)
+    }
 
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun startPanorama(mode: PanoramaMode, onProgress: (progress: Float) -> Unit,
