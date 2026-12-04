@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -1572,12 +1573,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return lensesOf(cameraInfo).contains(lens) ? lens.getPhysicalCameraId() : null;
     }
 
-    /** Draws a use case's stream from one physical lens, where one is picked. */
+    /**
+     * Draws a use case's stream from one physical lens, where one is picked. The stream asks for
+     * no use case of its own: a lens may list none, though its logical camera does, and the camera
+     * then refuses the session.
+     */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private static void applyLens(@NonNull ExtendableBuilder<?> builder,
             @Nullable String physicalCameraId) {
-        if (physicalCameraId != null && Build.VERSION.SDK_INT >= 28) {
-            new Camera2Interop.Extender<>(builder).setPhysicalCameraId(physicalCameraId);
+        if (physicalCameraId == null || Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        Camera2Interop.Extender<?> extender =
+                new Camera2Interop.Extender<>(builder).setPhysicalCameraId(physicalCameraId);
+        if (Build.VERSION.SDK_INT >= 33) {
+            extender.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_DEFAULT);
         }
     }
 

@@ -171,8 +171,9 @@ public final class LensDeviceTest {
         boolean output = false;
         for (String line : dump.split("\n")) {
             String trimmed = line.trim();
-            if (trimmed.startsWith("Stream[")) {
-                output = trimmed.contains("Output");
+            // Each stream's header names its direction; its other lines start the same way.
+            if (trimmed.matches("Stream\\[\\d+\\]: (Output|Input)")) {
+                output = trimmed.endsWith("Output");
             } else if (output && trimmed.startsWith("Physical camera id:")) {
                 lenses.add(trimmed.substring("Physical camera id:".length()).trim());
                 output = false;
