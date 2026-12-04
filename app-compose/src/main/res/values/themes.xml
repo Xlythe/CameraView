@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.CameraView" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#121212</item>
-    </style>
+    <!-- Light by day; values-night has the dark one. Compose draws the rest from its scheme. -->
+    <style name="Theme.CameraView" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>

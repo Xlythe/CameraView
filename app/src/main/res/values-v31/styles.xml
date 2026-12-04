@@ -1,9 +1,9 @@
 <resources>
     <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#1E1E1E</item>
-        <item name="colorPrimaryDark">#121212</item>
-        <item name="colorAccent">#388E3C</item>
-        <item name="android:windowBackground">#121212</item>
+        <item name="colorPrimary">@color/app_primary</item>
+        <item name="colorPrimaryDark">@color/app_primary_dark</item>
+        <item name="colorAccent">@color/app_accent</item>
+        <item name="android:windowBackground">@color/app_background</item>
         <item name="android:windowSplashScreenBackground">#000000</item>
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="textAppearanceHeadline6">@style/TextAppearance.App.Headline6</item>
