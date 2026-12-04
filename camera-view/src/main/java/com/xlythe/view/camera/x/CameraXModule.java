@@ -2747,29 +2747,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoCapture = videoBuilder.build();
             mSlowMotion = slowMotion;
         } else {
-            // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
-            // combinations promise.
-            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
-                    ? QualitySelector.from(Quality.FHD,
-                            FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector()).setAspectRatio(recorderAspectRatio()).build();
-            VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
-                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                    .setTargetRotation(getTargetRotation());
-            if (cameraInfo != null) {
-                videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
-                if (isStabilizationEnabled()
-                        && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
-                    videoBuilder.setVideoStabilizationEnabled(true);
-                }
-            }
-            applyFrameTimes(videoBuilder);
-            mVideoCapture = videoBuilder.build();
+            recorder = createRecorder(recorderAspectRatio());
+            mVideoCapture = createVideoCapture(recorder, cameraInfo);
         }
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
         // narrows, so the preview is carried to the new crop rather than snapped to it.
         expectPreviewTransition();
-        if (!reconcileUseCases(false)) {
+        boolean bound = reconcileUseCases(false);
+        if (!bound && slowMotion == null && recorderAspectRatio() != AspectRatio.RATIO_DEFAULT) {
+            // A camera that shares one stream between the preview and the recording, as CameraX
+            // does where the camera cannot run both, has no size for a shape apart from the
+            // preview's. The recording goes ahead in CameraX's own shape rather than not at all.
+            Log.w(TAG, "CameraX cannot record in " + getAspectRatio() + " beside this preview;"
+                    + " recording in its own shape");
+            recorder = createRecorder(AspectRatio.RATIO_DEFAULT);
+            mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            bound = reconcileUseCases(false);
+        }
+        if (!bound) {
             mVideoCapture = null;
             mSlowMotion = null;
             reconcileUseCases(false);
@@ -4894,6 +4889,34 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY;
         }
         return getAspectRatioStrategy();
+    }
+
+    /**
+     * The Recorder for a recording, in a shape. Beside another camera no larger than FHD, inside
+     * the s1440p the concurrent stream combinations promise.
+     */
+    @NonNull private Recorder createRecorder(int aspectRatio) {
+        return new Recorder.Builder().setQualitySelector(mBesideOthers
+                ? QualitySelector.from(Quality.FHD,
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                : createQualitySelector()).setAspectRatio(aspectRatio).build();
+    }
+
+    /** The use case a Recorder records through, as this camera is set up. */
+    @NonNull private VideoCapture<Recorder> createVideoCapture(@NonNull Recorder recorder,
+            @Nullable CameraInfo cameraInfo) {
+        VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
+                .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                .setTargetRotation(getTargetRotation());
+        if (cameraInfo != null) {
+            videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
+            if (isStabilizationEnabled()
+                    && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
+                videoBuilder.setVideoStabilizationEnabled(true);
+            }
+        }
+        applyFrameTimes(videoBuilder);
+        return videoBuilder.build();
     }
 
     /** CameraX's name for the ratio asked for, or its default where none was. */
