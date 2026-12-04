@@ -77,7 +77,8 @@ public final class TextEntity {
 
     /**
      * When a {@link #TYPE_DATE_TIME} is, in milliseconds since the epoch, read in the device's
-     * time zone; 0 for any other kind.
+     * time zone; 0 for any other kind, and for a date whose time wasn't read, as for one the
+     * system's classifier found in a {@link TextSelectionView}.
      */
     public long getTimeMillis() {
         return mTimeMillis;
