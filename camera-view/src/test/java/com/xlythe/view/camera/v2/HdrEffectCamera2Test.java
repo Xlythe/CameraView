@@ -38,6 +38,8 @@ import com.xlythe.view.camera.shadow.ShadowConfiguredEgl14;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.shadow.ShadowSurfaceInputMediaCodec;
+import com.xlythe.view.camera.shadow.ShadowTimedAudioRecord;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.After;
@@ -75,7 +77,9 @@ import java.util.List;
         ShadowConfiguredEgl14.class,
         ShadowGeotaggingMediaRecorder.class,
         ShadowFrameSurfaceTexture.class,
-        ShadowRecordingGles20.class},
+        ShadowRecordingGles20.class,
+        ShadowSurfaceInputMediaCodec.class,
+        ShadowTimedAudioRecord.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
 public class HdrEffectCamera2Test {
     /** A GPU that samples raw Y'CbCr. */
@@ -107,6 +111,7 @@ public class HdrEffectCamera2Test {
         ShadowMediaCodecList.reset();
         Camera2Module.resetMain10Level();
         ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowTimedAudioRecord.reset();
         // Encoders that pass what goes in straight out, which is all a recorder's plumbing needs.
         ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC,
                 new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
