@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -48,6 +49,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
@@ -419,6 +421,26 @@ public class CameraXHarnessTest {
             ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
         }
         assertFalse(module.isRecording());
+
+        // A time-lapse doesn't pause. The next recording's speed answers until one runs, and then
+        // the speed the running one started at.
+        module.setTimeLapseSpeed(10);
+        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        module.setTimeLapseSpeed(1);
+        Recording timeLapse = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
+        ReflectionHelpers.setField(module, "mTimeLapse", new TimeLapse(10, 30));
+        try {
+            assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+            module.pauseRecording();
+            verify(timeLapse, never()).pause();
+            assertFalse(module.isRecordingPaused());
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.setField(module, "mTimeLapse", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertTrue(module.isRecordingPauseSupported());
     }
 
     /**

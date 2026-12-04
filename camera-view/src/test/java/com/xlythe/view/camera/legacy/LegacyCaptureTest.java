@@ -447,6 +447,37 @@ public class LegacyCaptureTest {
         idle();
     }
 
+    /**
+     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
+     * answers while it records, not a speed set since.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTimeLapseDoesNotPause() throws IOException {
+        cameraView.setTimeLapseSpeed(10);
+        cameraView.open();
+        idle();
+        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.setTimeLapseSpeed(1);
+        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+        assertTrue("the next recording, at normal speed, pauses",
+                cameraView.isRecordingPauseSupported());
+    }
+
     /** A recording stopped while paused is delivered, and the next one starts unpaused. */
     @Test
     @Config(sdk = 37)

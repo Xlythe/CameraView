@@ -445,6 +445,42 @@ public class HdrEffectCamera2Test {
     }
 
     /**
+     * An HDR recording drawn through a filter doesn't pause, since the HLG recorder that writes
+     * it has no pause: asking leaves it recording, unpaused, and nothing reaches for a
+     * MediaRecorder it doesn't have.
+     */
+    @Test
+    public void aFilteredHdrRecordingDoesNotPause() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        assertFalse("the next recording goes to an HLG recorder",
+                module.isRecordingPauseSupported());
+
+        module.startRecording(output);
+        settle();
+        VideoSession session = (VideoSession) activeSession();
+        assertTrue(session.recordsThroughHlgRecorder());
+        assertFalse(module.isRecordingPauseSupported());
+        module.pauseRecording();
+        session.pauseRecording();
+        session.resumeRecording();
+        settle();
+
+        assertTrue(module.isRecording());
+        assertFalse(module.isRecordingPaused());
+        module.stopRecording();
+        settle();
+        module.setFrameRenderer(null);
+        settle();
+        assertTrue("an HDR recording without a filter pauses", module.isRecordingPauseSupported());
+    }
+
+    /**
      * The HLG recorder starts through the session as MediaRecorder does, so the camera's motion
      * is timed from the first frame it keeps.
      */

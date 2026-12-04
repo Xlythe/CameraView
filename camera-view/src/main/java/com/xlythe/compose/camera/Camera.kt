@@ -231,7 +231,11 @@ data class CameraState(
     val isSubjectTrackingSupported: Boolean = false,
     /** Whether a recording is running and paused by [CameraController.pauseRecording]. */
     val isRecordingPaused: Boolean = false,
-    /** Whether [CameraController.pauseRecording] can pause a recording on this camera. */
+    /**
+     * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
+     * running, or else one started with the settings as they stand. A time-lapse doesn't pause on
+     * any camera, nor, on some, does an HDR recording while frames are drawn.
+     */
     val isRecordingPauseSupported: Boolean = false
 )
 

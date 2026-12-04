@@ -714,8 +714,10 @@ class VideoSession extends PictureSession {
         mVideoSurface.resumeRecording();
     }
 
-    /** Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder. */
-    @VisibleForTesting
+    /**
+     * Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder,
+     * which is known once the recorder is built.
+     */
     boolean recordsThroughHlgRecorder() {
         return mVideoSurface.mHlgRecorder != null;
     }
@@ -1191,8 +1193,10 @@ class VideoSession extends PictureSession {
                             mSessionDurationLimitMillis * mTimeLapseSpeed);
                 }
                 // Paused before the first frame reached the recorder, or before this recorder
-                // was built again for the same file.
-                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()) {
+                // was built again for the same file. An HlgRecorder has no pause, so the module
+                // refuses one for a recording it writes.
+                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()
+                        && mMediaRecorder != null) {
                     mMediaRecorder.pause();
                 }
             } catch (IllegalStateException e) {
@@ -1208,7 +1212,7 @@ class VideoSession extends PictureSession {
         /** Pauses the recorder once started; {@link #startRecording} pauses one that is not. */
         @RequiresApi(24)
         void pauseRecording() {
-            if (!mIsRecordingVideo) {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
                 return;
             }
             try {
@@ -1221,7 +1225,7 @@ class VideoSession extends PictureSession {
         /** Carries a paused recorder on into the same file. */
         @RequiresApi(24)
         void resumeRecording() {
-            if (!mIsRecordingVideo) {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
                 return;
             }
             try {

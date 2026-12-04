@@ -3067,15 +3067,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    /** CameraX's Recorder pauses on every API level CameraX runs on. */
+    /**
+     * CameraX's Recorder pauses on every API level CameraX runs on, but a time-lapse does not
+     * pause on any camera: it stamps the frames it keeps on a schedule, which the gap the Recorder
+     * takes out for a pause would put behind the frames before it. The recording in progress
+     * answers for itself, and the speed the next one takes otherwise.
+     */
+    @MainThread
     @Override public boolean isRecordingPauseSupported() {
-        return true;
+        return mVideoRecording != null ? mTimeLapse == null : getTimeLapseSpeed() <= 1;
     }
 
     @MainThread
     @Override public void pauseRecording() {
         Recording recording = mVideoRecording;
-        if (recording == null || mState == State.STOPPING || mRecordingPaused) return;
+        if (recording == null || mState == State.STOPPING || mRecordingPaused
+                || !isRecordingPauseSupported()) return;
         try {
             recording.pause();
         } catch (RuntimeException error) {
