@@ -71,6 +71,13 @@ public final class ProAudioDeviceTest {
     /** The tone's peak, as a fraction of full scale: -6 dBFS. */
     private static final double TONE = 0.5;
 
+    /**
+     * The least sound a level is measured over, in milliseconds, so that a level read from
+     * nothing, which is -Infinity, can't pass for silence or a cut rumble. A movie of half the
+     * recording leaves this much, half a second at each end aside.
+     */
+    private static final long MIN_MEASURED_MILLIS = 500;
+
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
             Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
@@ -147,11 +154,16 @@ public final class ProAudioDeviceTest {
         assertEquals(-12.04f, level[0], 0.5f);
         assertEquals(-15.05f, level[1], 0.5f);
         Log.i(TAG, backend + String.format(Locale.US, " file: sound %.2f dBFS RMS over %d ms,"
-                + " movie %d ms, sound track %d ms", recorded.rmsDbfs, recorded.decodedMillis,
-                recorded.videoMillis, recorded.audioMillis));
-        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
+                + " movie %d ms, sound track %d ms, its frames %d ms", recorded.rmsDbfs,
+                recorded.decodedMillis, recorded.videoMillis, recorded.audioMillis,
+                recorded.framesMillis));
         assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
                 + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+        assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
+                + recorded.videoMillis,
+                Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
+        assumeAFullMovie(recorded);
+        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
     }
 
     /** Muted, the file keeps a sound track, silent. */
@@ -159,11 +171,18 @@ public final class ProAudioDeviceTest {
     public void muteKeepsASilentTrack() throws Exception {
         Recorded recorded = record(new Tone(1000), camera -> camera.setAudioMuted(true));
         Log.i(TAG, backend + String.format(Locale.US, " muted file: sound %.2f dBFS RMS over"
-                + " %d ms, sound track %d ms of a %d ms movie", recorded.rmsDbfs,
-                recorded.decodedMillis, recorded.audioMillis, recorded.videoMillis));
+                + " %d ms, sound track %d ms of a %d ms movie, its frames %d ms",
+                recorded.rmsDbfs, recorded.decodedMillis, recorded.audioMillis,
+                recorded.videoMillis, recorded.framesMillis));
+        assertTrue("a sound track as long as the movie: " + recorded.audioMillis + " against "
+                + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+        assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
+                + recorded.videoMillis,
+                Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
+        assumeAFullMovie(recorded);
+        assertTrue("measured over " + recorded.decodedMillis + " ms",
+                recorded.decodedMillis >= MIN_MEASURED_MILLIS);
         assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
-        assertTrue("a sound track as long as the movie",
-                Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
     }
 
     /** Wind reduction takes a 40 Hz rumble down by 25 dB or more. */
@@ -172,7 +191,11 @@ public final class ProAudioDeviceTest {
         Recorded rumble = record(new Tone(40), camera ->
                 camera.setWindNoiseReductionEnabled(true));
         Log.i(TAG, backend + String.format(Locale.US,
-                " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS", rumble.rmsDbfs));
+                " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS over %d ms",
+                rumble.rmsDbfs, rumble.decodedMillis));
+        assumeAFullMovie(rumble);
+        assertTrue("measured over " + rumble.decodedMillis + " ms",
+                rumble.decodedMillis >= MIN_MEASURED_MILLIS);
         assertTrue("the rumble is cut: " + rumble.rmsDbfs, rumble.rmsDbfs < -9 - 25);
     }
 
@@ -184,6 +207,7 @@ public final class ProAudioDeviceTest {
     public void aRobotVoiceIsRecorded() throws Exception {
         Recorded recorded = record(new Tone(1000),
                 camera -> camera.setVoice(VideoStream.VOICE_ROBOT));
+        assumeAFullMovie(recorded);
         double at = recorded.level(1000);
         double below = recorded.level(950);
         double above = recorded.level(1050);
@@ -201,6 +225,7 @@ public final class ProAudioDeviceTest {
     @Test
     public void aPitchIsRecorded() throws Exception {
         Recorded recorded = record(new Tone(440), camera -> camera.setPitch(2f));
+        assumeAFullMovie(recorded);
         double at = recorded.level(440);
         double raised = recorded.level(880);
         Log.i(TAG, backend + String.format(Locale.US, " pitch 2 on a 440 Hz tone: 440 Hz %.4f,"
@@ -208,6 +233,18 @@ public final class ProAudioDeviceTest {
                 recorded.audioMillis, recorded.videoMillis));
         assertEquals(TONE, raised, TONE / 4);
         assertTrue("nothing left at 440 Hz", at < 0.05 * raised);
+    }
+
+    /**
+     * Skips a recording whose camera stopped giving frames partway, as the API 28 emulator's
+     * does: a movie under half the recording is too short to measure a level over. The sound is
+     * recorded apart from the picture, so that is the camera's doing; sound short of a full
+     * movie still fails.
+     */
+    private static void assumeAFullMovie(@NonNull Recorded recorded) {
+        Assume.assumeTrue("the camera stopped giving frames: a " + recorded.videoMillis
+                + " ms movie from " + RECORD_MILLIS + " ms of recording",
+                recorded.videoMillis >= RECORD_MILLIS / 2);
     }
 
     /** With nothing asked of the sound, the recording still has its sound track. */
@@ -229,6 +266,12 @@ public final class ProAudioDeviceTest {
 
         /** How long the sound track says it is. */
         long audioMillis;
+
+        /**
+         * How long the sound track's frames play, counted from them: what Android 9's extractor
+         * says the track lasts, where later ones say what its edit plays.
+         */
+        long framesMillis;
 
         /** How long the video track says it is. */
         long videoMillis;
@@ -357,6 +400,7 @@ public final class ProAudioDeviceTest {
         boolean inputDone = false;
         int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        long frames = 0;
         while (true) {
             if (!inputDone) {
                 int index = decoder.dequeueInputBuffer(10_000);
@@ -370,6 +414,7 @@ public final class ProAudioDeviceTest {
                     } else {
                         decoder.queueInputBuffer(index, 0, size, extractor.getSampleTime(), 0);
                         extractor.advance();
+                        frames++;
                     }
                 }
             }
@@ -393,6 +438,8 @@ public final class ProAudioDeviceTest {
         decoder.stop();
         decoder.release();
         extractor.release();
+        // Every AAC LC frame holds 1024 samples a channel.
+        result.framesMillis = frames * 1024 * 1000 / rate;
         int total = 0;
         for (short[] chunk : chunks) {
             total += chunk.length;

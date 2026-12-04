@@ -451,6 +451,11 @@ final class Mp4Container extends MediaContainer {
      * an mdat of their own at the end of the file, and a track in the moov that finds them there
      * and lines them up with the movie's first frame. The movie's own samples never move.
      *
+     * <p>The frames before the movie's first frame and after its end are left out. A track's
+     * edit already cuts its sound to the movie, but Android 9's extractor takes a sound track's
+     * length from its samples rather than its edit, and sound read on after the recorder
+     * stopped would play on past the movie there.</p>
+     *
      * @param frames the AAC frames, one after another, as the encoder gave them
      * @param sizes each frame's size, in order
      * @param soundStartUs when the sound's first sample was captured, in microseconds from the
@@ -485,13 +490,18 @@ final class Mp4Container extends MediaContainer {
                 container.videoTrack(), container.movieTimescale());
         long[] alignment = AacTrack.alignment(soundStartUs + firstFrameUs, primingSamples,
                 format.sampleRate);
-        // The frames before the movie's start are left out.
+        // The frames before the movie's start are left out, and those after its end.
         int dropped = (int) Math.min(alignment[0], sizes.length - 1);
+        int end = (int) Math.min(sizes.length,
+                dropped + AacTrack.framesFor(durationUs - alignment[1], format.sampleRate));
         long skipped = 0;
         for (int i = 0; i < dropped; i++) {
             skipped += sizes[i];
         }
-        int[] kept = Arrays.copyOfRange(sizes, dropped, sizes.length);
+        int[] kept = Arrays.copyOfRange(sizes, dropped, end);
+        Log.d(TAG, "Of " + sizes.length + " frames of sound, " + dropped + " before the first"
+                + " frame and " + (sizes.length - end) + " past the end of the " + durationUs
+                + " us movie are left out");
         long payload = 0;
         for (int size : kept) {
             payload += size;
