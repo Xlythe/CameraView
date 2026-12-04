@@ -735,6 +735,14 @@ face makes the expression, live and in pictures alike.
 mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, smilingTexture);
 mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, null); // off again
 ```
+A mask can also put a 3D prop on each head, glasses or a hat, which turns and tilts with the head;
+the face hides the parts of it behind the face, live and in pictures alike. Place the model in the
+space of MediaPipe's canonical face: centimetres, y up, z out of the face, the origin inside the head
+(the nose tip is at about (0, -0.5, 7.6)). A transparent mask texture shows the prop alone.
+```java
+mask.setProp(new FaceProp(positions, textureCoordinates, triangles, propTexture));
+mask.setProp(null); // off again
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
