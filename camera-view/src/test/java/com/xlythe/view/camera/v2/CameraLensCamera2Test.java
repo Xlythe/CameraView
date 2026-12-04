@@ -133,7 +133,9 @@ public class CameraLensCamera2Test {
         assertEquals(ultraWide.getZoomRatio(), module.getZoomRatio(), 0f);
         assertEquals(1, module.getZoomPresets().length);
         CaptureRequest request = repeating();
-        assertNull(request.get(CaptureRequest.CONTROL_ZOOM_RATIO));
+        if (Build.VERSION.SDK_INT >= 30) {
+            assertNull(request.get(CaptureRequest.CONTROL_ZOOM_RATIO));
+        }
         assertNull(request.get(CaptureRequest.SCALER_CROP_REGION));
 
         module.setZoomRatio(4f);
