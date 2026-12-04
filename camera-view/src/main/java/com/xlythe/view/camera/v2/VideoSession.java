@@ -716,6 +716,14 @@ class VideoSession extends PictureSession {
     }
 
     /**
+     * Whether this recording is a time-lapse a renderer draws, which keeps its own schedule of
+     * frames, and so pauses that rather than its recorder.
+     */
+    boolean drawsTimeLapse() {
+        return mVideoSurface.mTimeLapse != null;
+    }
+
+    /**
      * Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder,
      * which is known once the recorder is built.
      */

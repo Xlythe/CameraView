@@ -899,12 +899,6 @@ public class Camera2Module extends ICameraModule {
     private boolean mRecordingPaused;
 
     /**
-     * Whether the recording in progress is a time-lapse, which has no sound, so it pauses before
-     * API 30 too. Decided as it starts, from the speed it was started with.
-     */
-    private boolean mRecordingTimeLapse;
-
-    /**
      * Incremented for every open/close cycle so callbacks from an obsolete camera request can be
      * rejected without disturbing the current device.
      */
@@ -3696,7 +3690,6 @@ public class Camera2Module extends ICameraModule {
 
         mIsRecording = true;
         mRecordingPaused = false;
-        mRecordingTimeLapse = getTimeLapseSpeed() > 1;
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
@@ -3732,10 +3725,11 @@ public class Camera2Module extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse records no sound, so it pauses from API 24, which MediaRecorder needs only
-     * where the camera writes the time-lapse straight into it. One a renderer draws pauses its
-     * own schedule. The recording in progress answers for itself, and the speed the next one
-     * takes otherwise.</p>
+     * <p>A time-lapse a renderer draws pauses from API 24: it records no sound, and it pauses its
+     * own schedule rather than the recorder. One the camera writes straight into MediaRecorder,
+     * where GL will not run, pauses the recorder, from API 30 as any recording does. The
+     * recording in progress answers for itself, and the settings the next one would start with
+     * otherwise.</p>
      */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
     @Override
@@ -3743,8 +3737,14 @@ public class Camera2Module extends ICameraModule {
         if (Build.VERSION.SDK_INT >= 30) {
             return true;
         }
-        boolean timeLapse = mIsRecording ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return timeLapse && Build.VERSION.SDK_INT >= 24;
+        if (Build.VERSION.SDK_INT < 24) {
+            return false;
+        }
+        if (mIsRecording) {
+            return mActiveSession instanceof VideoSession
+                    && ((VideoSession) mActiveSession).drawsTimeLapse();
+        }
+        return getTimeLapseSpeed() > 1 && getSlowMotionFrameRate() == 0 && isGlAvailable();
     }
 
     @MainThread

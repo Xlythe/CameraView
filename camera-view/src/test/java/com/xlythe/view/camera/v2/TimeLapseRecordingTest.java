@@ -116,8 +116,8 @@ public class TimeLapseRecordingTest {
     /**
      * A time-lapse a renderer draws pauses its schedule, not its recorder: the recorder would take
      * the time paused off frames stamped on a compressed schedule, putting them behind the ones
-     * before it. Pausing it is supported before API 30 too, since it has no sound, and the speed
-     * it started at answers while it records.
+     * before it. It pauses before API 30 too, since it has no sound, and the recording in
+     * progress answers for itself.
      */
     @Test
     public void aTimeLapsePausesItsScheduleNotItsRecorder() {
@@ -154,10 +154,11 @@ public class TimeLapseRecordingTest {
 
     /**
      * Where GL will not run, MediaRecorder keeps a time-lapse's frames itself, so it is the
-     * recorder that pauses: it takes the time paused off them on the time-lapse's own scale.
+     * recorder that pauses, as for any recording: it takes the time paused off them on the
+     * time-lapse's own scale.
      */
     @Test
-    @Config(sdk = 29, shadows = {ShadowUnavailableEgl.class})
+    @Config(sdk = 37, shadows = {ShadowUnavailableEgl.class})
     public void aTimeLapseTheCameraWritesPausesItsRecorder() {
         module.setTimeLapseSpeed(SPEED);
         module.open();
@@ -181,14 +182,27 @@ public class TimeLapseRecordingTest {
         FakeCamera2.idleMainLooper();
     }
 
-    /** Before API 30 a recording with sound still doesn't pause. */
+    /**
+     * Before API 30 a recording with sound still doesn't pause, nor does a time-lapse the camera
+     * writes into MediaRecorder where GL will not run: it pauses the recorder, as from API 30.
+     */
     @Test
-    @Config(sdk = 29)
-    public void beforeApi30OnlyATimeLapsePauses() {
+    @Config(sdk = 29, shadows = {ShadowUnavailableEgl.class})
+    public void beforeApi30OnlyATimeLapseARendererDrawsPauses() {
         module.open();
         FakeCamera2.idleMainLooper();
+        assertFalse("a recording with sound", module.isRecordingPauseSupported());
+        module.setTimeLapseSpeed(SPEED);
 
-        assertFalse(module.isRecordingPauseSupported());
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
+        assertFalse("a time-lapse the camera writes", module.isRecordingPauseSupported());
+        module.pauseRecording();
+        assertFalse(module.isRecordingPaused());
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
     }
 
     /**

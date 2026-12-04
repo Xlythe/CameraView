@@ -18,7 +18,6 @@ import android.location.LocationManager;
 import android.media.CamcorderProfile;
 import android.media.MediaActionSound;
 import android.media.MediaRecorder;
-import android.os.Build;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -449,12 +448,11 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A time-lapse pauses its recorder, which keeps its frames itself and takes the time paused
-     * off them on the time-lapse's own scale. It has no sound, so it pauses before API 30 too;
-     * the speed it started at answers while it records, not a speed set since.
+     * A time-lapse pauses its recorder, as any recording does: the recorder keeps its frames
+     * itself and takes the time paused off them on the time-lapse's own scale.
      */
     @Test
-    @Config(sdk = {28, 37})
+    @Config(sdk = 37)
     public void aTimeLapsePauses() throws IOException {
         cameraView.setTimeLapseSpeed(10);
         cameraView.open();
@@ -466,7 +464,7 @@ public class LegacyCaptureTest {
         cameraView.startRecording(file);
         idle();
         cameraView.setTimeLapseSpeed(1);
-        assertTrue("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        assertTrue(cameraView.isRecordingPauseSupported());
         ShadowGeotaggingMediaRecorder recorder =
                 Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
 
@@ -480,8 +478,8 @@ public class LegacyCaptureTest {
         assertEquals(1, recorder.getResumeCount());
         cameraView.stopRecording();
         idle();
-        assertEquals("the next recording, at normal speed, pauses from API 30",
-                Build.VERSION.SDK_INT >= 30, cameraView.isRecordingPauseSupported());
+        assertTrue("so does the next recording, at normal speed",
+                cameraView.isRecordingPauseSupported());
     }
 
     /** A recording stopped while paused is delivered, and the next one starts unpaused. */

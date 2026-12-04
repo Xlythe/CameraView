@@ -147,9 +147,6 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
 
-    /** Whether {@link #mVideoRecorder} records a time-lapse, which has no sound. */
-    private boolean mRecordingTimeLapse;
-
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
 
@@ -1058,7 +1055,6 @@ public class LegacyCameraModule extends ICameraModule {
         mVideoRecorder.setCamera(mCamera);
 
         int timeLapseSpeed = getTimeLapseSpeed();
-        mRecordingTimeLapse = timeLapseSpeed > 1;
         if (timeLapseSpeed == 1) {
             // CAMCORDER rather than MIC: on a phone with several microphones it selects the
             // one facing the same way as the camera, and it applies the camcorder tuning
@@ -1228,15 +1224,13 @@ public class LegacyCameraModule extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse records no sound, so it pauses from API 24. MediaRecorder keeps its frames
-     * itself, and takes the time paused off them on the time-lapse's own scale. The speed it was
-     * started at answers while it records, and the speed the next recording takes otherwise.</p>
+     * <p>A time-lapse pauses as any recording does: MediaRecorder keeps its frames itself, and
+     * takes the time paused off them on the time-lapse's own scale.</p>
      */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
     public boolean isRecordingPauseSupported() {
-        boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return Build.VERSION.SDK_INT >= 30 || (timeLapse && Build.VERSION.SDK_INT >= 24);
+        return Build.VERSION.SDK_INT >= 30;
     }
 
     @MainThread
