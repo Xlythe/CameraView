@@ -39,9 +39,11 @@ import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
@@ -323,6 +325,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    val recordingPaused = cameraState?.isRecordingPaused == true
+    // Pausing keeps one file going, as Samsung's and Pixel's camera apps do.
+    val canPauseRecording = recording && cameraState?.isRecordingPauseSupported == true
     // The physical lenses behind this camera, widest first, where it has a choice.
     val lenses = cameraState?.lenses.orEmpty()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
@@ -449,6 +454,19 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         if (recording) Icons.Default.Stop else Icons.Default.Videocam,
                         contentDescription = if (recording) "Stop recording" else "Record"
                     )
+                }
+
+                if (canPauseRecording) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (recordingPaused) cameraController.resumeRecording() else cameraController.pauseRecording()
+                        }
+                    ) {
+                        Icon(
+                            if (recordingPaused) Icons.Default.FiberManualRecord else Icons.Default.Pause,
+                            contentDescription = if (recordingPaused) "Resume recording" else "Pause recording"
+                        )
+                    }
                 }
 
                 Button(

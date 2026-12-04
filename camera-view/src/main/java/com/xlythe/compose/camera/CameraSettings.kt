@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 /**
  * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
@@ -162,6 +164,44 @@ class CameraSettings {
     var barcodeHighlightEnabled by mutableStateOf(false)
 
     /**
+     * The kind of light white is balanced for, one of [CameraState.supportedWhiteBalances], or
+     * [WhiteBalance.AUTO] to leave it to the camera. [colorTemperature] takes its place while set.
+     */
+    var whiteBalance by mutableStateOf(WhiteBalance.AUTO)
+
+    /**
+     * The colour temperature of the light, in kelvin, from [CameraState.minColorTemperature] to
+     * [CameraState.maxColorTemperature], or null to balance by [whiteBalance]. A camera without
+     * [CameraState.isColorTemperatureSupported] ignores it.
+     */
+    var colorTemperature by mutableStateOf<Int?>(null)
+
+    /**
+     * How far [colorTemperature] is tinted, from -50, the greenest, to 50, the most magenta. 0 is
+     * none.
+     */
+    @get:IntRange(from = -50, to = 50)
+    @setparam:IntRange(from = -50, to = 50)
+    var colorTint by mutableIntStateOf(0)
+
+    /**
+     * The ISO to expose at, from [CameraState.minIso] to [CameraState.maxIso], or 0 to leave it to
+     * the camera. With only one of this and [exposureTime] set, the other is worked out to keep
+     * the light the camera last metered. A camera without [CameraState.isManualExposureSupported]
+     * ignores it.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var iso by mutableIntStateOf(CameraView.ISO_AUTO)
+
+    /**
+     * How long each frame is exposed, from [CameraState.minExposureTime] to
+     * [CameraState.maxExposureTime], or null to leave it to the camera. The preview and
+     * recordings hold their frames to a fraction of a second, and a picture takes all of it.
+     */
+    var exposureTime by mutableStateOf<Duration?>(null)
+
+    /**
      * The lens every stream comes from, one of [CameraState.lenses], or null for the camera to
      * switch lenses as it zooms. See [CameraView.setLens].
      */
@@ -187,6 +227,8 @@ class CameraSettings {
                     it.captureDelayMillis,
                     it.timeLapseSpeed,
                     it.barcodeHighlightEnabled,
+                    it.whiteBalance.name, it.colorTemperature, it.colorTint,
+                    it.iso, it.exposureTime?.inWholeNanoseconds,
                     it.lens,
                 )
             },
@@ -223,7 +265,12 @@ class CameraSettings {
                     captureDelayMillis = saved[27] as Long
                     timeLapseSpeed = saved[28] as Int
                     barcodeHighlightEnabled = saved[29] as Boolean
-                    lens = saved[30] as CameraLens?
+                    whiteBalance = WhiteBalance.valueOf(saved[30] as String)
+                    colorTemperature = saved[31] as Int?
+                    colorTint = saved[32] as Int
+                    iso = saved[33] as Int
+                    exposureTime = (saved[34] as Long?)?.nanoseconds
+                    lens = saved[35] as CameraLens?
                 }
             },
         )
