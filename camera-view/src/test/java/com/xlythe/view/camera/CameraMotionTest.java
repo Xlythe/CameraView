@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -640,6 +641,32 @@ public class CameraMotionTest {
             slowUs[i] = movieUs[i] * 8;
         }
         assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, slowUs, 8));
+    }
+
+    /**
+     * The movie's last frame was captured before its recorder stopped, so its first can't be
+     * much later than counting back from the stop puts it: frames that fit only a start 600 ms
+     * later, which would have the movie end after the stop, aren't taken.
+     */
+    @Test
+    public void aMatchNeverHasTheMovieOutrunTheStop() {
+        java.util.Random random = new java.util.Random(265);
+        long[] heard = new long[150];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        long[] movieUs = new long[80];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (heard[30 + i] - heard[30]) / 1000;
+        }
+        long counted = heard[30] - 600_000_000L;
+
+        long matched = MotionRecorder.matchFrames(counted, heard, movieUs, 1);
+
+        assertNotEquals(heard[30], matched);
+        assertTrue("matched " + (matched - counted) + " ns after the count",
+                matched <= counted + 2 * 55_000_000L + 2_000_000L);
     }
 
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
