@@ -367,11 +367,6 @@ public class MainFragment extends CameraFragment {
         onTakePicture();
     }
 
-    /**
-     * Offers slow motion where this lens records it, showing the speed the next recording plays
-     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
-     */
-    @MainThread
     /** Names the shape pictures and recordings are taken in on its button. */
     @MainThread
     private void showAspectRatio() {
@@ -395,6 +390,11 @@ public class MainFragment extends CameraFragment {
         }
     }
 
+    /**
+     * Offers slow motion where this lens records it, showing the speed the next recording plays
+     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
+     */
+    @MainThread
     private void showSpeed() {
         CameraView cameraView = mCameraView;
         if (cameraView == null || mSpeed == null) {
