@@ -310,6 +310,8 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        // A recording's frames are shown at 30 a second, so none is exposed for longer.
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);

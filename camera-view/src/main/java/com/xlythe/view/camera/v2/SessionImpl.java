@@ -19,6 +19,7 @@ import android.view.Surface;
 
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.WhiteBalanceRequest;
 
@@ -46,6 +47,12 @@ abstract class SessionImpl implements Camera2Module.Session {
     static final Size SIZE_480P = new Size(640, 480);
 
     private final Camera2Module mCamera2Module;
+
+    /** A frame at 30 frames a second, in nanoseconds. */
+    static final long THIRTIETH_NANOS = 33_333_333L;
+
+    /** The longest a preview frame is exposed for a manual exposure: a fifteenth of a second. */
+    static final long PREVIEW_FRAME_NANOS = 66_666_667L;
 
     @Nullable
     MeteringRectangle mMeteringRectangle;
@@ -153,8 +160,9 @@ abstract class SessionImpl implements Camera2Module.Session {
     @Nullable
     CameraCaptureSession.CaptureCallback repeatingCallback() {
         boolean locked = mCamera2Module.isExposureLocked();
+        boolean results = mCamera2Module.wantsFrameResults();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
-                && !tracksExposure() && !locked) {
+                && !tracksExposure() && !locked && !results) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -168,6 +176,9 @@ abstract class SessionImpl implements Camera2Module.Session {
                     mCamera2Module.onFacesCaptured(result);
                 }
                 mCamera2Module.onFocusCaptured(result);
+                if (results) {
+                    mCamera2Module.onFrameResult(result);
+                }
                 onPreviewCaptured(result);
                 if (locked && !mLockHeard) {
                     mLockHeard = reportExposureLock(result);
@@ -280,6 +291,33 @@ abstract class SessionImpl implements Camera2Module.Session {
             return;
         }
         applyAeMode(builder, true /* withFlashStrategy */);
+    }
+
+    /**
+     * Exposes at the app's ISO and for its exposure time, with the camera's automatic exposure
+     * off, where the app set either. A frame of a preview or a recording can't take longer than
+     * it is shown, so it is held to {@code maxFrameNanos}, the ISO making up the light, and runs
+     * at 30 frames a second where its exposure allows.
+     *
+     * @param maxFrameNanos the longest a frame may be exposed, or 0 for a picture, which takes as
+     *     long as the app asked
+     */
+    void applyManualExposure(@NonNull CaptureRequest.Builder builder, long maxFrameNanos) {
+        ManualExposure exposure = mCamera2Module.manualExposure(maxFrameNanos);
+        if (exposure == null) {
+            return;
+        }
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso);
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.exposureTimeNanos);
+        builder.set(CaptureRequest.SENSOR_FRAME_DURATION, maxFrameNanos <= 0
+                ? exposure.exposureTimeNanos
+                : Math.max(exposure.exposureTimeNanos, THIRTIETH_NANOS));
+        if (maxFrameNanos <= 0 && !isTorchLit() && hasFlash()
+                && getFlash() == CameraView.Flash.ON) {
+            // With auto-exposure off, the flash fires only when the request itself asks.
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE);
+        }
     }
 
     /**

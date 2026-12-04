@@ -55,6 +55,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public abstract class ICameraModule {
+    /** The shortest time between two readings handed to the view: four a second. */
+    private static final long READINGS_INTERVAL_MILLIS = 250;
+
     public static final String TAG = CameraView.TAG;
     public static final boolean DEBUG = CameraView.DEBUG;
     /** Maximum wait for a backend to detach a custom encoder surface on the main thread. */
@@ -100,6 +103,14 @@ public abstract class ICameraModule {
     private int mColorTint;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
+    /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
+    private int mIso = ManualExposure.AUTO_ISO;
+    /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
+    private long mExposureTimeNanos = ManualExposure.AUTO_TIME;
+    /** When the last readings went to the view, in uptime milliseconds. Main thread. */
+    private long mLastReadingsMillis;
+    /** The last readings that went to the view, or null. Main thread. */
+    @Nullable private CameraReadings mLastReadings;
     /** Whether continuous torch illumination is requested. */
     private boolean mTorchEnabled;
     /** Whether low-light boost is requested. */
@@ -1723,6 +1734,131 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /** Exposes at this ISO, or as worked out for {@link ManualExposure#AUTO_ISO}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setIso(int iso) {
+        synchronized (this) {
+            if (mIso == iso) {
+                return;
+            }
+            mIso = iso;
+        }
+        onManualExposureChanged();
+    }
+
+    /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized int getIso() {
+        return mIso;
+    }
+
+    /** Exposes for this long, or as worked out for {@link ManualExposure#AUTO_TIME}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setExposureTimeNanos(long nanos) {
+        synchronized (this) {
+            if (mExposureTimeNanos == nanos) {
+                return;
+            }
+            mExposureTimeNanos = nanos;
+        }
+        onManualExposureChanged();
+    }
+
+    /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized long getExposureTimeNanos() {
+        return mExposureTimeNanos;
+    }
+
+    /** Whether the app has fixed the ISO, the exposure time or both. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isExposureManual() {
+        return mIso != ManualExposure.AUTO_ISO || mExposureTimeNanos != ManualExposure.AUTO_TIME;
+    }
+
+    /**
+     * Called on the main thread when the app fixes or frees the ISO or exposure time, for the
+     * backend to apply. A camera that opens later applies whatever is asked then.
+     */
+    @MainThread
+    protected void onManualExposureChanged() {}
+
+    /** Whether the open camera takes an ISO and exposure time of the app's. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isManualExposureSupported() {
+        return false;
+    }
+
+    /** The lowest ISO the open camera takes, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMinIso() {
+        return 0;
+    }
+
+    /** The highest ISO the open camera takes, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMaxIso() {
+        return 0;
+    }
+
+    /** The shortest exposure time the open camera takes, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMinExposureTimeNanos() {
+        return 0;
+    }
+
+    /** The longest exposure time the open camera takes for a picture, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMaxExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
+     * Hands what the camera reports of a frame to the view's readings listener, at most four times
+     * a second and only when something changed. Called on the main thread.
+     */
+    @MainThread
+    protected final void onCaptureReadings(int iso, long exposureTimeNanos, float focusDistance,
+            int colorTemperature) {
+        long now = SystemClock.uptimeMillis();
+        if (mLastReadings != null && now - mLastReadingsMillis < READINGS_INTERVAL_MILLIS) {
+            return;
+        }
+        CameraReadings readings =
+                new CameraReadings(iso, exposureTimeNanos, focusDistance, colorTemperature);
+        if (readings.equals(mLastReadings)) {
+            return;
+        }
+        mLastReadingsMillis = now;
+        mLastReadings = readings;
+        mView.onCameraReadings(readings);
+    }
+
+    /**
+     * Called when the view starts or stops listening to the camera's readings, for a backend that
+     * only asks the camera for its results while someone listens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void onReadingsWanted() {}
+
+    /** Whether the view has a readings listener, so a backend asks the camera for its results. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean wantsReadings() {
+        return mView.hasCameraReadingsListener();
     }
 
     /**

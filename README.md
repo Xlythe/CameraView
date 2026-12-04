@@ -84,10 +84,12 @@ timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotio
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
 cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
-[kelvin from minColorTemperature to maxColorTemperature, or null for the preset] and colorTint [-50
-to 50]. Camera also takes frameRenderer [FrameRenderer, see Filters and masks below] and
-cameraTextureProvider [CameraTextureProvider]. Not every camera can do all of these, so CameraState
-below says which this one supports.
+[kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
+50], iso [0 for auto, or minIso to maxIso] and exposureTime [a Duration from minExposureTime to
+maxExposureTime, or null for auto]. Camera also takes onReadings [CameraReadings: ISO, exposure
+time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
+Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can do
+all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -113,7 +115,8 @@ supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabiliz
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
 isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates,
-supportedWhiteBalances, isColorTemperatureSupported, minColorTemperature and maxColorTemperature.
+supportedWhiteBalances, isColorTemperatureSupported, minColorTemperature, maxColorTemperature,
+isManualExposureSupported, minIso, maxIso, minExposureTime and maxExposureTime.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -339,6 +342,22 @@ if (mCameraView.isColorTemperatureSupported()) {
   mCameraView.setColorTemperature(5600);
   mCameraView.setColorTint(10);
 }
+```
+
+Exposes at an ISO and for a time of your own, as a camera app's pro mode does. Set both for a
+manual exposure, or one, and the other keeps the exposure the camera last metered. A time longer
+than a preview frame is the picture's: the preview makes up the light with ISO.
+```java
+if (mCameraView.isManualExposureSupported()) {
+  mCameraView.setIso(400);
+  mCameraView.setExposureTime(1, TimeUnit.SECONDS);
+}
+mCameraView.setIso(CameraView.ISO_AUTO);
+```
+Reports what the camera exposes at as it frames, at most four times a second, for a readout.
+```java
+mCameraView.setOnCameraReadingsListener(readings ->
+    show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
 ```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
