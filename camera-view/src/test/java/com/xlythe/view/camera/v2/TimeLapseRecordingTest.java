@@ -133,13 +133,13 @@ public class TimeLapseRecordingTest {
     }
 
     /**
-     * Before Android 12, the session ends a time-lapse at its maximum duration instead of the
+     * On Android 8 to 11, the session ends a time-lapse at its maximum duration instead of the
      * recorder, whose own stop there can crash mediaserver, and its renderer keeps no frame past
      * the limit.
      */
     @Test
     @Config(sdk = 29)
-    public void beforeAndroid12TheSessionEndsATimeLapseAtItsMaximumDuration() {
+    public void onAndroid8To11TheSessionEndsATimeLapseAtItsMaximumDuration() {
         startATimeLapseWithAMaximumDuration();
 
         assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
@@ -153,10 +153,10 @@ public class TimeLapseRecordingTest {
         assertFalse("and then the recording ends", module.isRecording());
     }
 
-    /** Where GL will not run, the session still ends a time-lapse before Android 12. */
+    /** Where GL will not run, the session still ends a time-lapse on Android 8 to 11. */
     @Test
     @Config(sdk = 29, shadows = {ShadowUnavailableEgl.class})
-    public void beforeAndroid12ATimeLapseWithoutARendererEndsToo() {
+    public void onAndroid8To11ATimeLapseWithoutARendererEndsToo() {
         startATimeLapseWithAMaximumDuration();
         assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
         assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
@@ -166,10 +166,14 @@ public class TimeLapseRecordingTest {
         assertFalse(module.isRecording());
     }
 
-    /** From Android 12, the recorder ends a time-lapse at its maximum duration, as any other. */
+    /**
+     * Elsewhere, the recorder ends a time-lapse at its maximum duration, as it does any other
+     * recording: from Android 12, and before Android 8, whose stop() hands its encoder no stop
+     * time.
+     */
     @Test
-    @Config(sdk = 37)
-    public void fromAndroid12TheRecorderEndsATimeLapseAtItsMaximumDuration() {
+    @Config(sdk = {25, 37})
+    public void elsewhereTheRecorderEndsATimeLapseAtItsMaximumDuration() {
         startATimeLapseWithAMaximumDuration();
 
         assertEquals(MAX_DURATION_MILLIS, recorderMaxDuration());

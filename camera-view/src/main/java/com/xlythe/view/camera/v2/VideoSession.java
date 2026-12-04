@@ -950,14 +950,14 @@ class VideoSession extends PictureSession {
                 mRecorderSurface = null;
                 boolean timeLapse = mTimeLapseSpeed > 1;
                 long maxDuration = mCameraView.getMaxVideoDuration();
-                // Before Android 12, a surface recording that reaches its limit can crash
+                // On Android 8 to 11, a surface recording that reaches its limit can crash
                 // mediaserver: the recorder stops its encoder, and the stop() that has to follow
                 // to finish the file hands that encoder a stop time, dereferencing it if it has
                 // already drained and been released. A time-lapse's frames come too far apart to
-                // keep the encoder busy, so it has drained by then every time, and this session
-                // ends a time-lapse at its maximum duration itself.
-                mSessionDurationLimitMillis = timeLapse && Build.VERSION.SDK_INT < 31
-                        ? Math.max(maxDuration, 0) : 0;
+                // keep the encoder busy, so it has drained by then every time, and there this
+                // session ends a time-lapse at its maximum duration itself.
+                mSessionDurationLimitMillis = timeLapse && Build.VERSION.SDK_INT >= 26
+                        && Build.VERSION.SDK_INT < 31 ? Math.max(maxDuration, 0) : 0;
                 mMediaRecorder = new MediaRecorder();
                 if (!timeLapse && mHighSpeed == null) {
                     // CAMCORDER rather than MIC: on a phone with several microphones it selects
