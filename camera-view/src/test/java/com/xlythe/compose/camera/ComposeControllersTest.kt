@@ -12,6 +12,8 @@ import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.gl.BackgroundReplacer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -61,6 +63,7 @@ class ComposeControllersTest {
     fun testCameraController() {
         val controllerState = mutableStateOf<CameraController?>(null)
         val cameraView = CameraView(context)
+        val scanned = mutableListOf<IntArray>()
 
         val controller = object : CameraController {
             override fun takePicture() {
@@ -124,7 +127,9 @@ class ComposeControllersTest {
                 cameraView.rejectVideo()
             }
 
-            override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, vararg formats: Int) {}
+            override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, vararg formats: Int) {
+                scanned.add(formats)
+            }
 
             override fun exitBarcodeScanner() {}
 
@@ -168,6 +173,18 @@ class ComposeControllersTest {
 
         controllerState.value = controller
         assertNotNull(controllerState.value)
+
+        // A controller written against 3.0.0 still scans when asked for the highlight's
+        // callbacks, and has nothing to dismiss.
+        controller.enterBarcodeScanner({}, {}, {}, Barcode.Format.QR_CODE)
+        controller.dismissBarcode()
+        assertEquals(1, scanned.size)
+        assertArrayEquals(intArrayOf(Barcode.Format.QR_CODE), scanned[0])
+        // And when asked for actions beside the code, which it has nowhere to show.
+        controller.enterBarcodeScanner({}, {}, {}, { _, _ -> }, { _, _ -> false },
+            Barcode.Format.AZTEC)
+        assertEquals(2, scanned.size)
+        assertArrayEquals(intArrayOf(Barcode.Format.AZTEC), scanned[1])
         // A controller written before the query existed promises no second camera.
         assertFalse(controller.canStreamWith(LensFacing.FRONT))
 

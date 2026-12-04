@@ -16,6 +16,8 @@ import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import androidx.annotation.RawRes
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
@@ -337,6 +339,57 @@ interface CameraController {
     /** Discards a video awaiting confirmation, deleting its file. */
     fun rejectVideo()
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
+
+    /**
+     * Starts reporting the codes the camera can see, as the overload without the barcode
+     * highlight's callbacks does, and hears what the highlight does with them.
+     *
+     * Both callbacks run on the main thread, and only while the camera's
+     * barcodeHighlightEnabled is on.
+     *
+     * @param onBarcodeChosen called as a code is chosen and lifts out of the scene: the only one
+     *     in view once it holds still, or the one tapped
+     * @param onBarcodeDismissed called as that code is put back, by [dismissBarcode], a tap beside
+     *     it, or turning the highlight off
+     */
+    fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) = enterBarcodeScanner(listener, *formats)
+
+    /**
+     * Starts reporting the codes the camera can see, hears what the barcode highlight does with
+     * them, as the overload with onBarcodeChosen and onBarcodeDismissed does, and offers actions
+     * beside the code it lifts.
+     *
+     * Every callback runs on the main thread, and all but [listener] only while the camera's
+     * barcodeHighlightEnabled is on.
+     *
+     * @param onCreateBarcodeActions called as a code is chosen, after onBarcodeChosen, to add an
+     *     item to the menu for each action to offer for it. Each grows out of the lifted code as a
+     *     round button drawn with the item's icon, beside it where there is room. Nothing is drawn
+     *     as text: the item's content description, or else its title, is what accessibility
+     *     services read out. Items with no icon, and any that don't fit in a row, are left out.
+     * @param onBarcodeActionClicked called as one of those actions is pressed, returning whether
+     *     it was handled. If not, the item's intent, if it has one, is started. The code stays up
+     *     until [dismissBarcode], or a tap beside it.
+     */
+    fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) = enterBarcodeScanner(listener, onBarcodeChosen, onBarcodeDismissed, *formats)
+
+    /**
+     * Puts the code the barcode highlight lifted back where it sits in the scene. Does nothing
+     * if none is lifted.
+     */
+    fun dismissBarcode() {}
     fun exitBarcodeScanner()
 
     /**
@@ -654,9 +707,54 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
-    @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
+        startBarcodeScanner(CameraView.BarcodeDetectorListener { barcodes -> listener(barcodes) },
+            formats)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        startBarcodeScanner(object : CameraView.BarcodeDetectorListener {
+            override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
+            override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
+            override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+        }, formats)
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        startBarcodeScanner(object : CameraView.BarcodeDetectorListener {
+            override fun onBarcodeFound(barcodes: List<Barcode>) = listener(barcodes)
+            override fun onBarcodeChosen(barcode: Barcode) = onBarcodeChosen(barcode)
+            override fun onBarcodeDismissed(barcode: Barcode) = onBarcodeDismissed(barcode)
+            override fun onCreateBarcodeActions(barcode: Barcode, menu: Menu) =
+                onCreateBarcodeActions(barcode, menu)
+            override fun onBarcodeActionClicked(barcode: Barcode, item: MenuItem) =
+                onBarcodeActionClicked(barcode, item)
+        }, formats)
+    }
+
+    override fun dismissBarcode() {
+        getView()?.dismissBarcode()
+            ?: Log.e(TAG, "View not available for dismissBarcode")
+    }
+
+    @SuppressLint("WrongConstant")
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener, formats: IntArray) {
         val view = getView()
         if (view == null) {
             Log.e(TAG, "View not available for enterBarcodeScanner")
@@ -672,7 +770,7 @@ private class CameraControllerImpl(
         } else {
             IntArray(0)
         }
-        if (!view.enterBarcodeScanner({ barcodes -> listener(barcodes) }, requested[0], *rest)) {
+        if (!view.enterBarcodeScanner(listener, requested[0], *rest)) {
             Log.w(TAG, "Barcode scanning is unavailable on this device")
         }
     }
@@ -1141,6 +1239,7 @@ fun Camera(
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1243,6 +1342,11 @@ fun Camera(
  *  pitch ladder while the phone is held nearly upright, in portrait or landscape, and the ring
  *  with a dot marking straight down while it points at the floor or the ceiling. Within a degree
  *  of level, or of pointing level, each part lights up amber.
+ * @param barcodeHighlightEnabled Highlights the codes [CameraController.enterBarcodeScanner]
+ *  finds, with light on each code's corners, and lifts the chosen one out of the scene above the
+ *  dimmed preview until [CameraController.dismissBarcode], or a tap beside it, puts it back. The
+ *  overload of [CameraController.enterBarcodeScanner] that takes onBarcodeChosen and
+ *  onBarcodeDismissed hears of both.
  * @param frameRenderer Draws every frame on its way to the preview, the recording and the
  *  pictures, or null for the camera's own frames. [CameraState.isFrameEffectSupported] says
  *  whether this camera can.
@@ -1302,6 +1406,7 @@ fun Camera(
     @RawRes shutterSound: Int = 0,
     gridEnabled: Boolean = false,
     levelEnabled: Boolean = false,
+    barcodeHighlightEnabled: Boolean = false,
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
     controller: MutableState<CameraController?>,
@@ -1355,6 +1460,7 @@ fun Camera(
         onCountdownCancelled = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
+        barcodeHighlightEnabled = barcodeHighlightEnabled,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1373,6 +1479,110 @@ fun Camera(
             zoomSync.onReported(ratio)
             onZoomChanged(ratio)
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with barcodeHighlightEnabled replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    timeLapseSpeed: Int = 1,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        timeLapseSpeed = timeLapseSpeed,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = onZoomChanged,
     )
 }
 
@@ -1751,6 +1961,7 @@ fun Camera(
         onCountdownCancelled = {},
         gridEnabled = false,
         levelEnabled = false,
+        barcodeHighlightEnabled = false,
         controller = controller,
         state = state,
         onShutter = onShutter,
@@ -1878,6 +2089,7 @@ private fun CameraImpl(
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    barcodeHighlightEnabled: Boolean,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2159,6 +2371,7 @@ private fun CameraImpl(
         view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.
