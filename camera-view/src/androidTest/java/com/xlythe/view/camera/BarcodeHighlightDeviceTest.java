@@ -116,12 +116,6 @@ public final class BarcodeHighlightDeviceTest {
         expected = arguments.getString(VALUE_ARGUMENT);
         Assume.assumeTrue("needs a code in front of the camera: run with -e " + VALUE_ARGUMENT
                 + " and what it says", expected != null && !expected.isEmpty());
-        // The old camera API paints its frames onto the scanner's surface with a Canvas, and
-        // reading the planes of a surface filled that way aborts the process, with or without
-        // the highlight. It needs its frames scanned from the preview callback, as a panorama's
-        // are, before there is a code to highlight.
-        Assume.assumeTrue("the old camera API cannot scan barcodes yet",
-                backend != CameraView.Backend.LEGACY);
         CameraView.setDefaultBackend(backend);
     }
 
