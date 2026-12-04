@@ -600,8 +600,7 @@ final class MotionRecorder implements SensorEventListener {
             long spanUs = spanUs(frameTimesUs);
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long countedNs = firstFrameNs(anchors, spanUs, frameUs);
-            long firstFrameNs = anchors.framesShown || frameTimesUs == null ? countedNs
-                    : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
+            long firstFrameNs = firstFrameNs(anchors, frameTimesUs);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
@@ -624,6 +623,26 @@ final class MotionRecorder implements SensorEventListener {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
         }
+    }
+
+    /**
+     * When a finished recording's first frame was captured, on the elapsed-realtime clock: the
+     * frame counted back from the last one before the stop, matched against the frames the
+     * camera was heard to capture, as the motion track is timed. Anything else written into the
+     * movie by the time it was captured, such as sound recorded apart from it, is lined up by
+     * this.
+     */
+    @WorkerThread
+    static long firstFrameNs(@NonNull File video, @NonNull Anchors anchors) throws IOException {
+        return firstFrameNs(anchors, Mp4Container.videoFrameTimesUs(video));
+    }
+
+    /** {@link #firstFrameNs(File, Anchors)}, for the movie's frame times already read. */
+    private static long firstFrameNs(@NonNull Anchors anchors, @Nullable long[] frameTimesUs) {
+        long countedNs = firstFrameNs(anchors, spanUs(frameTimesUs),
+                endFrameIntervalUs(frameTimesUs));
+        return anchors.framesShown || frameTimesUs == null ? countedNs
+                : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
     }
 
     /**

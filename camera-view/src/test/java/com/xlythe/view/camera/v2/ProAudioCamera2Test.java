@@ -1,0 +1,199 @@
+package com.xlythe.view.camera.v2;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.app.Activity;
+import android.media.CamcorderProfile;
+import android.media.MediaFormat;
+import android.media.MediaRecorder;
+import android.view.ViewGroup;
+
+import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAudioRecord;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowMediaRecorder;
+
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.time.Duration;
+
+/**
+ * Which path a Camera2 recording's sound takes: MediaRecorder's own, exactly as before, unless
+ * the app asks for a gain, mute, wind reduction or a level meter, which MediaRecorder can't do;
+ * then MediaRecorder records the picture alone and the sound is recorded apart.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 37, shadows = {
+        ShadowConfigurableCameraDevice.class,
+        ShadowCallbackCameraCaptureSession.class,
+        ShadowGeotaggingMediaRecorder.class},
+        qualifiers = "w360dp-h800dp-xxxhdpi")
+public class ProAudioCamera2Test {
+    private Activity activity;
+    private FakeCamera2.TestCameraView cameraView;
+    private Camera2Module module;
+    private File output;
+
+    @Before
+    public void setUp() {
+        ShadowConfigurableCameraDevice.reset();
+        ShadowCallbackCameraCaptureSession.reset();
+        ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowMediaCodec.clearCodecs();
+        ShadowAudioRecord.clearSource();
+        activity = Robolectric.buildActivity(Activity.class).setup().get();
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO);
+        FakeCamera2.addBackAndFrontCameras(activity);
+        cameraView = new FakeCamera2.TestCameraView(activity);
+        activity.setContentView(cameraView, new ViewGroup.LayoutParams(1080, 1920));
+        cameraView.layout(0, 0, 1080, 1920);
+        module = new Camera2Module(cameraView);
+        output = new File(activity.getCacheDir(), "pro-audio.mp4");
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_AUDIO_AAC,
+                new ShadowMediaCodec.CodecConfig(64 * 1024, 64 * 1024,
+                        (ByteBuffer in, ByteBuffer out) -> out.put(in)));
+    }
+
+    @After
+    public void tearDown() {
+        module.close();
+        FakeCamera2.idleMainLooper();
+        cameraView.release();
+        ShadowMediaCodec.clearCodecs();
+        if (output.exists() && !output.delete()) {
+            output.deleteOnExit();
+        }
+    }
+
+    /** With nothing asked of the sound, MediaRecorder records it, as it always has. */
+    @Test
+    public void byDefaultMediaRecorderRecordsTheSound() {
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+
+        assertFalse(module.recordsOwnSound());
+        ShadowMediaRecorder recorder = lastRecorder();
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, recorder.getAudioSource());
+        assertEquals(profile().audioCodec, recorder.getAudioEncoder());
+        module.stopRecording();
+        settle();
+    }
+
+    /**
+     * A gain sends the sound apart from the picture: MediaRecorder records the picture alone,
+     * with the profile's format, encoder, rate and size.
+     */
+    @Test
+    public void aGainRecordsTheSoundApart() {
+        cameraView.setAudioGain(-6f);
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+
+        assertTrue(module.recordsOwnSound());
+        ShadowMediaRecorder recorder = lastRecorder();
+        assertNotEquals("no sound source", MediaRecorder.AudioSource.CAMCORDER,
+                recorder.getAudioSource());
+        assertEquals("no sound encoder", 0, recorder.getAudioEncoder());
+        CamcorderProfile profile = profile();
+        assertEquals(profile.fileFormat, recorder.getOutputFormat());
+        assertEquals(profile.videoCodec, recorder.getVideoEncoder());
+        assertEquals(profile.videoFrameRate, recorder.getVideoFrameRate());
+
+        module.stopRecording();
+        settle();
+        assertFalse("the sound path ends with the recording", module.recordsOwnSound());
+    }
+
+    /** Mute, wind reduction and a level meter each send it apart too. */
+    @Test
+    public void muteWindAndLevelsRecordTheSoundApart() {
+        module.open();
+        settle();
+        cameraView.setAudioMuted(true);
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+
+        cameraView.setAudioMuted(false);
+        cameraView.setWindNoiseReductionEnabled(true);
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+
+        cameraView.setWindNoiseReductionEnabled(false);
+        cameraView.setOnAudioLevelListener((peak, rms) -> { });
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+
+        cameraView.setOnAudioLevelListener(null);
+        module.startRecording(output);
+        settle();
+        assertFalse("back to MediaRecorder's own sound", module.recordsOwnSound());
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, lastRecorder().getAudioSource());
+        module.stopRecording();
+        settle();
+    }
+
+    /** A recording that fails lets the sound it was recording apart go. */
+    @Test
+    public void aFailedRecordingLetsTheSoundGo() {
+        cameraView.setAudioGain(3f);
+        module.open();
+        settle();
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsOwnSound());
+
+        module.onVideoFailed();
+
+        assertFalse(module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+    }
+
+    private static CamcorderProfile profile() {
+        return CamcorderProfile.get(0, CamcorderProfile.QUALITY_1080P);
+    }
+
+    private ShadowMediaRecorder lastRecorder() {
+        MediaRecorder recorder = ShadowGeotaggingMediaRecorder.getLastRecorder();
+        assertNotNull("no recorder was made", recorder);
+        return Shadows.shadowOf(recorder);
+    }
+
+    private static void settle() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(1));
+        FakeCamera2.idleMainLooper();
+    }
+}

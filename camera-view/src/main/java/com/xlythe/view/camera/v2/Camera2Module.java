@@ -3578,12 +3578,26 @@ public class Camera2Module extends ICameraModule {
             }
         }
 
+        // Before the session sets its recorder up, which leaves out sound recorded apart.
+        prepareRecordingSound(file);
         mIsRecording = true;
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
         expectPreviewTransition();
         setSession(new VideoSession(this, file, streamBesideRecording(), highSpeed));
+    }
+
+    /**
+     * An HDR recording drawn through an effect is written by an {@link HlgRecorder}, which
+     * reads the microphone itself, through the app's processors and from its input.
+     */
+    @Override
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        if (Build.VERSION.SDK_INT >= 34 && recordsHdr() && getEffect() != null) {
+            return true;
+        }
+        return super.recordsSoundItself(processing, input);
     }
 
     /** The stream a recording carries: the attached one, unless this camera has refused it. */

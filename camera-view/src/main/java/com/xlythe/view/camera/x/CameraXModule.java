@@ -123,6 +123,7 @@ import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
+import com.xlythe.view.camera.PcmProcessor;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
@@ -2628,6 +2629,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return;
             }
         }
+        // Before the recorder is built, which leaves out sound recorded apart.
+        boolean ownSound = slowMotion == null && prepareRecordingSound(file);
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
         CameraInfo cameraInfo = mActiveCamera == null ? null : mActiveCamera.getCameraInfo();
@@ -2646,10 +2649,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
             // combinations promise.
-            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
-                    ? QualitySelector.from(Quality.FHD,
+            Recorder.Builder recorderBuilder = new Recorder.Builder().setQualitySelector(
+                    mBesideOthers ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector()).build();
+                    : createQualitySelector());
+            PcmProcessor processor = ownSound ? null : newSoundProcessor();
+            if (processor != null) {
+                // CameraX's own sound path, with the app's gain, mute, wind reduction and level
+                // meter between its microphone and its encoder.
+                recorderBuilder.setAudioProcessors(
+                        Collections.singletonList(new ProcessedAudio(processor)));
+            }
+            recorder = recorderBuilder.build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
@@ -2685,7 +2696,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
             // A slow-motion recording has no sound, since sound slowed that far is noise.
-            if (slowMotion == null && PermissionChecker.hasPermissions(
+            // Nor one whose sound is recorded apart, to be written into the finished movie.
+            if (slowMotion == null && !ownSound && PermissionChecker.hasPermissions(
                     getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
@@ -2828,6 +2840,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             publishSnapshot();
             if (file != null) onVideoFailed();
         }
+    }
+
+    /**
+     * CameraX runs the app's processors in its own sound path, but records from the microphone
+     * it chooses, so a recording from a chosen input has its sound recorded apart.
+     */
+    @Override
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !input;
     }
 
     @Override public boolean isRecording() {
