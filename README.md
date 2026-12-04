@@ -344,6 +344,21 @@ mCameraView.setOnCameraReadingsListener(readings ->
     show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
 ```
 
+takeBracket takes one picture per step of a Bracket: an exposure bracket, a number of stops
+from what the camera meters, for an HDR merge, or a focus bracket, in diopters, for a focus stack.
+Each step is set and settles before its picture, and each picture is reported with what it was
+taken at, which can differ from the step where the camera's range runs out. The exposure is
+stepped through the ISO and exposure time where the camera exposes by hand, and otherwise
+through exposure compensation. A focus bracket needs isManualFocusSupported(). The settings the
+bracket stepped are put back once it ends. Like startBurst, it files into the gallery, or into a
+directory given as the first argument.
+```java
+mCameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+  @Override public void onBracketImageSaved(Uri uri, float ev) { merge.add(uri, ev); }
+  @Override public void onBracketFinished(int count) { merge.run(); }
+});
+```
+
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
