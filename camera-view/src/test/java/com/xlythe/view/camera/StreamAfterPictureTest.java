@@ -97,7 +97,7 @@ public class StreamAfterPictureTest {
         module.open();
         FakeCamera2.idleMainLooper();
 
-        module.requestPicture(output);
+        ((ICameraModule) module).requestPicture(output);
         module.getCanvas().attachSurface(stream);
         FakeCamera2.idleMainLooper();
         assertEquals("the stream waits for the picture", 0, stream.asked.get());
@@ -118,7 +118,7 @@ public class StreamAfterPictureTest {
         FakeCamera2.idleMainLooper();
         assertTrue(targetsTheStream());
 
-        module.requestPicture(output);
+        ((ICameraModule) module).requestPicture(output);
         module.getCanvas().detachSurface(stream);
         FakeCamera2.idleMainLooper();
         assertTrue("the stream stays until the picture is taken", targetsTheStream());
@@ -136,7 +136,7 @@ public class StreamAfterPictureTest {
         module.open();
         FakeCamera2.idleMainLooper();
 
-        module.requestPicture(output);
+        ((ICameraModule) module).requestPicture(output);
         module.getCanvas().attachSurface(stream);
         FakeCamera2.idleMainLooper();
         assertEquals(0, stream.asked.get());
