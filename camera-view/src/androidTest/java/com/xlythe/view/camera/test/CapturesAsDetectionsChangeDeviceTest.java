@@ -83,6 +83,8 @@ public final class CapturesAsDetectionsChangeDeviceTest {
     @Before
     public void chooseTheBackend() {
         DeviceState.assumeATestableCamera();
+        // Detections read YUV frames, which take an older emulator's camera down.
+        DeviceState.assumeYuvBuffersWork();
         CameraView.setDefaultBackend(backend);
     }
 
