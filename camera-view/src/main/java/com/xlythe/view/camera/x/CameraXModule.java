@@ -1770,6 +1770,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @MainThread
+    @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @Override protected void onManualExposureChanged() {
         ImageCapture imageCapture = mImageCapture;
         if (isExposureManual() && imageCapture != null
