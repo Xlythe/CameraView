@@ -74,7 +74,9 @@ import java.util.List;
  * earlier by the time it left out, so the movie plays straight through. Each backend says when
  * its recorder paused and resumed, and how much of the pause the recorder keeps, and every time
  * here, of a reading or a frame, is put on that same clock before anything is timed from it: a
- * reading from during a pause is left out, and one after it is moved back as its frames are.</p>
+ * reading from during a pause is left out, and one after it is moved back as its frames are.
+ * The recorder times its pauses by its own clock, a few milliseconds from the one here, so only
+ * the movie's frames from before the first pause are matched against those heard of.</p>
  */
 final class MotionRecorder implements SensorEventListener {
     private static final String TAG = "MotionRecorder";
@@ -320,6 +322,12 @@ final class MotionRecorder implements SensorEventListener {
         /** How long the sensor took to read a frame out, in nanoseconds, or 0 if not said. */
         final long readoutNs;
 
+        /**
+         * Where the recorder first paused, on the recording's own clock, or
+         * {@link Long#MAX_VALUE} if it never did.
+         */
+        final long pausedNs;
+
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
                 long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
                 @NonNull long[] frames) {
@@ -330,6 +338,14 @@ final class MotionRecorder implements SensorEventListener {
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
                 long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
                 @NonNull long[] frames, long readoutNs) {
+            this(firstFrameNs, lastFrameNs, stopNs, framesShown, earliestNs, timeScale,
+                    uprightTurn, mirrored, frames, readoutNs, Long.MAX_VALUE);
+        }
+
+        Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
+                long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
+                @NonNull long[] frames, long readoutNs, long pausedNs) {
+            this.pausedNs = pausedNs;
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
             this.stopNs = stopNs;
@@ -678,6 +694,7 @@ final class MotionRecorder implements SensorEventListener {
         long lastFrameNs = stopKnown ? mLastFrameNs : -1;
         long stopNs = stopKnown ? mRecorderStopNs : -1;
         long earliestNs = mStartNs;
+        long pausedNs = Long.MAX_VALUE;
         if (!mPauses.isEmpty()) {
             long[] recorded = recordedFrames(mPauses, frames);
             // Paused as it started, the recorder's first frame is the first after the pause.
@@ -692,6 +709,15 @@ final class MotionRecorder implements SensorEventListener {
             lastFrameNs = lastFrameNs < 0 ? -1 : recordedNs(mPauses, lastFrameNs);
             stopNs = stopNs < 0 ? -1 : recordedNs(mPauses, stopNs, true);
             earliestNs = recordedNs(mPauses, mStartNs, true);
+            // A pause before the first frame, as one the recorder started in, moves every frame
+            // alike, so the first pause the frames are timed through is the first after it.
+            for (Pause pause : mPauses) {
+                long startNs = recordedNs(mPauses, pause.startNs, true);
+                if (startNs > firstFrameNs) {
+                    pausedNs = startNs;
+                    break;
+                }
+            }
             StringBuilder pauses = new StringBuilder();
             for (Pause pause : mPauses) {
                 pauses.append(' ').append(pause.startNs).append('-')
@@ -702,7 +728,7 @@ final class MotionRecorder implements SensorEventListener {
             frames = recorded;
         }
         return new Anchors(firstFrameNs, lastFrameNs, stopNs, mFramesShown, earliestNs,
-                mTimeScale, mUprightTurn, mFront && frontMirrored, frames, mReadoutNs);
+                mTimeScale, mUprightTurn, mFront && frontMirrored, frames, mReadoutNs, pausedNs);
     }
 
     /**
@@ -806,7 +832,8 @@ final class MotionRecorder implements SensorEventListener {
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long countedNs = firstFrameNs(anchors, spanUs, frameUs);
             long firstFrameNs = anchors.framesShown || frameTimesUs == null ? countedNs
-                    : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
+                    : matchFrames(countedNs, anchors.frames, framesBeforePause(frameTimesUs,
+                            countedNs, anchors.pausedNs, anchors.timeScale), anchors.timeScale);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
@@ -1048,6 +1075,34 @@ final class MotionRecorder implements SensorEventListener {
             }
         }
         return best;
+    }
+
+    /**
+     * The movie's frames from before the recorder first paused, as counting places them, for
+     * {@link #matchFrames}. A recorder times the frames after a pause by its own clock, a few
+     * milliseconds from the one here, so they land that far from the frames heard of. Matched
+     * with the others, a long stretch after a pause can fit a start a whole number of frames off
+     * better than the stretch before it fits the right one. The first frame is always kept.
+     *
+     * @param frameTimesUs where the movie shows each frame, rising, from its first
+     * @param countedNs where counting put the first frame, on the recording's own clock
+     * @param pausedNs where the recorder first paused, on the recording's own clock, or
+     *     {@link Long#MAX_VALUE} if it never did
+     * @param timeScale how much longer the movie shows a moment than it took
+     */
+    @VisibleForTesting
+    @NonNull
+    static long[] framesBeforePause(@NonNull long[] frameTimesUs, long countedNs, long pausedNs,
+            double timeScale) {
+        if (pausedNs == Long.MAX_VALUE || frameTimesUs.length == 0) {
+            return frameTimesUs;
+        }
+        int count = 1;
+        while (count < frameTimesUs.length && countedNs
+                + captureNs(frameTimesUs[count] - frameTimesUs[0], timeScale) < pausedNs) {
+            count++;
+        }
+        return count == frameTimesUs.length ? frameTimesUs : Arrays.copyOf(frameTimesUs, count);
     }
 
     /** Whether a frame heard of was captured within {@link #MATCH_TOLERANCE_NS} of a time. */

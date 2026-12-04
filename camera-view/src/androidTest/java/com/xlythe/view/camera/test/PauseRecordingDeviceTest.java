@@ -116,6 +116,9 @@ public final class PauseRecordingDeviceTest {
      */
     private static final int MIN_STRETCH_FRAMES = 16;
 
+    /** The fewest of a stretch's times that must land on the clock for a fit to count. */
+    private static final int MIN_MATCHED = 6;
+
     /** How many of a stretch's first telling times each offset tried lands on a clock time. */
     private static final int MATCH_SEEDS = 3;
 
@@ -703,12 +706,16 @@ public final class PauseRecordingDeviceTest {
             return -1;
         }
 
-        /** Whether most of the stretch fits, and fits only here. */
+        /**
+         * Whether enough of the stretch fits, and fits nowhere else nearly as well. A third will
+         * do: the old camera API hears of frames only as the preview shows them, and the preview
+         * skips some.
+         */
         boolean isClear() {
-            return matched * 2 > of && runnerUp * 2 <= matched;
+            return matched >= Math.max(MIN_MATCHED, of / 3) && runnerUp * 2 <= matched;
         }
 
-        /** Fails unless most of the stretch fits, and fits only here. */
+        /** Fails unless enough of the stretch fits, and fits only here. */
         void assertClear(@NonNull String what) {
             assertTrue(what + " land nowhere clearly: " + this, isClear());
         }

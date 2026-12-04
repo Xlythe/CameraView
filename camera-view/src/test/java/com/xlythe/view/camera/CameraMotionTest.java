@@ -815,6 +815,52 @@ public class CameraMotionTest {
     }
 
     /**
+     * A recorder times the frames after a pause by its own clock, a few milliseconds from the one
+     * the pause was noted on, so only the frames before the first pause are matched: matched with
+     * the rest, a long, even stretch after the pause fits a start some frames off better than the
+     * stretch before it fits the right one, as a CameraX recording on an emulator did.
+     */
+    @Test
+    public void onlyTheFramesBeforeAPauseAreMatched() {
+        long frame = 33_575_000L;
+        long first = 10 * SECOND_NS;
+        // A camera starting up leaves one long interval, and then captures evenly.
+        long[] before = new long[30];
+        before[0] = first;
+        for (int i = 1; i < before.length; i++) {
+            before[i] = first + 50_000_000L + (i - 1) * frame;
+        }
+        long paused = before[before.length - 1] + 1_000_000L;
+        // The recorder left out two seconds; the pause noted here is 17 ms longer, as a recorder
+        // reading its own clock on a busy thread can make it.
+        long leftOut = 2 * SECOND_NS;
+        long noted = leftOut + 2 * frame - 50_000_000L;
+        long[] after = new long[90];
+        for (int i = 0; i < after.length; i++) {
+            after[i] = paused + leftOut + 5_000_000L + i * frame;
+        }
+        long[] heard = new long[before.length + after.length];
+        long[] movieUs = new long[heard.length];
+        for (int i = 0; i < before.length; i++) {
+            heard[i] = before[i];
+            movieUs[i] = (before[i] - first) / 1000;
+        }
+        for (int i = 0; i < after.length; i++) {
+            heard[before.length + i] = after[i] - noted;
+            movieUs[before.length + i] = (after[i] - leftOut - first) / 1000;
+        }
+        long counted = heard[heard.length - 1] - movieUs[movieUs.length - 1] * 1000;
+
+        assertEquals("every frame matched, the stretch after the pause picks a later start",
+                first + 50_000_000L, MotionRecorder.matchFrames(counted, heard, movieUs, 1));
+        assertEquals(first, MotionRecorder.matchFrames(counted, heard,
+                MotionRecorder.framesBeforePause(movieUs, counted, paused, 1), 1));
+        // Without a pause, every frame is matched.
+        assertTrue(movieUs == MotionRecorder.framesBeforePause(movieUs, counted, Long.MAX_VALUE,
+                1));
+    }
+
+    /**
      * Stopped while paused, the recorder's last frame is the last before the pause, and its stop
      * stands where the pause began; nothing read after that is kept.
      */
