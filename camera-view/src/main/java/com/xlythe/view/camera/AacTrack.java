@@ -9,8 +9,13 @@ import java.util.List;
 
 /**
  * An AAC sound track for a movie, as MediaRecorder writes one: an "mp4a" sample entry with its
- * decoder configuration, a frame of 1024 samples per sample, every frame in one chunk, and an
- * edit list that lines the sound up with the movie's first frame.
+ * decoder configuration, a frame of 1024 samples per sample, every frame in one chunk, lined up
+ * with the movie's first frame.
+ *
+ * <p>The sound is lined up by leaving out the frames before the first frame, to the nearest
+ * frame, rather than by an edit that skips into the sound: Android 9's extractor reads such an
+ * edit's media time in the movie's timescale rather than the track's, and so skips seconds of
+ * it. Where the sound starts after the first frame, an empty edit holds it back.</p>
  *
  * <p>Built for a recording whose sound was recorded apart from its picture and is added once
  * the movie is finished; see {@link Mp4Container#addAudio}.</p>
@@ -63,14 +68,14 @@ final class AacTrack {
      *     moment the movie's start shows
      * @param primingSamples how many samples the encoder put ahead of the sound, which decode to
      *     nothing
-     * @return {the samples of the decoded sound skipped before the movie's start, the
-     *     microseconds of silence the movie shows before the sound starts}; one of them is 0
+     * @return {the frames left out before the movie's start, the microseconds of silence the
+     *     movie shows before the sound starts}; one of them is 0
      */
     @NonNull
     static long[] alignment(long soundStartUs, int primingSamples, int sampleRate) {
         long skip = primingSamples - Math.round(soundStartUs * (double) sampleRate / 1_000_000);
         if (skip >= 0) {
-            return new long[] {skip, 0};
+            return new long[] {Math.round(skip / (double) SAMPLES_PER_FRAME), 0};
         }
         return new long[] {0, Math.round(-skip * 1_000_000d / sampleRate)};
     }
@@ -80,17 +85,15 @@ final class AacTrack {
      *
      * @param sizes each frame's size, in order
      * @param offset where the first frame is in the file
-     * @param skipSamples how many of the decoded sound's samples come before the movie's start
      * @param silenceUs how long the movie runs before the sound starts
      * @param movieDurationUs how long the movie runs, which the sound is cut to
      */
     @NonNull
     static byte[] trak(@NonNull Format format, @NonNull int[] sizes, long offset, long trackId,
-            long movieTimescale, long skipSamples, long silenceUs, long movieDurationUs) {
+            long movieTimescale, long silenceUs, long movieDurationUs) {
         int count = sizes.length;
         long mediaDuration = (long) count * SAMPLES_PER_FRAME;
-        long playedUs = Math.max(0, Math.min(
-                (mediaDuration - skipSamples) * 1_000_000 / format.sampleRate,
+        long playedUs = Math.max(0, Math.min(mediaDuration * 1_000_000 / format.sampleRate,
                 movieDurationUs - silenceUs));
         long movieSilence = silenceUs * movieTimescale / 1_000_000;
         long moviePlayed = playedUs * movieTimescale / 1_000_000;
@@ -113,7 +116,7 @@ final class AacTrack {
         if (movieSilence > 0) {
             edits.add(Bytes.concat(u32(movieSilence), u32(0xFFFFFFFFL), u32(0x00010000)));
         }
-        edits.add(Bytes.concat(u32(moviePlayed), u32(skipSamples), u32(0x00010000)));
+        edits.add(Bytes.concat(u32(moviePlayed), u32(0), u32(0x00010000)));
         byte[] elst = IsoBoxes.box("elst", fullBoxHeader(0, 0), u32(edits.size()),
                 Bytes.concat(edits.toArray(new byte[0][])));
 

@@ -36,15 +36,15 @@ public class AacTrackTest {
     public final TemporaryFolder mFolder = new TemporaryFolder();
 
     /**
-     * Sound that started before the movie is skipped up to the movie's first frame, priming and
-     * all; sound that started after it waits behind silence.
+     * Sound that started before the movie loses its frames up to the movie's first frame,
+     * priming and all, to the nearest frame; sound that started after it waits behind silence.
      */
     @Test
     public void theSoundIsLinedUpWithTheFirstFrame() {
-        // Started 100 ms early, primed by 2048 samples: 4800 + 2048 samples skipped.
-        assertArrayEquals(new long[] {6848, 0}, AacTrack.alignment(-100_000, 2048, 48_000));
-        // Started on the frame: only the priming is skipped.
-        assertArrayEquals(new long[] {2048, 0}, AacTrack.alignment(0, 2048, 48_000));
+        // Started 100 ms early, primed by 2048 samples: 6848 samples, nearest 7 frames.
+        assertArrayEquals(new long[] {7, 0}, AacTrack.alignment(-100_000, 2048, 48_000));
+        // Started on the frame: only the priming's two frames go.
+        assertArrayEquals(new long[] {2, 0}, AacTrack.alignment(0, 2048, 48_000));
         // Started 100 ms late: the priming eats into the wait.
         assertArrayEquals(new long[] {0, 57_333}, AacTrack.alignment(100_000, 2048, 48_000));
     }
@@ -108,10 +108,12 @@ public class AacTrackTest {
         }
         assertNotNull("a sound track", sound);
         IsoBoxes.Box stbl = IsoBoxes.path(after, sound, "mdia", "minf", "stbl");
+        // 50 ms early plus the priming is 4448 samples: the first four frames are left out.
+        int kept = count - 4;
         IsoBoxes.Box stsz = IsoBoxes.find(IsoBoxes.children(after, stbl, 0), "stsz");
-        assertEquals(count, Bytes.u32(after, (int) stsz.data() + 8));
+        assertEquals(kept, Bytes.u32(after, (int) stsz.data() + 8));
         IsoBoxes.Box stts = IsoBoxes.find(IsoBoxes.children(after, stbl, 0), "stts");
-        assertEquals(count, Bytes.u32(after, (int) stts.data() + 8));
+        assertEquals(kept, Bytes.u32(after, (int) stts.data() + 8));
         assertEquals(1024, Bytes.u32(after, (int) stts.data() + 12));
         IsoBoxes.Box stco = IsoBoxes.find(IsoBoxes.children(after, stbl, 0), "stco");
         long offset = Bytes.u32(after, (int) stco.data() + 8);
@@ -121,11 +123,11 @@ public class AacTrackTest {
         IsoBoxes.Box elst = IsoBoxes.path(after, sound, "edts", "elst");
         assertNotNull(elst);
         assertEquals("one edit", 1, Bytes.u32(after, (int) elst.data() + 4));
-        assertEquals("50 ms early plus the priming is skipped", 2400 + 2048,
+        assertEquals("from the track's start, which Android 9 reads too", 0,
                 Bytes.u32(after, (int) elst.data() + 12));
         IsoBoxes.Box mdhd = IsoBoxes.path(after, sound, "mdia", "mdhd");
         assertEquals(48_000, Bytes.u32(after, (int) mdhd.data() + 12));
-        assertEquals(count * 1024L, Bytes.u32(after, (int) mdhd.data() + 16));
+        assertEquals(kept * 1024L, Bytes.u32(after, (int) mdhd.data() + 16));
 
         assertFalse("a movie with sound takes no more",
                 Mp4Container.addAudio(video, frames, sizes, format, 0, 2048));

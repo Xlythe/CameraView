@@ -480,18 +480,25 @@ final class Mp4Container extends MediaContainer {
                 || last.header != 8))) {
             return false;
         }
-        long payload = 0;
-        for (int size : sizes) {
-            payload += size;
-        }
-        if (payload > frames.length()) {
-            return false;
-        }
         // Where the movie shows its first frame, which an edit can hold back from its start.
         long firstFrameUs = CameraMotionTrack.emptyEditUs(container.mMoov,
                 container.videoTrack(), container.movieTimescale());
         long[] alignment = AacTrack.alignment(soundStartUs + firstFrameUs, primingSamples,
                 format.sampleRate);
+        // The frames before the movie's start are left out.
+        int dropped = (int) Math.min(alignment[0], sizes.length - 1);
+        long skipped = 0;
+        for (int i = 0; i < dropped; i++) {
+            skipped += sizes[i];
+        }
+        int[] kept = Arrays.copyOfRange(sizes, dropped, sizes.length);
+        long payload = 0;
+        for (int size : kept) {
+            payload += size;
+        }
+        if (skipped + payload > frames.length()) {
+            return false;
+        }
         boolean large = payload + 8 > 0xFFFFFFFFL;
         try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
             if (last.toEnd) {
@@ -511,6 +518,7 @@ final class Mp4Container extends MediaContainer {
                 raf.seek(length);
                 raf.write(header);
                 try (RandomAccessFile in = new RandomAccessFile(frames, "r")) {
+                    in.seek(skipped);
                     byte[] buffer = new byte[64 * 1024];
                     long left = payload;
                     while (left > 0) {
@@ -526,9 +534,9 @@ final class Mp4Container extends MediaContainer {
                 try (ByteSource source = ByteSource.of(file)) {
                     grown = read(source, true);
                 }
-                grown.mAddedTracks.add(AacTrack.trak(format, sizes, length + header.length,
-                        container.nextTrackId(), container.movieTimescale(), alignment[0],
-                        alignment[1], durationUs));
+                grown.mAddedTracks.add(AacTrack.trak(format, kept, length + header.length,
+                        container.nextTrackId(), container.movieTimescale(), alignment[1],
+                        durationUs));
                 grown.markDirty();
                 grown.save(file);
             } catch (IOException | RuntimeException e) {
