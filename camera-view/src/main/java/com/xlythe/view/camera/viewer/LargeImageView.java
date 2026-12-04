@@ -87,6 +87,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * copy. The four most recent copies are kept. The same is done for any other format that cannot
  * be decoded in pieces.</p>
  *
+ * <p>A DNG whose raw is tiled JPEG XL, where the app includes the JPEG XL add-on, is the
+ * exception: its raw develops a tile at a time as it is panned and zoomed, and only an overview of
+ * at most 8 MP is decoded whole and cached.</p>
+ *
  * <p>Devices before Android 7.0 cannot decode DNG at all, and call
  * {@link ImageLoadListener#onImageFailed()} for one.</p>
  */
