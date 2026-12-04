@@ -1,0 +1,361 @@
+package com.xlythe.view.camera.test;
+
+import static com.xlythe.view.camera.test.DeviceState.onMain;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.rule.GrantPermissionRule;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.PcmProcessor;
+
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TestRule;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Pro audio in real recordings on every backend: a known tone stands in for the microphone, put
+ * ahead of the recording's processors through the library's own processor seam, and the file's
+ * sound track is decoded and measured against what the gain, mute and wind reduction should
+ * have made of it. The level listener is checked against the same tone as it records.
+ */
+@RunWith(Parameterized.class)
+public final class ProAudioDeviceTest {
+    @Parameterized.Parameters(name = "{0}")
+    public static Collection<CameraView.Backend> backends() {
+        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
+                CameraView.Backend.LEGACY);
+    }
+
+    @Parameterized.Parameter
+    public CameraView.Backend backend;
+
+    /** Where the numbers go: {@code adb logcat -s ProAudio}. */
+    private static final String TAG = "ProAudio";
+
+    private static final long TIMEOUT_SECONDS = 30;
+
+    /** How long each recording runs. */
+    private static final long RECORD_MILLIS = 3_000;
+
+    /** The tone's peak, as a fraction of full scale: -6 dBFS. */
+    private static final double TONE = 0.5;
+
+    @Rule
+    public final GrantPermissionRule permissions = GrantPermissionRule.grant(
+            Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+
+    @Rule
+    public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
+
+    @Before
+    public void useTheBackendUnderTest() {
+        DeviceState.assumeATestableCamera();
+        DeviceState.assumeTheBackendCanRecord(backend);
+        CameraView.setDefaultBackend(backend);
+    }
+
+    @After
+    public void restoreTheDefault() {
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+    }
+
+    /** Replaces the microphone's sound with a sine at {@link #TONE} of full scale. */
+    private static final class Tone implements PcmProcessor {
+        /** The tone's frequency. */
+        private final double mHz;
+
+        /** The samples a second. */
+        private int mRate = 48_000;
+
+        /** The channels the samples are interleaved by. */
+        private int mChannels = 1;
+
+        /** How many frames the tone has made. */
+        private long mFrame;
+
+        Tone(double hz) {
+            mHz = hz;
+        }
+
+        @Override
+        public void configure(int sampleRate, int channelCount) {
+            mRate = sampleRate;
+            mChannels = Math.max(1, channelCount);
+        }
+
+        @Override
+        public void process(@NonNull short[] samples, int offset, int count) {
+            for (int i = 0; i < count; i += mChannels) {
+                short value = (short) Math.round(TONE * 32767
+                        * Math.sin(2 * Math.PI * mHz * mFrame / mRate));
+                for (int c = 0; c < mChannels && i + c < count; c++) {
+                    samples[offset + i + c] = value;
+                }
+                mFrame++;
+            }
+        }
+    }
+
+    /**
+     * -6 dB of gain on a -6 dBFS tone records it at -12 dBFS peak and -15 dBFS RMS, which the
+     * meter reads as the recording runs and the file holds once decoded.
+     */
+    @Test
+    public void theGainReachesTheMeterAndTheFile() throws Exception {
+        List<float[]> levels = new ArrayList<>();
+        Recorded recorded = record(new Tone(1000), camera -> {
+            camera.setAudioGain(-6f);
+            camera.setOnAudioLevelListener((peak, rms) -> levels.add(new float[] {peak, rms}));
+        });
+        int heard = onMain(levels::size);
+        assertTrue("levels were heard: " + heard, heard >= 20);
+        float[] level = onMain(() -> levels.get(levels.size() / 2));
+        Log.i(TAG, backend + String.format(Locale.US,
+                " meter while recording, -6 dBFS tone at -6 dB: %d readings, peak %.2f, RMS %.2f",
+                heard, level[0], level[1]));
+        assertEquals(-12.04f, level[0], 0.5f);
+        assertEquals(-15.05f, level[1], 0.5f);
+        Log.i(TAG, backend + String.format(Locale.US, " file: sound %.2f dBFS RMS over %d ms,"
+                + " movie %d ms, sound track %d ms", recorded.rmsDbfs, recorded.decodedMillis,
+                recorded.videoMillis, recorded.audioMillis));
+        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
+        assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
+                + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+    }
+
+    /** Muted, the file keeps a sound track, silent. */
+    @Test
+    public void muteKeepsASilentTrack() throws Exception {
+        Recorded recorded = record(new Tone(1000), camera -> camera.setAudioMuted(true));
+        Log.i(TAG, backend + String.format(Locale.US, " muted file: sound %.2f dBFS RMS over"
+                + " %d ms, sound track %d ms of a %d ms movie", recorded.rmsDbfs,
+                recorded.decodedMillis, recorded.audioMillis, recorded.videoMillis));
+        assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
+        assertTrue("a sound track as long as the movie",
+                Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+    }
+
+    /** Wind reduction takes a 40 Hz rumble down by 25 dB or more. */
+    @Test
+    public void windReductionCutsTheRumble() throws Exception {
+        Recorded rumble = record(new Tone(40), camera ->
+                camera.setWindNoiseReductionEnabled(true));
+        Log.i(TAG, backend + String.format(Locale.US,
+                " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS", rumble.rmsDbfs));
+        assertTrue("the rumble is cut: " + rumble.rmsDbfs, rumble.rmsDbfs < -9 - 25);
+    }
+
+    /** With nothing asked of the sound, the recording still has its sound track. */
+    @Test
+    public void theDefaultRecordingKeepsItsSound() throws Exception {
+        Recorded recorded = record(null, camera -> { });
+        Log.i(TAG, backend + String.format(Locale.US, " default recording: sound track %d ms"
+                + " of a %d ms movie", recorded.audioMillis, recorded.videoMillis));
+        assertTrue("a sound track", recorded.audioMillis > 0);
+    }
+
+    /** What a recording's sound came out as. */
+    private static final class Recorded {
+        /** The decoded sound's RMS, away from its ends, in dBFS. */
+        double rmsDbfs;
+
+        /** How much sound was decoded and measured, in milliseconds. */
+        long decodedMillis;
+
+        /** How long the sound track says it is. */
+        long audioMillis;
+
+        /** How long the video track says it is. */
+        long videoMillis;
+    }
+
+    private interface Setup {
+        void apply(@NonNull CameraView camera);
+    }
+
+    /** Records with the tone in place of the microphone, and decodes the result. */
+    @NonNull
+    private Recorded record(@Nullable PcmProcessor tone, @NonNull Setup setup) throws Exception {
+        File file = File.createTempFile("pro-audio", ".mp4",
+                ApplicationProvider.getApplicationContext().getCacheDir());
+        AtomicReference<File> saved = new AtomicReference<>();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CountDownLatch opened = new CountDownLatch(1);
+            AtomicReference<CameraView> held = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                held.set(camera);
+                camera.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override public void onCameraOpened() {
+                                opened.countDown();
+                            }
+
+                            @Override public void onCameraClosed() {}
+                        });
+                if (camera.isOpen()) opened.countDown();
+                else camera.open();
+            });
+            assertTrue("the camera did not open " + DeviceState.whyTheCameraMightNotOpen(),
+                    opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            CameraView camera = held.get();
+            CountDownLatch recorded = new CountDownLatch(1);
+            onMain(() -> {
+                DeviceState.turnTheFlashOff(camera);
+                camera.setShutterSoundEnabled(false);
+                if (tone != null) {
+                    camera.addSoundProcessor(tone);
+                }
+                setup.apply(camera);
+                camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                    @Override public void onVideoConfirmation() {}
+
+                    @Override public void onVideoCaptured(File captured) {
+                        saved.set(captured);
+                        recorded.countDown();
+                    }
+
+                    @Override public void onFailure() {
+                        recorded.countDown();
+                    }
+                });
+                camera.startRecording(file);
+            });
+            Thread.sleep(RECORD_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the recording reported", recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            onMain(() -> {
+                camera.setOnAudioLevelListener(null);
+                if (tone != null) {
+                    camera.removeSoundProcessor(tone);
+                }
+                camera.close();
+            });
+        }
+        Assume.assumeTrue("this device produced no recording",
+                saved.get() != null && saved.get().length() > 0);
+        return decode(saved.get());
+    }
+
+    /** Decodes a recording's sound track and measures it. */
+    @NonNull
+    private static Recorded decode(@NonNull File file) throws Exception {
+        Recorded result = new Recorded();
+        MediaExtractor extractor = new MediaExtractor();
+        extractor.setDataSource(file.getAbsolutePath());
+        int audio = -1;
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            MediaFormat format = extractor.getTrackFormat(i);
+            String mime = format.getString(MediaFormat.KEY_MIME);
+            long durationUs = format.containsKey(MediaFormat.KEY_DURATION)
+                    ? format.getLong(MediaFormat.KEY_DURATION) : 0;
+            if (mime != null && mime.startsWith("audio/")) {
+                audio = i;
+                result.audioMillis = durationUs / 1000;
+            } else if (mime != null && mime.startsWith("video/")) {
+                result.videoMillis = durationUs / 1000;
+            }
+        }
+        assertTrue("the recording has a sound track", audio >= 0);
+        MediaFormat format = extractor.getTrackFormat(audio);
+        extractor.selectTrack(audio);
+        MediaCodec decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+        decoder.configure(format, null, null, 0);
+        decoder.start();
+        List<short[]> chunks = new ArrayList<>();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inputDone = false;
+        int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+        int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        while (true) {
+            if (!inputDone) {
+                int index = decoder.dequeueInputBuffer(10_000);
+                if (index >= 0) {
+                    ByteBuffer buffer = decoder.getInputBuffer(index);
+                    int size = buffer == null ? -1 : extractor.readSampleData(buffer, 0);
+                    if (size < 0) {
+                        decoder.queueInputBuffer(index, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inputDone = true;
+                    } else {
+                        decoder.queueInputBuffer(index, 0, size, extractor.getSampleTime(), 0);
+                        extractor.advance();
+                    }
+                }
+            }
+            int out = decoder.dequeueOutputBuffer(info, 10_000);
+            if (out >= 0) {
+                ByteBuffer buffer = decoder.getOutputBuffer(out);
+                if (buffer != null && info.size > 0) {
+                    buffer.position(info.offset);
+                    buffer.limit(info.offset + info.size);
+                    ShortBuffer samples = buffer.order(ByteOrder.nativeOrder()).asShortBuffer();
+                    short[] chunk = new short[samples.remaining()];
+                    samples.get(chunk);
+                    chunks.add(chunk);
+                }
+                decoder.releaseOutputBuffer(out, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    break;
+                }
+            }
+        }
+        decoder.stop();
+        decoder.release();
+        extractor.release();
+        int total = 0;
+        for (short[] chunk : chunks) {
+            total += chunk.length;
+        }
+        short[] all = new short[total];
+        int at = 0;
+        for (short[] chunk : chunks) {
+            System.arraycopy(chunk, 0, all, at, chunk.length);
+            at += chunk.length;
+        }
+        // Away from the ends: the encoder's priming at the start, the last frame at the end.
+        int skip = rate * channels / 2;
+        double squares = 0;
+        int counted = 0;
+        for (int i = skip; i < all.length - skip; i++) {
+            squares += (double) all[i] * all[i];
+            counted++;
+        }
+        assertNotNull(all);
+        result.decodedMillis = counted * 1000L / Math.max(1, rate * channels);
+        result.rmsDbfs = counted == 0 || squares == 0 ? Double.NEGATIVE_INFINITY
+                : 20 * Math.log10(Math.sqrt(squares / counted) / 32768);
+        return result;
+    }
+}
