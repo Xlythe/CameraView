@@ -82,7 +82,7 @@ public class LegacyRecordingFramesTest {
         /** Whether the camera had a preview callback as the recorder was told to stop. */
         @Nullable private static Boolean sCallbackAtStop;
 
-        static void reset() {
+        static void forget() {
             sCamera = null;
             sCallbackAtStop = null;
         }
@@ -114,7 +114,7 @@ public class LegacyRecordingFramesTest {
 
     @Before
     public void setUp() {
-        ShadowStopWatchingMediaRecorder.reset();
+        ShadowStopWatchingMediaRecorder.forget();
         Context context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf((android.app.Application) context).grantPermissions(
                 Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
