@@ -125,11 +125,28 @@ final class JxlDngFiles {
      *     the file is (an opcode list is big-endian inside, as it always is)
      */
     static byte[] cfaWith(Object[]... entries) throws IOException {
-        byte[] file = cfa();
+        return with(cfa(), 0, entries);
+    }
+
+    /**
+     * The real fixture with entries added to its 2048x1365 JPEG XL linear raw's IFD (SubIFD3), or
+     * put in place of its own, as {@link #cfaWith} adds them.
+     */
+    static byte[] linearWith(Object[]... entries) throws IOException {
+        return with(real(), 3, entries);
+    }
+
+    /**
+     * A file with entries added to one of IFD0's SubIFDs, or put in place of its own, as
+     * {@link #cfaWith} adds them.
+     *
+     * @param sub which SubIFD, as {@link #SUB_IFDS} orders them
+     */
+    private static byte[] with(byte[] file, int sub, Object[]... entries) throws IOException {
         java.util.TreeMap<Integer, byte[]> ifd = new java.util.TreeMap<>();
-        int count = u16(file, SUB_IFDS[0]);
+        int count = u16(file, SUB_IFDS[sub]);
         for (int i = 0; i < count; i++) {
-            int at = SUB_IFDS[0] + 2 + 12 * i;
+            int at = SUB_IFDS[sub] + 2 + 12 * i;
             ifd.put(u16(file, at), java.util.Arrays.copyOfRange(file, at, at + 12));
         }
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -168,7 +185,7 @@ final class JxlDngFiles {
         out.write(new byte[4]);
         byte[] result = out.toByteArray();
         int subIfds = entry(result, IFD0, SUB_IFDS_TAG);
-        put32(result, u32(result, subIfds + 8), at);
+        put32(result, u32(result, subIfds + 8) + 4 * sub, at);
         return result;
     }
 
