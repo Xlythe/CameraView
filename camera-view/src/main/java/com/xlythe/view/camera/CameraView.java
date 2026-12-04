@@ -2779,9 +2779,10 @@ public class CameraView extends FrameLayout {
      *
      * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
      * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
-     * reduction or a level listener. While one of those records this is false, and
-     * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
-     * nothing records, this answers for a recording started with the settings as they stand.</p>
+     * reduction, a level listener, a voice or a pitch. While one of those records this is false,
+     * and {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false.
+     * While nothing records, this answers for a recording started with the settings as they
+     * stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {

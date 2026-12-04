@@ -148,6 +148,14 @@ public class ProAudioCameraViewTest {
 
         camera.setOnAudioLevelListener(null);
         assertTrue(camera.isRecordingPauseSupported());
+
+        camera.setVoice(VideoStream.VOICE_ROBOT);
+        assertFalse(camera.isRecordingPauseSupported());
+        camera.setVoice(VideoStream.VOICE_NONE);
+        camera.setPitch(1.5f);
+        assertFalse(camera.isRecordingPauseSupported());
+        camera.setPitch(1f);
+        assertTrue(camera.isRecordingPauseSupported());
     }
 
     private static AudioDeviceInfo input(int type) {
