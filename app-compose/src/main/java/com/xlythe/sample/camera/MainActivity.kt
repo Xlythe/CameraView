@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -110,6 +111,7 @@ import com.xlythe.compose.camera.Media
 import com.xlythe.view.camera.MediaTags
 import com.xlythe.view.camera.viewer.MediaView
 import java.io.File
+import java.io.IOException
 
 /** Where a held burst stops on its own, so a button held by accident does not fill the disk. */
 private const val MAX_BURST_PICTURES = 50
@@ -298,6 +300,10 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    // The sample's face mask, where MediaPipe runs and the camera can draw on its frames.
+    val faceMaskSupported = FaceMasks.isAvailable() && cameraState?.isFrameEffectSupported == true
+    var faceMaskOn by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -485,6 +491,37 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Text(
                             if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (faceMaskSupported) {
+                    IconToggleButton(
+                        checked = faceMaskOn,
+                        onCheckedChange = { on ->
+                            faceMaskOn = on
+                            if (!on) {
+                                cameraController.applyFaceMask(null)
+                                return@IconToggleButton
+                            }
+                            uiStatusText = "Loading the face mask"
+                            scope.launch {
+                                // The model is downloaded the first time, then kept.
+                                val mask = try {
+                                    FaceMasks.load(context)
+                                } catch (e: IOException) {
+                                    null
+                                }
+                                if (!faceMaskOn) return@launch
+                                val applied = mask != null && cameraController.state != null &&
+                                    cameraController.applyFaceMask(mask)
+                                faceMaskOn = applied
+                                uiStatusText = if (applied) "" else "The face mask is unavailable"
+                            }
+                        }) {
+                        Icon(
+                            Icons.Default.Face,
+                            contentDescription = "Face mask",
+                            tint = if (faceMaskOn) MaterialTheme.colorScheme.primary else Color.White
                         )
                     }
                 }
