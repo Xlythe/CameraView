@@ -2,6 +2,8 @@ package com.xlythe.view.camera.v2;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -9,8 +11,10 @@ import static org.mockito.Mockito.when;
 import android.content.Context;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
 
 import androidx.annotation.NonNull;
 
@@ -25,6 +29,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,6 +119,18 @@ public class FocusFeedbackTest {
         assertTrue("and nothing is reported before the camera answers", completed.isEmpty());
     }
 
+    /**
+     * Taps are placed on the region the preview shows, the same one faces are mapped from: the
+     * whole active array while zoom isn't cropping.
+     */
+    @Test
+    public void tapsArePlacedOnTheRegionThePreviewShows() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(new RectF(0, 0, 4000, 3000), module.getAreaFrame());
+    }
+
     /** A camera with no session has nothing to focus, so nothing is announced. */
     @Test
     public void aClosedCameraReportsNoRequest() {
@@ -122,6 +139,57 @@ public class FocusFeedbackTest {
 
         assertTrue("a request the camera never took must not be reported", requested.isEmpty());
         assertTrue(completed.isEmpty());
+    }
+
+    /**
+     * A camera that can't focus, as a fixed-focus front camera can't, still meters where it is
+     * asked. No focus request is reported, since no focus will answer it.
+     */
+    @Test
+    public void aCameraThatCannotFocusStillMetersWhereItIsAsked() throws Exception {
+        FakeCamera2.setCharacteristic(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_MAX_REGIONS_AF, 0);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        assertFalse(module.isFocusSupported());
+
+        module.focus(new Rect(FOCUS), new Rect(-600, 200, -200, 600));
+        FakeCamera2.idleMainLooper();
+
+        MeteringRectangle metered = activeSession().getMeteringRectangle();
+        assertNotNull("the region reaches the camera", metered);
+        // The fake camera's active array is 4000 by 3000, and the region maps onto it from
+        // -1000 to 1000 each way.
+        assertEquals(new Rect(800, 1800, 1600, 2400), metered.getRect());
+        assertTrue("no focus is announced that nothing will answer", requested.isEmpty());
+        assertTrue(completed.isEmpty());
+    }
+
+    /** A camera that can neither focus nor meter a region is asked for neither. */
+    @Test
+    public void aCameraThatCanNeitherFocusNorMeterIsAskedNothing() throws Exception {
+        FakeCamera2.setCharacteristic(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_MAX_REGIONS_AF, 0);
+        FakeCamera2.setCharacteristic(context, FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_MAX_REGIONS_AE, 0);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.focus(new Rect(FOCUS), new Rect(METERING));
+        FakeCamera2.idleMainLooper();
+
+        assertNull(activeSession().getMeteringRectangle());
+        assertTrue(requested.isEmpty());
+    }
+
+    /** The module's active session, which holds the region its requests carry. */
+    @NonNull
+    private Camera2Module.Session activeSession() throws ReflectiveOperationException {
+        Field field = Camera2Module.class.getDeclaredField("mActiveSession");
+        field.setAccessible(true);
+        Camera2Module.Session session = (Camera2Module.Session) field.get(module);
+        assertNotNull("an open camera has a session", session);
+        return session;
     }
 
     /**
