@@ -3796,6 +3796,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         boolean wanted = renderer != null || textureProvider != null;
         if (effect != null && wanted && effect.usesTextureFrom(textureProvider)) {
             effect.setFrameRenderer(renderer);
+            if (effect.isHdrInputAllowed() != effectCouldDrawHdr()) {
+                // While HDR is on, a caller's renderer is drawn from SDR frames and the library's
+                // own from HLG ones, so the bind sets this effect aside for a new one.
+                reconcileUseCases(false);
+            }
             return;
         }
         if (effect == null && !wanted) {
@@ -3987,8 +3992,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean drawsHlgThroughEffect(@NonNull CameraInfo cameraInfo) {
         FrameEffect effect = mFrameEffect;
         // A time-lapse is drawn in eight bits a channel, beside a preview that shares its input.
-        return effect != null && mTimeLapse == null && drawnRange(getDynamicRange() == CameraView.DynamicRange.HDR,
-                effect.drawsHlg(), streamsHlg(cameraInfo)) == DynamicRange.HLG_10_BIT;
+        // An effect made for the other HDR setting is replaced at the next bind, so what it could
+        // draw decides nothing: a recording built before that bind would take its range.
+        return effect != null && mTimeLapse == null
+                && effect.isHdrInputAllowed() == effectCouldDrawHdr()
+                && drawnRange(getDynamicRange() == CameraView.DynamicRange.HDR,
+                        effect.drawsHlg(), streamsHlg(cameraInfo)) == DynamicRange.HLG_10_BIT;
     }
 
     /**
