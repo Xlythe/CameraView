@@ -699,6 +699,13 @@ mask.setModel("models/face_landmarker.task"); // if not at assets/face_landmarke
 mCameraView.applyFaceMask(mask);
 mCameraView.applyFaceMask(null);
 ```
+A mask can change with each face's expression. Give a blink, a smile, an open mouth or raised brows
+a texture of its own, in the same layout, and it fades in over the mask's texture as far as that
+face makes the expression, live and in pictures alike.
+```java
+mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, smilingTexture);
+mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, null); // off again
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
