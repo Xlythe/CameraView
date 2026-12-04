@@ -506,9 +506,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * confirmed. Applied again after every bind. Main thread only.
      */
     private int mRequestedExposureCompensation;
-    /** Last non-zero CameraView layout width used to choose resolutions and ViewPort. */
+    /**
+     * Last non-zero CameraView layout width used to choose resolutions and ViewPort: the one the
+     * use cases were last bound for, or the last that settled.
+     */
     private int mLastWidth;
-    /** Last non-zero CameraView layout height used to choose resolutions and ViewPort. */
+    /**
+     * Last non-zero CameraView layout height used to choose resolutions and ViewPort: the one the
+     * use cases were last bound for, or the last that settled.
+     */
     private int mLastHeight;
     /** Set when a layout settles during a capture, so the rebind it asks for is owed, not lost. */
     private boolean mSizeRebindPending;
@@ -935,7 +941,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     super.setExtension(CameraView.Extension.NONE);
                 }
                 publishSnapshot();
-                if (mOpenRequested && mVideoRecording == null && !mPaused && isHostActive()) {
+                // Only an extension the camera can now be bound with changes the bind. Binding
+                // again for nothing would hand the camera back, for a moment, to a view beside
+                // this one that it took the camera from.
+                if (getExtension() != CameraView.Extension.NONE && mOpenRequested
+                        && mVideoRecording == null && !mPaused && isHostActive()) {
                     reconcileUseCases(true);
                 }
             } catch (ExecutionException error) {
@@ -3293,6 +3303,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mImageCapture = imageCapture;
             mImageAnalysis = imageAnalysis;
             mStreamAnalysis = streamAnalysis;
+            // The size the use cases were resolved for, so a layout that settles at it doesn't
+            // bind them again, handing the camera to any view beside this one in between.
+            if (getWidth() > 0 && getHeight() > 0) {
+                mLastWidth = getWidth();
+                mLastHeight = getHeight();
+            }
             mBoundStreamPreviews.clear();
             mBoundStreamPreviews.putAll(streamPreviews);
             mBoundUseCases.clear();

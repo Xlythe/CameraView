@@ -59,6 +59,7 @@ import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
@@ -152,6 +153,7 @@ public class CameraXHarnessTest {
             assertTrue("CameraX should bind against the shadowed camera service",
                     FakeCameraXHost.awaitBind(module));
             assertNotNull(module.getLifecycle());
+            exerciseNoRebindForNothing(module);
             exercisePreviewBufferAcrossAResize(host);
 
             // Capabilities come from the camera that was actually bound. The fake back camera
@@ -223,6 +225,27 @@ public class CameraXHarnessTest {
      * fails one before its shutter at once. No frame comes out of this camera, so the picture's
      * state is set as the capture's callbacks set it, and its end is reported as theirs do.
      */
+    /**
+     * Once bound, the camera isn't bound again by the extensions becoming known when none is
+     * wanted, nor by a layout settling at the size it was bound for. Each bind hands the camera,
+     * for a moment, back to a view beside this one that it took the camera from.
+     */
+    private static void exerciseNoRebindForNothing(CameraXModule module) {
+        long generation = ReflectionHelpers.getField(module, "mGeneration");
+
+        assertTrue("the extensions should become known", FakeCameraXHost.await(() -> {
+            Future<?> extensions = ReflectionHelpers.getField(module, "mExtensionsManagerFuture");
+            return extensions != null && extensions.isDone();
+        }));
+        FakeCameraXHost.idle();
+        module.onLayoutSettled();
+        FakeCameraXHost.idle();
+
+        assertEquals("bound again for nothing", generation,
+                (long) ReflectionHelpers.getField(module, "mGeneration"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseCloseDuringAPicture(CameraXModule module, FakeCameraXHost host)
             throws Exception {
         AtomicInteger failures = new AtomicInteger();
