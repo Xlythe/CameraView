@@ -2132,7 +2132,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @NonNull ImageCapture imageCapture, @NonNull FrameEffect effect, @NonNull File file,
             @NonNull ExifCaptureParameters exifParameters) {
         boolean mirrored = mFrontFacing;
-        int quality = getPictureQuality();
+        int quality = stillJpegQuality();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
                 onBurstShutter();
@@ -2273,7 +2273,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void takeDrawnPicture(@NonNull ImageCapture imageCapture,
             @NonNull FrameEffect effect, @NonNull File file, long operationId) {
         boolean mirrored = mFrontFacing;
-        int quality = getPictureQuality();
+        int quality = stillJpegQuality();
         ExifCaptureParameters exifParameters = exifCaptureParameters();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
@@ -4059,7 +4059,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setTargetRotation(getTargetRotation())
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(captureMode)
-                .setJpegQuality(getPictureQuality());
+                .setJpegQuality(stillJpegQuality());
         // Checked against this camera as well as on request, since the lens may have changed.
         if (format == CameraView.PictureFormat.ULTRA_HDR && writesUltraHdr(cameraInfo)) {
             builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR);
@@ -4121,7 +4121,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setTargetRotation(getTargetRotation())
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setJpegQuality(getPictureQuality())
+                .setJpegQuality(stillJpegQuality())
                 .build();
     }
 
@@ -4232,7 +4232,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraView.PictureFormat before = getPictureFormat();
         super.setPictureFormat(format);
         if (getPictureFormat() != before) {
-            // The format belongs to the use case, not to a capture.
+            // The format belongs to the use case, not to a capture. So does the JPEG's quality,
+            // which is the highest for a picture that is to be encoded as HEIF.
             rebindConfiguration();
         }
     }

@@ -1,5 +1,6 @@
-package com.xlythe.view.camera.edit;
+package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -7,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.Image;
 
@@ -16,6 +18,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 
 /**
@@ -134,5 +138,46 @@ public class HeifEncoderTest {
         assertEquals(0, grid.tileHeight % 2);
         assertTrue(grid.tileWidth <= HeifEncoder.TILE);
         assertTrue(grid.tileHeight <= HeifEncoder.TILE);
+    }
+
+    /**
+     * A JPEG read a band at a time gives the encoder the same tiles as the picture decoded
+     * whole, at the edges too, where a tile reaches past the picture.
+     */
+    @Test
+    public void aJpegReadInBandsGivesTheSameTiles() throws Exception {
+        int width = 700;
+        int height = 530;
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                bitmap.setPixel(x, y, Color.rgb(x % 256, y % 256, (x + y) % 256));
+            }
+        }
+        File jpeg = File.createTempFile("bands", ".jpg");
+        jpeg.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(jpeg)) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, out));
+        }
+        Bitmap decoded = BitmapFactory.decodeFile(jpeg.getPath());
+
+        HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+        int[] whole = new int[grid.tileWidth * grid.tileHeight];
+        int[] banded = new int[whole.length];
+        try (HeifEncoder.JpegPixels pixels = new HeifEncoder.JpegPixels(jpeg)) {
+            assertEquals(width, pixels.width());
+            assertEquals(height, pixels.height());
+            for (int row = 0; row < grid.rows; row++) {
+                for (int column = 0; column < grid.columns; column++) {
+                    int left = column * grid.tileWidth;
+                    int top = row * grid.tileHeight;
+                    HeifEncoder.readTile(decoded, left, top, grid.tileWidth, grid.tileHeight,
+                            whole);
+                    HeifEncoder.readTile(pixels, left, top, grid.tileWidth, grid.tileHeight,
+                            banded);
+                    assertArrayEquals("tile " + column + ", " + row, whole, banded);
+                }
+            }
+        }
     }
 }

@@ -57,6 +57,9 @@ final class MediaStoreSaver {
     @VisibleForTesting
     static final String MIME_TYPE_JPEG = "image/jpeg";
 
+    /** What HEIF pictures are filed as. */
+    static final String MIME_TYPE_HEIC = "image/heic";
+
     /** What every video is filed as. */
     private static final String MIME_TYPE_MP4 = "video/mp4";
 
@@ -103,15 +106,34 @@ final class MediaStoreSaver {
         });
     }
 
-    /** The type a file is filed as, which follows its extension so a DNG is never a JPEG. */
+    /**
+     * The type a file is filed as, which follows its extension so a DNG is never a JPEG. A
+     * {@code .heic} file is filed as a HEIF only if it is one: a picture that couldn't be
+     * encoded stays the camera's JPEG.
+     */
     @VisibleForTesting
     @NonNull
     static String mimeType(@NonNull File file, boolean isVideo) {
         if (isVideo) {
             return MIME_TYPE_MP4;
         }
-        return file.getName().toLowerCase(Locale.US).endsWith(".dng")
-                ? MIME_TYPE_DNG : MIME_TYPE_JPEG;
+        String name = file.getName().toLowerCase(Locale.US);
+        if (name.endsWith(".dng")) {
+            return MIME_TYPE_DNG;
+        }
+        if ((name.endsWith(".heic") || name.endsWith(".heif")) && isHeif(file)) {
+            return MIME_TYPE_HEIC;
+        }
+        return MIME_TYPE_JPEG;
+    }
+
+    /** Whether a file is a HEIF, by its first bytes. */
+    private static boolean isHeif(@NonNull File file) {
+        try {
+            return MediaTags.open(file).getFormat() == MediaTags.FORMAT_HEIF;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /**

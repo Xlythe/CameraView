@@ -284,6 +284,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
     // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
     val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    // HEIF pictures, about half a JPEG's size, where the device can encode them.
+    val heifSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.HEIF) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
@@ -444,33 +446,55 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            // The picture formats, each turning the others off, on a row of their own so the
+            // controls below keep their room.
+            if (rawSupported || hdrSupported || heifSupported) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (rawSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                                })
+                            Text("RAW", color = Color.White)
+                        }
+                    }
+                    if (hdrSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                                })
+                            Text("HDR", color = Color.White)
+                        }
+                    }
+                    if (heifSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.HEIF,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.HEIF else PictureFormat.JPEG
+                                })
+                            Text("HEIF", color = Color.White)
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (rawSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
-                            })
-                        Text("RAW", color = Color.White)
-                    }
-                }
-                if (hdrSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
-                            })
-                        Text("HDR", color = Color.White)
-                    }
-                }
                 if (slowMotionFrameRates.isNotEmpty()) {
                     // Read when a recording starts, so it is fixed while one is under way.
                     TextButton(

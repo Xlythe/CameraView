@@ -141,6 +141,13 @@ public abstract class ICameraModule {
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
 
+    /**
+     * The files of the pictures being taken as HEIF, by path. Each is written as the camera's
+     * JPEG, then rewritten as it is handed over. Marked as the picture is taken, so changing the
+     * format meanwhile doesn't change it. Touched on the main thread only.
+     */
+    private final Set<String> mHeifPictures = new HashSet<>();
+
     public ICameraModule(CameraView view) {
         mView = view;
         mPreviewTransition = new PreviewTransition(view::setTransform,
@@ -306,6 +313,21 @@ public abstract class ICameraModule {
                     + " picture has no clip");
         }
         return begun;
+    }
+
+    /**
+     * Notes the format of a picture about to be taken into a file: one taken as HEIF is
+     * rewritten from the camera's JPEG once it is written.
+     */
+    @MainThread
+    void beginPicture(@NonNull File file) {
+        if (getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)) {
+            mHeifPictures.add(file.getPath());
+        } else {
+            // A file named again, as takePicture(File) may be, is a new picture.
+            mHeifPictures.remove(file.getPath());
+        }
     }
 
     @NonNull
@@ -630,8 +652,9 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        File heif = mHeifPictures.remove(file.getPath()) ? file : null;
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(files, () -> {
+        attachAmbientConditions(files, heif, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
             if (motionPhotos != null
                     && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -842,7 +865,7 @@ public abstract class ICameraModule {
      */
     @NonNull
     private Runnable videoConfirmation(@Nullable File file) {
-        return () -> attachAmbientConditions(Collections.singletonList(file),
+        return () -> attachAmbientConditions(Collections.singletonList(file), null,
                 () -> mView.showVideoConfirmation(file));
     }
 
@@ -1070,14 +1093,15 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Records the conditions a capture was taken in, from the ambient sensors, in each of its
-     * files that can keep them, then hands the capture on, on the main thread.
+     * Rewrites a picture taken as HEIF from the camera's JPEG, and records the conditions a
+     * capture was taken in, from the ambient sensors, in each of its files that can keep them,
+     * then hands the capture on, on the main thread.
      *
-     * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
-     * thread of its own rather than the main one, one capture at a time and in the order they
-     * arrived. A device with none of the sensors leaves the files as they are and hands the
-     * capture on at once, unless one before it is still being written, which it waits behind
-     * to keep the order.</p>
+     * <p>A HEIF is encoded, and a picture gains an XMP segment, which rewrites the file, so the
+     * writing is done on a thread of its own rather than the main one, one capture at a time
+     * and in the order they arrived. A JPEG on a device with none of the sensors is left as it
+     * is and handed on at once, unless one before it is still being written, which it waits
+     * behind to keep the order.</p>
      *
      * <p>It runs on the thread the capture is handed over on, which is the main one, and has no
      * thread annotation of its own. A video is handed over from inside the recorder's
@@ -1085,14 +1109,20 @@ public abstract class ICameraModule {
      * here would fail every backend's video path. A picture's hand-off is held to the main
      * thread by the view's own {@code showImageConfirmation}.</p>
      */
-    private void attachAmbientConditions(@NonNull List<File> files, @NonNull Runnable then) {
+    private void attachAmbientConditions(@NonNull List<File> files, @Nullable File heif,
+            @NonNull Runnable then) {
         AmbientConditions conditions = getAmbientConditions();
-        if (conditions == null && mPendingAmbientWrites.get() == 0) {
+        if (conditions == null && heif == null && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
+        int quality = getPictureQuality();
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
+            // Only a device that can encode one marks a picture as HEIF.
+            if (heif != null && Build.VERSION.SDK_INT >= 28) {
+                HeifPictures.rewrite(heif, quality);
+            }
             writeAmbientConditions(files, conditions);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
@@ -1270,6 +1300,9 @@ public abstract class ICameraModule {
 
     /** The JPEG quality every backend is asked for unless the app says otherwise. */
     public static final int DEFAULT_PICTURE_QUALITY = 95;
+
+    /** The quality of a JPEG that is to be encoded as HEIF: the highest. */
+    private static final int HEIF_SOURCE_QUALITY = 100;
 
     /**
      * How hard a still capture is compressed, from 1 to 100.
@@ -1486,8 +1519,15 @@ public abstract class ICameraModule {
         return mColorSpace;
     }
 
-    /** Whether this camera can write pictures in a given format. JPEG it always can. */
+    /**
+     * Whether this camera can write pictures in a given format. JPEG it always can, and HEIF
+     * wherever the device has an HEVC encoder to rewrite the JPEG with, in sRGB: the encoder
+     * takes the JPEG's colours as sRGB, so a wide-gamut picture stays a JPEG.
+     */
     public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+        if (format == CameraView.PictureFormat.HEIF) {
+            return getColorSpace() == CameraView.ColorSpace.SRGB && HeifPictures.isSupported();
+        }
         return format == CameraView.PictureFormat.JPEG;
     }
 
@@ -1501,6 +1541,29 @@ public abstract class ICameraModule {
 
     public CameraView.PictureFormat getPictureFormat() {
         return mPictureFormat;
+    }
+
+    /**
+     * The quality the camera's JPEG is written at: the highest where it is to be encoded as
+     * HEIF, so the picture is compressed at the picture quality once, and otherwise the picture
+     * quality.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public int stillJpegQuality() {
+        return getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)
+                ? HEIF_SOURCE_QUALITY : getPictureQuality();
+    }
+
+    /**
+     * The format the camera itself writes a picture in: HEIF is the camera's JPEG, rewritten
+     * once written, so switching between the two needs no new session.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    protected static CameraView.PictureFormat capturedFormat(
+            @NonNull CameraView.PictureFormat format) {
+        return format == CameraView.PictureFormat.HEIF ? CameraView.PictureFormat.JPEG : format;
     }
 
     /**
