@@ -42,7 +42,6 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
-import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
@@ -399,7 +398,9 @@ public class PhotoModeTest {
     }
 
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        // Also waits for the devices closing on their own thread, which a lens switch opens the
+        // next lens after.
+        FakeCamera2.idleMainLooper();
     }
 
     /** A stream whose frames go nowhere. */
