@@ -165,6 +165,33 @@ public class ProAudioCamera2Test {
         settle();
     }
 
+    /**
+     * Whether the sound goes apart is known before a recording starts, so a pause can be refused
+     * up front, and holds while it runs. A time-lapse records no sound, so none apart.
+     */
+    @Test
+    public void theSoundGoingApartIsKnownBeforeTheRecording() {
+        module.open();
+        settle();
+        assertFalse(module.recordsSoundApart());
+
+        cameraView.setAudioGain(-6f);
+        assertTrue("the next recording's sound goes apart", module.recordsSoundApart());
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsSoundApart());
+        module.stopRecording();
+        settle();
+
+        module.setTimeLapseSpeed(10);
+        assertFalse("a time-lapse has no sound", module.recordsSoundApart());
+        module.startRecording(output);
+        settle();
+        assertFalse(module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+    }
+
     /** A recording that fails lets the sound it was recording apart go. */
     @Test
     public void aFailedRecordingLetsTheSoundGo() {
