@@ -1160,6 +1160,51 @@ public abstract class ICameraModule {
     }
 
     /**
+     * How much of each pause MediaRecorder keeps in its file, in nanoseconds: 30 ms. It moves the
+     * frames after a pause back by the pause less that much, so their times cannot meet those
+     * before it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public static final long MEDIA_RECORDER_PAUSE_KEPT_NS = 30_000_000L;
+
+    /**
+     * Notes that the recorder paused, so the camera's motion from then until it resumes is left
+     * out, as its frames are. Each backend reads the clock just before it tells its recorder to
+     * pause, and calls this once the recorder has taken the pause.
+     *
+     * @param pausedNs when the recorder was told to pause, on the elapsed-realtime clock, as
+     *     {@link android.os.SystemClock#elapsedRealtimeNanos} reads it
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderPaused(long pausedNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderPaused(pausedNs);
+        }
+    }
+
+    /**
+     * Notes that the recorder resumed, so the camera's motion from then on is moved back as its
+     * frames are. Each backend reads the clock just before it tells its recorder to resume, and
+     * calls this once the recorder has resumed.
+     *
+     * @param resumedNs when the recorder was told to resume, on the elapsed-realtime clock, as
+     *     {@link android.os.SystemClock#elapsedRealtimeNanos} reads it
+     * @param keptNs how much of the pause the recorder keeps in its file, in nanoseconds:
+     *     {@link #MEDIA_RECORDER_PAUSE_KEPT_NS} for MediaRecorder, and 0 for a recorder that
+     *     leaves out all of it
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderResumed(long resumedNs, long keptNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderResumed(resumedNs, keptNs);
+        }
+    }
+
+    /**
      * Notes that the recorder ended on its own at a duration or size limit, so the stop that
      * follows says nothing about its last frame.
      */
