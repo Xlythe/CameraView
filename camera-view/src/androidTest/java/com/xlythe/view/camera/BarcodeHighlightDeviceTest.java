@@ -368,7 +368,7 @@ public final class BarcodeHighlightDeviceTest {
     private static void assertOnScreenBeside(@NonNull Placement placement) {
         assertEquals(3, placement.count);
         float radius = ActionButtons.SIZE_DP * placement.density / 2f;
-        float margin = BarcodeHighlight.ACTION_MARGIN_DP * placement.density;
+        float margin = ActionButtons.MARGIN_DP * placement.density;
         assertTrue("beside the code, not over it: side " + placement.side,
                 placement.side != ActionLayout.OVER);
         assertTrue("the safe area is inside the view: " + placement.safe,
