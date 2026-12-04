@@ -36,10 +36,11 @@ import java.text.NumberFormat;
  * appearance, the theme's {@code textAppearanceLarge} unless the layout names another, at a size
  * set by the preview rather than the appearance, with a soft shadow so it reads on any scene.</p>
  *
- * <p>It is drawn in the library's visual language: the number as light, with a glow in its own
- * colour that blooms as each second starts. Each number settles in on the shared spring and lets
- * go as the next is due, and the last second ticks once. With the system's animations off, the
- * number simply shows for its second.</p>
+ * <p>It is drawn in the library's visual language, as quietly as the focus reticle: the number as
+ * light, its edge softened by a faint glow in its own colour that brightens a little as each
+ * second starts. Each number settles in on the shared spring and lets go as the next is due, and
+ * the last second ticks once. With the system's animations off, the number simply shows for its
+ * second.</p>
  */
 final class CountdownView extends View {
     /** How long one number takes to come and go. */
@@ -70,14 +71,20 @@ final class CountdownView extends View {
     /** How long a number takes to settle in: half the shared pull, as a second is short. */
     private static final float ENTER_MILLIS = Motion.MORPH_MILLIS / 2f;
 
-    /** How opaque the glow round the number is. */
-    private static final float GLOW_ALPHA = 0.45f;
+    /**
+     * How wide the glow round the number is before it is blurred: just past its edge, so it
+     * softens the edge rather than lighting the scene round it, as the focus reticle's does.
+     */
+    private static final float GLOW_DP = 3f;
+
+    /** How opaque the glow round the number is: a count, not a light. */
+    private static final float GLOW_ALPHA = 0.25f;
 
     /** How wide the bloom as a second starts is in time, after it starts, in ms. */
     private static final float BLOOM_MILLIS = 170f;
 
-    /** How much brighter the glow is as a second starts. */
-    private static final float BLOOM_GLOW = 0.8f;
+    /** How much brighter the glow is as a second starts, as much as the reticle's at a lock. */
+    private static final float BLOOM_GLOW = 0.5f;
 
     /** The number's colour when the text appearance has none. */
     @ColorInt
@@ -242,7 +249,7 @@ final class CountdownView extends View {
         float glow = GLOW_ALPHA * shown * (1f + BLOOM_GLOW * bloom);
         mPaint.getTextPath(text, 0, text.length(), centreX, baseline, mGlyphs);
         mGlyphs.computeBounds(mBounds, false);
-        mLight.drawPathGlow(canvas, mGlyphs, mBounds, mColor, dp(LightLine.EDGE_GLOW_DP), glow);
+        mLight.drawPathGlow(canvas, mGlyphs, mBounds, mColor, dp(GLOW_DP), glow);
         canvas.drawText(text, centreX, baseline, mPaint);
         if (mFrozenTime < 0) {
             ViewCompat.postInvalidateOnAnimation(this);

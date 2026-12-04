@@ -22,11 +22,12 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * How the count looks in the library's visual language: the number settling in from larger, with
- * nothing drawn round it, the last second's tick, and the number standing still with animations
- * off.
+ * nothing drawn round it and only a faint glow at its edge, the last second's tick, and the number
+ * standing still with animations off.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
@@ -69,6 +70,32 @@ public class CountdownLookTest {
     }
 
     @Test
+    public void aSecondGlowsOnlyFaintlyPastTheNumber() {
+        ReflectionHelpers.setField(countdown, "mColor", Color.WHITE);
+        countdown.show(8);
+        // Faded in, with the second's bloom still bright: the brightest the glow gets.
+        countdown.freezeAt(135);
+
+        Bitmap drawn = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888);
+        drawn.eraseColor(Color.BLACK);
+        countdown.draw(new Canvas(drawn));
+
+        // The number's left edge, across its middle.
+        int edge = -1;
+        for (int x = 0; x < 400 && edge < 0; x++) {
+            if (brightest(drawn.getPixel(x, 200)) > 0xC0) {
+                edge = x;
+            }
+        }
+        assertTrue("the number shows", edge > 0);
+        float density = countdown.getResources().getDisplayMetrics().density;
+        int nearby = brightest(drawn.getPixel(edge - Math.round(3 * density), 200));
+        int beyond = brightest(drawn.getPixel(edge - Math.round(7 * density), 200));
+        assertTrue("3 dp out, a faint glow: " + nearby, nearby < 0x20);
+        assertTrue("7 dp out, none: " + beyond, beyond < 0x08);
+    }
+
+    @Test
     public void onlyTheLastSecondTicks() {
         countdown.show(3);
         countdown.show(2);
@@ -86,6 +113,11 @@ public class CountdownLookTest {
         countdown.show(8);
 
         assertTrue("shown in full from the start of its second", inkedInTheMiddle());
+    }
+
+    /** The brightest of a colour's channels. */
+    private static int brightest(int colour) {
+        return Math.max(Color.red(colour), Math.max(Color.green(colour), Color.blue(colour)));
     }
 
     /** How wide what is drawn is, in pixels, across the middle of the view. */
