@@ -44,6 +44,12 @@
                 android:layout_height="match_parent"
                 camera:quality="high" />
 
+            <!-- Around the subject a tap on the preview follows -->
+            <com.xlythe.sample.camera.SubjectBox
+                android:id="@+id/subject_box"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
             <!-- Feature toggles, each shown by MainFragment where the camera can do it -->
             <LinearLayout
                 android:id="@+id/feature_bar"
@@ -121,6 +127,37 @@
                     android:layout_width="200dp"
                     android:layout_height="48dp"
                     android:contentDescription="@string/exposure_compensation_description" />
+
+                <!-- Steps through white balance: auto, the camera's presets, then a few temperatures -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/white_balance"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <!-- Pro controls, shown where the camera exposes as told: ISO and shutter steps -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/iso"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/shutter"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
 
             </LinearLayout>
 
