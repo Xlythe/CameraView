@@ -84,9 +84,9 @@ public class TimeLapseRecordingTest {
     @Test
     public void aTimeLapseIsDrawnByARendererOfItsOwn() {
         assertEquals(RecordingPath.RECORDING_RENDERER,
-                VideoSession.recordingPath(false, false, true, true));
-        assertEquals(RecordingPath.EFFECT, VideoSession.recordingPath(true, false, true, true));
-        assertEquals(RecordingPath.CAMERA, VideoSession.recordingPath(false, false, false, true));
+                VideoSession.recordingPath(false, false, true, true, false));
+        assertEquals(RecordingPath.EFFECT, VideoSession.recordingPath(true, false, true, true, false));
+        assertEquals(RecordingPath.CAMERA, VideoSession.recordingPath(false, false, false, true, false));
     }
 
     /**

@@ -1,0 +1,256 @@
+package com.xlythe.view.camera.v2;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.MediaRecorder;
+import android.util.Size;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
+import com.xlythe.view.camera.v2.VideoSession.RecordingPath;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.ShadowMediaCodecList;
+
+import java.io.File;
+import java.lang.reflect.Field;
+
+/**
+ * A Camera2 recording through a view whose shape the camera has no size for is cut to the view's
+ * shape, as CameraX's view port cuts it: drawn by a renderer at a size the camera does not list.
+ *
+ * <p>The back camera writes 1920x1080, 1280x720 and 640x480, turned a quarter to stand upright, so
+ * a phone-shaped view 1080x1920 needs no cut, a 20:9 view does, and so does a landscape view on a
+ * TV while the device is upright. What the encoder is drawn is checked in {@code GlMathTest} and
+ * on a device, in {@code PresentationDeviceTest}.</p>
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 37}, shadows = {ShadowCallbackCameraCaptureSession.class},
+        qualifiers = "w360dp-h800dp-xxxhdpi")
+public class RecordingCropTest {
+    /** The view recorded through, laid out at the shape a test gives it. */
+    private FakeCamera2.TestCameraView cameraView;
+    /** The backend under test. */
+    private Camera2Module module;
+    /** Where a recording goes. */
+    private File output;
+
+    @Before
+    public void setUp() {
+        ShadowMediaCodecList.reset();
+        FakeCamera2.addBackAndFrontCameras(RuntimeEnvironment.getApplication());
+        output = new File(RuntimeEnvironment.getApplication().getCacheDir(), "crop-test.mp4");
+    }
+
+    @After
+    public void tearDown() {
+        if (module != null) {
+            module.close();
+            FakeCamera2.idleMainLooper();
+        }
+        if (cameraView != null) {
+            cameraView.release();
+        }
+        ShadowMediaCodecList.reset();
+        if (output.exists() && !output.delete()) {
+            output.deleteOnExit();
+        }
+    }
+
+    /** A cut needs a renderer, since the camera writes only the sizes it lists. */
+    @Test
+    public void aCutRecordingIsDrawnByARenderer() {
+        assertEquals(RecordingPath.RECORDING_RENDERER,
+                VideoSession.recordingPath(false, false, true, false, true));
+        assertEquals("without GL it stays whole, on the camera",
+                RecordingPath.CAMERA, VideoSession.recordingPath(false, false, false, false, true));
+        assertEquals(RecordingPath.EFFECT,
+                VideoSession.recordingPath(true, false, true, false, true));
+    }
+
+    /** A full-screen 20:9 view records 9:20 upright: 1920x864 as the camera's frame lies. */
+    @Test
+    public void aRecordingThroughATallViewIsCutToItsShape() throws Exception {
+        record(1080, 2400);
+
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
+        assertEquals(new Size(1920, 864), recordedSize());
+        assertEquals(new Size(1920, 864), recorderSize());
+    }
+
+    /**
+     * A landscape view with the device upright, as on a TV, records the middle of the upright
+     * frame: 608x1080 as the frame lies, shown 1080x608.
+     */
+    @Test
+    public void aRecordingThroughALandscapeViewWhileUprightIsCutToIt() throws Exception {
+        record(1280, 720);
+
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
+        assertEquals(new Size(608, 1080), recordedSize());
+        assertEquals(new Size(608, 1080), recorderSize());
+    }
+
+    /** A front recording, already drawn to be mirrored, is cut too. */
+    @Test
+    public void aFrontRecordingIsCutToo() throws Exception {
+        cameraView = FakeCamera2.laidOutCameraView(RuntimeEnvironment.getApplication(), 1080, 2400);
+        module = new Camera2Module(cameraView);
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        startRecording();
+
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
+        assertEquals(new Size(1920, 864), recorderSize());
+    }
+
+    /** A view the shape of the camera's frame needs no cut, so the camera writes the file. */
+    @Test
+    public void aRecordingThroughAViewOfTheFramesShapeStaysOnTheCamera() throws Exception {
+        record(1080, 1920);
+
+        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(new Size(1920, 1080), recordedSize());
+        assertEquals(new Size(1920, 1080), recorderSize());
+    }
+
+    /** Matching off, the recording is the camera's whole frame. */
+    @Test
+    public void withMatchingOffTheRecordingIsWhole() throws Exception {
+        cameraView = FakeCamera2.laidOutCameraView(RuntimeEnvironment.getApplication(), 1080, 2400);
+        module = new Camera2Module(cameraView);
+        module.setMatchPreviewAspectRatio(false);
+        startRecording();
+
+        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(cameraSize(), recorderSize());
+    }
+
+    /** Where GL will not run, the recording goes ahead on the camera, whole. */
+    @Test
+    @Config(shadows = {ShadowUnavailableEgl.class})
+    public void whereGlWillNotRunTheRecordingIsWhole() throws Exception {
+        record(1080, 2400);
+
+        assertTrue(module.isRecording());
+        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(cameraSize(), recorderSize());
+    }
+
+    /** Each side of the cut is rounded down to a multiple the encoder takes. */
+    @Test
+    public void eachSideIsRoundedDownToWhatTheEncoderTakes() throws Exception {
+        givenAnAvcEncoderAligned(16);
+
+        record(1280, 720);
+
+        assertEquals(new Size(608, 1072), recorderSize());
+    }
+
+    /** Where no encoder says, each side is even, which every encoder takes. */
+    @Test
+    public void withNoEncoderListedEachSideIsEven() {
+        assertEquals(new Size(2, 2),
+                VideoSession.VideoSurface.encoderAlignment(MediaFormat.MIMETYPE_VIDEO_AVC));
+    }
+
+    /** The encoder for the recorder's type of video says what it takes. */
+    @Test
+    public void theEncodersOwnAlignmentIsRead() {
+        givenAnAvcEncoderAligned(16);
+
+        assertEquals(new Size(16, 16),
+                VideoSession.VideoSurface.encoderAlignment(MediaFormat.MIMETYPE_VIDEO_AVC));
+        assertEquals("another type's encoder says nothing of it", new Size(2, 2),
+                VideoSession.VideoSurface.encoderAlignment(MediaFormat.MIMETYPE_VIDEO_HEVC));
+        assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC,
+                VideoSession.VideoSurface.videoMimeType(MediaRecorder.VideoEncoder.H264));
+        assertEquals(MediaFormat.MIMETYPE_VIDEO_HEVC,
+                VideoSession.VideoSurface.videoMimeType(MediaRecorder.VideoEncoder.HEVC));
+    }
+
+    private void record(int width, int height) {
+        cameraView = FakeCamera2.laidOutCameraView(RuntimeEnvironment.getApplication(), width,
+                height);
+        module = new Camera2Module(cameraView);
+        startRecording();
+    }
+
+    private void startRecording() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertTrue("the recording should have started", module.isRecording());
+    }
+
+    /** An AVC encoder whose frames' sides are multiples of {@code alignment}. */
+    private static void givenAnAvcEncoderAligned(int alignment) {
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_AVC);
+        format.setString("alignment", alignment + "x" + alignment);
+        MediaCodecInfo.CodecProfileLevel baseline = new MediaCodecInfo.CodecProfileLevel();
+        baseline.profile = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline;
+        baseline.level = MediaCodecInfo.CodecProfileLevel.AVCLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.avc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {baseline})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+    }
+
+    /** The session the module is recording through. */
+    private VideoSession session() throws ReflectiveOperationException {
+        Object session = field(Camera2Module.class, module, "mActiveSession");
+        assertTrue("expected a VideoSession, not " + session, session instanceof VideoSession);
+        return (VideoSession) session;
+    }
+
+    private VideoSession.VideoSurface videoSurface() throws ReflectiveOperationException {
+        return (VideoSession.VideoSurface) field(VideoSession.class, session(), "mVideoSurface");
+    }
+
+    /** The size the camera writes the recording's frames at. */
+    private Size cameraSize() throws ReflectiveOperationException {
+        VideoSession.VideoSurface surface = videoSurface();
+        return new Size(surface.getWidth(), surface.getHeight());
+    }
+
+    /** The size the session says the recorder writes. */
+    private Size recordedSize() throws ReflectiveOperationException {
+        return videoSurface().getRecordedSize();
+    }
+
+    /** The size the recorder was told to write. */
+    private Size recorderSize() throws ReflectiveOperationException {
+        MediaRecorder recorder = (MediaRecorder) field(VideoSession.VideoSurface.class,
+                videoSurface(), "mMediaRecorder");
+        return new Size(Shadows.shadowOf(recorder).getVideoWidth(),
+                Shadows.shadowOf(recorder).getVideoHeight());
+    }
+
+    private static Object field(Class<?> owner, Object instance, String name)
+            throws ReflectiveOperationException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(instance);
+    }
+}

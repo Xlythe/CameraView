@@ -1340,7 +1340,9 @@ fun Camera(
  * @param maxVideoSize The maximum video size in bytes.
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
- * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio.
+ * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API a recording
+ *  keeps the size the camera writes, because the camera feeds the recorder directly.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an
