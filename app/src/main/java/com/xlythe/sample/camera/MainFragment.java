@@ -4,6 +4,7 @@ import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -218,6 +219,19 @@ public class MainFragment extends CameraFragment {
         // Heard for a pinch as well as for a tap on a preset, so the highlight follows the zoom
         // however it got there.
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
+        // A tap follows what it lands on, as a phone's camera app does, with a box around it.
+        SubjectBox subjectBox = view.findViewById(R.id.subject_box);
+        mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull RectF bounds) {
+                subjectBox.show(bounds);
+            }
+
+            @Override
+            public void onSubjectLost() {
+                subjectBox.hide();
+            }
+        });
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         // Through the toggle, so that it shows which lens is in use.
         CompoundButton toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
