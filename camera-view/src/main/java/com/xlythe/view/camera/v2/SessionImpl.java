@@ -17,8 +17,11 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -44,6 +47,12 @@ abstract class SessionImpl implements Camera2Module.Session {
     static final Size SIZE_480P = new Size(640, 480);
 
     private final Camera2Module mCamera2Module;
+
+    /** A frame at 30 frames a second, in nanoseconds. */
+    static final long THIRTIETH_NANOS = 33_333_333L;
+
+    /** The longest a preview frame is exposed for a manual exposure: a fifteenth of a second. */
+    static final long PREVIEW_FRAME_NANOS = 66_666_667L;
 
     @Nullable
     MeteringRectangle mMeteringRectangle;
@@ -151,8 +160,9 @@ abstract class SessionImpl implements Camera2Module.Session {
     @Nullable
     CameraCaptureSession.CaptureCallback repeatingCallback() {
         boolean locked = mCamera2Module.isExposureLocked();
+        boolean results = mCamera2Module.wantsFrameResults();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
-                && !tracksExposure() && !locked) {
+                && !tracksExposure() && !locked && !results) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -166,6 +176,9 @@ abstract class SessionImpl implements Camera2Module.Session {
                     mCamera2Module.onFacesCaptured(result);
                 }
                 mCamera2Module.onFocusCaptured(result);
+                if (results) {
+                    mCamera2Module.onFrameResult(result);
+                }
                 onPreviewCaptured(result);
                 if (locked && !mLockHeard) {
                     mLockHeard = reportExposureLock(result);
@@ -281,6 +294,33 @@ abstract class SessionImpl implements Camera2Module.Session {
     }
 
     /**
+     * Exposes at the app's ISO and for its exposure time, with the camera's automatic exposure
+     * off, where the app set either. A frame of a preview or a recording can't take longer than
+     * it is shown, so it is held to {@code maxFrameNanos}, the ISO making up the light, and runs
+     * at 30 frames a second where its exposure allows.
+     *
+     * @param maxFrameNanos the longest a frame may be exposed, or 0 for a picture, which takes as
+     *     long as the app asked
+     */
+    void applyManualExposure(@NonNull CaptureRequest.Builder builder, long maxFrameNanos) {
+        ManualExposure exposure = mCamera2Module.manualExposure(maxFrameNanos);
+        if (exposure == null) {
+            return;
+        }
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso);
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.exposureTimeNanos);
+        builder.set(CaptureRequest.SENSOR_FRAME_DURATION, maxFrameNanos <= 0
+                ? exposure.exposureTimeNanos
+                : Math.max(exposure.exposureTimeNanos, THIRTIETH_NANOS));
+        if (maxFrameNanos <= 0 && !isTorchLit() && hasFlash()
+                && getFlash() == CameraView.Flash.ON) {
+            // With auto-exposure off, the flash fires only when the request itself asks.
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE);
+        }
+    }
+
+    /**
      * Applies exposure compensation, on every request so that a still and a recording are exposed
      * as the preview was.
      */
@@ -288,6 +328,48 @@ abstract class SessionImpl implements Camera2Module.Session {
         Integer index = mCamera2Module.getRequestedExposureCompensation();
         if (index != null) {
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, index);
+        }
+    }
+
+    /**
+     * Balances white as the app asked, on every request so that a still and a recording are
+     * coloured as the preview was. Asking for nothing leaves it to the camera.
+     */
+    void applyWhiteBalance(@NonNull CaptureRequest.Builder builder) {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        if (characteristics == null) {
+            return;
+        }
+        WhiteBalanceRequest request = WhiteBalanceRequest.of(characteristics,
+                mCamera2Module.getWhiteBalance(), mCamera2Module.getColorTemperature(),
+                mCamera2Module.getColorTint());
+        if (request == null) {
+            return;
+        }
+        builder.set(CaptureRequest.CONTROL_AWB_MODE, request.awbMode);
+        if (request.colorCorrectionMode != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, request.colorCorrectionMode);
+        }
+        if (request.gains != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, request.gains);
+        }
+        if (request.transform != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, request.transform);
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            applyColorTemperature(builder, request);
+        }
+    }
+
+    @RequiresApi(36)
+    private static void applyColorTemperature(@NonNull CaptureRequest.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        if (request.colorTemperature != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
+                    request.colorTemperature);
+        }
+        if (request.colorTint != null) {
+            builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, request.colorTint);
         }
     }
 
@@ -456,8 +538,8 @@ abstract class SessionImpl implements Camera2Module.Session {
         mCamera2Module.showImageConfirmation(file, files);
     }
 
-    void onImageFailed() {
-        mCamera2Module.onImageFailed();
+    void onImageFailed(@NonNull CameraError error) {
+        mCamera2Module.onImageFailed(error);
     }
 
     void onShutter() {
@@ -468,8 +550,8 @@ abstract class SessionImpl implements Camera2Module.Session {
         mCamera2Module.onBurstShutter();
     }
 
-    void onVideoFailed() {
-        mCamera2Module.onVideoFailed();
+    void onVideoFailed(@NonNull CameraError error) {
+        mCamera2Module.onVideoFailed(error);
     }
 
     static abstract class CameraSurface {
@@ -509,16 +591,16 @@ abstract class SessionImpl implements Camera2Module.Session {
             mCameraView.showImageConfirmation(file);
         }
 
-        void onImageFailed() {
-            mCameraView.onImageFailed();
+        void onImageFailed(@NonNull CameraError error) {
+            mCameraView.onImageFailed(error);
         }
 
         void showVideoConfirmation(File file) {
             mCameraView.showVideoConfirmation(file);
         }
 
-        void onVideoFailed() {
-            mCameraView.onVideoFailed();
+        void onVideoFailed(@NonNull CameraError error) {
+            mCameraView.onVideoFailed(error);
         }
 
         /** Whether this surface has been given a size, and so can be asked for one. */
