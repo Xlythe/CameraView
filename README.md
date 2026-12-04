@@ -82,8 +82,11 @@ auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPho
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
 cancels it], gridEnabled [boolean], levelEnabled [boolean], focusDistance [diopters from 0 to
-minimumFocusDistance, or null for autofocus], focusPeakingEnabled [boolean] and focusPeakingColor
-[a colour, or Color.Unspecified for the theme's accent]. Camera also takes frameRenderer
+minimumFocusDistance, or null for autofocus], focusPeakingEnabled [boolean], focusPeakingColor
+[a colour, or Color.Unspecified for the theme's accent], iso [0 for auto, or minIso to maxIso] and
+exposureTime [a Duration from minExposureTime to maxExposureTime, or null for auto]. Camera also
+takes onReadings [CameraReadings: ISO, exposure time, focus distance and colour temperature, for
+a pro readout], frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
 every camera can do all of these, so CameraState below says which this one supports.
 
@@ -323,6 +326,22 @@ if (mCameraView.isManualFocusSupported()) {
 mCameraView.setFocusPeakingEnabled(true);
 // Back to autofocus
 mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
+```
+
+Exposes at an ISO and for a time of your own, as a camera app's pro mode does. Set both for a
+manual exposure, or one, and the other keeps the exposure the camera last metered. A time longer
+than a preview frame is the picture's: the preview makes up the light with ISO.
+```java
+if (mCameraView.isManualExposureSupported()) {
+  mCameraView.setIso(400);
+  mCameraView.setExposureTime(1, TimeUnit.SECONDS);
+}
+mCameraView.setIso(CameraView.ISO_AUTO);
+```
+Reports what the camera exposes at as it frames, at most four times a second, for a readout.
+```java
+mCameraView.setOnCameraReadingsListener(readings ->
+    show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
 ```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to

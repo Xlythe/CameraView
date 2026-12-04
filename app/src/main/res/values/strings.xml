@@ -154,6 +154,12 @@
     <string name="manual_focus">MF</string>
     <!-- What the focus slider is, for accessibility services -->
     <string name="focus_distance_description">Focus distance</string>
+    <string name="iso_auto">ISO auto</string>
+    <string name="iso_value">ISO %1$d</string>
+    <string name="shutter_auto">Shutter auto</string>
+    <string name="shutter_value">1/%1$d s</string>
+    <string name="iso_auto_reading">Auto ISO %1$d</string>
+    <string name="shutter_auto_reading">Auto 1/%1$d s</string>
     <!-- How many times faster than real time the next recording plays back, such as 10x -->
     <string name="speed">%1$dx</string>
     <!-- How many times slower than real time the next recording plays back, such as 1/8x -->

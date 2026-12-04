@@ -37,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
@@ -48,6 +49,9 @@ import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration
 
 private const val TAG = "Camera"
 
@@ -234,7 +238,17 @@ data class CameraState(
      * Whether this camera's focus distances are in diopters. Where it is false they are only
      * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
      */
-    val isFocusDistanceCalibrated: Boolean = false
+    val isFocusDistanceCalibrated: Boolean = false,
+    /** Whether this camera exposes at an ISO and for a time of the app's. */
+    val isManualExposureSupported: Boolean = false,
+    /** The lowest ISO this camera takes, or 0 where it takes none. */
+    val minIso: Int = 0,
+    /** The highest ISO this camera takes, or 0 where it takes none. */
+    val maxIso: Int = 0,
+    /** The shortest exposure time this camera takes, or zero where it takes none. */
+    val minExposureTime: Duration = Duration.ZERO,
+    /** The longest exposure time this camera takes for a picture, or zero where it takes none. */
+    val maxExposureTime: Duration = Duration.ZERO
 )
 
 interface CameraController {
@@ -928,7 +942,12 @@ private fun CameraView.readCameraState(): CameraState {
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
         isManualFocusSupported = isManualFocusSupported,
         minimumFocusDistance = minimumFocusDistance,
-        isFocusDistanceCalibrated = isFocusDistanceCalibrated
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated,
+        isManualExposureSupported = isManualExposureSupported,
+        minIso = minIso,
+        maxIso = maxIso,
+        minExposureTime = getMinExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
+        maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds
     )
 }
 
@@ -1038,6 +1057,9 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
  *  counting down and then once a second, with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param onReadings Receives what the camera exposes at, where it focuses and the colour
+ *  temperature it balances for, for a pro readout: at most four times a second, and only when
+ *  something changed. Null, the default, asks the camera for none of it.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1061,6 +1083,7 @@ fun Camera(
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1121,6 +1144,8 @@ fun Camera(
         focusDistance = settings.focusDistance,
         focusPeakingEnabled = settings.focusPeakingEnabled,
         focusPeakingColor = settings.focusPeakingColor,
+        iso = settings.iso,
+        exposureTime = settings.exposureTime,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1135,6 +1160,7 @@ fun Camera(
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
         onGesture = onGesture,
+        onReadings = onReadings,
         onZoomChanged = { ratio ->
             // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
             // ratio as the view's own and does not push it back.
@@ -1751,6 +1777,8 @@ private fun CameraImpl(
     focusDistance: Float? = null,
     focusPeakingEnabled: Boolean = false,
     focusPeakingColor: Color = Color.Unspecified,
+    iso: Int = CameraView.ISO_AUTO,
+    exposureTime: Duration? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1765,6 +1793,7 @@ private fun CameraImpl(
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
     onGesture: (gesture: Gesture) -> Unit,
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onZoomChanged: (ratio: Float) -> Unit,
 ) {
     // Grab system variables
@@ -1790,6 +1819,12 @@ private fun CameraImpl(
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnReadings by rememberUpdatedState(onReadings)
+    // One listener for the life of the view, so a recomposition doesn't make the camera start
+    // and stop reporting.
+    val readingsListener = remember {
+        CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
+    }
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -2038,6 +2073,14 @@ private fun CameraImpl(
         view.isFocusPeakingEnabled = focusPeakingEnabled
         view.applyFocusPeakingColor(
             if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
+        if (view.iso != iso) {
+            view.iso = iso
+        }
+        val exposureNanos = exposureTime?.inWholeNanoseconds ?: CameraView.EXPOSURE_TIME_AUTO
+        if (view.getExposureTime(TimeUnit.NANOSECONDS) != exposureNanos) {
+            view.setExposureTime(exposureNanos, TimeUnit.NANOSECONDS)
+        }
+        view.setOnCameraReadingsListener(if (onReadings != null) readingsListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

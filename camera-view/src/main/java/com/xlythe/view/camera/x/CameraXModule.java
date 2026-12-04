@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -122,6 +123,7 @@ import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -181,6 +183,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long RECORDING_FINALIZE_TIMEOUT_MILLIS = 10_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
+    /** A frame at 30 frames a second, in nanoseconds. */
+    private static final long THIRTIETH_NANOS = 33_333_333L;
+    /** The longest a frame is exposed for a manual exposure: a fifteenth of a second. */
+    private static final long PREVIEW_FRAME_NANOS = 66_666_667L;
 
     /** Internal CameraX lifecycle states, serialized on the main thread. */
     private enum State { CLOSED, SUSPENDED, WAITING_FOR_PROVIDER, BINDING, OPEN, RECORDING, STOPPING, ERROR }
@@ -290,6 +296,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private VideoCapture<Recorder> mVideoCapture;
     /** Active CameraX recording; cleared only by its Finalize event. */
     @Nullable private Recording mVideoRecording;
+    /** The ISO the camera's own metering last chose, or 0 before it has. Main thread. */
+    private int mMeteredIso;
+    /** The exposure time it last chose, in nanoseconds, or 0 before it has. Main thread. */
+    private long mMeteredTimeNanos;
     /** Output file associated with the active recording. */
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
@@ -1654,6 +1664,92 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         applyRequestOptionsOnMainThread();
     }
 
+    @MainThread
+    @Override protected void onManualExposureChanged() {
+        applyRequestOptionsOnMainThread();
+    }
+
+    /** MANUAL_SENSOR is what takes an ISO, an exposure time and a frame duration of the app's. */
+    @MainThread
+    @Override public boolean isManualExposureSupported() {
+        int[] capabilities = characteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (capabilities != null) {
+            for (int capability : capabilities) {
+                if (capability == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @MainThread
+    @Override public int getMinIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override public int getMaxIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    @MainThread
+    @Override public long getMinExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override public long getMaxExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        // A picture takes the bind's options, which hold every frame to the preview's time.
+        return range == null ? 0 : Math.min(range.getUpper(), PREVIEW_FRAME_NANOS);
+    }
+
+    @Nullable
+    private Range<Integer> isoRange() {
+        return isManualExposureSupported()
+                ? characteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) : null;
+    }
+
+    @Nullable
+    private Range<Long> exposureTimeRange() {
+        return isManualExposureSupported()
+                ? characteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) : null;
+    }
+
+    /** One of the bound camera's camera2 characteristics, or null. */
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private <T> T characteristic(@NonNull CameraCharacteristics.Key<T> key) {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        try {
+            return Camera2CameraInfo.from(camera.getCameraInfo()).getCameraCharacteristic(key);
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            return null;
+        }
+    }
+
+    /** The ISO and exposure time to ask for, held to a preview frame, or null for the camera's. */
+    @Nullable
+    private ManualExposure manualExposure() {
+        Range<Integer> isos = isoRange();
+        Range<Long> times = exposureTimeRange();
+        if (!isExposureManual() || isos == null || times == null) {
+            return null;
+        }
+        float compensation = getExposureCompensation() * getExposureCompensationStep();
+        ManualExposure exposure = ManualExposure.of(getIso(), getExposureTimeNanos(),
+                mMeteredIso, mMeteredTimeNanos, compensation, isos.getLower(), isos.getUpper(),
+                times.getLower(), times.getUpper());
+        return exposure == null ? null : exposure.withinFrame(PREVIEW_FRAME_NANOS, isos.getUpper());
+    }
+
     /**
      * Whether the bound camera can be told a focus distance: it can turn autofocus off, and its
      * lens moves.
@@ -1701,16 +1797,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return closest == null ? 0f : closest;
     }
 
-    /** Whether a bind needs request options of the app's: a lock, or a focus distance. */
+    /**
+     * Whether a bind needs request options of the app's: a lock, a focus distance or a manual
+     * exposure.
+     */
     @MainThread
     private boolean needsRequestOptions() {
-        return isExposureLocked() || isFocusManual();
+        return isExposureLocked() || isFocusManual() || isExposureManual();
     }
 
     /**
-     * Holds or frees auto-exposure and auto white balance on the bound camera, and focuses where
-     * the app asked. CameraX has neither of its own, so they go through Camera2 interop as request
-     * options, which CameraX adds to every request; a rebind applies them again.
+     * Holds or frees auto-exposure and auto white balance on the bound camera, focuses where the
+     * app asked, and exposes as it asked. CameraX has none of these of its own, so they go through
+     * Camera2 interop as one set of request options, which CameraX adds to every request; a rebind
+     * applies them again.
      */
     @MainThread
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
@@ -1730,9 +1830,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE,
                             Math.min(getFocusDistance(), getMinimumFocusDistance()));
         }
+        ManualExposure exposure = manualExposure();
+        if (exposure != null) {
+            // Every request of the bind, a picture's too: CameraX takes one set of options.
+            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,
+                            CaptureRequest.CONTROL_AE_MODE_OFF)
+                    .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
+                    .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME,
+                            exposure.exposureTimeNanos)
+                    .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION,
+                            Math.max(exposure.exposureTimeNanos, THIRTIETH_NANOS));
+        }
         CaptureRequestOptions options = builder.build();
         try {
-            // Set rather than added, so that a focus distance the app has let go of goes too.
+            // Set rather than added, so that options the app has let go of go too.
             ListenableFuture<Void> result = Camera2CameraControl.from(camera.getCameraControl())
                     .setCaptureRequestOptions(options);
             result.addListener(() -> {
@@ -3958,23 +4069,47 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private void applyFaceDetection(
             @NonNull Preview.Builder builder, @Nullable CameraInfo cameraInfo) {
-        if (!mFaceDetectionRequested) {
-            return;
+        Integer mode = mFaceDetectionRequested ? faceDetectMode(cameraInfo) : null;
+        Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
+        if (mode != null) {
+            extender.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mode);
         }
-        Integer mode = faceDetectMode(cameraInfo);
-        if (mode == null) {
-            return;
+        // One callback, since a use case takes one: the faces, and what each frame was exposed
+        // at, which the app's exposure is worked out from and the readings report.
+        boolean faces = mode != null;
+        extender.setSessionCaptureCallback(new CameraCaptureSession.CaptureCallback() {
+            @Override public void onCaptureCompleted(
+                    @NonNull CameraCaptureSession session,
+                    @NonNull CaptureRequest request,
+                    @NonNull TotalCaptureResult result) {
+                if (faces) {
+                    onFacesCaptured(result);
+                }
+                Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+                Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                Float focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
+                Integer temperature = Build.VERSION.SDK_INT >= 36
+                        ? result.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE) : null;
+                mMainHandler.post(() -> onFrameResult(iso, time, focus, temperature));
+            }
+        });
+    }
+
+    /**
+     * Reads a frame's result, on the main thread: what the camera's own metering chose, while it
+     * chooses, for working out an exposure with one half fixed, and the readings for the view.
+     */
+    @MainThread
+    private void onFrameResult(@Nullable Integer iso, @Nullable Long time, @Nullable Float focus,
+            @Nullable Integer temperature) {
+        if (!isExposureManual() && iso != null && time != null) {
+            mMeteredIso = iso;
+            mMeteredTimeNanos = time;
         }
-        new Camera2Interop.Extender<>(builder)
-                .setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mode)
-                .setSessionCaptureCallback(new CameraCaptureSession.CaptureCallback() {
-                    @Override public void onCaptureCompleted(
-                            @NonNull CameraCaptureSession session,
-                            @NonNull CaptureRequest request,
-                            @NonNull TotalCaptureResult result) {
-                        onFacesCaptured(result);
-                    }
-                });
+        if (wantsReadings()) {
+            onCaptureReadings(iso == null ? 0 : iso, time == null ? 0 : time,
+                    focus == null ? Float.NaN : focus, temperature == null ? 0 : temperature);
+        }
     }
 
     /** The richest face detection mode the bound camera supports, or null if it has none. */
