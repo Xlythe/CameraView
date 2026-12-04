@@ -65,6 +65,13 @@ final class ProAudioRecorder {
     /** How long stopping waits for the thread to finish the sound. */
     private static final long STOP_TIMEOUT_MILLIS = 5_000;
 
+    /**
+     * How many seconds of sound the microphone holds for the reading thread. The thread waits on
+     * the encoder, which can stall for half a second while the camera's own encoder starts; a
+     * microphone that fills meanwhile drops sound, and all that follows plays early.
+     */
+    private static final int BUFFER_SECONDS = 2;
+
     /** How often the file's size is checked against its limit, in milliseconds. */
     private static final long LIMIT_CHECK_MILLIS = 500;
 
@@ -213,8 +220,7 @@ final class ProAudioRecorder {
                 if (minimum <= 0) {
                     continue;
                 }
-                // A tenth of a second at least, so a busy moment on the thread drops nothing.
-                int size = Math.max(minimum * 2, rate / 10 * channels * 2);
+                int size = bufferBytes(minimum, rate, channels);
                 // CAMCORDER, as the recorders use: the microphone facing the camera, with
                 // camcorder tuning rather than speech processing.
                 AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.CAMCORDER, rate,
@@ -327,6 +333,15 @@ final class ProAudioRecorder {
         long nowNs = Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
                 : SystemClock.elapsedRealtime() * 1_000_000;
         return nowNs - framesRead * 1_000_000_000L / mSampleRate;
+    }
+
+    /**
+     * The microphone's buffer, in bytes of 16-bit samples: {@link #BUFFER_SECONDS} of sound, or
+     * twice the platform's minimum where that is more.
+     */
+    @VisibleForTesting
+    static int bufferBytes(int minimum, int rate, int channels) {
+        return Math.max(minimum * 2, rate * channels * 2 * BUFFER_SECONDS);
     }
 
     /** Hands the encoder PCM, waiting for room, or the end of the sound. */

@@ -114,6 +114,17 @@ public class ProAudioRecorderTest {
         assertFalse(frames.exists());
     }
 
+    /**
+     * The microphone holds two seconds, so the encoder stalling while the camera's encoder starts
+     * loses no sound; a platform minimum above that wins.
+     */
+    @Test
+    public void theMicrophoneHoldsTwoSeconds() {
+        assertEquals(48_000 * 2 * 2 * 2, ProAudioRecorder.bufferBytes(3_840, 48_000, 2));
+        assertEquals(44_100 * 2 * 2, ProAudioRecorder.bufferBytes(1_792, 44_100, 1));
+        assertEquals(800_000, ProAudioRecorder.bufferBytes(400_000, 48_000, 2));
+    }
+
     /** Sound that never got its decoder configuration is not written into the movie. */
     @Test
     public void soundWithoutAConfigurationIsLeftOut() throws Exception {
