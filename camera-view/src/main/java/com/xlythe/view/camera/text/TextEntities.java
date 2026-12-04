@@ -91,7 +91,11 @@ public final class TextEntities {
     @AnyThread
     public static void extract(@NonNull Context context, @NonNull String text,
             @NonNull Callback callback) {
-        if (sEngine != null || isAvailable() || Build.VERSION.SDK_INT < 28) {
+        if (sEngine != null || isAvailable()) {
+            extract(text, callback);
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 28) {
             extract(text, callback);
             return;
         }
