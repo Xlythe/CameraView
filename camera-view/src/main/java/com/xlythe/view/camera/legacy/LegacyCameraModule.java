@@ -53,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -143,6 +144,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** The recorder for a recording in progress, or null when nothing is being recorded. */
     private MediaRecorder mVideoRecorder;
+
+    /** Whether {@link #mVideoRecorder} is paused. */
+    private boolean mRecordingPaused;
+
+    /** Whether {@link #mVideoRecorder} records a time-lapse, which does not pause. */
+    private boolean mRecordingTimeLapse;
 
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
@@ -1047,11 +1054,13 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
+        mRecordingPaused = false;
 
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
         int timeLapseSpeed = getTimeLapseSpeed();
+        mRecordingTimeLapse = timeLapseSpeed > 1;
         if (timeLapseSpeed == 1) {
             // CAMCORDER rather than MIC: on a phone with several microphones it selects the
             // one facing the same way as the camera, and it applies the camcorder tuning
@@ -1195,6 +1204,7 @@ public class LegacyCameraModule extends ICameraModule {
                         "Could not finish the recording", mVideoFile, e));
             }
             mVideoRecorder = null;
+            mRecordingPaused = false;
             // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
             // scene's preview fall to 5 fps until the camera reopens.
             if (mCamera != null) {
@@ -1212,6 +1222,55 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isRecording() {
         return mVideoRecorder != null;
+    }
+
+    /**
+     * MediaRecorder pauses from API 24, but until API 30 it resumes with the sound it had queued
+     * before the pause still to encode. Stamped from before the pause, that sound lands behind
+     * what was already written, the file's writer gives up on it, and stop() fails: the
+     * recording is lost. So a recording pauses here from API 30.
+     *
+     * <p>A time-lapse does not pause on any camera, so it doesn't here either: the speed it was
+     * started at answers while it records, and the speed the next recording takes otherwise.</p>
+     */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    @Override
+    public boolean isRecordingPauseSupported() {
+        boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
+        return Build.VERSION.SDK_INT >= 30 && !timeLapse;
+    }
+
+    @MainThread
+    @Override
+    public void pauseRecording() {
+        if (mVideoRecorder == null || !isRecordingPauseSupported()) {
+            return;
+        }
+        try {
+            mVideoRecorder.pause();
+            mRecordingPaused = true;
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Unable to pause the recording", e);
+        }
+    }
+
+    @MainThread
+    @Override
+    public void resumeRecording() {
+        if (mVideoRecorder == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            mVideoRecorder.resume();
+            mRecordingPaused = false;
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Unable to resume the recording", e);
+        }
+    }
+
+    @Override
+    public boolean isRecordingPaused() {
+        return mVideoRecorder != null && mRecordingPaused;
     }
 
     /**

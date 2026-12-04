@@ -276,7 +276,15 @@ data class CameraState(
     /** The shortest exposure time this camera takes, or zero where it takes none. */
     val minExposureTime: Duration = Duration.ZERO,
     /** The longest exposure time this camera takes for a picture, or zero where it takes none. */
-    val maxExposureTime: Duration = Duration.ZERO
+    val maxExposureTime: Duration = Duration.ZERO,
+    /** Whether a recording is running and paused by [CameraController.pauseRecording]. */
+    val isRecordingPaused: Boolean = false,
+    /**
+     * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
+     * running, or else one started with the settings as they stand. A time-lapse doesn't pause on
+     * any camera, nor, on some, does an HDR recording while frames are drawn.
+     */
+    val isRecordingPauseSupported: Boolean = false
 )
 
 interface CameraController {
@@ -373,6 +381,17 @@ interface CameraController {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     suspend fun recordVideo(file: File? = null): CaptureResult =
         CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot record"))
+
+    /**
+     * Pauses the recording in progress, keeping its file open: [resumeRecording] carries on
+     * into it, and the video plays straight through the pause. Does nothing when no recording
+     * runs, when it is already paused, and where [CameraState.isRecordingPauseSupported] is
+     * false. [stopRecording] finishes a paused recording as it does any other.
+     */
+    fun pauseRecording() {}
+
+    /** Carries a paused recording on into the same file. Does nothing unless one is paused. */
+    fun resumeRecording() {}
 
     /**
      * A stream carries audio as well as video, so it needs the microphone too - the implementation
@@ -752,6 +771,26 @@ private class CameraControllerImpl(
             return
         }
         view.stopRecording()
+        onCameraStateChanged()
+    }
+
+    override fun pauseRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for pauseRecording")
+            return
+        }
+        view.pauseRecording()
+        onCameraStateChanged()
+    }
+
+    override fun resumeRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for resumeRecording")
+            return
+        }
+        view.resumeRecording()
         onCameraStateChanged()
     }
 
@@ -1157,7 +1196,9 @@ private fun CameraView.readCameraState(): CameraState {
         minIso = minIso,
         maxIso = maxIso,
         minExposureTime = getMinExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
-        maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds
+        maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
+        isRecordingPaused = isRecordingPaused,
+        isRecordingPauseSupported = isRecordingPauseSupported
     )
 }
 

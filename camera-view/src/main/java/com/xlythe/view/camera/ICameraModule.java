@@ -945,6 +945,33 @@ public abstract class ICameraModule {
     public abstract boolean isRecording();
 
     /**
+     * Whether a recording on this camera can be paused and resumed into the same file. See
+     * {@link CameraView#isRecordingPauseSupported}.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public abstract boolean isRecordingPauseSupported();
+
+    /**
+     * Pauses the recording, keeping its file open. Called on the main thread, only while a
+     * recording runs unpaused on a camera that supports pausing.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public abstract void pauseRecording();
+
+    /**
+     * Carries a paused recording on into the same file. Called on the main thread, only while a
+     * recording is paused.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public abstract void resumeRecording();
+
+    /** Whether a recording is running and paused. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public abstract boolean isRecordingPaused();
+
+    /**
      * Informs the CameraView to pause and show the taken video
      */
     public void showVideoConfirmation(File file) {

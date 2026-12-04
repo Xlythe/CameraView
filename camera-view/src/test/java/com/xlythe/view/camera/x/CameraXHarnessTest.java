@@ -6,6 +6,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.graphics.ColorSpace;
@@ -32,6 +36,7 @@ import androidx.annotation.RequiresApi;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.video.Recording;
 
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
@@ -46,6 +51,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
@@ -223,6 +229,7 @@ public class CameraXHarnessTest {
             exerciseBurst(module);
             exerciseLensToggle(module);
             exercisePausedOperations(module);
+            exerciseRecordingPause(module);
 
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
@@ -410,6 +417,56 @@ public class CameraXHarnessTest {
 
         assertTrue("the caller hears how the recording ended", heard.get());
         assertEquals(Lifecycle.State.DESTROYED, module.getLifecycle().getCurrentState());
+    }
+
+    /**
+     * Pausing reaches CameraX's recording, once each way however often it is asked, and with no
+     * recording there is nothing to pause. No recording can start here (see the class comment),
+     * so a stand-in takes the place of CameraX's.
+     */
+    private static void exerciseRecordingPause(CameraXModule module) {
+        assertTrue("CameraX pauses on every API level it runs on",
+                module.isRecordingPauseSupported());
+        module.pauseRecording();
+        assertFalse("nothing is recording to pause", module.isRecordingPaused());
+
+        Recording recording = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", recording);
+        try {
+            module.pauseRecording();
+            module.pauseRecording();
+            verify(recording, times(1)).pause();
+            assertTrue(module.isRecordingPaused());
+
+            module.resumeRecording();
+            module.resumeRecording();
+            verify(recording, times(1)).resume();
+            assertFalse(module.isRecordingPaused());
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertFalse(module.isRecording());
+
+        // A time-lapse doesn't pause. The next recording's speed answers until one runs, and then
+        // the speed the running one started at.
+        module.setTimeLapseSpeed(10);
+        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        module.setTimeLapseSpeed(1);
+        Recording timeLapse = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
+        ReflectionHelpers.setField(module, "mTimeLapse", new TimeLapse(10, 30));
+        try {
+            assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+            module.pauseRecording();
+            verify(timeLapse, never()).pause();
+            assertFalse(module.isRecordingPaused());
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.setField(module, "mTimeLapse", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertTrue(module.isRecordingPauseSupported());
     }
 
     /**
