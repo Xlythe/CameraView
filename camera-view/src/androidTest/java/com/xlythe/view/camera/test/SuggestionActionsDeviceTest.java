@@ -197,7 +197,9 @@ public final class SuggestionActionsDeviceTest {
     /**
      * A business card's text offers the system's actions on its number and its email address,
      * after the app's own Add contact, beside the card. Run with {@code -e cardNumber <digits in
-     * its number>} and the scene's camera on the card.
+     * its number>} and the scene's camera on the whole card. On an emulator the card's number
+     * and address are set large: the old camera API's preview frames there are soft, and read an
+     * ordinary card's number a digit wrong for as long as the test waits.
      */
     @Test
     public void aCardsTextOffersTheSystemsActionsAfterTheApps() throws Exception {
