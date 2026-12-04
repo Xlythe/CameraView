@@ -180,7 +180,7 @@ final class FramingAnalysis {
         mFrameThread = null;
         if (thread != null) {
             mModule.setPreviewFrameListener(null);
-            thread.quitSafely();
+            thread.quit();
         }
         if (mCodes != null) {
             mCodes.close();
