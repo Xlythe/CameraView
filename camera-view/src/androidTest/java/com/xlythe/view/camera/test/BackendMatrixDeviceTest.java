@@ -113,6 +113,18 @@ public final class BackendMatrixDeviceTest {
     /** The instrumentation argument that moves the burst test to the front lens. */
     private static final String BURST_LENS_ARGUMENT = "burstLens";
 
+    /** How many pictures a short burst takes: as many as a photo mode merges. */
+    private static final int SHORT_BURST_COUNT = 4;
+
+    /** How many short bursts are taken one after another. */
+    private static final int SHORT_BURST_ROUNDS = 3;
+
+    /**
+     * How long a short burst may take: 5 s, half the time a burst waits on a picture before it
+     * gives up, and far longer than four pictures take on any camera here.
+     */
+    private static final long SHORT_BURST_MILLIS = 5_000;
+
     /** Tags a burst picture and a single one taken just after it share the value of. */
     private static final String[] BURST_SHARED_TAGS = {
             ExifInterface.TAG_ORIENTATION,
@@ -869,6 +881,58 @@ public final class BackendMatrixDeviceTest {
                 "%s API %d %s %s: %d pictures, first after %d ms, then %.1f per second",
                 Build.MODEL, Build.VERSION.SDK_INT, backend, front ? "front" : "back",
                 BURST_COUNT, first, (BURST_COUNT - 1) / seconds));
+    }
+
+    /**
+     * A burst as short as a photo mode takes gets every picture without waiting out the stall
+     * timeout, again and again: a camera that kept back a burst's last frame would leave each
+     * one waiting for it until the burst gave up.
+     */
+    @Test
+    public void aShortBurstTakesEveryPictureWithoutStalling() throws Exception {
+        File directory = new File(ApplicationProvider.getApplicationContext().getCacheDir(),
+                "short-burst-" + backend);
+        List<String> rounds = new ArrayList<>();
+        withOpenCamera(camera -> {
+            onMain(() -> camera.setShutterSoundEnabled(false));
+            for (int round = 0; round < SHORT_BURST_ROUNDS; round++) {
+                File[] stale = directory.listFiles();
+                if (stale != null) {
+                    for (File file : stale) {
+                        assertTrue(file.delete());
+                    }
+                }
+                CountDownLatch finished = new CountDownLatch(1);
+                AtomicInteger count = new AtomicInteger(-1);
+                List<Long> landed = Collections.synchronizedList(new ArrayList<>());
+                long started = SystemClock.elapsedRealtime();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                        camera.startBurst(directory, SHORT_BURST_COUNT,
+                                new CameraView.OnBurstListener() {
+                                    @Override
+                                    public void onBurstImageCaptured(@NonNull File file) {
+                                        landed.add(SystemClock.elapsedRealtime() - started);
+                                    }
+
+                                    @Override public void onBurstFinished(int pictures) {
+                                        count.set(pictures);
+                                        finished.countDown();
+                                    }
+                                }));
+                assertTrue("the burst never finished on " + backend,
+                        finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                long took = SystemClock.elapsedRealtime() - started;
+                rounds.add(String.format(Locale.US, "%d pictures in %d ms, landing at %s",
+                        count.get(), took, landed));
+                Log.i(BURST_TAG, String.format(Locale.US, "%s API %d %s short burst %d: %s",
+                        Build.MODEL, Build.VERSION.SDK_INT, backend, round,
+                        rounds.get(rounds.size() - 1)));
+                assertEquals("a short burst lost pictures on " + backend + ": " + rounds,
+                        SHORT_BURST_COUNT, count.get());
+                assertTrue("a short burst waited on a picture on " + backend + ": " + rounds,
+                        took < SHORT_BURST_MILLIS);
+            }
+        });
     }
 
     /**
