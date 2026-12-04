@@ -4525,7 +4525,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * which would need a stream of their own.
      */
     @NonNull private ImageCapture createConcurrentImageCapture() {
-        return new ImageCapture.Builder()
+        ImageCapture.Builder builder = new ImageCapture.Builder();
+        applyLens(builder, mBindingLensId);
+        return builder
                 .setResolutionSelector(new ResolutionSelector.Builder()
                         .setAspectRatioStrategy(getAspectRatioStrategy())
                         .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
