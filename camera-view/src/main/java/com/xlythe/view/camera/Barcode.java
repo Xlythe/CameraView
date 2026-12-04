@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.graphics.Point;
+
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -607,5 +609,14 @@ public class Barcode {
   @Nullable
   public String getRawValue() {
     return mBarcode.getRawValue();
+  }
+
+  /**
+   * The code's corners in the upright frame it was found in, in order round the code from its
+   * own top left, or null if the scanner gave none. Only the highlight reads them.
+   */
+  @Nullable
+  Point[] getCornerPointsInFrame() {
+    return mBarcode.getCornerPoints();
   }
 }

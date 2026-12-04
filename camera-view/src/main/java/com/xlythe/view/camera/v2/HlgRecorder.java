@@ -34,8 +34,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -84,6 +82,23 @@ final class HlgRecorder {
      * where its chunk starts. About 6 on a Galaxy S25 Ultra.
      */
     private static final int INDEX_BYTES_PER_SAMPLE = 16;
+    /**
+     * The most encoded audio kept waiting for the video, in bytes: about a minute of AAC at 128
+     * kb/s. A camera that stops sending frames, or a video encoder that never says its format,
+     * would otherwise have the recorder keep every sample it hears until the recording stops;
+     * past this, the oldest is dropped.
+     */
+    @VisibleForTesting
+    static final int MAX_WAITING_AUDIO_BYTES = 1 << 20;
+    /**
+     * The most encoded video kept waiting for the muxer to start, in bytes: about three seconds
+     * at 20 Mb/s. The muxer starts once both encoders have said their formats, which they do
+     * within a frame or two of the start, but an audio encoder that never does would otherwise
+     * have the recorder keep every frame until the recording stops, 2.5 MB a second at 20 Mb/s.
+     * Past this, the oldest frames are dropped.
+     */
+    @VisibleForTesting
+    static final int MAX_PENDING_VIDEO_BYTES = 8 << 20;
 
     /** Told when the recording has reached a limit, or failed. Called on a drain thread. */
     interface Listener {
@@ -161,15 +176,38 @@ final class HlgRecorder {
     @GuardedBy("mMuxerLock") private int mAudioTrack = -1;
     /** Whether the muxer has started, which it does once it has both tracks. */
     @GuardedBy("mMuxerLock") private boolean mMuxing;
-    /** Samples encoded before the muxer started, written once it does. */
-    @GuardedBy("mMuxerLock") private final List<PendingSample> mPending = new ArrayList<>();
+    /**
+     * Video frames encoded before the muxer started, written once it does: no more than
+     * {@link #MAX_PENDING_VIDEO_BYTES}.
+     */
+    @GuardedBy("mMuxerLock") private final ArrayDeque<PendingSample> mPendingVideo =
+            new ArrayDeque<>();
+    /** The bytes of the frames in {@link #mPendingVideo}. */
+    @GuardedBy("mMuxerLock") private long mPendingVideoBytes;
+    /** Whether waiting video has been dropped, which is logged once. */
+    @GuardedBy("mMuxerLock") private boolean mDroppedVideo;
+    /**
+     * Whether the video is dropped until the next key frame: the frames up to it depend on
+     * frames that were dropped, so they cannot be decoded.
+     */
+    @GuardedBy("mMuxerLock") private boolean mVideoAwaitingKeyFrame;
     /**
      * Audio encoded ahead of the video, held until a video frame as late has been written, so
      * that the audio ends with the video rather than running on past the last frame the effect
-     * drew: the camera stops sending frames before the recording is stopped.
+     * drew: the camera stops sending frames before the recording is stopped. Held from the start,
+     * while the muxer waits to start too.
      */
     @GuardedBy("mMuxerLock") private final ArrayDeque<PendingSample> mHeldAudio =
             new ArrayDeque<>();
+    /** The bytes of the audio in {@link #mHeldAudio}. */
+    @GuardedBy("mMuxerLock") private long mWaitingAudioBytes;
+    /** Whether waiting audio has been dropped, which is logged once. */
+    @GuardedBy("mMuxerLock") private boolean mDroppedAudio;
+    /**
+     * Whether the recording has stopped, after which nothing more is kept or written: the file
+     * is finished, and a drain thread that stopping could not wait for may still be encoding.
+     */
+    @GuardedBy("mMuxerLock") private boolean mStopped;
     /** The last video timestamp written, in microseconds, or -1. */
     @GuardedBy("mMuxerLock") private long mLastVideoTimeUs = -1;
     /** The first video timestamp written, in microseconds, or -1. */
@@ -367,15 +405,18 @@ final class HlgRecorder {
             throw new IllegalStateException("Not prepared");
         }
         mStopUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        // A thread that hasn't finished by then is kept, for release() to end.
         join(mVideoThread);
         join(mAudioThread);
-        mVideoThread = null;
-        mAudioThread = null;
         boolean recorded;
         synchronized (mMuxerLock) {
             // The audio as late as the last frame, a frame's length on; the rest has no picture.
             releaseHeldAudio();
+            mStopped = true;
             mHeldAudio.clear();
+            mWaitingAudioBytes = 0;
+            mPendingVideo.clear();
+            mPendingVideoBytes = 0;
             recorded = mMuxing && mVideoFrames > 0 && !mFailed;
             MediaMuxer muxer = mMuxer;
             if (muxer != null && mMuxing) {
@@ -427,8 +468,10 @@ final class HlgRecorder {
                 mMuxer.release();
                 mMuxer = null;
             }
-            mPending.clear();
+            mPendingVideo.clear();
+            mPendingVideoBytes = 0;
             mHeldAudio.clear();
+            mWaitingAudioBytes = 0;
         }
     }
 
@@ -498,6 +541,10 @@ final class HlgRecorder {
         int frameBytes = BYTES_PER_SAMPLE * mSettings.audioChannels;
         try {
             while (true) {
+                if (!mRunning && endQueued) {
+                    // Released while waiting for the end of the stream, which may never come.
+                    return;
+                }
                 if (!endQueued) {
                     int input = encoder.dequeueInputBuffer(DRAIN_TIMEOUT_MICROS);
                     if (input >= 0) {
@@ -590,7 +637,7 @@ final class HlgRecorder {
     private void addTrack(@NonNull MediaFormat format, boolean video) {
         synchronized (mMuxerLock) {
             MediaMuxer muxer = mMuxer;
-            if (muxer == null) {
+            if (muxer == null || mStopped) {
                 return;
             }
             if (video) {
@@ -601,37 +648,50 @@ final class HlgRecorder {
             if (mVideoTrack >= 0 && mAudioTrack >= 0 && !mMuxing) {
                 muxer.start();
                 mMuxing = true;
-                for (PendingSample sample : mPending) {
-                    if (sample.video) {
-                        writeVideoLocked(sample.data, sample.info);
-                    } else {
-                        holdAudioLocked(sample);
-                    }
+                // Each frame writes the held audio as late as it.
+                for (PendingSample frame : mPendingVideo) {
+                    writeVideoLocked(frame.data, frame.info);
                 }
-                mPending.clear();
+                mPendingVideo.clear();
+                mPendingVideoBytes = 0;
             }
         }
     }
 
     /**
      * Writes a video frame straight from the encoder's buffer, or keeps a copy of a sample that
-     * has to wait: anything before the muxer starts, and audio until a frame as late is written.
+     * has to wait: a frame until the muxer starts, and audio until a frame as late is written.
      */
     @WorkerThread
     private void write(boolean video, @NonNull ByteBuffer data,
             @NonNull MediaCodec.BufferInfo info) {
         synchronized (mMuxerLock) {
-            if (mMuxer == null) {
+            if (mMuxer == null || mStopped) {
                 return;
             }
-            if (!mMuxing) {
-                mPending.add(new PendingSample(video, data, info));
-            } else if (video) {
+            if (!video) {
+                holdAudioLocked(new PendingSample(data, info));
+                return;
+            }
+            boolean keyFrame = isKeyFrame(info);
+            if (mVideoAwaitingKeyFrame && !keyFrame) {
+                return;
+            }
+            mVideoAwaitingKeyFrame = false;
+            if (mMuxing) {
                 writeVideoLocked(data, info);
             } else {
-                holdAudioLocked(new PendingSample(false, data, info));
+                mPendingVideo.add(new PendingSample(data, info));
+                mPendingVideoBytes += info.size;
+                dropVideoPastLimitLocked();
             }
         }
+    }
+
+    /** Whether an encoded frame is a key frame, which decodes without the frames before it. */
+    @AnyThread
+    private static boolean isKeyFrame(@NonNull MediaCodec.BufferInfo info) {
+        return (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
     }
 
     /** Writes a video frame, then whatever audio held back is no later than it. */
@@ -646,7 +706,43 @@ final class HlgRecorder {
     @GuardedBy("mMuxerLock")
     private void holdAudioLocked(@NonNull PendingSample sample) {
         mHeldAudio.add(sample);
+        mWaitingAudioBytes += sample.info.size;
         releaseHeldAudio();
+        dropAudioPastLimitLocked();
+    }
+
+    /** Drops the oldest audio waiting for the video, until no more than the limit waits. */
+    @GuardedBy("mMuxerLock")
+    private void dropAudioPastLimitLocked() {
+        while (mWaitingAudioBytes > MAX_WAITING_AUDIO_BYTES && !mHeldAudio.isEmpty()) {
+            mWaitingAudioBytes -= mHeldAudio.poll().info.size;
+            if (!mDroppedAudio) {
+                mDroppedAudio = true;
+                Log.w(TAG, "No video has come for the audio, so the oldest audio is dropped");
+            }
+        }
+    }
+
+    /**
+     * Drops the oldest video waiting for the muxer, until no more than the limit waits: a key
+     * frame together with the frames after it that depend on it, so that what waits still starts
+     * at a key frame.
+     */
+    @GuardedBy("mMuxerLock")
+    private void dropVideoPastLimitLocked() {
+        while (mPendingVideoBytes > MAX_PENDING_VIDEO_BYTES && !mPendingVideo.isEmpty()) {
+            do {
+                mPendingVideoBytes -= mPendingVideo.poll().info.size;
+            } while (!mPendingVideo.isEmpty() && !isKeyFrame(mPendingVideo.peek().info));
+            if (!mDroppedVideo) {
+                mDroppedVideo = true;
+                Log.w(TAG, "The muxer has not started, so the oldest video is dropped");
+            }
+        }
+        if (mPendingVideo.isEmpty()) {
+            // Every frame waiting was dropped, the newest too, which the next frames depend on.
+            mVideoAwaitingKeyFrame = true;
+        }
     }
 
     /** Writes the held audio up to a frame's length past the last video frame written. */
@@ -658,6 +754,7 @@ final class HlgRecorder {
         long untilUs = mLastVideoTimeUs + 1_000_000L / Math.max(1, mSettings.frameRate);
         while (!mHeldAudio.isEmpty() && mHeldAudio.peek().info.presentationTimeUs <= untilUs) {
             PendingSample audio = mHeldAudio.poll();
+            mWaitingAudioBytes -= audio.info.size;
             writeLocked(false, audio.data, audio.info);
         }
     }
@@ -735,16 +832,12 @@ final class HlgRecorder {
 
     /** A sample that has to wait to be written, copied out of the encoder's buffer. */
     private static final class PendingSample {
-        /** Whether it is video rather than audio. */
-        final boolean video;
         /** Its bytes. */
         @NonNull final ByteBuffer data;
         /** Its size, timestamp and flags. */
         @NonNull final MediaCodec.BufferInfo info;
 
-        PendingSample(boolean video, @NonNull ByteBuffer data,
-                @NonNull MediaCodec.BufferInfo info) {
-            this.video = video;
+        PendingSample(@NonNull ByteBuffer data, @NonNull MediaCodec.BufferInfo info) {
             ByteBuffer copy = ByteBuffer.allocate(info.size);
             ByteBuffer source = data.duplicate();
             source.position(info.offset);
