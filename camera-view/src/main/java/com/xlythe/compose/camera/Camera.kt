@@ -1132,6 +1132,7 @@ fun Camera(
         stabilizationEnabled = settings.stabilizationEnabled,
         lowLightBoostEnabled = settings.lowLightBoostEnabled,
         motionPhotoEnabled = settings.motionPhotoEnabled,
+        timeLapseSpeed = settings.timeLapseSpeed,
         slowMotionFrameRate = settings.slowMotionFrameRate,
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
@@ -1224,6 +1225,10 @@ fun Camera(
  *  recording,
  *  in a [pictureFormat] other than [PictureFormat.JPEG], while a [frameRenderer] draws, or with an
  *  [extension].
+ * @param timeLapseSpeed How many times faster than real time a recording plays back, where 1
+ *  records normally. Above 1, a recording keeps one frame in that many, plays them at the normal
+ *  frame rate and has no sound. Read when [CameraController.startRecording] is called. A
+ *  recording that is asked for a [slowMotionFrameRate] as well fails.
  * @param slowMotionFrameRate How many frames a second a recording is taken at for slow motion, one
  *  of [CameraState.supportedSlowMotionFrameRates], or 0 to record normally. A slow-motion
  *  recording plays back at 30 frames a second without sound, so 240 plays eight times slower.
@@ -1291,6 +1296,7 @@ fun Camera(
     stabilizationEnabled: Boolean = false,
     lowLightBoostEnabled: Boolean = false,
     motionPhotoEnabled: Boolean = false,
+    timeLapseSpeed: Int = 1,
     slowMotionFrameRate: Int = 0,
     shutterSoundEnabled: Boolean = true,
     @RawRes shutterSound: Int = 0,
@@ -1340,6 +1346,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = motionPhotoEnabled,
+        timeLapseSpeed = timeLapseSpeed,
         slowMotionFrameRate = slowMotionFrameRate,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
@@ -1366,6 +1373,108 @@ fun Camera(
             zoomSync.onReported(ratio)
             onZoomChanged(ratio)
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with timeLapseSpeed replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    modifier: Modifier = Modifier,
+    quality: Quality = Quality.HIGH,
+    flash: Flash = Flash.AUTO,
+    lensFacing: LensFacing = LensFacing.BACK,
+    pinchToZoom: Boolean = true,
+    gestures: Set<Gesture> = emptySet(),
+    maxVideoDuration: Long? = null,
+    maxVideoSize: Long? = null,
+    imageConfirmationEnabled: Boolean = false,
+    videoConfirmationEnabled: Boolean = false,
+    matchPreviewAspectRatioEnabled: Boolean = true,
+    zoomRatio: Float? = null,
+    animateZoom: Boolean = false,
+    exposureCompensation: Int = 0,
+    torchEnabled: Boolean = false,
+    colorSpace: ColorSpace = ColorSpace.SRGB,
+    pictureFormat: PictureFormat = PictureFormat.JPEG,
+    dynamicRange: DynamicRange = DynamicRange.SDR,
+    extension: Extension = Extension.NONE,
+    pictureQuality: Int = ICameraModule.DEFAULT_PICTURE_QUALITY,
+    stabilizationEnabled: Boolean = false,
+    lowLightBoostEnabled: Boolean = false,
+    motionPhotoEnabled: Boolean = false,
+    slowMotionFrameRate: Int = 0,
+    shutterSoundEnabled: Boolean = true,
+    @RawRes shutterSound: Int = 0,
+    gridEnabled: Boolean = false,
+    levelEnabled: Boolean = false,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    controller: MutableState<CameraController?>,
+    state: MutableState<CameraState?> = remember { mutableStateOf(null) },
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onZoomChanged: (ratio: Float) -> Unit = {},
+) {
+    Camera(
+        modifier = modifier,
+        quality = quality,
+        flash = flash,
+        lensFacing = lensFacing,
+        pinchToZoom = pinchToZoom,
+        gestures = gestures,
+        maxVideoDuration = maxVideoDuration,
+        maxVideoSize = maxVideoSize,
+        imageConfirmationEnabled = imageConfirmationEnabled,
+        videoConfirmationEnabled = videoConfirmationEnabled,
+        matchPreviewAspectRatioEnabled = matchPreviewAspectRatioEnabled,
+        zoomRatio = zoomRatio,
+        animateZoom = animateZoom,
+        exposureCompensation = exposureCompensation,
+        torchEnabled = torchEnabled,
+        colorSpace = colorSpace,
+        pictureFormat = pictureFormat,
+        dynamicRange = dynamicRange,
+        extension = extension,
+        pictureQuality = pictureQuality,
+        stabilizationEnabled = stabilizationEnabled,
+        lowLightBoostEnabled = lowLightBoostEnabled,
+        motionPhotoEnabled = motionPhotoEnabled,
+        slowMotionFrameRate = slowMotionFrameRate,
+        shutterSoundEnabled = shutterSoundEnabled,
+        shutterSound = shutterSound,
+        gridEnabled = gridEnabled,
+        levelEnabled = levelEnabled,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        controller = controller,
+        state = state,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onZoomChanged = onZoomChanged,
     )
 }
 
@@ -1633,6 +1742,7 @@ fun Camera(
         stabilizationEnabled = stabilizationEnabled,
         lowLightBoostEnabled = lowLightBoostEnabled,
         motionPhotoEnabled = false,
+        timeLapseSpeed = 1,
         slowMotionFrameRate = 0,
         shutterSoundEnabled = shutterSoundEnabled,
         shutterSound = shutterSound,
@@ -1759,6 +1869,7 @@ private fun CameraImpl(
     stabilizationEnabled: Boolean,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
+    timeLapseSpeed: Int,
     slowMotionFrameRate: Int,
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
@@ -2041,6 +2152,7 @@ private fun CameraImpl(
         }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
+        view.timeLapseSpeed = timeLapseSpeed
         view.slowMotionFrameRate = slowMotionFrameRate
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
