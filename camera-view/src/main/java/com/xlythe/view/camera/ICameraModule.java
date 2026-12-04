@@ -1697,6 +1697,8 @@ public abstract class ICameraModule {
      */
     private void setPhotoMode(@CameraView.PhotoMode int photoMode, boolean ownOnly) {
         CameraView.checkPhotoMode(photoMode);
+        // With no mode, how it was asked for changes nothing, so it is not kept either.
+        ownOnly &= photoMode != CameraView.PhotoMode.NONE;
         synchronized (this) {
             if (mPhotoMode == photoMode && mPhotoModeOwnOnly == ownOnly) {
                 return;

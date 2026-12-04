@@ -1164,8 +1164,13 @@ public class CameraXHarnessTest {
                 module.isMatchPreviewAspectRatioEnabled()), rebound);
         reboundBy(module, "dynamic range",
                 () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        // No mode is no mode, whether it was last asked for as a photo mode or an extension.
+        reboundBy(module, "photo mode", () -> module.setPhotoMode(module.getPhotoMode()),
+                rebound);
         reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
                 rebound);
+        reboundBy(module, "photo mode after an extension",
+                () -> module.setPhotoMode(module.getPhotoMode()), rebound);
         reboundBy(module, "stabilization",
                 () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
         assertEquals("settings given their own value rebound the camera",
