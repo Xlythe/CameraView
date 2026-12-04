@@ -130,24 +130,38 @@ public final class PresentationDeviceTest {
 
     @Test
     public void heldUprightThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, false);
     }
 
     @Test
     public void heldSidewaysThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90, false);
     }
 
     @Test
     public void heldTheOtherWayThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270, false);
+    }
+
+    /**
+     * Matching the preview's shape, as a view does unless told otherwise, a picture taken through
+     * the TV's landscape view is that landscape shape on every backend, though the device is held
+     * upright and its frames stand portrait: the middle of the frame, as the TV showed it.
+     */
+    @Test
+    public void heldUprightAPictureOnTheTvIsTheViewsShape() throws Exception {
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, true);
     }
 
     /**
      * Holds the device at a rotation, shows the camera on the TV, and checks that it turns by the
      * device: the rotation it uses, frames on the TV, and the shape of a picture taken there.
+     *
+     * @param matchView whether pictures match the view's shape; otherwise they are the whole
+     *     frame, whose shape is the device's way round
      */
-    private void assertUprightOnTheTv(int orientation, int degrees) throws Exception {
+    private void assertUprightOnTheTv(int orientation, int degrees, boolean matchView)
+            throws Exception {
         awaitPresentationDisplay();
         // On the device's own screen: a second display that can host tasks would otherwise be
         // offered the activity, and the device's rotation would never be asked of it.
@@ -170,9 +184,7 @@ public final class PresentationDeviceTest {
                 activity.getCameraView().close();
                 mPresentation = new Presentation(activity, tv);
                 CameraView camera = new CameraView(mPresentation.getContext());
-                // The whole frame, so a picture's shape is the device's way round, not the TV
-                // view's: a picture matching a landscape TV is landscape however it is held.
-                camera.setMatchPreviewAspectRatio(false);
+                camera.setMatchPreviewAspectRatio(matchView);
                 camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
                     @Override public void onCameraOpened() {
                         opened.countDown();
@@ -190,7 +202,8 @@ public final class PresentationDeviceTest {
             DeviceState.onMain(camera::open);
             assertTrue("the camera opened on the TV", opened.await(OPEN_SECONDS, TimeUnit.SECONDS));
 
-            String label = String.format(Locale.US, "%s-%d", mBackend, degrees);
+            String label = String.format(Locale.US, "%s-%d%s", mBackend, degrees,
+                    matchView ? "-view" : "");
             int tvRotation = DeviceState.onMain(() -> camera.getDisplay().getRotation());
             int used = DeviceState.onMain(camera::getDisplayRotation);
             int tvId = DeviceState.onMain(() -> camera.getDisplay().getDisplayId());
@@ -206,7 +219,14 @@ public final class PresentationDeviceTest {
 
             int[] upright = takePicture(camera, label);
             Log.i(TAG, label + ": picture upright " + upright[0] + "x" + upright[1]);
-            if (degrees == 0) {
+            if (matchView) {
+                int viewWidth = DeviceState.onMain(camera::getWidth);
+                int viewHeight = DeviceState.onMain(camera::getHeight);
+                assertTrue("the TV's view is landscape", viewWidth > viewHeight);
+                assertEquals("the picture is the view's shape",
+                        (double) viewWidth / viewHeight, (double) upright[0] / upright[1],
+                        0.02 * viewWidth / viewHeight);
+            } else if (degrees == 0) {
                 assertTrue("held upright, the picture is portrait", upright[1] > upright[0]);
             } else {
                 assertTrue("held sideways, the picture is landscape", upright[0] > upright[1]);
