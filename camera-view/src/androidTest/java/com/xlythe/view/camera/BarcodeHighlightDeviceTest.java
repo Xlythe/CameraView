@@ -30,6 +30,8 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.test.CameraTestActivity;
 import com.xlythe.view.camera.test.DeviceState;
+import com.xlythe.view.camera.ui.ActionButtons;
+import com.xlythe.view.camera.ui.ActionLayout;
 import com.xlythe.view.camera.ui.Motion;
 
 import org.junit.After;
@@ -329,8 +331,8 @@ public final class BarcodeHighlightDeviceTest {
         int side;
         int width;
         int height;
-        final float[] centres = new float[BarcodeHighlight.MAX_ACTIONS * 2];
-        final float[] growth = new float[BarcodeHighlight.MAX_ACTIONS];
+        final float[] centres = new float[ActionButtons.MAX_ACTIONS * 2];
+        final float[] growth = new float[ActionButtons.MAX_ACTIONS];
         final float[] card = new float[8];
         final RectF cardBounds = new RectF();
         final RectF safe = new RectF();
@@ -365,10 +367,10 @@ public final class BarcodeHighlightDeviceTest {
      */
     private static void assertOnScreenBeside(@NonNull Placement placement) {
         assertEquals(3, placement.count);
-        float radius = BarcodeHighlight.ACTION_SIZE_DP * placement.density / 2f;
+        float radius = ActionButtons.SIZE_DP * placement.density / 2f;
         float margin = BarcodeHighlight.ACTION_MARGIN_DP * placement.density;
         assertTrue("beside the code, not over it: side " + placement.side,
-                placement.side != BarcodeActionLayout.OVER);
+                placement.side != ActionLayout.OVER);
         assertTrue("the safe area is inside the view: " + placement.safe,
                 placement.safe.left >= 0 && placement.safe.top >= 0
                         && placement.safe.right <= placement.width
@@ -388,8 +390,8 @@ public final class BarcodeHighlightDeviceTest {
             float gap = gap(button, placement.cardBounds);
             assertEquals(which + " the margin from the card", margin, gap, 2f);
         }
-        if (placement.side == BarcodeActionLayout.ABOVE
-                || placement.side == BarcodeActionLayout.BELOW) {
+        if (placement.side == ActionLayout.ABOVE
+                || placement.side == ActionLayout.BELOW) {
             float middle = (placement.centres[0] + placement.centres[4]) / 2f;
             float room = placement.safe.width() / 2f - (placement.centres[4]
                     - placement.centres[0]) / 2f - radius;
@@ -446,7 +448,7 @@ public final class BarcodeHighlightDeviceTest {
      * coloured light round it, over a pool darker than the scrim.
      */
     private void assertTheActionsShow(@NonNull Bitmap screen, @NonNull Placement placement) {
-        float radius = BarcodeHighlight.ACTION_SIZE_DP * placement.density / 2f;
+        float radius = ActionButtons.SIZE_DP * placement.density / 2f;
         float icon = 12f * placement.density;
         for (int i = 0; i < placement.count; i++) {
             int cx = Math.round(placement.centres[i * 2]);
@@ -494,7 +496,7 @@ public final class BarcodeHighlightDeviceTest {
     /** How long after being chosen the card has landed and its actions are all out. */
     private static long landedMillis(@NonNull View view) {
         return scaled(view, Math.round(Motion.ARRIVAL * Motion.MORPH_MILLIS
-                + Motion.MORPH_MILLIS + 3 * BarcodeHighlight.ACTION_STAGGER_MILLIS)) + 800;
+                + Motion.MORPH_MILLIS + 3 * ActionButtons.STAGGER_MILLIS)) + 800;
     }
 
     private static long scaled(@NonNull View view, long millis) {
