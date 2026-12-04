@@ -1871,6 +1871,8 @@ public abstract class ICameraModule {
     public float outputRatio() {
         switch (mAspectRatio) {
             case RATIO_4_3:
+            case RATIO_1_1:
+                // A square is cropped from a 4:3 picture.
                 return 4f / 3;
             case RATIO_16_9:
                 return 16f / 9;
