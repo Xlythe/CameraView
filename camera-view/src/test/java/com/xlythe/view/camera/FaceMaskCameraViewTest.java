@@ -25,6 +25,7 @@ import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
@@ -97,6 +98,7 @@ public class FaceMaskCameraViewTest {
     public void tearDown() {
         cameraView.applyFaceMask(null);
         ReflectionHelpers.setField(cameraView, "mReplacingBackground", false);
+        ReflectionHelpers.setField(cameraView, "mUsingModuleTextRecognizer", false);
         cameraView.close();
         idle();
         cameraView.release();
@@ -371,15 +373,27 @@ public class FaceMaskCameraViewTest {
     }
 
     @Test
+    public void refusedWhileTextIsRecognised() {
+        ReflectionHelpers.setField(cameraView, "mUsingModuleTextRecognizer", true);
+
+        assertFalse(cameraView.applyFaceMask(mask));
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertTrue("no model was loaded", cameraView.trackers.isEmpty());
+    }
+
+    @Test
     public void theOtherFrameReadersAreRefusedWhileTheMaskIsShown() {
         assertTrue(cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.startFrameAnalysis(frame -> {}));
         assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
         assertFalse(cameraView.enterBackgroundReplacement(new BackgroundReplacer()));
+        assertFalse(cameraView.enterTextRecognizer(text -> {}, TextRecognizer.SCRIPT_LATIN));
 
         assertFalse(cameraView.isAnalyzingFrames());
         assertFalse(cameraView.isReplacingBackground());
+        assertFalse(cameraView.isRecognizingText());
         assertSame("the mask still draws", mask, cameraView.getFrameRenderer());
     }
 
