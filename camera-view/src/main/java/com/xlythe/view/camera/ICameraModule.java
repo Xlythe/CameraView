@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.MediaActionSound;
 import android.os.Build;
 import android.os.Handler;
@@ -140,6 +141,14 @@ public abstract class ICameraModule {
 
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
+
+    /**
+     * The sound of the recording under way, recorded apart from its picture because the
+     * backend's recorder can't give it what the app asked, or null for a recording whose
+     * recorder records its own sound.
+     */
+    @Nullable
+    private volatile ProAudioRecorder mOwnSound;
 
     public ICameraModule(CameraView view) {
         mView = view;
@@ -814,25 +823,159 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
+        ProAudioRecorder sound = Build.VERSION.SDK_INT >= 16 ? mOwnSound : null;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+        }
         List<MotionRecorder.Reading> motion = mMotion == null || file == null
                 ? null : mMotion.takeReadings();
-        if (motion == null || motion.isEmpty()) {
+        boolean hasMotion = motion != null && !motion.isEmpty();
+        MotionRecorder recorder = mMotion;
+        if ((!hasMotion && sound == null) || recorder == null || file == null) {
+            if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                sound.discard();
+            }
             videoConfirmation(file).run();
             return;
         }
-        // The motion track is written off the thread the recording ended on, before the ambient
-        // conditions, and the view hears of the video once its file is finished. Where the track
-        // is timed from is read on the main thread's next turn: frames captured before the stop
-        // can still be queued there behind it, and the last of them is the video's last.
-        MotionRecorder recorder = mMotion;
+        // The sound recorded apart from the picture and the motion track are written off the
+        // thread the recording ended on, before the ambient conditions, and the view hears of
+        // the video once its file is finished. Where both are timed from is read on the main
+        // thread's next turn: frames captured before the stop can still be queued there behind
+        // it, and the last of them is the video's last.
         Runnable confirmation = videoConfirmation(file);
         new Handler(Looper.getMainLooper()).post(() -> {
             MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
             MOTION_WRITER.execute(() -> {
-                MotionRecorder.writeQuietly(file, motion, anchors);
+                if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                    writeSound(sound, file, anchors);
+                }
+                if (hasMotion) {
+                    MotionRecorder.writeQuietly(file, motion, anchors);
+                }
                 onMainThread(confirmation);
             });
         });
+    }
+
+    /** Writes the sound recorded apart from a finished movie into it, at its first frame. */
+    @RequiresApi(16)
+    @WorkerThread
+    private static void writeSound(@NonNull ProAudioRecorder sound, @NonNull File file,
+            @NonNull MotionRecorder.Anchors anchors) {
+        long firstFrameNs;
+        try {
+            firstFrameNs = MotionRecorder.firstFrameNs(file, anchors);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to find when " + file + " started; its sound is left out", e);
+            sound.discard();
+            return;
+        }
+        sound.writeInto(firstFrameNs);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mView.getProAudio();
+    }
+
+    /**
+     * Whether this backend's recorder gives the next recording the sound the app asked for by
+     * itself: processed, when {@code processing}, and from the chosen input, when {@code input}.
+     * Where it can't, the recording's sound is recorded apart from its picture. The platform's
+     * MediaRecorder processes nothing, and takes an input from API 28.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !processing && (!input || Build.VERSION.SDK_INT >= 28);
+    }
+
+    /**
+     * Opens the microphone for the recording starting now, apart from the recorder, if the
+     * backend's recorder can't give it the sound the app asked for; see
+     * {@link #recordsOwnSound()}. Each backend calls it before it sets its recorder up, and
+     * then leaves the sound out of that recorder if it returns true.
+     *
+     * @param file the movie being recorded, which the sound is written into once finished
+     * @return whether the sound is being recorded apart from the picture
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    @MainThread
+    protected final boolean prepareRecordingSound(@NonNull File file) {
+        discardOwnSound();
+        ProAudio audio = getProAudio();
+        boolean processing = audio.needsProcessing();
+        boolean input = audio.hasInput();
+        if ((!processing && !input) || getSlowMotionFrameRate() > 0
+                || Build.VERSION.SDK_INT < 16 || recordsSoundItself(processing, input)) {
+            return false;
+        }
+        File frames;
+        try {
+            frames = File.createTempFile("sound", ".aac", getContext().getCacheDir());
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to make room for the recording's sound", e);
+            return false;
+        }
+        ProAudioRecorder sound = new ProAudioRecorder(audio, frames, file,
+                getMaxVideoSize(), () -> onMainThread(() -> {
+                    if (isRecording()) {
+                        mView.stopRecording();
+                    }
+                }));
+        if (!sound.start()) {
+            // The recorder records its own sound, as it would have without the options.
+            sound.discard();
+            return false;
+        }
+        mOwnSound = sound;
+        return true;
+    }
+
+    /**
+     * Whether the recording under way has its sound recorded apart from its picture, so the
+     * backend's recorder records the picture alone.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final boolean recordsOwnSound() {
+        return mOwnSound != null;
+    }
+
+    /**
+     * The processors for a recording whose backend reads the microphone itself, or null when the
+     * app asked for nothing a processor does.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    public final PcmProcessor newSoundProcessor() {
+        ProAudio audio = getProAudio();
+        return audio.needsProcessing() ? audio.newChain() : null;
+    }
+
+    /** The audio input the app chose for recordings, or null for the camera's own choice. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresApi(23)
+    @AnyThread
+    @Nullable
+    public final AudioDeviceInfo getAudioInput() {
+        return getProAudio().getInput();
+    }
+
+    /** Lets go of sound recorded apart from a recording that didn't finish. */
+    @AnyThread
+    private void discardOwnSound() {
+        ProAudioRecorder sound = mOwnSound;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+            sound.discard();
+        }
     }
 
     /**
@@ -1151,6 +1294,7 @@ public abstract class ICameraModule {
         if (mMotion != null) {
             mMotion.discard();
         }
+        discardOwnSound();
         mView.onVideoFailed();
     }
 
@@ -1586,6 +1730,28 @@ public abstract class ICameraModule {
     public boolean isFrameAnalysisSupported() {
         return true;
     }
+
+    /**
+     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
+     * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return false;
+    }
+
+    /**
+     * Keeps focus and exposure on an area that moves, given as {@link #focus} takes it: -1000 to
+     * 1000 across the sensor, in the sensor's own orientation.
+     *
+     * <p>Unlike {@link #focus}, nothing is announced and no reticle is drawn: the area follows a
+     * subject several times a second, and the app hears about the subject instead. Null hands the
+     * choice back to the camera.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void setSubjectArea(@Nullable Rect area) {}
 
     /** What draws each camera frame on its way out, or null to leave the frames alone. */
     @Nullable private FrameRenderer mFrameRenderer;

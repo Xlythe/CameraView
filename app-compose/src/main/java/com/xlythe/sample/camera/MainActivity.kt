@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,7 +39,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -85,6 +89,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -268,6 +275,32 @@ class MainActivity : ComponentActivity() {
 /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
 private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 
+/** The gains the gain button steps through, in dB. */
+private val GAINS = listOf(0f, 6f, 12f, -12f, -6f)
+
+/** The gain after this one, back to 0 after the last. */
+private fun nextGain(gain: Float): Float = GAINS[(GAINS.indexOf(gain) + 1) % GAINS.size]
+
+/** The quietest level the meter shows; anything below reads as empty. */
+private const val METER_FLOOR_DBFS = -60f
+
+/** A level meter for the sound being recorded: a bar for the RMS and a tick for the peak. */
+@Composable
+private fun LevelMeter(peakDbfs: Float, rmsDbfs: Float, modifier: Modifier = Modifier) {
+    fun fraction(dbfs: Float) =
+        if (dbfs.isInfinite() || dbfs <= METER_FLOOR_DBFS) 0f
+        else ((dbfs - METER_FLOOR_DBFS) / -METER_FLOOR_DBFS).coerceAtMost(1f)
+    Canvas(modifier.size(width = 160.dp, height = 8.dp)) {
+        drawRoundRect(Color(0x66000000), cornerRadius = CornerRadius(size.height / 2))
+        drawRoundRect(if (peakDbfs >= -3f) Color(0xFFFF5252) else Color(0xFF69F0AE),
+            size = Size(size.width * fraction(rmsDbfs), size.height),
+            cornerRadius = CornerRadius(size.height / 2))
+        val peak = size.width * fraction(peakDbfs)
+        drawRect(Color.White, topLeft = Offset((peak - 3.dp.toPx()).coerceAtLeast(0f), 0f),
+            size = Size(3.dp.toPx(), size.height))
+    }
+}
+
 @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
@@ -298,6 +331,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
     val slowMotion = settings.slowMotionFrameRate
     val recording = cameraState?.isRecording == true
+    // The level of the sound being recorded, drawn as a meter: peak and RMS in dBFS.
+    var audioLevel by remember { mutableStateOf(Pair(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)) }
+    LaunchedEffect(recording) {
+        if (!recording) {
+            audioLevel = Pair(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        }
+    }
+    val audioInputs = cameraState?.audioInputs.orEmpty()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -383,8 +424,13 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     },
                     onImageCaptureFailed = { uiStatusText = "Capture Failed" },
                     onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
-                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" }
+                    onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
+                    onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
                 )
+                if (recording) {
+                    LevelMeter(audioLevel.first, audioLevel.second,
+                        Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -507,6 +553,43 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("View", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // The recording's sound: mute, wind reduction, gain and the input.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconToggleButton(
+                    checked = settings.audioMuted,
+                    onCheckedChange = { settings.audioMuted = it }) {
+                    Icon(
+                        if (settings.audioMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = "Mute",
+                        tint = Color.White
+                    )
+                }
+                if (cameraState?.isWindNoiseReductionSupported == true) {
+                    IconToggleButton(
+                        checked = settings.windNoiseReductionEnabled,
+                        onCheckedChange = { settings.windNoiseReductionEnabled = it }) {
+                        Icon(Icons.Default.Air, contentDescription = "Wind cut",
+                            tint = if (settings.windNoiseReductionEnabled) Color.White else Color.Gray)
+                    }
+                }
+                TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
+                    Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)
+                }
+                if (audioInputs.size > 1) {
+                    TextButton(onClick = {
+                        val next = audioInputs.indexOf(settings.audioInput) + 1
+                        settings.audioInput = audioInputs.getOrNull(next)
+                    }) {
+                        Text(settings.audioInput?.productName?.toString() ?: "Camera mic",
+                            fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         } else {

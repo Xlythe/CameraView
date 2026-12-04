@@ -97,8 +97,16 @@ final class MotionRecorder implements SensorEventListener {
     /** How many of a movie's last frame intervals give its frame interval near its end. */
     private static final int END_INTERVALS = 15;
 
-    /** How far from the counted start the movie's frames are matched, either way: a second. */
+    /** How far before the counted start the movie's frames are matched: a second. */
     private static final long MATCH_REACH_NS = 1_000_000_000L;
+
+    /**
+     * How many of the movie's frame intervals after the counted start its frames are still
+     * matched. The count runs back from the last frame captured before the stop, which the movie
+     * can't have outrun by more than a frame or so; a start any later would have the movie end
+     * after its recorder stopped.
+     */
+    private static final int MATCH_LATE_FRAMES = 2;
 
     /** How close a movie frame must land to a frame heard of to match it: 2 ms. */
     private static final long MATCH_TOLERANCE_NS = 2_000_000L;
@@ -600,8 +608,7 @@ final class MotionRecorder implements SensorEventListener {
             long spanUs = spanUs(frameTimesUs);
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long countedNs = firstFrameNs(anchors, spanUs, frameUs);
-            long firstFrameNs = anchors.framesShown || frameTimesUs == null ? countedNs
-                    : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
+            long firstFrameNs = firstFrameNs(anchors, frameTimesUs);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
@@ -624,6 +631,26 @@ final class MotionRecorder implements SensorEventListener {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
         }
+    }
+
+    /**
+     * When a finished recording's first frame was captured, on the elapsed-realtime clock: the
+     * frame counted back from the last one before the stop, matched against the frames the
+     * camera was heard to capture, as the motion track is timed. Anything else written into the
+     * movie by the time it was captured, such as sound recorded apart from it, is lined up by
+     * this.
+     */
+    @WorkerThread
+    static long firstFrameNs(@NonNull File video, @NonNull Anchors anchors) throws IOException {
+        return firstFrameNs(anchors, Mp4Container.videoFrameTimesUs(video));
+    }
+
+    /** {@link #firstFrameNs(File, Anchors)}, for the movie's frame times already read. */
+    private static long firstFrameNs(@NonNull Anchors anchors, @Nullable long[] frameTimesUs) {
+        long countedNs = firstFrameNs(anchors, spanUs(frameTimesUs),
+                endFrameIntervalUs(frameTimesUs));
+        return anchors.framesShown || frameTimesUs == null ? countedNs
+                : matchFrames(countedNs, anchors.frames, frameTimesUs, anchors.timeScale);
     }
 
     /**
@@ -804,9 +831,10 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * When the movie's first frame was captured, by matching its frames against those heard of
-     * near where counting put it: the frame heard of, within {@link #MATCH_REACH_NS}, from which
-     * the most of the movie's frames land on frames heard of, the nearest to the count where
-     * several do. The count stands where no frame heard of is near it.
+     * near where counting put it: the frame heard of, from {@link #MATCH_REACH_NS} before the
+     * count to {@link #MATCH_LATE_FRAMES} frames after it, from which the most of the movie's
+     * frames land on frames heard of, the nearest to the count where several do. The count
+     * stands where no frame heard of is near it.
      *
      * @param countedNs where counting put the first frame, on the elapsed-realtime clock
      * @param heardNs when each frame heard of was captured, rising
@@ -826,10 +854,14 @@ final class MotionRecorder implements SensorEventListener {
                     : (int) ((long) i * (frameTimesUs.length - 1) / (count - 1));
             offsetsNs[i] = captureNs(frameTimesUs[at] - frameTimesUs[0], timeScale);
         }
+        long frameUs = endFrameIntervalUs(frameTimesUs);
+        long latestNs = frameUs <= 0 ? countedNs + MATCH_REACH_NS
+                : countedNs + MATCH_LATE_FRAMES * captureNs(frameUs, timeScale)
+                        + MATCH_TOLERANCE_NS;
         long best = countedNs;
         int bestScore = -1;
         int from = lowerBound(heardNs, countedNs - MATCH_REACH_NS);
-        for (int j = from; j < heardNs.length && heardNs[j] <= countedNs + MATCH_REACH_NS; j++) {
+        for (int j = from; j < heardNs.length && heardNs[j] <= latestNs; j++) {
             int score = 0;
             for (long offsetNs : offsetsNs) {
                 if (isHeard(heardNs, heardNs[j] + offsetNs)) {

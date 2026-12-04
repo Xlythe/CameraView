@@ -38,6 +38,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Modifier
@@ -103,6 +104,9 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            audioGain = -6f
+            audioMuted = true
+            windNoiseReductionEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -138,6 +142,45 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(-6f, after.audioGain)
+        assertEquals(true, after.audioMuted)
+        assertEquals(true, after.windNoiseReductionEnabled)
+    }
+
+    /**
+     * The sound settings reach the camera when they change, and an onAudioLevel callback
+     * installs the view's level listener, which a null one takes away again.
+     */
+    @Test
+    fun theSoundSettingsReachTheCamera() {
+        val settings = CameraSettings()
+        val metering = mutableStateOf(false)
+        compose.setContent {
+            Camera(settings = settings,
+                onAudioLevel = if (metering.value) ({ _: Float, _: Float -> }) else null)
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(0f, camera.audioGain)
+        assertFalse(camera.isAudioMuted)
+        assertFalse(camera.isWindNoiseReductionEnabled)
+
+        settings.audioGain = 12f
+        settings.audioMuted = true
+        settings.windNoiseReductionEnabled = true
+        metering.value = true
+        compose.waitForIdle()
+
+        assertEquals(12f, camera.audioGain)
+        assertTrue(camera.isAudioMuted)
+        assertTrue(camera.isWindNoiseReductionEnabled)
+        assertNotNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+
+        metering.value = false
+        compose.waitForIdle()
+        assertNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */

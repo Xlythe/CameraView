@@ -81,9 +81,11 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
-cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
-[FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
-every camera can do all of these, so CameraState below says which this one supports.
+cancels it], gridEnabled [boolean], levelEnabled [boolean], audioInput [one of audioInputs, or null
+for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and
+windNoiseReductionEnabled [boolean]. Camera also takes frameRenderer [FrameRenderer, see Filters
+and masks below], cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound below].
+Not every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -108,7 +110,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates, audioInputs and
+isWindNoiseReductionSupported.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -175,6 +178,12 @@ Reports the faces the camera is already tracking, or stops when given null. Retu
 camera cannot report faces, in which case the listener is never called.
 ```kotlin
 cameraController.setFaceDetectionListener { faces, faceToView -> ... }
+```
+Makes a tap on the preview follow what it lands on, reporting where it is in the preview's
+coordinates on each frame and once it is lost, or focus once again when given null. See Following a
+subject below.
+```kotlin
+cameraController.setSubjectTrackingListener(onTracked = { bounds -> ... }, onLost = { ... })
 ```
 Sweeps a panorama or a photosphere, with the guide drawn over the preview, until everything is
 covered or stopPanorama is called, and files it in the gallery. Given a file, it is written there
@@ -497,6 +506,47 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 });
 ```
 See FocusReticleView in the sample app for one of these drawn.
+
+Sound
+-----------------
+Recordings take their sound from the microphone facing the camera unless you pick another input:
+getAudioInputs lists the built-in microphones and whatever is plugged in or paired, such as a USB
+microphone or a Bluetooth headset. setAudioGain raises or lowers the level from -60 to 30 dB,
+setAudioMuted silences a recording but keeps its sound track, and setWindNoiseReductionEnabled cuts
+the rumble wind makes, below about 100 Hz. setOnAudioLevelListener reports the peak and RMS level in
+dBFS twenty times a second while a recording runs, for a meter you draw.
+```java
+mCameraView.setAudioInput(mCameraView.getAudioInputs().get(1));
+mCameraView.setAudioGain(-6f);
+mCameraView.setOnAudioLevelListener((peakDbfs, rmsDbfs) -> meter.show(peakDbfs, rmsDbfs));
+mCameraView.startRecording();
+mCameraView.setAudioMuted(true);
+```
+Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
+in use, changes to the others reach the recording at once.
+
+Following a subject
+-----------------
+With setSubjectTrackingListener set, a tap follows what it lands on instead of focusing once: the
+camera keeps its focus and exposure on the subject as it or the camera moves, and the listener
+hears where it is in the view's coordinates on each frame, until it leaves the frame or another tap
+picks a new one. A tap on something with nothing to follow, such as a blank wall, focuses there
+once. CameraView draws no box; see SubjectBox in the sample app for one. It reads the camera's
+frames, so it gives way to frame analysis, the barcode scanner, a panorama and a replaced
+background, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
+isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap focuses
+once and the listener is not called.
+```java
+mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+  @Override public void onSubjectTracked(RectF bounds) {
+    box.show(bounds);
+  }
+
+  @Override public void onSubjectLost() {
+    box.hide();
+  }
+});
+```
 
 Faces
 -----------------

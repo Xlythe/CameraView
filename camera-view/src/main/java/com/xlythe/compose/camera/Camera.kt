@@ -6,9 +6,12 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.DisplayListener
+import android.media.AudioDeviceInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
@@ -219,7 +222,16 @@ data class CameraState(
      * The frame rates [Camera]'s slowMotionFrameRate records at on this camera, slowest first, or
      * empty where it cannot record slow motion.
      */
-    val supportedSlowMotionFrameRates: List<Int> = emptyList()
+    val supportedSlowMotionFrameRates: List<Int> = emptyList(),
+    /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
+    val isSubjectTrackingSupported: Boolean = false,
+    /**
+     * The sound inputs [CameraSettings.audioInput] takes: the built-in microphones and whatever
+     * is plugged in or paired, as they were when the camera opened or last recomposed.
+     */
+    val audioInputs: List<AudioDeviceInfo> = emptyList(),
+    /** Whether [CameraSettings.windNoiseReductionEnabled] cuts wind here. */
+    val isWindNoiseReductionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -374,6 +386,22 @@ interface CameraController {
     fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean
+
+    /**
+     * Makes a tap on the preview follow what it lands on, keeping focus and exposure on it, or
+     * focus once again when [onTracked] is null.
+     *
+     * [onTracked] hears where the subject is, in the preview's coordinates, each time it is found
+     * in a new frame, and [onLost] once it is gone. Nothing is drawn over the preview, so an app
+     * that wants a box draws its own. [CameraState.isSubjectTrackingSupported] says in advance
+     * whether a tap can follow anything on this camera.
+     *
+     * A controller written before this existed calls neither, as a camera that cannot track does.
+     */
+    fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit = {}
+    ) {}
 
     /**
      * Sweeps a panorama or a photosphere, with the guide drawn over the preview, and files it
@@ -707,6 +735,26 @@ private class CameraControllerImpl(
         return view.setFaceDetectionListener { faces, faceToView -> listener(faces, faceToView) }
     }
 
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for setSubjectTrackingListener")
+            return
+        }
+        if (onTracked == null) {
+            view.setSubjectTrackingListener(null)
+            return
+        }
+        view.setSubjectTrackingListener(object : CameraView.SubjectTrackingListener {
+            override fun onSubjectTracked(bounds: RectF) = onTracked(bounds)
+
+            override fun onSubjectLost() = onLost()
+        })
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun startPanorama(
         mode: PanoramaMode,
@@ -910,7 +958,10 @@ private fun CameraView.readCameraState(): CameraState {
         isFrameEffectSupported = isFrameEffectSupported,
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
-        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates
+        supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
+        isSubjectTrackingSupported = isSubjectTrackingSupported,
+        audioInputs = if (Build.VERSION.SDK_INT >= 23) audioInputs else emptyList(),
+        isWindNoiseReductionSupported = isWindNoiseReductionSupported
     )
 }
 
@@ -1020,6 +1071,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
  *  counting down and then once a second, with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param onAudioLevel Receives the level of the sound being recorded, twenty times a second while
+ *  a recording runs, in dBFS: its loudest sample, 0 at full scale, and its RMS, where a
+ *  full-scale sine wave reads -3; both negative infinity in silence. Null, the default, measures
+ *  nothing. Give it before the recording starts.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1043,8 +1098,11 @@ fun Camera(
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
+    val context = LocalContext.current
+    LaunchedEffect(settings) { settings.restoreAudioInput(context) }
     val hoisted = controller as? HoistedCameraController
     // A controller from elsewhere, such as a test's fake, is not bound to anything; the camera
     // still runs from the settings.
@@ -1100,6 +1158,11 @@ fun Camera(
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
+        audioInput = settings.audioInput,
+        audioGain = settings.audioGain,
+        audioMuted = settings.audioMuted,
+        windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        onAudioLevel = onAudioLevel,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1727,6 +1790,11 @@ private fun CameraImpl(
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
+    audioInput: AudioDeviceInfo? = null,
+    audioGain: Float = 0f,
+    audioMuted: Boolean = false,
+    windNoiseReductionEnabled: Boolean = false,
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -1766,7 +1834,13 @@ private fun CameraImpl(
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnAudioLevel by rememberUpdatedState(onAudioLevel)
     val currentState by rememberUpdatedState(state)
+    // Installed only while a callback is given, since a level listener is what makes a recording
+    // measure its sound.
+    val audioLevelListener = remember {
+        CameraView.OnAudioLevelListener { peak, rms -> currentOnAudioLevel?.invoke(peak, rms) }
+    }
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
     // the view so that the listeners installed on the view can publish through it.
@@ -1952,6 +2026,7 @@ private fun CameraImpl(
             cameraView.setOnCameraStateChangedListener(null)
             cameraView.setOnZoomChangedListener(null)
             cameraView.setOnGestureListener(null)
+            cameraView.setOnAudioLevelListener(null)
         }
     }
 
@@ -2007,6 +2082,13 @@ private fun CameraImpl(
         view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
+        if (Build.VERSION.SDK_INT >= 23) {
+            view.audioInput = audioInput
+        }
+        view.audioGain = audioGain
+        view.isAudioMuted = audioMuted
+        view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

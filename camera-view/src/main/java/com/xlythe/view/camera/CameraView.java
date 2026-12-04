@@ -14,6 +14,8 @@ import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -300,6 +302,17 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_GRID = "grid";
     /** Saved-state key for whether the level shows. */
     private static final String EXTRA_LEVEL = "level";
+    /** Saved-state key for the gain recordings are made at, in dB. */
+    private static final String EXTRA_AUDIO_GAIN = "audio_gain";
+    /** Saved-state key for whether recordings are silenced. */
+    private static final String EXTRA_AUDIO_MUTED = "audio_muted";
+    /** Saved-state key for whether wind's rumble is cut. */
+    private static final String EXTRA_WIND_NOISE_REDUCTION = "wind_noise_reduction";
+    /**
+     * Saved-state key for the chosen sound input's id, which finds it again while it stays
+     * connected, as it does across a rotation.
+     */
+    private static final String EXTRA_AUDIO_INPUT = "audio_input";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -713,6 +726,11 @@ public class CameraView extends FrameLayout {
     /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
     private final HdrStreams mHdrStreams = new HdrStreams(this);
     /**
+     * What the app asks of recordings' sound beyond what the camera does on its own, which the
+     * backend reads as each recording starts.
+     */
+    private final ProAudio mProAudio = new ProAudio();
+    /**
      * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
      * did; hidden while nothing waits.
      */
@@ -783,6 +801,16 @@ public class CameraView extends FrameLayout {
     /** The caller's face listener, if the camera agreed to report faces. */
     @Nullable
     private FaceDetectionListener mFaceDetectionListener;
+
+    /**
+     * The caller's subject listener. While one is set, a tap follows a subject rather than
+     * focusing once.
+     */
+    @Nullable
+    private SubjectTrackingListener mSubjectTrackingListener;
+
+    /** Follows the subject a tap picked, for {@link #mSubjectTrackingListener}. */
+    private SubjectTracking mSubjectTracking;
 
     // When true, avoid adding/removing views. While usually harmless (although it can cause state
     // loss), it's especially important since calling removeView(TextureView) after
@@ -895,6 +923,7 @@ public class CameraView extends FrameLayout {
             chosen.recycle();
         }
         mCameraModule = createModule(backend);
+        mSubjectTracking = new SubjectTracking(this, mCameraModule);
 
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.CameraView);
@@ -1042,6 +1071,12 @@ public class CameraView extends FrameLayout {
         state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
         state.putBoolean(EXTRA_GRID, isGridEnabled());
         state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
+        state.putFloat(EXTRA_AUDIO_GAIN, getAudioGain());
+        state.putBoolean(EXTRA_AUDIO_MUTED, isAudioMuted());
+        state.putBoolean(EXTRA_WIND_NOISE_REDUCTION, isWindNoiseReductionEnabled());
+        if (Build.VERSION.SDK_INT >= 23 && getAudioInput() != null) {
+            state.putInt(EXTRA_AUDIO_INPUT, getAudioInput().getId());
+        }
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1091,6 +1126,13 @@ public class CameraView extends FrameLayout {
             setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
             setGridEnabled(state.getBoolean(EXTRA_GRID));
             setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
+            setAudioGain(state.getFloat(EXTRA_AUDIO_GAIN));
+            setAudioMuted(state.getBoolean(EXTRA_AUDIO_MUTED));
+            setWindNoiseReductionEnabled(state.getBoolean(EXTRA_WIND_NOISE_REDUCTION));
+            if (Build.VERSION.SDK_INT >= 23 && state.containsKey(EXTRA_AUDIO_INPUT)) {
+                setAudioInput(AudioInputs.find(getContext(), state.getInt(EXTRA_AUDIO_INPUT)));
+            }
+
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -1254,6 +1296,9 @@ public class CameraView extends FrameLayout {
                 return;
             }
             setStatus(Status.OPEN);
+            if (mSubjectTrackingListener != null) {
+                mSubjectTracking.prepare();
+            }
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraOpened();
             }
@@ -1905,6 +1950,7 @@ public class CameraView extends FrameLayout {
         stopBurst();
         exitBarcodeScanner();
         stopFrameAnalysis();
+        mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
         if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
@@ -2279,6 +2325,9 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
+        // recording ends tracking on all of them alike.
+        mSubjectTracking.stop();
         mCameraModule.noteRecordingCamera();
         // The sensors start first, so a backend whose recorder starts at once can say when.
         mCameraModule.startRecordingMotion();
@@ -2440,6 +2489,8 @@ public class CameraView extends FrameLayout {
                 () -> enterBarcodeScanner(listener, format, formats))) {
             return true;
         }
+        // The scanner takes the frames tracking was reading.
+        mSubjectTracking.release();
         mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(listener, format, formats);
         if (mUsingModuleBarcodeScanner) {
             return true;
@@ -2510,6 +2561,8 @@ public class CameraView extends FrameLayout {
                 () -> enterBackgroundReplacement(replacer))) {
             return true;
         }
+        // The segmenter takes the frames tracking was reading.
+        mSubjectTracking.release();
         setFrameRenderer(replacer);
         if (!mCameraModule.startSegmentation(replacer::setMask)) {
             setFrameRenderer(null);
@@ -2625,6 +2678,8 @@ public class CameraView extends FrameLayout {
             return true;
         }
         clearFaceMask();
+        // The face tracker takes the frames tracking was reading.
+        mSubjectTracking.release();
         setFrameRenderer(mask);
         mFaceMask = mask;
         // Comes and goes in the library's motion, which the system's animation scale times.
@@ -2739,7 +2794,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
-    private boolean isReadingFrames() {
+    boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
                 || mPanoramaSession != null;
     }
@@ -2813,6 +2868,8 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("startFrameAnalysis", () -> startFrameAnalysis(analyzer, params))) {
             return true;
         }
+        // The app's analyzer takes the frames tracking was reading.
+        mSubjectTracking.release();
         mFrameStream = new FrameStream(mCameraModule.getCanvas(), this, params, analyzer);
         mFrameStream.start();
         return true;
@@ -2968,6 +3025,8 @@ public class CameraView extends FrameLayout {
                 () -> startPanorama(file, mode, listener, gallery))) {
             return true;
         }
+        // The sweep takes the frames tracking was reading.
+        mSubjectTracking.release();
         PanoramaCallback callback = new PanoramaCallback(listener, gallery);
         PanoramaSession session = new PanoramaSession(getContext(),
                 mode == PanoramaMode.PHOTOSPHERE, file, getPictureQuality(),
@@ -3412,6 +3471,9 @@ public class CameraView extends FrameLayout {
         }
         cancelZoomAnimation();
         mRequestedLensFacing = null;
+        // A subject seen through one lens is not in the other's frames, and the frames are sized
+        // for the old lens, so both go; the next tap starts them again.
+        mSubjectTracking.release();
         mCameraModule.toggleCamera();
     }
 
@@ -3433,6 +3495,7 @@ public class CameraView extends FrameLayout {
         }
 
         cancelZoomAnimation();
+        mSubjectTracking.release();
         mCameraModule.setLensFacing(lensFacing);
     }
 
@@ -3467,11 +3530,13 @@ public class CameraView extends FrameLayout {
                     ? LensFacing.BACK : LensFacing.FRONT;
             Log.i(TAG, "The " + current + " camera went away; using the " + fallback + " one");
             cancelZoomAnimation();
+            mSubjectTracking.release();
             mCameraModule.setLensFacing(fallback);
         } else if (requested != null && requested != current
                 && mCameraModule.hasCamera(requested)) {
             Log.i(TAG, "The " + requested + " camera is back");
             cancelZoomAnimation();
+            mSubjectTracking.release();
             mCameraModule.setLensFacing(requested);
         }
         OnCameraStateChangedListener listener = mOnCameraStateChangedListener;
@@ -3620,6 +3685,88 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isFocusReticleEnabled() {
         return mFocusReticleEnabled;
+    }
+
+    /**
+     * Follows a subject picked by a tap on the preview, as a camera app's tap-to-track does.
+     *
+     * <p>This library draws nothing over the preview, so an app that wants a box around the
+     * subject draws its own from here.</p>
+     *
+     * @see #setSubjectTrackingListener
+     */
+    public interface SubjectTrackingListener {
+        /**
+         * Called on the main thread each time the subject is found in a new frame.
+         *
+         * @param bounds where the subject is, in this view's coordinates
+         */
+        void onSubjectTracked(@NonNull RectF bounds);
+
+        /**
+         * Called on the main thread once a subject {@link #onSubjectTracked} reported is gone:
+         * it left the frame, a tap on nothing to follow replaced it, the camera closed or changed
+         * lens, a recording started, or frame analysis, the barcode scanner, a sweep, a
+         * replaced background or a face mask took the frames. Focus goes back to the camera's own
+         * choice until the next tap. A tap that never found anything to follow is not reported.
+         */
+        void onSubjectLost();
+    }
+
+    /**
+     * Makes a tap on the preview follow what it lands on, or focus once again when given null.
+     *
+     * <p>The camera then keeps its focus and exposure on the subject as it or the camera moves,
+     * until the subject is lost or another tap picks a new one. A tap on something with nothing
+     * to follow, such as a blank wall, focuses there once. A camera that cannot track keeps
+     * focusing once per tap, and the listener is not called.</p>
+     *
+     * <p>Following a subject reads the camera's frames, so it gives way to
+     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
+     * background and a {@link #applyFaceMask face mask}, and does not start while any of them
+     * runs.</p>
+     *
+     * @see #isSubjectTrackingSupported
+     */
+    @MainThread
+    public void setSubjectTrackingListener(@Nullable SubjectTrackingListener listener) {
+        if (postedToMainThread("setSubjectTrackingListener",
+                () -> setSubjectTrackingListener(listener))) {
+            return;
+        }
+        mSubjectTrackingListener = listener;
+        if (listener == null) {
+            mSubjectTracking.release();
+        } else if (isOpen()) {
+            mSubjectTracking.prepare();
+        }
+    }
+
+    /**
+     * Whether this camera can follow a subject.
+     *
+     * <p>Worth asking before offering tap-to-track: it needs a camera whose frames can be read
+     * and that can be told where to focus or meter, which most external cameras cannot.</p>
+     */
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return mCameraModule.isSubjectTrackingSupported();
+    }
+
+    /** The listener set by {@link #setSubjectTrackingListener}, for the tracker to report to. */
+    @Nullable
+    SubjectTrackingListener getSubjectTrackingListener() {
+        return mSubjectTrackingListener;
+    }
+
+    /** Focuses once on a point on this view, as a tap does when it is not following a subject. */
+    @MainThread
+    void focusAt(float x, float y) {
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (area(focusArea) != 0 && area(meteringArea) != 0) {
+            focus(focusArea, meteringArea);
+        }
     }
 
     /**
@@ -3824,6 +3971,149 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isShutterSoundEnabled() {
         return mCameraModule.isShutterSoundEnabled();
+    }
+
+    /**
+     * The sound inputs a recording can be made from: the built-in microphones, and whatever is
+     * plugged in or paired, such as a USB or wired microphone or a Bluetooth headset. Each has
+     * a product name and a type to show the user. Ask again when one is connected or removed,
+     * which {@link AudioManager#registerAudioDeviceCallback} hears.
+     */
+    @RequiresApi(23)
+    @MainThread
+    @NonNull
+    public List<AudioDeviceInfo> getAudioInputs() {
+        return AudioInputs.list(getContext());
+    }
+
+    /**
+     * Records from one of {@link #getAudioInputs()}, or with null, the default, from the
+     * microphone the camera chooses: the one facing the same way. Read as each recording starts.
+     * An input that goes away while one runs hands it back to the camera's choice.
+     */
+    @RequiresApi(23)
+    @MainThread
+    public void setAudioInput(@Nullable AudioDeviceInfo input) {
+        if (postedToMainThread("setAudioInput", () -> setAudioInput(input))) {
+            return;
+        }
+        mProAudio.setInput(input);
+    }
+
+    /** Returns the input recordings are made from, or null for the camera's choice. */
+    @RequiresApi(23)
+    @MainThread
+    @Nullable
+    public AudioDeviceInfo getAudioInput() {
+        return mProAudio.getInput();
+    }
+
+    /**
+     * Raises or lowers the level recordings are made at, in dB, from -60 to 30. 0, the default,
+     * records the sound as the microphone gives it; above 0, what is pushed past full scale
+     * clips. It changes the level of a recording that is running already, provided this, mute,
+     * wind reduction or a level listener was set before it started.
+     */
+    @MainThread
+    public void setAudioGain(@FloatRange(from = -60, to = 30) float gainDb) {
+        if (postedToMainThread("setAudioGain", () -> setAudioGain(gainDb))) {
+            return;
+        }
+        mProAudio.setGainDb(gainDb);
+    }
+
+    /** Returns the gain recordings are made at, in dB. See {@link #setAudioGain}. */
+    @MainThread
+    public float getAudioGain() {
+        return mProAudio.getGainDb();
+    }
+
+    /**
+     * Silences recordings while keeping their sound track, so the file plays like any other and
+     * an editor sees its sound. Off by default. Like {@link #setAudioGain}, it reaches a
+     * recording already running, provided one of these was in use when it started.
+     */
+    @MainThread
+    public void setAudioMuted(boolean muted) {
+        if (postedToMainThread("setAudioMuted", () -> setAudioMuted(muted))) {
+            return;
+        }
+        mProAudio.setMuted(muted);
+    }
+
+    /** Returns whether recordings are silenced. See {@link #setAudioMuted}. */
+    @MainThread
+    public boolean isAudioMuted() {
+        return mProAudio.isMuted();
+    }
+
+    /**
+     * Cuts the rumble wind makes on the microphone, as a camera's low-cut filter does: below
+     * about 100 Hz, where voices and music have little. Off by default.
+     * {@link #isWindNoiseReductionSupported()} says whether this device can.
+     */
+    @MainThread
+    public void setWindNoiseReductionEnabled(boolean enabled) {
+        if (postedToMainThread("setWindNoiseReductionEnabled",
+                () -> setWindNoiseReductionEnabled(enabled))) {
+            return;
+        }
+        mProAudio.setWindReductionEnabled(enabled);
+    }
+
+    /** Returns whether wind's rumble is cut. See {@link #setWindNoiseReductionEnabled}. */
+    @MainThread
+    public boolean isWindNoiseReductionEnabled() {
+        return mProAudio.isWindReductionEnabled();
+    }
+
+    /** Whether {@link #setWindNoiseReductionEnabled} can cut wind here: from Android 4.1. */
+    @MainThread
+    public boolean isWindNoiseReductionSupported() {
+        return Build.VERSION.SDK_INT >= 16;
+    }
+
+    /**
+     * Reports the level of the sound being recorded, twenty times a second while a recording
+     * runs, for a meter the app draws; or stops with null. Set it before the recording starts.
+     */
+    @MainThread
+    public void setOnAudioLevelListener(@Nullable OnAudioLevelListener listener) {
+        if (postedToMainThread("setOnAudioLevelListener",
+                () -> setOnAudioLevelListener(listener))) {
+            return;
+        }
+        mProAudio.setLevelListener(listener);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mProAudio;
+    }
+
+    /**
+     * Puts a processor between the microphone and the encoder of recordings that start from
+     * now, ahead of the gain, mute, wind reduction and the level meter. Recordings it reaches
+     * take the path that reads the microphone itself.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public void addSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.addProcessor(processor);
+    }
+
+    /**
+     * Takes a processor {@link #addSoundProcessor} put in back out.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public void removeSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.removeProcessor(processor);
     }
 
     /**
@@ -4607,12 +4897,9 @@ public class CameraView extends FrameLayout {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
-                    } else {
-                        Rect focusArea = meteringArea(event.getX(), event.getY(), 1f);
-                        Rect meteringArea = meteringArea(event.getX(), event.getY(), 1.5f);
-                        if (area(focusArea) != 0 && area(meteringArea) != 0) {
-                            focus(focusArea, meteringArea);
-                        }
+                    } else if (mSubjectTrackingListener == null || isRecording()
+                            || !mSubjectTracking.start(event.getX(), event.getY())) {
+                        focusAt(event.getX(), event.getY());
                     }
                 }
                 break;
@@ -5100,6 +5387,17 @@ public class CameraView extends FrameLayout {
         /** Called on the main thread, once per change. */
         @MainThread
         void onZoomChanged(float zoomRatio);
+    }
+
+    /** Hears the level of the sound being recorded. See {@link #setOnAudioLevelListener}. */
+    public interface OnAudioLevelListener {
+        /**
+         * Called on the main thread with the last 50 ms of sound's level, in dBFS: its loudest
+         * sample, 0 at full scale, and its RMS, where a full-scale sine wave reads -3. Both are
+         * negative infinity in silence, as while muted.
+         */
+        @MainThread
+        void onAudioLevel(float peakDbfs, float rmsDbfs);
     }
 
     private class PinchToZoomGestureDetector extends ScaleGestureDetector implements ScaleGestureDetector.OnScaleGestureListener {

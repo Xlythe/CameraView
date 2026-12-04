@@ -1,10 +1,16 @@
 package com.xlythe.compose.camera
 
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import androidx.annotation.FloatRange
 import androidx.annotation.IntRange
 import androidx.annotation.RawRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -144,6 +150,45 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * The sound input recordings are made from, one of [CameraState.audioInputs], or null for the
+     * microphone the camera chooses. Read as each recording starts. It is saved by its id, which
+     * finds it again after a rotation while it stays connected.
+     */
+    var audioInput by mutableStateOf<AudioDeviceInfo?>(null)
+
+    /**
+     * The level recordings are made at, in dB from -60 to 30; 0 records the sound as the
+     * microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
+     * callback each reach a recording already running if one of them was in use as it started.
+     */
+    @get:FloatRange(from = -60.0, to = 30.0)
+    @setparam:FloatRange(from = -60.0, to = 30.0)
+    var audioGain by mutableFloatStateOf(0f)
+
+    /** Whether recordings are silenced, keeping their sound track. */
+    var audioMuted by mutableStateOf(false)
+
+    /**
+     * Whether the rumble wind makes on the microphone is cut, on a camera with
+     * [CameraState.isWindNoiseReductionSupported].
+     */
+    var windNoiseReductionEnabled by mutableStateOf(false)
+
+    /** The id of the input saved with the settings, found again once a camera shows them. */
+    private var restoredAudioInputId: Int? = null
+
+    /** Finds the input the settings were saved with among those connected, once. */
+    internal fun restoreAudioInput(context: Context) {
+        val id = restoredAudioInputId ?: return
+        if (Build.VERSION.SDK_INT < 23) {
+            return
+        }
+        restoredAudioInputId = null
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        audioInput = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
+    }
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -162,6 +207,8 @@ class CameraSettings {
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
+                    if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
+                    it.audioMuted, it.windNoiseReductionEnabled,
                 )
             },
             restore = { saved ->
@@ -195,6 +242,10 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
+                    restoredAudioInputId = saved[28] as Int?
+                    audioGain = saved[29] as Float
+                    audioMuted = saved[30] as Boolean
+                    windNoiseReductionEnabled = saved[31] as Boolean
                 }
             },
         )
