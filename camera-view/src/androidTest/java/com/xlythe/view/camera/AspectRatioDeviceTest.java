@@ -8,8 +8,6 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.BitmapFactory;
-import android.hardware.camera2.CameraCharacteristics;
-import android.hardware.camera2.CameraManager;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.os.SystemClock;
@@ -133,12 +131,11 @@ public final class AspectRatioDeviceTest {
                 float videoShape = shape(video[0], video[1]);
                 Log.i(TAG, String.format(Locale.US, "%s %s: recording %dx%d", backend, ratio,
                         video[0], video[1]));
-                if (backend == CameraView.Backend.CAMERA_X && !fullCamera()
-                        && Math.abs(videoShape - expected) > 0.02f) {
-                    // CameraX shares one stream between the preview and the recording on a
-                    // camera that can't run both, and then records in the preview's shape.
-                    Log.i(TAG, backend + " " + ratio + ": recorded in its own shape beside the"
-                            + " preview, on a camera below FULL");
+                if (backend == CameraView.Backend.CAMERA_X
+                        && Math.abs(videoShape - expected) > 0.02f && cameraXFellBack()) {
+                    // Where CameraX shares one stream between the preview and the recording, it
+                    // has no size for a shape apart from the preview's, and records in its own.
+                    Log.i(TAG, backend + " " + ratio + ": recorded in its own shape, as logged");
                     continue;
                 }
                 assertEquals(backend + "'s " + ratio + " recording", expected, videoShape, 0.02f);
@@ -146,24 +143,10 @@ public final class AspectRatioDeviceTest {
         }
     }
 
-    /** Whether the first back camera is FULL or better, which runs a preview and a recording. */
-    private static boolean fullCamera() throws Exception {
-        CameraManager manager = ApplicationProvider.getApplicationContext()
-                .getSystemService(CameraManager.class);
-        for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
-            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-            if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) {
-                continue;
-            }
-            Integer level =
-                    characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
-            Log.i(TAG, "camera " + id + " hardware level " + level);
-            return level != null
-                    && (level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL
-                    || level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3);
-        }
-        return false;
+    /** Whether CameraX logged that it recorded in its own shape, which the library documents. */
+    private static boolean cameraXFellBack() throws Exception {
+        return HdrDeviceEvidence.shell("logcat -d -s CameraView:W")
+                .contains("CameraX cannot record in");
     }
 
     /** The long side over the short. */

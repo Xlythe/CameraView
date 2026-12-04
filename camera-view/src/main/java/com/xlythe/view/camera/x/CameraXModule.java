@@ -2755,9 +2755,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         expectPreviewTransition();
         boolean bound = reconcileUseCases(false);
         if (!bound && slowMotion == null && recorderAspectRatio() != AspectRatio.RATIO_DEFAULT) {
-            // A camera that shares one stream between the preview and the recording, as CameraX
-            // does where the camera cannot run both, has no size for a shape apart from the
-            // preview's. The recording goes ahead in CameraX's own shape rather than not at all.
+            // Where CameraX shares one stream between the preview and the recording, as it did
+            // on the API 28 emulator, it has no size for a shape apart from the preview's. The
+            // recording goes ahead in CameraX's own shape rather than not at all.
             Log.w(TAG, "CameraX cannot record in " + getAspectRatio() + " beside this preview;"
                     + " recording in its own shape");
             recorder = createRecorder(AspectRatio.RATIO_DEFAULT);
