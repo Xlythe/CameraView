@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.media.AudioRecord;
@@ -353,6 +354,83 @@ public class HlgRecorderTest {
         for (Thread thread : Thread.getAllStackTraces().keySet()) {
             assertFalse(thread.getName() + " outlived the recorder",
                     thread.isAlive() && thread.getName().startsWith("HlgRecorder"));
+        }
+    }
+
+    /**
+     * A pause keeps nothing captured in it, and what is captured after it is written as much
+     * earlier as it lasted, so the video runs straight on from the last frame before it.
+     */
+    @Test
+    public void aPauseIsLeftOutOfWhatIsWritten() throws Exception {
+        givenPassThroughEncoders();
+        givenAnInstantMicrophone();
+        recorder = new HlgRecorder(output, settings(0, 0), new NoListener());
+        recorder.prepare();
+        MediaCodec video = encoder("mVideoEncoder");
+        recorder.start();
+
+        // Captured a second ago and since, before the pause.
+        long before = TimeUnit.NANOSECONDS.toMicros(System.nanoTime()) - 1_000_000;
+        for (int frame = 0; frame < 10; frame++) {
+            drawFrameAt(video, before + frame * FRAME_MICROS, frame == 0);
+        }
+        recorder.pause();
+        recorder.pause();
+        long pausedUs = pauseTimes("mPauseStarts").get(0);
+        assertEquals("pausing twice is one pause", 1, pauseTimes("mPauseStarts").size());
+        for (int frame = 0; frame < 10; frame++) {
+            drawFrameAt(video, pausedUs + frame * FRAME_MICROS, false);
+        }
+        Thread.sleep(500);
+        recorder.resume();
+        recorder.resume();
+        long resumedUs = pauseTimes("mPauseEnds").get(0);
+        assertEquals("resuming twice is one resume", 1, pauseTimes("mPauseEnds").size());
+        for (int frame = 0; frame < 10; frame++) {
+            drawFrameAt(video, resumedUs + frame * FRAME_MICROS, frame == 0);
+        }
+        awaitVideoFramesWritten(20);
+
+        synchronized (field(recorder, "mMuxerLock")) {
+            assertEquals("the last frame, as early as the pause lasted",
+                    resumedUs + 9 * FRAME_MICROS - (resumedUs - pausedUs),
+                    (long) field(recorder, "mLastVideoTimeUs"));
+        }
+    }
+
+    /** A recorder not yet started has nothing to pause. */
+    @Test
+    public void aRecorderNotStartedCannotPause() throws Exception {
+        givenPassThroughEncoders();
+        recorder = new HlgRecorder(output, settings(0, 0), new NoListener());
+        recorder.prepare();
+
+        assertThrows(IllegalStateException.class, recorder::pause);
+        recorder.resume();
+        assertTrue("resuming what was never paused does nothing",
+                pauseTimes("mPauseEnds").isEmpty());
+    }
+
+    /** Draws a frame captured at a time, as the effect does through its surface. */
+    private static void drawFrameAt(MediaCodec encoder, long capturedUs, boolean keyFrame) {
+        int index = encoder.dequeueInputBuffer(TimeUnit.SECONDS.toMicros(CATCH_UP_SECONDS));
+        assertTrue("the encoder took the frame", index >= 0);
+        ByteBuffer input = encoder.getInputBuffer(index);
+        input.clear();
+        input.put(new byte[FRAME_BYTES]);
+        encoder.queueInputBuffer(index, 0, FRAME_BYTES, capturedUs,
+                keyFrame ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+    }
+
+    /** When each pause began or ended, read under the recorder's lock. */
+    private List<Long> pauseTimes(String name) throws ReflectiveOperationException {
+        synchronized (field(recorder, "mMuxerLock")) {
+            List<Long> times = new ArrayList<>();
+            for (Object time : (Iterable<?>) field(recorder, name)) {
+                times.add((Long) time);
+            }
+            return times;
         }
     }
 
