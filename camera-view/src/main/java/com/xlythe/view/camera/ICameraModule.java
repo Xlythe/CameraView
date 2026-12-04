@@ -1265,6 +1265,15 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether the preview shows the camera's frame mirrored after turning it by
+     * {@link #getAreaOrientation}, so that a tap is unmirrored before it is turned into the
+     * camera's coordinates, which never are. Every backend mirrors a user-facing lens's preview.
+     */
+    protected boolean isAreaMirrored() {
+        return isUsingFrontFacingCamera();
+    }
+
+    /**
      * The frame focus and metering areas span, in the camera's own orientation and coordinates,
      * which the preview shows turned and center-cropped to fill the view. A tap is placed on the
      * part of it the view shows. Null for a backend whose areas already span what the view shows.
@@ -1706,7 +1715,8 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getAreaOrientation(), getAreaFrame());
+                focusArea, getWidth(), getHeight(), getAreaOrientation(), isAreaMirrored(),
+                getAreaFrame());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 

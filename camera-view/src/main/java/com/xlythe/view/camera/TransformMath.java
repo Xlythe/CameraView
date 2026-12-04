@@ -43,63 +43,77 @@ public final class TransformMath {
      * Maps a point on a view onto the area a camera should focus or meter on.
      *
      * <p>Every backend here takes those areas in the same space - -1000 to 1000 across the
-     * sensor, in the sensor's own orientation - so the point has to be turned to match the sensor
-     * before it is normalized, which is what {@code relativeCameraOrientation} is for. The result
-     * is an area rather than a point because a camera meters over a region, and the region is
-     * clamped into range, so a tap near an edge produces a smaller area rather than one the
-     * camera will reject.</p>
+     * sensor, in the sensor's own orientation, unmirrored - and the preview shows the sensor's
+     * frame turned clockwise by {@code relativeCameraOrientation}, then mirrored left to right
+     * if {@code mirrored}. So the point is unmirrored, then turned back, before it is normalized.
+     * The result is an area rather than a point because a camera meters over a region, and the
+     * region is clamped into range, so a tap near an edge produces a smaller area rather than one
+     * the camera will reject.</p>
      *
-     * @param relativeCameraOrientation degrees the camera's frame is turned relative to the view
+     * @param relativeCameraOrientation degrees clockwise the camera's frame is turned to stand
+     *     upright on the view
+     * @param mirrored whether the preview shows the frame mirrored, as it does a front camera's
      * @param coefficient scales the area; a metering area is conventionally larger than the focus
      *     area inside it
      * @return the area, or an empty one when the view has no size
      */
     @NonNull
     public static Rect meteringArea(float x, float y, int viewWidth, int viewHeight,
-            int relativeCameraOrientation, float coefficient) {
-        return meteringArea(x, y, viewWidth, viewHeight, relativeCameraOrientation,
+            int relativeCameraOrientation, boolean mirrored, float coefficient) {
+        return meteringArea(x, y, viewWidth, viewHeight, relativeCameraOrientation, mirrored,
                 null /* the view shows the whole frame */, coefficient);
     }
 
     /**
-     * {@link #meteringArea(float, float, int, int, int, float)} for a view that shows a frame of
-     * this shape center-cropped, as the preview does. The point is placed on the part of the
-     * frame the view shows, through the same {@link #centerCrop} the preview and the faces use,
-     * rather than spread over the whole frame as if the view showed all of it.
+     * {@link #meteringArea(float, float, int, int, int, boolean, float)} for a view that shows a
+     * frame of this shape center-cropped, as the preview does. The point is placed on the part of
+     * the frame the view shows, through the same {@link #centerCrop} the preview and the faces
+     * use, rather than spread over the whole frame as if the view showed all of it.
      *
      * @param frame the frame the camera's areas span, in the camera's own orientation, or null
      *     when the view shows all of it
      */
     @NonNull
     public static Rect meteringArea(float x, float y, int viewWidth, int viewHeight,
-            int relativeCameraOrientation, @Nullable RectF frame, float coefficient) {
+            int relativeCameraOrientation, boolean mirrored, @Nullable RectF frame,
+            float coefficient) {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return new Rect();
         }
 
-        int rotation = within360(relativeCameraOrientation);
         // Where the whole frame lies on the view: past its edges where the view crops it.
-        RectF shown = shownFrame(viewWidth, viewHeight, rotation, frame);
-        x -= shown.left;
-        y -= shown.top;
-        float width = shown.width();
-        float height = shown.height();
-        if (rotation == 90 || rotation == 270) {
-            // Sideways relative to the view, so the sensor's axes are the view's transposed.
-            float swapped = width;
-            width = height;
-            height = swapped;
-            swapped = x;
-            x = y;
-            y = swapped;
+        RectF shown = shownFrame(viewWidth, viewHeight, relativeCameraOrientation, frame);
+        // Across and down the frame as shown, from 0 to 1, as the preview would be unmirrored.
+        float across = (x - shown.left) / shown.width();
+        if (mirrored) {
+            across = 1f - across;
         }
-        if (rotation == 180 || rotation == 270) {
-            x = width - x;
-            y = height - y;
+        float down = (y - shown.top) / shown.height();
+        // Then turned back: a quarter turn clockwise puts the frame's left on top and its bottom
+        // on the left, so the view's top is the frame's left and its left the frame's bottom.
+        float sensorX;
+        float sensorY;
+        switch (within360(relativeCameraOrientation)) {
+            case 90:
+                sensorX = down;
+                sensorY = 1f - across;
+                break;
+            case 180:
+                sensorX = 1f - across;
+                sensorY = 1f - down;
+                break;
+            case 270:
+                sensorX = 1f - down;
+                sensorY = across;
+                break;
+            default:
+                sensorX = across;
+                sensorY = down;
+                break;
         }
 
-        float centerX = -METERING_RANGE + 2 * METERING_RANGE * (x / width);
-        float centerY = -METERING_RANGE + 2 * METERING_RANGE * (y / height);
+        float centerX = -METERING_RANGE + 2 * METERING_RANGE * sensorX;
+        float centerY = -METERING_RANGE + 2 * METERING_RANGE * sensorY;
         int size = (int) (DEFAULT_METERING_SIZE * coefficient);
 
         Rect area = new Rect();
@@ -126,50 +140,61 @@ public final class TransformMath {
      */
     @NonNull
     public static RectF viewArea(@NonNull Rect meteringArea, int viewWidth, int viewHeight,
-            int relativeCameraOrientation) {
-        return viewArea(meteringArea, viewWidth, viewHeight, relativeCameraOrientation,
+            int relativeCameraOrientation, boolean mirrored) {
+        return viewArea(meteringArea, viewWidth, viewHeight, relativeCameraOrientation, mirrored,
                 null /* the view shows the whole frame */);
     }
 
     /**
-     * {@link #viewArea(Rect, int, int, int)} for a view that shows a frame of this shape
+     * {@link #viewArea(Rect, int, int, int, boolean)} for a view that shows a frame of this shape
      * center-cropped: the inverse of
-     * {@link #meteringArea(float, float, int, int, int, RectF, float)}.
+     * {@link #meteringArea(float, float, int, int, int, boolean, RectF, float)}.
      *
      * @param frame the frame the camera's areas span, in the camera's own orientation, or null
      *     when the view shows all of it
      */
     @NonNull
     public static RectF viewArea(@NonNull Rect meteringArea, int viewWidth, int viewHeight,
-            int relativeCameraOrientation, @Nullable RectF frame) {
+            int relativeCameraOrientation, boolean mirrored, @Nullable RectF frame) {
         if (viewWidth <= 0 || viewHeight <= 0) {
             return new RectF();
         }
 
-        int rotation = within360(relativeCameraOrientation);
-        boolean transposed = rotation == 90 || rotation == 270;
-        RectF shown = shownFrame(viewWidth, viewHeight, rotation, frame);
-        float width = transposed ? shown.height() : shown.width();
-        float height = transposed ? shown.width() : shown.height();
-
-        float left = denormalize(meteringArea.left, width);
-        float right = denormalize(meteringArea.right, width);
-        float top = denormalize(meteringArea.top, height);
-        float bottom = denormalize(meteringArea.bottom, height);
-        if (rotation == 180 || rotation == 270) {
-            left = width - left;
-            right = width - right;
-            top = height - top;
-            bottom = height - bottom;
+        RectF shown = shownFrame(viewWidth, viewHeight, relativeCameraOrientation, frame);
+        float[] corners = {
+                normalize(meteringArea.left), normalize(meteringArea.top),
+                normalize(meteringArea.right), normalize(meteringArea.bottom)};
+        for (int i = 0; i < corners.length; i += 2) {
+            float sensorX = corners[i];
+            float sensorY = corners[i + 1];
+            float across;
+            float down;
+            switch (within360(relativeCameraOrientation)) {
+                case 90:
+                    across = 1f - sensorY;
+                    down = sensorX;
+                    break;
+                case 180:
+                    across = 1f - sensorX;
+                    down = 1f - sensorY;
+                    break;
+                case 270:
+                    across = sensorY;
+                    down = 1f - sensorX;
+                    break;
+                default:
+                    across = sensorX;
+                    down = sensorY;
+                    break;
+            }
+            corners[i] = shown.left + (mirrored ? 1f - across : across) * shown.width();
+            corners[i + 1] = shown.top + down * shown.height();
         }
 
-        // Undoing the transposition swaps which axis each pair belongs to, and either flip above
-        // reverses a pair's order, so the corners are sorted back into a rectangle at the end.
-        RectF area = transposed
-                ? new RectF(top, left, bottom, right)
-                : new RectF(left, top, right, bottom);
+        // A turn or a flip can swap which corner is which, so they are sorted back into a
+        // rectangle.
+        RectF area = new RectF(corners[0], corners[1], corners[2], corners[3]);
         area.sort();
-        area.offset(shown.left, shown.top);
         return area;
     }
 
@@ -178,19 +203,21 @@ public final class TransformMath {
      * coordinates: the view itself when there is no frame to crop.
      */
     @NonNull
-    private static RectF shownFrame(int viewWidth, int viewHeight, int rotation,
-            @Nullable RectF frame) {
+    private static RectF shownFrame(int viewWidth, int viewHeight,
+            int relativeCameraOrientation, @Nullable RectF frame) {
         if (frame == null || frame.isEmpty()) {
             return new RectF(0, 0, viewWidth, viewHeight);
         }
         RectF shown = new RectF(frame);
-        centerCrop(frame, rotation, false /* areas are never mirrored here */,
-                viewWidth, viewHeight).mapRect(shown);
+        // Mirroring leaves where the frame lies unchanged, since it is centered on the view.
+        centerCrop(frame, within360(relativeCameraOrientation), false, viewWidth, viewHeight)
+                .mapRect(shown);
         return shown;
     }
 
-    private static float denormalize(int metering, float viewSize) {
-        return viewSize * (metering + METERING_RANGE) / (2 * METERING_RANGE);
+    /** A focus or metering coordinate, from -1000 to 1000, as a share of the frame. */
+    private static float normalize(int metering) {
+        return (metering + METERING_RANGE) / (2f * METERING_RANGE);
     }
 
     private static int clampToMeteringRange(int value) {
