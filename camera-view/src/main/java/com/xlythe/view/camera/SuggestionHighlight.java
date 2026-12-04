@@ -156,6 +156,8 @@ final class SuggestionHighlight extends View {
     private final List<Suggestion> mOwners = new ArrayList<>();
     /** Every item the subject offers, in order, whether or not there's room for it. */
     private final List<MenuItem> mItems = new ArrayList<>();
+    /** Whether what the buttons are out for needs working out again, as what's in view changed. */
+    private boolean mSubjectStale;
     /** Which suggestion each of {@link #mItems} is for. */
     private final List<Suggestion> mItemOwners = new ArrayList<>();
     /** The system's pending intent for each of its items, for a press the app leaves. */
@@ -282,6 +284,7 @@ final class SuggestionHighlight extends View {
                 }
             }
         }
+        mSubjectStale = true;
         update(now);
         invalidate();
     }
@@ -535,6 +538,7 @@ final class SuggestionHighlight extends View {
             mButtons.clear();
             mLandedAt = -1;
             mClearedAt = -1;
+            mSubjectStale = true;
             mAccessibility.invalidateRoot();
         }
         Shown lead = lead();
@@ -554,38 +558,10 @@ final class SuggestionHighlight extends View {
             mAccessibility.invalidateRoot();
             return;
         }
-        List<Shown> subject = subjectOf(lead);
-        List<Long> ids = new ArrayList<>(subject.size());
-        for (Shown shown : subject) {
-            ids.add(shown.suggestion.getId());
-        }
-        if (!ids.equals(mSubjectIds)) {
-            boolean first = mLandedAt < 0;
-            mSubject.clear();
-            mSubject.addAll(subject);
-            mSubjectIds.clear();
-            mSubjectIds.addAll(ids);
-            mItems.clear();
-            mItemOwners.clear();
-            for (Shown shown : subject) {
-                for (MenuItem item : shown.items) {
-                    mItems.add(item);
-                    mItemOwners.add(shown.suggestion);
-                }
-            }
-            setButtons();
-            if (first) {
-                mLandedAt = now;
-                mTicked = false;
-                mPresenceFrom = isSteady(now) ? 1f : SUBTLE;
-                mPresenceTo = mPresenceFrom;
-                mPresenceAt = now;
-                startFlow(now);
-            } else {
-                // A part joined or left: the row grows out again from where it is.
-                mLandedAt = now - Math.round(ARRIVAL * MORPH_MILLIS * mScale);
-            }
-            mAccessibility.invalidateRoot();
+        if (mSubjectStale) {
+            // Worked out again only when what's in view changed, so a frame allocates nothing.
+            mSubjectStale = false;
+            pickSubject(lead, now);
         }
         float to = isSteady(now) ? 1f : SUBTLE;
         if (to != mPresenceTo) {
@@ -603,6 +579,47 @@ final class SuggestionHighlight extends View {
             removeCallbacks(mRedraw);
             postDelayed(mRedraw, STEADY_MILLIS);
         }
+    }
+
+    /**
+     * Works out what the buttons are out for, the lead and whatever lies with it, and offers its
+     * items, if that changed.
+     */
+    private void pickSubject(@NonNull Shown lead, long now) {
+        List<Shown> subject = subjectOf(lead);
+        List<Long> ids = new ArrayList<>(subject.size());
+        for (Shown shown : subject) {
+            ids.add(shown.suggestion.getId());
+        }
+        if (ids.equals(mSubjectIds)) {
+            return;
+        }
+        boolean first = mLandedAt < 0;
+        mSubject.clear();
+        mSubject.addAll(subject);
+        mSubjectIds.clear();
+        mSubjectIds.addAll(ids);
+        mItems.clear();
+        mItemOwners.clear();
+        for (Shown shown : subject) {
+            for (MenuItem item : shown.items) {
+                mItems.add(item);
+                mItemOwners.add(shown.suggestion);
+            }
+        }
+        setButtons();
+        if (first) {
+            mLandedAt = now;
+            mTicked = false;
+            mPresenceFrom = isSteady(now) ? 1f : SUBTLE;
+            mPresenceTo = mPresenceFrom;
+            mPresenceAt = now;
+            startFlow(now);
+        } else {
+            // A part joined or left: the row grows out again from where it is.
+            mLandedAt = now - Math.round(ARRIVAL * MORPH_MILLIS * mScale);
+        }
+        mAccessibility.invalidateRoot();
     }
 
     /** Offers the subject's items, as many as there's room for across the view. */
@@ -673,9 +690,8 @@ final class SuggestionHighlight extends View {
             return true;
         }
         long moved = Long.MIN_VALUE;
-        for (Shown shown : mSubject.isEmpty() && lead() != null
-                ? Collections.singletonList(lead()) : mSubject) {
-            moved = Math.max(moved, shown.movedAt);
+        for (int i = 0; i < mSubject.size(); i++) {
+            moved = Math.max(moved, mSubject.get(i).movedAt);
         }
         return moved == Long.MIN_VALUE || now - moved >= STEADY_MILLIS;
     }
