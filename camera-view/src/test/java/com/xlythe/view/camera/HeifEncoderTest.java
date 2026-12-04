@@ -18,9 +18,11 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
+import java.util.Random;
 
 /**
  * How a picture is cut into tiles and turned into YUV for the encoder. The encoding itself
@@ -179,5 +181,48 @@ public class HeifEncoderTest {
                 }
             }
         }
+    }
+
+    /**
+     * The JPEG size a HEIF is budgeted half of: measured on the middle band and scaled to the
+     * whole, it tracks the picture's detail and the quality, and lands near the JPEG's real size.
+     */
+    @Test
+    public void theJpegSizeIsMeasuredFromTheMiddleBand() throws Exception {
+        int width = 640;
+        int height = 1600;
+        Random random = new Random(7);
+        Bitmap detailed = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Bitmap flat = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int grey = 96 + random.nextInt(64);
+                detailed.setPixel(x, y, Color.rgb(grey, grey, grey));
+                flat.setPixel(x, y, Color.rgb(128, 128, 128));
+            }
+        }
+        File detailedJpeg = jpeg(detailed);
+        File flatJpeg = jpeg(flat);
+        ByteArrayOutputStream whole = new ByteArrayOutputStream();
+        assertTrue(detailed.compress(Bitmap.CompressFormat.JPEG, 95, whole));
+
+        try (HeifEncoder.JpegPixels pixels = new HeifEncoder.JpegPixels(detailedJpeg);
+                HeifEncoder.JpegPixels plain = new HeifEncoder.JpegPixels(flatJpeg)) {
+            long measured = pixels.jpegBytesAt(95);
+            assertTrue("detail costs more than a flat grey",
+                    measured > 4 * plain.jpegBytesAt(95));
+            assertTrue("a lower quality costs less", measured > pixels.jpegBytesAt(50));
+            assertTrue("near the real size: " + measured + " against " + whole.size(),
+                    measured > whole.size() * 0.75 && measured < whole.size() * 1.33);
+        }
+    }
+
+    private static File jpeg(Bitmap bitmap) throws Exception {
+        File file = File.createTempFile("budget", ".jpg");
+        file.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, out));
+        }
+        return file;
     }
 }

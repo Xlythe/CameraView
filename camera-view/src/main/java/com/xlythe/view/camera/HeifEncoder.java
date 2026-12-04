@@ -23,6 +23,7 @@ import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 /**
@@ -146,9 +147,17 @@ public final class HeifEncoder {
     public static void encodeJpeg(@NonNull File jpeg, int quality, @NonNull File output)
             throws IOException {
         try (JpegPixels pixels = new JpegPixels(jpeg)) {
-            encode(pixels, quality, false, output);
+            long budget = (long) (pixels.jpegBytesAt(quality) * HEIF_SHARE_OF_JPEG);
+            encode(pixels, quality, false, budget, output);
         }
     }
+
+    /**
+     * The share of a JPEG's bytes a HEIF of the same picture is given: HEVC matches JPEG's
+     * quality in about half. An encoder's own quality scale is no guide, since encoders differ:
+     * a Pixel 6 Pro's at the top of its range wrote HEIFs two to six times the JPEG's size.
+     */
+    private static final float HEIF_SHARE_OF_JPEG = 0.5f;
 
     /** Where the encoder reads a picture from, a tile at a time, row by row. */
     @VisibleForTesting
@@ -246,6 +255,29 @@ public final class HeifEncoder {
             mBand.getPixels(pixels, 0, stride, left, top - mBandTop, width, height);
         }
 
+        /**
+         * About how many bytes the picture would take as a JPEG at a quality, from its middle
+         * band, which is decoded and compressed for the measure.
+         */
+        long jpegBytesAt(int quality) throws IOException {
+            int bandHeight = Math.min(height(), TILE);
+            int top = (height() - bandHeight) / 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap band = mDecoder.decodeRegion(
+                    new Rect(0, top, width(), top + bandHeight), options);
+            if (band == null) {
+                throw new IOException("Unable to decode the middle of the picture");
+            }
+            try {
+                CountingOutputStream counted = new CountingOutputStream();
+                band.compress(Bitmap.CompressFormat.JPEG, quality, counted);
+                return counted.count * height() / bandHeight;
+            } finally {
+                band.recycle();
+            }
+        }
+
         @Override
         public void close() {
             if (mBand != null) {
@@ -256,10 +288,36 @@ public final class HeifEncoder {
         }
     }
 
+    /** Counts the bytes written to it, and keeps none. */
+    private static final class CountingOutputStream extends OutputStream {
+        /** How many bytes have been written. */
+        long count;
+
+        @Override
+        public void write(int b) {
+            count++;
+        }
+
+        @Override
+        public void write(@NonNull byte[] b, int off, int len) {
+            count += len;
+        }
+    }
+
     /** Encodes a picture into a file, which is overwritten. */
     @WorkerThread
     private static void encode(@NonNull Pixels picture, int quality, boolean avif,
             @NonNull File output) throws IOException {
+        encode(picture, quality, avif, 0 /* budgetBytes */, output);
+    }
+
+    /**
+     * Encodes a picture into a file, which is overwritten, at a quality, or within a number of
+     * bytes where one is given.
+     */
+    @WorkerThread
+    private static void encode(@NonNull Pixels picture, int quality, boolean avif,
+            long budgetBytes, @NonNull File output) throws IOException {
         String mime = videoMime(avif);
         MediaCodecInfo info = findEncoder(mime);
         if (info == null) {
@@ -284,7 +342,20 @@ public final class HeifEncoder {
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL);
         format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         MediaCodecInfo.EncoderCapabilities encoder = capabilities.getEncoderCapabilities();
-        if (encoder != null && encoder.isBitrateModeSupported(
+        if (budgetBytes > 0) {
+            // A share of the bytes for each tile, which the encoder spends as it sees fit.
+            if (encoder != null && encoder.isBitrateModeSupported(
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
+                format.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+            }
+            long bitsPerTile = budgetBytes * 8 / ((long) grid.columns * grid.rows);
+            int bitRate = (int) Math.min(Integer.MAX_VALUE, bitsPerTile * FRAME_RATE);
+            if (video != null) {
+                bitRate = video.getBitrateRange().clamp(bitRate);
+            }
+            format.setInteger(MediaFormat.KEY_BIT_RATE, Math.max(100_000, bitRate));
+        } else if (encoder != null && encoder.isBitrateModeSupported(
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)) {
             format.setInteger(MediaFormat.KEY_BITRATE_MODE,
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ);

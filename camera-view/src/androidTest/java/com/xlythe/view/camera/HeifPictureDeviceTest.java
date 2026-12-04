@@ -11,10 +11,15 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
+import android.graphics.ImageFormat;
 import android.graphics.Matrix;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -45,6 +50,7 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -69,7 +75,9 @@ public final class HeifPictureDeviceTest {
      * The widest the two pictures may differ, on average, in each channel out of 255. They are
      * two captures, which the camera may expose apart: on the API 37 emulator Camera2's differed
      * by up to 12.4 after matching their brightness, and the old API's, exposed alike, by 2.3. A
-     * picture turned the wrong way differs by far more, which the test checks too.
+     * picture turned the wrong way differs by more than twice as much, which the test checks
+     * too: by 83 to 95 on the emulator's scene, and by 2 to 11 in a dim room on a Pixel 6 Pro,
+     * where the pictures differed by 0.6 to 1.3.
      */
     private static final double MAX_MEAN_DIFFERENCE = 20;
 
@@ -138,7 +146,28 @@ public final class HeifPictureDeviceTest {
             }
 
             File jpeg = take(scenario, CameraView.PictureFormat.JPEG, "picture-%s.jpg");
-            File heif = take(scenario, CameraView.PictureFormat.HEIF, "picture-%s.heic");
+            // Counts the JPEGs encoded as HEIF, to tell the camera's own HEIC from ours.
+            HeifPictures.Encoder own = HeifPictures.sEncoder;
+            AtomicInteger encoded = new AtomicInteger();
+            HeifPictures.sEncoder = (source, quality, output) -> {
+                encoded.incrementAndGet();
+                own.encode(source, quality, output);
+            };
+            File heif;
+            try {
+                heif = take(scenario, CameraView.PictureFormat.HEIF, "picture-%s.heic");
+            } finally {
+                HeifPictures.sEncoder = own;
+            }
+            boolean camerasOwn = backend == CameraView.Backend.CAMERA2 && backListsHeic();
+            Log.i(TAG, backend + (camerasOwn ? ": the camera's own HEIC" : ": transcoded")
+                    + ", " + encoded.get() + " encoded");
+            assertEquals(backend + "'s HEIF is " + (camerasOwn ? "the camera's own" : "ours"),
+                    camerasOwn ? 0 : 1, encoded.get());
+            if (!camerasOwn) {
+                assertTrue(backend + "'s HEIF of " + heif.length() + " bytes is no smaller than"
+                        + " its JPEG's " + jpeg.length(), heif.length() < jpeg.length());
+            }
 
             MediaTags jpegTags = MediaTags.open(jpeg);
             MediaTags heifTags = MediaTags.open(heif);
@@ -186,7 +215,7 @@ public final class HeifPictureDeviceTest {
             Log.i(TAG, String.format(Locale.US, "%s: the HEIF turned half way differs by %.1f",
                     backend, turned));
             assertTrue(backend + "'s check misses a turned picture: " + turned,
-                    turned > MAX_MEAN_DIFFERENCE);
+                    turned > 2 * difference);
             save(jpegShown, String.format(Locale.US, "shown-%s-jpeg.png", name()));
             save(heifShown, String.format(Locale.US, "shown-%s-heif.png", name()));
             assertFalse("the partial HEIF was moved into place",
@@ -305,6 +334,28 @@ public final class HeifPictureDeviceTest {
                     decoder.setTargetSampleSize(8);
                 });
         return bitmap.copy(Bitmap.Config.ARGB_8888, false);
+    }
+
+    /** Whether the first back camera lists HEIC outputs, which Camera2 then writes itself. */
+    private static boolean backListsHeic() throws Exception {
+        if (Build.VERSION.SDK_INT < 29) {
+            return false;
+        }
+        CameraManager manager = ApplicationProvider.getApplicationContext()
+                .getSystemService(CameraManager.class);
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
+            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) {
+                continue;
+            }
+            StreamConfigurationMap map =
+                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.HEIC);
+            Log.i(TAG, "camera " + id + " lists HEIC at " + Arrays.toString(sizes));
+            return sizes != null && sizes.length > 0;
+        }
+        return false;
     }
 
     /** The backend's name, as files are named. */
