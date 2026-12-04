@@ -10,6 +10,7 @@ import android.view.ViewGroup;
 
 import androidx.camera.camera2.impl.DisplayInfoManager;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.video.internal.utils.CodecUtil;
 
 import com.google.common.util.concurrent.ListenableFuture;
 
@@ -106,7 +107,7 @@ public final class FakeCameraXHost {
      * will agree to record, and a codec that cannot answer that is worse than no codec.</p>
      */
     private static void addVideoEncoder() {
-        org.robolectric.shadows.ShadowMediaCodecList.reset();
+        forgetEncoders();
         MediaFormat format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
@@ -132,6 +133,41 @@ public final class FakeCameraXHost {
                         .setIsHardwareAccelerated(true)
                         .setCapabilities(capabilities)
                         .build());
+    }
+
+    /**
+     * Gives the fake device an AAC encoder beside its H.264 one, which CameraX then lists, so a
+     * recorder that asks for AAC sound is bound rather than refused.
+     */
+    public static void addAacEncoder() {
+        MediaFormat format = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC, 48_000, 2);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 192_000);
+        MediaCodecInfo.CodecProfileLevel profileLevel = new MediaCodecInfo.CodecProfileLevel();
+        profileLevel.profile = MediaCodecInfo.CodecProfileLevel.AACObjectLC;
+        org.robolectric.shadows.ShadowMediaCodecList.addCodec(
+                org.robolectric.shadows.MediaCodecInfoBuilder.newBuilder()
+                        .setName("fake.aac.encoder")
+                        .setIsEncoder(true)
+                        .setCapabilities(org.robolectric.shadows.MediaCodecInfoBuilder
+                                .CodecCapabilitiesBuilder.newBuilder()
+                                .setMediaFormat(format)
+                                .setIsEncoder(true)
+                                .setProfileLevels(
+                                        new MediaCodecInfo.CodecProfileLevel[] {profileLevel})
+                                .build())
+                        .build());
+        CodecUtil.INSTANCE.reset();
+    }
+
+    /**
+     * Empties the fake device's codec list, and CameraX's reading of it. CameraX keeps the list
+     * it first reads for the whole process, which Robolectric keeps across tests, so a list left
+     * by an earlier test would otherwise outlast it.
+     */
+    public static void forgetEncoders() {
+        org.robolectric.shadows.ShadowMediaCodecList.reset();
+        CodecUtil.INSTANCE.reset();
     }
 
     /**
