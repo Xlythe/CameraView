@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.stream;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
@@ -9,8 +10,9 @@ import com.xlythe.view.camera.VideoStream;
 
 /**
  * The voice effects, sample by sample: a ring-modulated robot, an echo, the narrow band of a
- * phone line, and a change of pitch. A stream applies them to the microphone live, and a video
- * export applies the first three to the recorded sound, so a voice sounds the same either way.
+ * phone line, and a change of pitch. A stream and a recording apply them to the microphone live,
+ * and a video export applies the first three to the recorded sound, so a voice sounds the same
+ * every way.
  *
  * <p>Each works on samples from -1 to 1, in place, so the sound keeps its length and stays in
  * step with the picture. Time and filter state start over at each {@link Effect#prepare}.</p>
@@ -87,8 +89,11 @@ public final class VoiceEffects {
         /** The frames, one sample per channel, of 16-bit PCM changed since it was prepared. */
         private long mFrames;
 
-        /** Readies the effect for a sample rate and channel count, clearing what it held. */
-        @WorkerThread
+        /**
+         * Readies the effect for a sample rate and channel count, clearing what it held. Called
+         * before the first sample, from whichever thread sets the sound up.
+         */
+        @AnyThread
         public final void prepare(int sampleRate, int channelCount) {
             mChannels = Math.max(1, channelCount);
             mFrames = 0;
@@ -121,6 +126,27 @@ public final class VoiceEffects {
                     buffer[at] = (byte) out;
                     buffer[at + 1] = (byte) (out >> 8);
                     at += 2;
+                }
+            }
+            mFrames += frames;
+        }
+
+        /**
+         * Changes 16-bit samples in place, the channels interleaved as prepared, carrying on in
+         * time from the last call, as {@link #processPcm16(byte[], int, int)} does for bytes.
+         * Whole frames only: a count that ends partway through one leaves that frame as it is.
+         */
+        @WorkerThread
+        public final void processPcm16(@NonNull short[] samples, int offset, int count) {
+            int frames = count / mChannels;
+            int at = offset;
+            for (int frame = 0; frame < frames; frame++) {
+                for (int channel = 0; channel < mChannels; channel++) {
+                    float processed = Math.max(-1f, Math.min(1f,
+                            process(samples[at] / 32768f, channel, mFrames + frame)));
+                    samples[at] = (short) Math.max(Short.MIN_VALUE,
+                            Math.min(Short.MAX_VALUE, Math.round(processed * 32768f)));
+                    at++;
                 }
             }
             mFrames += frames;

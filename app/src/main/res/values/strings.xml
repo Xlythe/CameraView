@@ -166,5 +166,6 @@
     <string name="audio_gain">Gain %1$+d dB</string>
     <string name="audio_muted">Mute</string>
     <string name="wind_noise_reduction">Wind cut</string>
+    <string name="robot_recording_voice">Robot</string>
 
 </resources>

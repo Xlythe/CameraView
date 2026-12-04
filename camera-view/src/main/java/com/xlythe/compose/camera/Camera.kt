@@ -1162,6 +1162,8 @@ fun Camera(
         audioGain = settings.audioGain,
         audioMuted = settings.audioMuted,
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        voice = settings.voice,
+        pitch = settings.pitch,
         onAudioLevel = onAudioLevel,
         controller = bound,
         state = published,
@@ -1794,6 +1796,8 @@ private fun CameraImpl(
     audioGain: Float = 0f,
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
+    @VideoStream.Voice voice: Int = VideoStream.VOICE_NONE,
+    pitch: Float = 1f,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
@@ -2088,6 +2092,8 @@ private fun CameraImpl(
         view.audioGain = audioGain
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.voice = voice
+        view.pitch = pitch
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension

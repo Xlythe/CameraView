@@ -525,6 +525,15 @@ mCameraView.setAudioMuted(true);
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
 in use, changes to the others reach the recording at once.
 
+setVoice changes the voice as it is recorded, into a robot, an echo or a phone call, and setPitch
+raises or lowers it up to an octave, keeping its pace: the same voices a stream sends. Each applies
+to recordings that start afterwards. A pitch puts the sound a few tens of milliseconds behind the
+picture.
+```java
+mCameraView.setVoice(VideoStream.VOICE_ROBOT);
+mCameraView.setPitch(1.5f);
+```
+
 Following a subject
 -----------------
 With setSubjectTrackingListener set, a tap follows what it lands on instead of focusing once: the

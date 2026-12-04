@@ -19,6 +19,7 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.PcmProcessor;
+import com.xlythe.view.camera.VideoStream;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -175,6 +176,40 @@ public final class ProAudioDeviceTest {
         assertTrue("the rumble is cut: " + rumble.rmsDbfs, rumble.rmsDbfs < -9 - 25);
     }
 
+    /**
+     * A robot voice moves a 1 kHz tone 50 Hz up and down and leaves nothing at 1 kHz, in the
+     * file as decoded, and the sound still lasts the movie.
+     */
+    @Test
+    public void aRobotVoiceIsRecorded() throws Exception {
+        Recorded recorded = record(new Tone(1000),
+                camera -> camera.setVoice(VideoStream.VOICE_ROBOT));
+        double at = recorded.level(1000);
+        double below = recorded.level(950);
+        double above = recorded.level(1050);
+        Log.i(TAG, backend + String.format(Locale.US, " robot voice on a 1 kHz tone: 950 Hz %.4f,"
+                + " 1 kHz %.4f, 1050 Hz %.4f of full scale; sound track %d ms of a %d ms movie",
+                below, at, above, recorded.audioMillis, recorded.videoMillis));
+        assertTrue("nothing left at 1 kHz", at < 0.1 * below);
+        assertEquals("each side band carries half", below, above, 0.25 * below);
+        assertEquals(TONE / 2, below, TONE / 4);
+        assertTrue("the sound lasts the movie",
+                Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+    }
+
+    /** Raised an octave, a 440 Hz tone is recorded at 880 Hz, with nothing left at 440. */
+    @Test
+    public void aPitchIsRecorded() throws Exception {
+        Recorded recorded = record(new Tone(440), camera -> camera.setPitch(2f));
+        double at = recorded.level(440);
+        double raised = recorded.level(880);
+        Log.i(TAG, backend + String.format(Locale.US, " pitch 2 on a 440 Hz tone: 440 Hz %.4f,"
+                + " 880 Hz %.4f of full scale; sound track %d ms of a %d ms movie", at, raised,
+                recorded.audioMillis, recorded.videoMillis));
+        assertEquals(TONE, raised, TONE / 4);
+        assertTrue("nothing left at 440 Hz", at < 0.05 * raised);
+    }
+
     /** With nothing asked of the sound, the recording still has its sound track. */
     @Test
     public void theDefaultRecordingKeepsItsSound() throws Exception {
@@ -197,6 +232,30 @@ public final class ProAudioDeviceTest {
 
         /** How long the video track says it is. */
         long videoMillis;
+
+        /** The first channel's decoded samples, away from the ends. */
+        short[] samples = new short[0];
+
+        /** The decoded samples a second. */
+        int rate = 1;
+
+        /**
+         * How strong a frequency is in the first channel, by the Goertzel algorithm: a sine's
+         * amplitude, as a fraction of full scale.
+         */
+        double level(double frequency) {
+            double coefficient = 2 * Math.cos(2 * Math.PI * frequency / rate);
+            double previous = 0;
+            double before = 0;
+            for (short sample : samples) {
+                double value = sample / 32768.0 + coefficient * previous - before;
+                before = previous;
+                previous = value;
+            }
+            double power = previous * previous + before * before
+                    - coefficient * previous * before;
+            return samples.length == 0 ? 0 : 2 * Math.sqrt(Math.max(0, power)) / samples.length;
+        }
     }
 
     private interface Setup {
@@ -353,6 +412,12 @@ public final class ProAudioDeviceTest {
             counted++;
         }
         assertNotNull(all);
+        int frames = Math.max(0, (all.length - 2 * skip) / Math.max(1, channels));
+        result.samples = new short[frames];
+        for (int frame = 0; frame < frames; frame++) {
+            result.samples[frame] = all[skip + frame * channels];
+        }
+        result.rate = rate;
         result.decodedMillis = counted * 1000L / Math.max(1, rate * channels);
         result.rmsDbfs = counted == 0 || squares == 0 ? Double.NEGATIVE_INFINITY
                 : 20 * Math.log10(Math.sqrt(squares / counted) / 32768);

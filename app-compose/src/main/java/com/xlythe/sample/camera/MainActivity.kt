@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
@@ -578,6 +579,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Icon(Icons.Default.Air, contentDescription = "Wind cut",
                             tint = if (settings.windNoiseReductionEnabled) Color.White else Color.Gray)
                     }
+                }
+                IconToggleButton(
+                    checked = settings.voice == VideoStream.VOICE_ROBOT,
+                    onCheckedChange = {
+                        settings.voice = if (it) VideoStream.VOICE_ROBOT else VideoStream.VOICE_NONE
+                    }) {
+                    Icon(Icons.Default.SmartToy, contentDescription = "Robot voice",
+                        tint = if (settings.voice == VideoStream.VOICE_ROBOT) Color.White else Color.Gray)
                 }
                 TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
                     Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)

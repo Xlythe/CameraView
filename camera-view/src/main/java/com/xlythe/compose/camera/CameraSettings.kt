@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.VideoStream
 
 /**
  * What [Camera] is asked to do, hoisted so the caller reads and changes it as state and it
@@ -175,6 +176,24 @@ class CameraSettings {
      */
     var windNoiseReductionEnabled by mutableStateOf(false)
 
+    /**
+     * The voice recordings are made with: [VideoStream.VOICE_NONE] for the voice as spoken, or a
+     * robot, an echo or a phone line, the same voices a stream sends and a video export gives.
+     * Read as each recording starts.
+     */
+    @get:VideoStream.Voice
+    @setparam:VideoStream.Voice
+    var voice by mutableIntStateOf(VideoStream.VOICE_NONE)
+
+    /**
+     * The pitch recordings are made at, from [VideoStream.MIN_PITCH] to [VideoStream.MAX_PITCH]:
+     * 2 is an octave up, 0.5 an octave down, 1 the voice as spoken. [voice] is applied to the
+     * pitched sound. Read as each recording starts.
+     */
+    @get:FloatRange(from = 0.5, to = 2.0)
+    @setparam:FloatRange(from = 0.5, to = 2.0)
+    var pitch by mutableFloatStateOf(1f)
+
     /** The id of the input saved with the settings, found again once a camera shows them. */
     private var restoredAudioInputId: Int? = null
 
@@ -208,7 +227,7 @@ class CameraSettings {
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
                     if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
-                    it.audioMuted, it.windNoiseReductionEnabled,
+                    it.audioMuted, it.windNoiseReductionEnabled, it.voice, it.pitch,
                 )
             },
             restore = { saved ->
@@ -246,6 +265,8 @@ class CameraSettings {
                     audioGain = saved[29] as Float
                     audioMuted = saved[30] as Boolean
                     windNoiseReductionEnabled = saved[31] as Boolean
+                    voice = saved[32] as Int
+                    pitch = saved[33] as Float
                 }
             },
         )

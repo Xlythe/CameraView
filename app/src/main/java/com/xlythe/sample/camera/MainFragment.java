@@ -22,6 +22,7 @@ import android.widget.Toast;
 import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.VideoStream;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
@@ -342,6 +343,10 @@ public class MainFragment extends CameraFragment {
         wind.setChecked(cameraView.isWindNoiseReductionEnabled());
         wind.setOnCheckedChangeListener(
                 (button, checked) -> cameraView.setWindNoiseReductionEnabled(checked));
+        CheckBox robot = view.findViewById(R.id.robot_recording_voice);
+        robot.setChecked(cameraView.getVoice() == VideoStream.VOICE_ROBOT);
+        robot.setOnCheckedChangeListener((button, checked) -> cameraView.setVoice(
+                checked ? VideoStream.VOICE_ROBOT : VideoStream.VOICE_NONE));
         if (mAudioLevel != null) {
             cameraView.setOnAudioLevelListener(mAudioLevel::show);
         }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -107,6 +108,8 @@ class CameraSettingsTest {
             audioGain = -6f
             audioMuted = true
             windNoiseReductionEnabled = true
+            voice = VideoStream.VOICE_ECHO
+            pitch = 0.75f
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -145,6 +148,26 @@ class CameraSettingsTest {
         assertEquals(-6f, after.audioGain)
         assertEquals(true, after.audioMuted)
         assertEquals(true, after.windNoiseReductionEnabled)
+        assertEquals(VideoStream.VOICE_ECHO, after.voice)
+        assertEquals(0.75f, after.pitch)
+    }
+
+    /** The voice and pitch reach the camera when they change. */
+    @Test
+    fun theVoiceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(VideoStream.VOICE_NONE, camera.voice)
+        assertEquals(1f, camera.pitch)
+
+        settings.voice = VideoStream.VOICE_ROBOT
+        settings.pitch = 1.5f
+        compose.waitForIdle()
+
+        assertEquals(VideoStream.VOICE_ROBOT, camera.voice)
+        assertEquals(1.5f, camera.pitch)
     }
 
     /**
