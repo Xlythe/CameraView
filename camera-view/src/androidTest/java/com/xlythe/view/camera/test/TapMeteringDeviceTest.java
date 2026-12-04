@@ -56,8 +56,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>A camera whose exposure doesn't follow a region, as no emulator's does, is checked another
  * way: by the region itself. The camera service reports the region each tap reached the camera
- * with, in the sensor's coordinates, whichever API sent it. A frame read straight from the camera
- * is matched against a screenshot of the preview to find how the preview shows it, and each
+ * with, in the sensor's coordinates, whichever API sent it. Frames read straight from the camera
+ * are matched against screenshots of the preview to find how the preview shows them, and each
  * region's middle is placed on the view that way. The regions have to land the right way round,
  * neither turned nor flipped against the taps, and under the finger. That needs only a scene
  * with detail, which the emulator's virtual scene has, and API 31 for the camera service.</p>
@@ -87,6 +87,19 @@ public final class TapMeteringDeviceTest {
 
     /** How long a tap's region is given to reach the camera and come back in a result. */
     private static final long REGION_MILLIS = 1_500;
+
+    /**
+     * How many screenshots of the preview, and how many frames read from the camera, are matched
+     * against each other. The emulator's camera simulates a hand shaking, which moves parts of
+     * its blocky scene from one look to the next and back. A screenshot matched against a frame
+     * that shows the scene otherwise misjudges how much of the frame the view shows, as 45% or
+     * 88% of its height where the view shows 60%. Among several of each, the pair that matches
+     * best shows the scene alike.
+     */
+    private static final int LOOKS = 3;
+
+    /** How long apart the screenshots of the preview are taken. */
+    private static final long LOOK_MILLIS = 500;
 
     /** The least match between the preview and the frame that places a region on the view. */
     private static final double MATCHES = 0.7;
@@ -209,15 +222,21 @@ public final class TapMeteringDeviceTest {
         String lens = (front ? "front" : "back") + " " + name;
         int middle = GRID - 2;
         Rect[] regions = new Rect[middle * middle];
-        Bitmap shown;
+        List<Bitmap> shown = new ArrayList<>();
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             turn(scenario, orientation);
             CameraView camera = open(scenario, front);
             Log.i(TAG, backend + " " + lens + " regions: " + layout(camera));
-            shown = ShownFrames.onScreen(camera);
             try (SentRegions sent = SentRegions.watch()) {
                 Assume.assumeTrue("the camera service can't report regions here", sent != null);
+                // Before the first tap, whose reticle would be drawn over the preview.
+                for (int look = 0; look < LOOKS; look++) {
+                    if (look > 0) {
+                        Thread.sleep(LOOK_MILLIS);
+                    }
+                    shown.add(ShownFrames.onScreen(camera));
+                }
                 for (int cell : ORDER) {
                     tap(camera, 1 + cell % middle, 1 + cell / middle);
                     Thread.sleep(REGION_MILLIS);
@@ -233,16 +252,32 @@ public final class TapMeteringDeviceTest {
         Assume.assumeTrue(backend + " " + lens + ": the camera service reported " + reported
                 + " of " + regions.length + " regions", reported == regions.length);
 
-        SensorFrame frame = SensorFrame.capture(front);
-        PreviewMap map = PreviewMap.find(shown, frame);
+        PreviewMap map = null;
+        Bitmap matched = null;
+        SensorFrame frame = null;
+        StringBuilder matches = new StringBuilder();
+        for (SensorFrame candidate : SensorFrame.capture(front, LOOKS)) {
+            for (Bitmap look : shown) {
+                PreviewMap found = PreviewMap.find(look, candidate);
+                matches.append(String.format(Locale.US, " %.3f", found.match));
+                if (map == null || found.match > map.match) {
+                    map = found;
+                    matched = look;
+                    frame = candidate;
+                }
+            }
+        }
         if ("true".equals(InstrumentationRegistry.getArguments().getString("keepRegionFrames"))) {
             // For a person checking the match: the preview and the frame it was matched with.
             String prefix = (backend + "_" + lens).replace(' ', '_');
-            ShownFrames.save(shown, prefix + "_preview");
+            ShownFrames.save(matched, prefix + "_preview");
             ShownFrames.save(frame.toBitmap(), prefix + "_frame");
         }
-        shown.recycle();
-        Log.i(TAG, backend + " " + lens + ": the preview shows " + map);
+        for (Bitmap look : shown) {
+            look.recycle();
+        }
+        Log.i(TAG, backend + " " + lens + ": the preview shows " + map + "; the best of the"
+                + " matches" + matches);
         Assume.assumeTrue(backend + " " + lens + ": the preview can't be matched to the frame"
                         + " with certainty, " + map,
                 map.match >= MATCHES && map.match - map.nextBest >= MATCH_MARGIN);
