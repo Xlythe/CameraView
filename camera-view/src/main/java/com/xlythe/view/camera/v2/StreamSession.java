@@ -115,6 +115,7 @@ class StreamSession extends PictureSession {
         applyAeMode(builder, false /* withFlashStrategy */);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});

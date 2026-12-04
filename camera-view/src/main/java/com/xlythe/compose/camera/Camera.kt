@@ -136,6 +136,26 @@ enum class KeyHoldAction {
     BURST
 }
 
+/** The kind of light the camera balances white for. See [CameraState.supportedWhiteBalances]. */
+enum class WhiteBalance {
+    /** The camera judges the light itself. */
+    AUTO,
+    /** Direct sunlight, about 5500 K. */
+    DAYLIGHT,
+    /** An overcast sky, about 6500 K. */
+    CLOUDY,
+    /** Open shade under a clear sky, about 7500 K. */
+    SHADE,
+    /** The light after sunset, which is warm and low. */
+    TWILIGHT,
+    /** Household and studio bulbs, about 2800 K. */
+    TUNGSTEN,
+    /** Cool white fluorescent tubes, about 4000 K. */
+    FLUORESCENT,
+    /** Warm white fluorescent tubes, about 3000 K. */
+    WARM_FLUORESCENT
+}
+
 /** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
 enum class Extension {
     NONE,
@@ -233,6 +253,20 @@ data class CameraState(
     val supportedSlowMotionFrameRates: List<Int> = emptyList(),
     /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
     val isSubjectTrackingSupported: Boolean = false,
+    /** The white balance presets this camera offers, which always include [WhiteBalance.AUTO]. */
+    val supportedWhiteBalances: Set<WhiteBalance> = emptySet(),
+    /** Whether this camera balances white for a colour temperature of the app's. */
+    val isColorTemperatureSupported: Boolean = false,
+    /**
+     * The lowest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val minColorTemperature: Int = 0,
+    /**
+     * The highest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val maxColorTemperature: Int = 0,
     /** Whether this camera exposes at an ISO and for a time of the app's. */
     val isManualExposureSupported: Boolean = false,
     /** The lowest ISO this camera takes, or 0 where it takes none. */
@@ -1113,12 +1147,29 @@ private fun CameraView.readCameraState(): CameraState {
         isCapturingPanorama = isCapturingPanorama,
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
         isSubjectTrackingSupported = isSubjectTrackingSupported,
+        supportedWhiteBalances = supported(WhiteBalance.entries) {
+            supportedWhiteBalances.contains(it.toCameraView())
+        },
+        isColorTemperatureSupported = isColorTemperatureSupported,
+        minColorTemperature = minColorTemperature,
+        maxColorTemperature = maxColorTemperature,
         isManualExposureSupported = isManualExposureSupported,
         minIso = minIso,
         maxIso = maxIso,
         minExposureTime = getMinExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
         maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds
     )
+}
+
+private fun WhiteBalance.toCameraView() = when (this) {
+    WhiteBalance.AUTO -> CameraView.WhiteBalance.AUTO
+    WhiteBalance.DAYLIGHT -> CameraView.WhiteBalance.DAYLIGHT
+    WhiteBalance.CLOUDY -> CameraView.WhiteBalance.CLOUDY
+    WhiteBalance.SHADE -> CameraView.WhiteBalance.SHADE
+    WhiteBalance.TWILIGHT -> CameraView.WhiteBalance.TWILIGHT
+    WhiteBalance.TUNGSTEN -> CameraView.WhiteBalance.TUNGSTEN
+    WhiteBalance.FLUORESCENT -> CameraView.WhiteBalance.FLUORESCENT
+    WhiteBalance.WARM_FLUORESCENT -> CameraView.WhiteBalance.WARM_FLUORESCENT
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1313,6 +1364,9 @@ fun Camera(
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
+        whiteBalance = settings.whiteBalance,
+        colorTemperature = settings.colorTemperature,
+        colorTint = settings.colorTint,
         iso = settings.iso,
         exposureTime = settings.exposureTime,
         controller = bound,
@@ -2166,6 +2220,9 @@ private fun CameraImpl(
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
+    whiteBalance: WhiteBalance = WhiteBalance.AUTO,
+    colorTemperature: Int? = null,
+    colorTint: Int = 0,
     iso: Int = CameraView.ISO_AUTO,
     exposureTime: Duration? = null,
     controller: MutableState<CameraController?>,
@@ -2457,6 +2514,16 @@ private fun CameraImpl(
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
+        if (view.whiteBalance != whiteBalance.toCameraView()) {
+            view.whiteBalance = whiteBalance.toCameraView()
+        }
+        val kelvin = colorTemperature ?: CameraView.COLOR_TEMPERATURE_AUTO
+        if (view.colorTemperature != kelvin) {
+            view.colorTemperature = kelvin
+        }
+        if (view.colorTint != colorTint) {
+            view.colorTint = colorTint
+        }
         if (view.iso != iso) {
             view.iso = iso
         }

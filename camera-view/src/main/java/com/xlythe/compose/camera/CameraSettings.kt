@@ -163,6 +163,27 @@ class CameraSettings {
     var barcodeHighlightEnabled by mutableStateOf(false)
 
     /**
+     * The kind of light white is balanced for, one of [CameraState.supportedWhiteBalances], or
+     * [WhiteBalance.AUTO] to leave it to the camera. [colorTemperature] takes its place while set.
+     */
+    var whiteBalance by mutableStateOf(WhiteBalance.AUTO)
+
+    /**
+     * The colour temperature of the light, in kelvin, from [CameraState.minColorTemperature] to
+     * [CameraState.maxColorTemperature], or null to balance by [whiteBalance]. A camera without
+     * [CameraState.isColorTemperatureSupported] ignores it.
+     */
+    var colorTemperature by mutableStateOf<Int?>(null)
+
+    /**
+     * How far [colorTemperature] is tinted, from -50, the greenest, to 50, the most magenta. 0 is
+     * none.
+     */
+    @get:IntRange(from = -50, to = 50)
+    @setparam:IntRange(from = -50, to = 50)
+    var colorTint by mutableIntStateOf(0)
+
+    /**
      * The ISO to expose at, from [CameraState.minIso] to [CameraState.maxIso], or 0 to leave it to
      * the camera. With only one of this and [exposureTime] set, the other is worked out to keep
      * the light the camera last metered. A camera without [CameraState.isManualExposureSupported]
@@ -199,6 +220,7 @@ class CameraSettings {
                     it.captureDelayMillis,
                     it.timeLapseSpeed,
                     it.barcodeHighlightEnabled,
+                    it.whiteBalance.name, it.colorTemperature, it.colorTint,
                     it.iso, it.exposureTime?.inWholeNanoseconds,
                 )
             },
@@ -235,8 +257,11 @@ class CameraSettings {
                     captureDelayMillis = saved[27] as Long
                     timeLapseSpeed = saved[28] as Int
                     barcodeHighlightEnabled = saved[29] as Boolean
-                    iso = saved[30] as Int
-                    exposureTime = (saved[31] as Long?)?.nanoseconds
+                    whiteBalance = WhiteBalance.valueOf(saved[30] as String)
+                    colorTemperature = saved[31] as Int?
+                    colorTint = saved[32] as Int
+                    iso = saved[33] as Int
+                    exposureTime = (saved[34] as Long?)?.nanoseconds
                 }
             },
         )

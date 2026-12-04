@@ -3,6 +3,8 @@ package com.xlythe.compose.camera
 import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -111,6 +113,9 @@ class CameraSettingsTest {
             captureDelayMillis = 10_000L
             timeLapseSpeed = 30
             barcodeHighlightEnabled = true
+            whiteBalance = WhiteBalance.TUNGSTEN
+            colorTemperature = 5600
+            colorTint = -12
             iso = 800
             exposureTime = 8.milliseconds
         }
@@ -150,8 +155,58 @@ class CameraSettingsTest {
         assertEquals(10_000L, after.captureDelayMillis)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
+        assertEquals(5600, after.colorTemperature)
+        assertEquals(-12, after.colorTint)
         assertEquals(800, after.iso)
         assertEquals(8.milliseconds, after.exposureTime)
+    }
+
+    /** The white balance reaches the camera, and a null temperature hands it back to the preset. */
+    @Test
+    fun theWhiteBalanceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.WhiteBalance.AUTO, requireCameraView().whiteBalance)
+
+        settings.whiteBalance = WhiteBalance.DAYLIGHT
+        settings.colorTemperature = 3200
+        settings.colorTint = 20
+        compose.waitForIdle()
+
+        assertEquals(CameraView.WhiteBalance.DAYLIGHT, requireCameraView().whiteBalance)
+        assertEquals(3200, requireCameraView().colorTemperature)
+        assertEquals(20, requireCameraView().colorTint)
+
+        settings.colorTemperature = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, requireCameraView().colorTemperature)
+    }
+
+    /** The state Camera publishes offers the camera's own white balance presets, as the view does. */
+    @Test
+    fun theStateOffersTheCamerasWhiteBalances() {
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+            CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, intArrayOf(
+                CameraMetadata.CONTROL_AWB_MODE_AUTO,
+                CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+                CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT))
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        val offered = setOf(WhiteBalance.AUTO, WhiteBalance.DAYLIGHT, WhiteBalance.TUNGSTEN)
+
+        awaitUntil { controller.state?.supportedWhiteBalances == offered }
+
+        val camera = requireCameraView()
+        val state = controller.state!!
+        assertEquals(camera.isColorTemperatureSupported, state.isColorTemperatureSupported)
+        assertEquals(camera.minColorTemperature, state.minColorTemperature)
+        assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
@@ -168,6 +223,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
     }

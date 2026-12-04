@@ -57,6 +57,7 @@ import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -1954,6 +1955,26 @@ public class Camera2Module extends ICameraModule {
         return false;
     }
 
+    /**
+     * Whether the active camera is built in, rather than one plugged in, whose lens points
+     * wherever it was put.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isLensInDevice() {
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                    .get(CameraCharacteristics.LENS_FACING);
+            return facing == null || facing != CameraCharacteristics.LENS_FACING_EXTERNAL;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.e(TAG, "Failed to query camera", e);
+        }
+        return true;
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     @Override
     public void toggleCamera() {
@@ -2093,8 +2114,11 @@ public class Camera2Module extends ICameraModule {
         }
 
         try {
-            if (!supportsFocus(getActiveCamera())) {
-                Log.w(TAG, "Focus not available on this camera");
+            // A fixed-focus camera, as many front cameras are, still meters where it is asked.
+            // Only the focus is left out, and with it the report, since no focus will answer it.
+            boolean focusable = supportsFocus(getActiveCamera());
+            if (!focusable && !supportsMetering(getActiveCamera())) {
+                Log.w(TAG, "Neither focus nor metering is available on this camera");
                 return;
             }
 
@@ -2103,24 +2127,26 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
 
-            // Our metering Rect ranges from -1000 to 1000. We need to remap it to fit the camera dimensions (0 to width).
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(getActiveCamera());
-            Rect arraySize = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-            if (arraySize == null) {
+            // The metering Rect spans -1000 to 1000 across the region the preview shows: the crop
+            // region when zoom crops, and otherwise the whole active array.
+            Rect region = previewedRegion();
+            if (region == null) {
                 Log.w(TAG, "Unable to load the active array size");
                 return;
             }
-            resize(metering, arraySize.width(), arraySize.height());
+            resize(metering, region);
 
             // Now we can update our request
             mActiveSession.setMeteringRectangle(new MeteringRectangle(metering, MeteringRectangle.METERING_WEIGHT_MAX));
             // Watched before the request goes out, because the result that answers it can arrive
             // on the very first frame the new request produces.
-            mIsFocusPending = true;
+            mIsFocusPending = focusable;
             if (!mIsPaused) {
                 mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
             }
-            onFocusRequested(focus);
+            if (focusable) {
+                onFocusRequested(focus);
+            }
         } catch (CameraAccessException | RuntimeException e) {
             // Crashes if the Camera is interacted with while still loading
             Log.e(TAG, "Failed to focus", e);
@@ -2128,16 +2154,16 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Resizes a Rect from its original dimensions of -1000 to 1000 to 0 to width/height.
+     * Resizes a Rect from its original span of -1000 to 1000 onto a region of the active array.
      */
-    private static void resize(Rect metering, int maxWidth, int maxHeight) {
+    private static void resize(Rect metering, Rect region) {
         // We can calculate the new width by scaling it to its new dimensions
-        int newWidth = metering.width() * maxWidth / 2000;
-        int newHeight = metering.height() * maxHeight / 2000;
+        int newWidth = metering.width() * region.width() / 2000;
+        int newHeight = metering.height() * region.height() / 2000;
 
         // Then we calculate how far from the top/left corner it should be
-        int leftOffset = (metering.left + 1000) * maxWidth / 2000;
-        int topOffset = (metering.top + 1000) * maxHeight / 2000;
+        int leftOffset = region.left + (metering.left + 1000) * region.width() / 2000;
+        int topOffset = region.top + (metering.top + 1000) * region.height() / 2000;
 
         // And now we can resize the Rect to its new dimensions
         metering.left = leftOffset;
@@ -2616,6 +2642,55 @@ public class Camera2Module extends ICameraModule {
         if (changed) {
             reissueRepeatingRequest("exposure compensation");
         }
+    }
+
+    @MainThread
+    @Override
+    protected void onWhiteBalanceChanged() {
+        reissueRepeatingRequest("white balance");
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? super.getSupportedWhiteBalances()
+                : WhiteBalanceRequest.supportedPresets(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isColorTemperatureSupported() {
+        return colorTemperatureRange() != null;
+    }
+
+    @MainThread
+    @Override
+    public int getMinColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The colour temperatures the open camera balances for, or null where it can't. */
+    @Nullable
+    private Range<Integer> colorTemperatureRange() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? null
+                : WhiteBalanceRequest.colorTemperatureRange(characteristics);
+    }
+
+    /** The open camera's characteristics, or null with none open. */
+    @Nullable
+    private CameraCharacteristics openCharacteristics() {
+        return mCameraDevice == null ? null : getCameraCharacteristics();
     }
 
     /**
@@ -3598,7 +3673,7 @@ public class Camera2Module extends ICameraModule {
                     return;
                 }
                 Rect sensorArea = new Rect(area);
-                resize(sensorArea, activeArray.width(), activeArray.height());
+                resize(sensorArea, new Rect(0, 0, activeArray.width(), activeArray.height()));
                 region = new MeteringRectangle(sensorArea, MeteringRectangle.METERING_WEIGHT_MAX);
             }
             mActiveSession.setMeteringRectangle(region);
@@ -3691,10 +3766,7 @@ public class Camera2Module extends ICameraModule {
      */
     @NonNull
     private Matrix faceToViewTransform() {
-        Rect region = mActiveSession == null ? null : mActiveSession.getCropRegion();
-        if (region == null) {
-            region = activeArraySize();
-        }
+        Rect region = previewedRegion();
         if (region == null) {
             return new Matrix();
         }
@@ -3702,6 +3774,25 @@ public class Camera2Module extends ICameraModule {
                 TransformMath.within360(getSensorOrientation() - getDisplayRotation()),
                 false /* the Camera2 preview is not mirrored */,
                 getView().getWidth(), getView().getHeight());
+    }
+
+    /**
+     * The region of the active array the preview shows: the crop region when zoom is being done
+     * by cropping, and the whole array when the camera handles zoom itself through
+     * CONTROL_ZOOM_RATIO. Null when the camera can't say.
+     */
+    @Nullable
+    private Rect previewedRegion() {
+        Rect region = mActiveSession == null ? null : mActiveSession.getCropRegion();
+        return region != null ? region : activeArraySize();
+    }
+
+    /** The region the preview shows, which taps are placed on and focus areas span. */
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Rect region = previewedRegion();
+        return region == null ? null : new RectF(region);
     }
 
     @Nullable
@@ -4132,6 +4223,13 @@ public class Camera2Module extends ICameraModule {
     private boolean supportsFocus(String cameraId) throws CameraAccessException {
         CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
         Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        return maxRegions != null && maxRegions >= 1;
+    }
+
+    /** Whether this camera's auto-exposure takes a region to meter. */
+    private boolean supportsMetering(String cameraId) throws CameraAccessException {
+        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
         return maxRegions != null && maxRegions >= 1;
     }
 
