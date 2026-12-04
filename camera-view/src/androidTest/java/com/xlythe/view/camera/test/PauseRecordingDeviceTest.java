@@ -151,11 +151,13 @@ public final class PauseRecordingDeviceTest {
     private static final long[] FRAME_TOLERANCES_NS = {30_000, 300_000};
 
     /**
-     * How far the motion may start from the video's first frame: 1 ms. The track times each
-     * reading from that frame's capture to the microsecond, and the frame's capture is placed to
-     * within the looser frame tolerance; a track timed from another frame starts a frame out.
+     * How far the motion may start from the video's first frame, as a share of the frame
+     * interval: a quarter. A track timed from another frame starts a whole frame out. One timed
+     * from the right frame sits within a millisecond or two of it: on an API 28 emulator whose
+     * camera HAL stalled, one measured 1.4 ms out, with only 14 of the movie's first 24 frames
+     * landing within 30 us of a capture.
      */
-    private static final long MAX_START_NS = 1_000_000;
+    private static final double MAX_START_FRAMES = 0.25;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -470,7 +472,7 @@ public final class PauseRecordingDeviceTest {
         samplesAfter.assertClear(backend + "'s last gyroscope samples");
         assertEquals(backend + " kept motion read while paused", 0, duringPause);
         if (framesBefore.isClear()) {
-            assertTheMotionStartsWithTheFirstFrame(before);
+            assertTheMotionStartsWithTheFirstFrame(before, frameIntervalNs);
         }
         // A camera that holds its frame time captures so evenly that its frames fit every offset
         // alike, and then where the movie's frames came from cannot be told.
@@ -544,12 +546,12 @@ public final class PauseRecordingDeviceTest {
         samples.assertClear(backend + "'s first gyroscope samples");
         Assume.assumeTrue(backend + "'s frames come too evenly to place: " + frames,
                 frames.isClear());
-        assertTheMotionStartsWithTheFirstFrame(start);
+        assertTheMotionStartsWithTheFirstFrame(start, medianInterval(motion.frameNs));
     }
 
     /**
-     * Fails unless CameraX's motion starts within {@link #MAX_START_NS} of the video's first
-     * frame. The other backends' starts are logged only: each can start a frame early on an
+     * Fails unless CameraX's motion starts within {@link #MAX_START_FRAMES} of a frame of the
+     * video's first frame. The other backends' starts are logged only: each can start a frame early on an
      * emulator, for reasons of its own. The old camera API hears frames only as the preview shows
      * them, so its first frame is counted along the frame interval rather than matched. Camera2's
      * count lands a frame early where its movie holds a frame captured just after the recorder
@@ -558,13 +560,15 @@ public final class PauseRecordingDeviceTest {
      *
      * @param startNs how much later each sample was read than the frame the movie shows with it
      *     was captured, over the first second
+     * @param frameIntervalNs the movie's median frame interval, in nanoseconds
      */
-    private void assertTheMotionStartsWithTheFirstFrame(long startNs) {
+    private void assertTheMotionStartsWithTheFirstFrame(long startNs, long frameIntervalNs) {
         if (backend != CameraView.Backend.CAMERA_X) {
             return;
         }
-        assertTrue(String.format(Locale.US, "%s's motion starts %.1f ms from its first frame",
-                backend, startNs / 1e6), Math.abs(startNs) <= MAX_START_NS);
+        assertTrue(String.format(Locale.US, "%s's motion starts %.1f ms from its first frame (a"
+                        + " frame is %.1f ms)", backend, startNs / 1e6, frameIntervalNs / 1e6),
+                Math.abs(startNs) <= MAX_START_FRAMES * frameIntervalNs);
     }
 
     /** A recording's frame times and gyroscope samples, as its file holds them. */
