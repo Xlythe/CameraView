@@ -1365,6 +1365,12 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    /** Whether the camera is opening or open, rather than closed, closing or failed. */
+    boolean isCameraActive() {
+        Status status = getStatus();
+        return status == Status.OPENING || status == Status.OPEN;
+    }
+
     /**
      * Called by the active backend once the camera can actually be used.
      *
@@ -1372,12 +1378,6 @@ public class CameraView extends FrameLayout {
      * device has to open and the session has to be configured, both asynchronously. An app that
      * enabled its shutter on the earlier signal lost its first capture.</p>
      */
-    /** Whether the camera is opening or open, rather than closed, closing or failed. */
-    boolean isCameraActive() {
-        Status status = getStatus();
-        return status == Status.OPENING || status == Status.OPEN;
-    }
-
     void onCameraReady() {
         runOnMainThread(() -> {
             if (getStatus() != Status.OPENING) {
