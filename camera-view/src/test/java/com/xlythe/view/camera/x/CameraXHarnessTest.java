@@ -60,6 +60,7 @@ import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.TextureViewResizes;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.Before;
@@ -640,6 +641,9 @@ public class CameraXHarnessTest {
     private static void exerciseAnalysis(CameraXModule module) {
         assertFalse("without ML Kit the request has to be declined, not thrown",
                 module.startBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+        assertFalse("and so does text recognition",
+                module.startTextRecognizer(text -> {}, TextRecognizer.SCRIPT_LATIN));
+        module.stopTextRecognizer();
 
         // And a stop that matches a start that never happened is harmless.
         module.stopBarcodeScanner();

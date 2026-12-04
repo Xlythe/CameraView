@@ -31,6 +31,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
+import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
@@ -460,6 +461,20 @@ public abstract class ICameraModule {
     }
 
     protected void stopBarcodeScanner() {}
+
+    /**
+     * Recognises text in an analysis stream of the backend's own, for a backend whose frames are
+     * not read through a {@link FrameStream}.
+     *
+     * @return whether the backend took it on; false has CameraView read frames itself
+     */
+    protected boolean startTextRecognizer(CameraView.TextRecognitionListener listener,
+            @TextRecognizer.Script int script) {
+        return false;
+    }
+
+    /** Stops what {@link #startTextRecognizer} started, and releases the model. */
+    protected void stopTextRecognizer() {}
 
     /** Receives preview frames as the original camera API delivers them. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
