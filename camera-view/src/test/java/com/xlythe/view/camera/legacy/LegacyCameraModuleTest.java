@@ -306,7 +306,8 @@ public class LegacyCameraModuleTest {
         for (float[] tap : new float[][] {{100, 300}, {800, 400}, {300, 1700}, {900, 1900}}) {
             float[] driver = tap.clone();
             viewToDriver.mapPoints(driver);
-            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas, 0.1f);
+            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas,
+                    module.isUsingFrontFacingCamera(), 0.1f);
             assertEquals("across, for a tap at " + Arrays.toString(tap), driver[0],
                     area.centerX(), 20);
             assertEquals("down, for a tap at " + Arrays.toString(tap), driver[1],
