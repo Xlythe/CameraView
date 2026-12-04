@@ -3419,6 +3419,62 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /**
+     * Frames come from frame analysis, which every session here carries, and the subject needs a
+     * region to focus or meter on.
+     */
+    @Override
+    public boolean isSubjectTrackingSupported() {
+        if (mCameraDevice == null || !isFrameAnalysisSupported()) {
+            return false;
+        }
+        try {
+            CameraCharacteristics characteristics =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            Integer focusRegions =
+                    characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+            Integer exposureRegions =
+                    characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+            return (focusRegions != null && focusRegions > 0)
+                    || (exposureRegions != null && exposureRegions > 0);
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Unable to ask whether this camera can follow a subject", e);
+            return false;
+        }
+    }
+
+    /**
+     * Moves the region continuous autofocus and auto-exposure work within, as a tap does, but
+     * without waiting on the camera to converge or telling the view: the subject moves on before
+     * it would.
+     */
+    @MainThread
+    @Override
+    protected void setSubjectArea(@Nullable Rect area) {
+        if (mCaptureSession == null || mActiveSession == null || mCameraDevice == null) {
+            return;
+        }
+        try {
+            MeteringRectangle region = null;
+            if (area != null) {
+                Rect activeArray = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                        .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                if (activeArray == null) {
+                    return;
+                }
+                Rect sensorArea = new Rect(area);
+                resize(sensorArea, activeArray.width(), activeArray.height());
+                region = new MeteringRectangle(sensorArea, MeteringRectangle.METERING_WEIGHT_MAX);
+            }
+            mActiveSession.setMeteringRectangle(region);
+            if (!mIsPaused) {
+                mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Failed to move the subject's region", e);
+        }
+    }
+
     /** Whether a focus request is waiting on the camera to say what came of it. */
     boolean isFocusPending() {
         return mIsFocusPending;
@@ -3598,6 +3654,14 @@ public class Camera2Module extends ICameraModule {
 
         VideoSession.HighSpeed highSpeed = null;
         int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0 && getTimeLapseSpeed() > 1) {
+            // A recording cannot play both faster and slower than it happened, and recording it at
+            // either speed alone is a speed nobody asked for.
+            String reason = "A recording cannot be both a time-lapse and slow motion";
+            Log.w(TAG, reason);
+            onVideoFailed(new CameraError.UnsupportedFeature(reason));
+            return;
+        }
         if (slowMotionFrameRate > 0) {
             // Refused rather than recorded at the normal rate, which would be a file that plays
             // at a speed nobody asked for. A renderer would have to draw every frame at the

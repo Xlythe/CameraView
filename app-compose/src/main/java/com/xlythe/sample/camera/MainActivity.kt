@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timelapse
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -126,6 +127,12 @@ enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
     VIEWER("Media Demo"),
     EDITOR("Edit", inDrawer = false)
 }
+
+/**
+ * The time-lapse speeds the speed button steps through, starting from a normal recording: a crowd
+ * at ten times, clouds at thirty, a sunset at a hundred and twenty.
+ */
+private val TIME_LAPSE_SPEEDS = listOf(1, 10, 30, 120)
 
 /**
  * MainActivity showcases a multi-screen Jetpack Compose application mirroring the Java sample.
@@ -498,22 +505,34 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Text("HDR", color = Color.White)
                     }
                 }
-                if (slowMotionFrameRates.isNotEmpty()) {
-                    // Read when a recording starts, so it is fixed while one is under way.
-                    TextButton(
-                        onClick = {
+                // One button for the speed of the next recording: up through the time-lapse
+                // speeds, then down through the slow-motion rates this lens has, then back to
+                // normal. It is read when a recording starts, so it is fixed while one is under way.
+                TextButton(
+                    onClick = {
+                        if (slowMotion != 0) {
                             val next = slowMotionFrameRates.indexOf(slowMotion) + 1
                             settings.slowMotionFrameRate = slowMotionFrameRates.getOrElse(next) { 0 }
-                        },
-                        enabled = !recording
-                    ) {
-                        Icon(Icons.Default.SlowMotionVideo, contentDescription = "Recording speed", modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            if (slowMotion == 0) "1x" else "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                        } else {
+                            val next = TIME_LAPSE_SPEEDS.firstOrNull { it > settings.timeLapseSpeed }
+                            settings.timeLapseSpeed = next ?: TIME_LAPSE_SPEEDS[0]
+                            if (next == null) {
+                                settings.slowMotionFrameRate = slowMotionFrameRates.firstOrNull() ?: 0
+                            }
+                        }
+                    },
+                    enabled = !recording
+                ) {
+                    Icon(
+                        if (slowMotion != 0) Icons.Default.SlowMotionVideo else Icons.Default.Timelapse,
+                        contentDescription = "Recording speed",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        if (slowMotion != 0) "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x" else "${settings.timeLapseSpeed}x",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 if (motionPhotoSupported) {
                     IconToggleButton(

@@ -78,6 +78,11 @@ public abstract class ICameraModule {
     private CameraView.Extension mExtension = CameraView.Extension.NONE;
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
+    /**
+     * How many times faster than it happened the next recording plays, where 1 records normally.
+     * Read once when a recording starts. See {@link CameraView#setTimeLapseSpeed}.
+     */
+    private int mTimeLapseSpeed = 1;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /** Whether auto-exposure and auto white balance are held where they settled. */
@@ -943,14 +948,14 @@ public abstract class ICameraModule {
 
     /**
      * How much longer the next recording shows a moment than it took: a slow-motion recording's
-     * capture rate over the rate it plays at, and 1 for any other.
+     * capture rate over the rate it plays at, one over a time-lapse's speed, and 1 for any other.
      */
     private double recordingTimeScale() {
         int frameRate = getSlowMotionFrameRate();
-        if (frameRate <= 0 || Build.VERSION.SDK_INT < 21) {
-            return 1;
+        if (frameRate > 0 && Build.VERSION.SDK_INT >= 21) {
+            return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
         }
-        return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+        return 1d / getTimeLapseSpeed();
     }
 
     /**
@@ -1408,6 +1413,24 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** See {@link CameraView#setTimeLapseSpeed}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        mTimeLapseSpeed = speed;
+    }
+
+    /** How many times faster than it happened the next recording plays; 1 records normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 1)
+    public synchronized int getTimeLapseSpeed() {
+        return mTimeLapseSpeed;
+    }
+
     public synchronized void setStabilizationEnabled(boolean enabled) {
         mStabilizationEnabled = enabled;
     }
@@ -1635,6 +1658,28 @@ public abstract class ICameraModule {
     public boolean isFrameAnalysisSupported() {
         return true;
     }
+
+    /**
+     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
+     * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return false;
+    }
+
+    /**
+     * Keeps focus and exposure on an area that moves, given as {@link #focus} takes it: -1000 to
+     * 1000 across the sensor, in the sensor's own orientation.
+     *
+     * <p>Unlike {@link #focus}, nothing is announced and no reticle is drawn: the area follows a
+     * subject several times a second, and the app hears about the subject instead. Null hands the
+     * choice back to the camera.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void setSubjectArea(@Nullable Rect area) {}
 
     /** What draws each camera frame on its way out, or null to leave the frames alone. */
     @Nullable private FrameRenderer mFrameRenderer;

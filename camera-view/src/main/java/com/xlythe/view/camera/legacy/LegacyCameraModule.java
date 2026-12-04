@@ -38,6 +38,7 @@ import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.ZoomMath;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
@@ -647,6 +648,9 @@ public class LegacyCameraModule extends ICameraModule {
         }
         // A close while a picture finishes takes back the open that was waiting for it.
         mOpenAfterPicture = false;
+        // The next camera starts with none of the subject's areas.
+        mFocusModeBeforeSubject = null;
+        mSubjectFocusRunning = false;
         if (mCamera != null) {
             // Frames already queued for the preview callback are still handled after release(),
             // and for a callback set without buffers the camera re-arms it on each one, which
@@ -1045,53 +1049,31 @@ public class LegacyCameraModule extends ICameraModule {
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
-        // CAMCORDER rather than MIC: on a phone with several microphones it selects the
-        // one facing the same way as the camera, and it applies the camcorder tuning
-        // instead of the voice-call tuning. The voice tuning is automatic gain control and
-        // noise suppression built for speech, which audibly pumps on music and on room
-        // ambience - exactly the material a camera records.
-        try {
-            mVideoRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
-        } catch (RuntimeException e) {
-            // Thrown without the microphone permission.
-            Log.e(TAG, "The recorder refused the microphone", e);
-            abandonRecorder();
-            onVideoFailed(recordingError("The recorder refused the microphone", file, e));
-            return;
+        int timeLapseSpeed = getTimeLapseSpeed();
+        if (timeLapseSpeed == 1) {
+            // CAMCORDER rather than MIC: on a phone with several microphones it selects the
+            // one facing the same way as the camera, and it applies the camcorder tuning
+            // instead of the voice-call tuning. The voice tuning is automatic gain control and
+            // noise suppression built for speech, which audibly pumps on music and on room
+            // ambience - exactly the material a camera records.
+            try {
+                mVideoRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+            } catch (RuntimeException e) {
+                // Thrown without the microphone permission.
+                Log.e(TAG, "The recorder refused the microphone", e);
+                abandonRecorder();
+                onVideoFailed(recordingError("The recorder refused the microphone", file, e));
+                return;
+            }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
-        // Every profile below is fetched for the camera actually in use. The single-argument
-        // overload returns the first back-facing camera's profile whatever camera is open, so on
-        // the front camera it handed MediaRecorder a size and encoder configuration belonging to
-        // a different sensor - which is one way to get a recording full of green lines.
-        switch (getQuality()) {
-            case MAX:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH));
-                    break;
-                }
-                // Fall-through
-            case HIGH:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_1080P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P));
-                    break;
-                }
-                // Fall-through
-            case MEDIUM:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_720P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P));
-                    break;
-                }
-                // Fall-through
-            case LOW:
-                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_480P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P));
-                    break;
-                }
-                // Fall-through
-            default:
-                mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW));
-                break;
+        CamcorderProfile profile = chooseProfile();
+        if (timeLapseSpeed == 1) {
+            mVideoRecorder.setProfile(profile);
+        } else {
+            // The camera hands its frames straight to the recorder, which keeps one in every
+            // timeLapseSpeed of them itself.
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
@@ -1145,6 +1127,43 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The best profile the open camera has at the requested quality, stepping down until one
+     * exists.
+     *
+     * <p>Every profile is fetched for the camera actually in use. The single-argument overload
+     * returns the first back-facing camera's profile whatever camera is open, so on the front
+     * camera it hands MediaRecorder a size and encoder configuration belonging to a different
+     * sensor - which is one way to get a recording full of green lines.</p>
+     */
+    @NonNull
+    private CamcorderProfile chooseProfile() {
+        switch (getQuality()) {
+            case MAX:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH);
+                }
+                // Fall-through
+            case HIGH:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_1080P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P);
+                }
+                // Fall-through
+            case MEDIUM:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_720P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P);
+                }
+                // Fall-through
+            case LOW:
+                if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_480P)) {
+                    return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P);
+                }
+                // Fall-through
+            default:
+                return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW);
+        }
+    }
+
+    /**
      * Delivers a recording MediaRecorder ended on its own at a duration or size limit.
      *
      * <p>Capturing has already stopped by this point, but the file is only finalized by stop(),
@@ -1174,6 +1193,11 @@ public class LegacyCameraModule extends ICameraModule {
                         "Could not finish the recording", mVideoFile, e));
             }
             mVideoRecorder = null;
+            // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
+            // scene's preview fall to 5 fps until the camera reopens.
+            if (mCamera != null) {
+                applyPreviewFpsRange(mCamera);
+            }
             // A recording turns off the camera's preview callback and leaves it off once stopped,
             // though it is still set on this side, so nothing reading preview frames would get
             // another until the camera reopened. Setting it again turns it back on.
@@ -1187,6 +1211,16 @@ public class LegacyCameraModule extends ICameraModule {
     public boolean isRecording() {
         return mVideoRecorder != null;
     }
+
+    /**
+     * The focus mode the camera had before a subject was followed, put back once it is let go,
+     * or null while no subject holds the camera's areas.
+     */
+    @Nullable
+    private String mFocusModeBeforeSubject;
+
+    /** Whether the subject's autofocus pass is running, on a camera without continuous focus. */
+    private boolean mSubjectFocusRunning;
 
     @Override
     public void focus(Rect focus, Rect metering) {
@@ -1232,6 +1266,95 @@ public class LegacyCameraModule extends ICameraModule {
         }
         List<String> modes = mCamera.getParameters().getSupportedFocusModes();
         return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+    }
+
+    /** Frames come from the preview callback, and the subject needs an area to focus or meter. */
+    @Override
+    public boolean isSubjectTrackingSupported() {
+        if (mCamera == null) {
+            return false;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            return parameters.getMaxNumFocusAreas() > 0 || parameters.getMaxNumMeteringAreas() > 0;
+        } catch (RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Unable to ask whether this camera can follow a subject", e);
+            return false;
+        }
+    }
+
+    /**
+     * Focuses and meters on the subject's area. Continuous focus follows an area by itself, so it
+     * is used where the camera has it; otherwise each new area gets an autofocus pass, one at a
+     * time, so that a moving subject does not keep cancelling the last before it lands.
+     */
+    @MainThread
+    @Override
+    protected void setSubjectArea(@Nullable Rect area) {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (area == null) {
+                if (mFocusModeBeforeSubject == null) {
+                    return;
+                }
+                mCamera.cancelAutoFocus();
+                mSubjectFocusRunning = false;
+                parameters.setFocusMode(mFocusModeBeforeSubject);
+                mFocusModeBeforeSubject = null;
+                if (parameters.getMaxNumFocusAreas() > 0) {
+                    parameters.setFocusAreas(null);
+                }
+                if (parameters.getMaxNumMeteringAreas() > 0) {
+                    parameters.setMeteringAreas(null);
+                }
+                mCamera.setParameters(parameters);
+                return;
+            }
+
+            if (mFocusModeBeforeSubject == null) {
+                mFocusModeBeforeSubject = parameters.getFocusMode();
+                String mode = subjectFocusMode(parameters.getSupportedFocusModes());
+                if (mode != null) {
+                    parameters.setFocusMode(mode);
+                }
+            }
+            List<Camera.Area> areas = Collections.singletonList(new Camera.Area(area, 1000));
+            if (parameters.getMaxNumFocusAreas() > 0) {
+                parameters.setFocusAreas(areas);
+            }
+            if (parameters.getMaxNumMeteringAreas() > 0) {
+                parameters.setMeteringAreas(areas);
+            }
+            mCamera.setParameters(parameters);
+            if (Camera.Parameters.FOCUS_MODE_AUTO.equals(parameters.getFocusMode())
+                    && !mSubjectFocusRunning) {
+                mSubjectFocusRunning = true;
+                mCamera.autoFocus((success, camera) -> mSubjectFocusRunning = false);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to move the subject's area", e);
+        }
+    }
+
+    /** The focus mode that follows a subject best: continuous where the camera has it. */
+    @Nullable
+    static String subjectFocusMode(@Nullable List<String> supported) {
+        if (supported == null) {
+            return null;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+            return Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+            return Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+            return Camera.Parameters.FOCUS_MODE_AUTO;
+        }
+        return null;
     }
 
     @Override

@@ -3,9 +3,12 @@ package com.xlythe.compose.camera
 import android.Manifest
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import androidx.annotation.RequiresPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -170,6 +173,32 @@ internal class HoistedCameraController : CameraController {
         target("enterBarcodeScanner")?.enterBarcodeScanner(listener, *formats)
     }
 
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        target("enterBarcodeScanner")
+            ?.enterBarcodeScanner(listener, onBarcodeChosen, onBarcodeDismissed, *formats)
+    }
+
+    override fun enterBarcodeScanner(
+        listener: (List<Barcode>) -> Unit,
+        onBarcodeChosen: (Barcode) -> Unit,
+        onBarcodeDismissed: (Barcode) -> Unit,
+        onCreateBarcodeActions: (Barcode, Menu) -> Unit,
+        onBarcodeActionClicked: (Barcode, MenuItem) -> Boolean,
+        @Barcode.Format vararg formats: Int,
+    ) {
+        target("enterBarcodeScanner")?.enterBarcodeScanner(listener, onBarcodeChosen,
+            onBarcodeDismissed, onCreateBarcodeActions, onBarcodeActionClicked, *formats)
+    }
+
+    override fun dismissBarcode() {
+        target("dismissBarcode")?.dismissBarcode()
+    }
+
     override fun exitBarcodeScanner() {
         target("exitBarcodeScanner")?.exitBarcodeScanner()
     }
@@ -190,6 +219,13 @@ internal class HoistedCameraController : CameraController {
     override fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean = target("setFaceDetectionListener")?.setFaceDetectionListener(listener) ?: false
+
+    override fun setSubjectTrackingListener(
+        onTracked: ((bounds: RectF) -> Unit)?,
+        onLost: () -> Unit
+    ) {
+        target("setSubjectTrackingListener")?.setSubjectTrackingListener(onTracked, onLost)
+    }
 
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun startPanorama(mode: PanoramaMode, onProgress: (progress: Float) -> Unit,
