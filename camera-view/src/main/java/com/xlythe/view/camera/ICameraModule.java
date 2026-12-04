@@ -1731,6 +1731,28 @@ public abstract class ICameraModule {
         return true;
     }
 
+    /**
+     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
+     * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return false;
+    }
+
+    /**
+     * Keeps focus and exposure on an area that moves, given as {@link #focus} takes it: -1000 to
+     * 1000 across the sensor, in the sensor's own orientation.
+     *
+     * <p>Unlike {@link #focus}, nothing is announced and no reticle is drawn: the area follows a
+     * subject several times a second, and the app hears about the subject instead. Null hands the
+     * choice back to the camera.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void setSubjectArea(@Nullable Rect area) {}
+
     /** What draws each camera frame on its way out, or null to leave the frames alone. */
     @Nullable private FrameRenderer mFrameRenderer;
 
