@@ -73,9 +73,13 @@ public class CameraViewStateTest {
         cameraView.setMatchPreviewAspectRatio(false);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
+        cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setExposureCompensation(3);
+        cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        cameraView.setColorTemperature(4500);
+        cameraView.setColorTint(-12);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
         cameraView.setShutterSound(0x7f120001);
@@ -92,9 +96,13 @@ public class CameraViewStateTest {
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
+        assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
+        assertEquals(4500, restored.getColorTemperature());
+        assertEquals(-12, restored.getColorTint());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
@@ -296,7 +304,7 @@ public class CameraViewStateTest {
         AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(listener(new AtomicReference<>(), failures));
 
-        cameraView.onImageFailed();
+        cameraView.onImageFailed(new CameraError.Unknown("test"));
 
         assertEquals(1, failures.get());
     }
