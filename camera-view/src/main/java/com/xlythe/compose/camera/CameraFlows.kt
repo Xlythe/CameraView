@@ -37,7 +37,6 @@ import kotlinx.coroutines.launch
  */
 fun CameraController.barcodes(@Barcode.Format vararg formats: Int): Flow<List<Barcode>> {
     val controller = this
-    val asked = formats.copyOf()
     return callbackFlow {
         // The camera closing stops the scanner itself, so only an opening needs an answer.
         val scanning = launch {
@@ -45,7 +44,7 @@ fun CameraController.barcodes(@Barcode.Format vararg formats: Int): Flow<List<Ba
                 .distinctUntilChanged()
                 .collect { open ->
                     if (open) {
-                        controller.enterBarcodeScanner({ barcodes -> trySend(barcodes) }, *asked)
+                        controller.enterBarcodeScanner({ barcodes -> trySend(barcodes) }, *formats)
                     }
                 }
         }
