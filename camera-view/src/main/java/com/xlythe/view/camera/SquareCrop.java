@@ -1,6 +1,7 @@
 package com.xlythe.view.camera;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
 import android.graphics.Rect;
 import android.util.Log;
@@ -8,7 +9,6 @@ import android.util.Log;
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
-import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -35,6 +35,13 @@ final class SquareCrop {
         return thread;
     });
 
+    /**
+     * The most pixels a square is read at, 96 MB as ARGB: a 4:3 picture up to 32 MP is cropped
+     * whole, and a larger one, as a full-resolution sensor takes, is halved in each side to fit.
+     */
+    @VisibleForTesting
+    static final long MAX_SQUARE_PIXELS = 24_000_000L;
+
     private SquareCrop() {}
 
     /**
@@ -52,32 +59,30 @@ final class SquareCrop {
 
     /**
      * Crops a JPEG to its centre square in place, written at a quality, with its metadata kept.
-     * A picture already square is left as it is.
+     * A picture already square is left as it is. Slow, so callers run it off the main thread.
      *
      * @return whether the picture is now square
      */
-    @WorkerThread
+    @AnyThread
     static boolean crop(@NonNull File file, int quality) {
         File cropped = new File(file.getParentFile(), file.getName() + ".square");
         try {
-            @SuppressWarnings("deprecation")
-            BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(file.getPath(), false);
-            Rect square;
-            try {
-                square = centreSquare(decoder.getWidth(), decoder.getHeight());
-                if (square.width() == decoder.getWidth() && square.height() == decoder.getHeight()) {
-                    return true;
-                }
-                Bitmap bitmap = decoder.decodeRegion(square, null);
-                try (OutputStream out = new FileOutputStream(cropped)) {
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                        throw new IOException("Could not encode the square");
-                    }
-                } finally {
-                    bitmap.recycle();
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getPath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw new IOException("Could not read the picture's size");
+            }
+            if (bounds.outWidth == bounds.outHeight) {
+                return true;
+            }
+            Bitmap bitmap = decodeSquare(file, bounds.outWidth, bounds.outHeight);
+            try (OutputStream out = new FileOutputStream(cropped)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    throw new IOException("Could not encode the square");
                 }
             } finally {
-                decoder.recycle();
+                bitmap.recycle();
             }
             MediaTags original = MediaTags.open(file);
             MediaTags squared = MediaTags.open(cropped);
@@ -94,6 +99,56 @@ final class SquareCrop {
             }
             return false;
         }
+    }
+
+    /**
+     * The picture's centre square, read alone where the decoder can, and halved in each side
+     * until it is within {@link #MAX_SQUARE_PIXELS}.
+     */
+    @NonNull
+    private static Bitmap decodeSquare(@NonNull File file, int width, int height)
+            throws IOException {
+        Rect square = centreSquare(width, height);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sampleSize(square.width());
+        try {
+            @SuppressWarnings("deprecation")
+            BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(file.getPath(), false);
+            try {
+                Bitmap region = decoder.decodeRegion(square, options);
+                if (region != null) {
+                    return region;
+                }
+            } finally {
+                decoder.recycle();
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.d(TAG, "The picture's square cannot be read alone; reading it whole", e);
+        }
+        Bitmap whole = BitmapFactory.decodeFile(file.getPath(), options);
+        if (whole == null) {
+            throw new IOException("Could not decode the picture");
+        }
+        Rect scaled = centreSquare(whole.getWidth(), whole.getHeight());
+        Bitmap cropped = Bitmap.createBitmap(
+                whole, scaled.left, scaled.top, scaled.width(), scaled.height());
+        if (cropped != whole) {
+            whole.recycle();
+        }
+        return cropped;
+    }
+
+    /**
+     * How much a square is shrunk to be read: by halves, until it is within
+     * {@link #MAX_SQUARE_PIXELS}, as a full-resolution picture's can be past.
+     */
+    @VisibleForTesting
+    static int sampleSize(int side) {
+        int sample = 1;
+        while ((long) (side / sample) * (side / sample) > MAX_SQUARE_PIXELS) {
+            sample *= 2;
+        }
+        return sample;
     }
 
     /** The centred square of a picture's stored pixels. */

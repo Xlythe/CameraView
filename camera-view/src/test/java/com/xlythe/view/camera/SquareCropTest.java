@@ -39,6 +39,14 @@ public class SquareCropTest {
         assertEquals(new Rect(0, 0, 200, 200), SquareCrop.centreSquare(200, 200));
     }
 
+    /** A square within 24 MP is read whole, and a full-resolution one halved until it fits. */
+    @Test
+    public void aHugeSquareIsHalvedUntilItFits() {
+        assertEquals("a 12 MP picture's 9 MP square", 1, SquareCrop.sampleSize(3000));
+        assertEquals("a 50 MP picture's 37.5 MP square", 2, SquareCrop.sampleSize(6120));
+        assertEquals("a 200 MP picture's 150 MP square", 4, SquareCrop.sampleSize(12240));
+    }
+
     /**
      * A 4:3 JPEG becomes its centre square, keeping its Exif: the orientation, which a centred
      * square needs no change to, and the camera's own fields.

@@ -5,9 +5,6 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Color;
 import android.media.FakeImage;
 import android.media.ImageReader;
 
@@ -25,26 +22,34 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A 1:1 picture through CameraView, on the Camera2 backend: taken at 4:3 and handed over as its
- * centre square, alone or in a burst.
+ * A 1:1 picture through CameraView, on the Camera2 backend: taken at 4:3, as the square is cropped
+ * from, and handed over once the crop has run, alone or in a burst.
+ *
+ * <p>Robolectric's native graphics can't run beside its camera shadows, so the crop itself, which
+ * needs real JPEGs, is proven by {@link SquareCropTest} and the device test. Here the shadows'
+ * pictures can't be decoded, so the crop leaves them as they are, and what is checked is that
+ * each still arrives, in order, and a burst's end waits for its last.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
         ShadowAvailableTextureView.class,
         ShadowCallbackCameraCaptureSession.class,
         ShadowInjectableImageReader.class})
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class CameraViewSquareTest {
+    /** The smallest JPEG that Exif can be written into. */
+    private static final byte[] JPEG = {
+            (byte) 0xFF, (byte) 0xD8, // SOI
+            (byte) 0xFF, (byte) 0xD9, // EOI
+    };
+
     private Context context;
     private FakeCamera2.TestCameraView cameraView;
     private File directory;
@@ -75,38 +80,29 @@ public class CameraViewSquareTest {
         cameraView.release();
     }
 
+    /** The camera is asked for a 4:3 still, and the picture arrives once the crop has run. */
     @Test
-    public void aPictureArrivesAsItsCentreSquare() throws Exception {
+    public void aPictureIsTakenAtFourByThreeAndArrivesAfterTheCrop() throws Exception {
         cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_1_1);
         open();
 
-        cameraView.takePicture(new File(directory, "square.jpg"));
+        File file = new File(directory, "square.jpg");
+        cameraView.takePicture(file);
         idle();
-        deliver(640, 480);
+        ImageReader reader = ShadowInjectableImageReader.latestReader();
+        assertNotNull(reader);
+        assertEquals("a square is cropped from a 4:3 still", 4f / 3,
+                (float) reader.getWidth() / reader.getHeight(), 0.01f);
+        deliver(reader.getWidth(), reader.getHeight());
         awaitUntil(() -> !captured.isEmpty());
 
-        assertSquare(captured.get(0), 480);
+        assertEquals(file, captured.get(0));
+        assertTrue(file.isFile());
     }
 
-    /** Without 1:1 the picture keeps its shape, as before. */
+    /** A burst's pictures go through the crop too, and its end waits for the last of them. */
     @Test
-    public void otherRatiosAreNotCropped() throws Exception {
-        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
-        open();
-
-        cameraView.takePicture(new File(directory, "four-by-three.jpg"));
-        idle();
-        deliver(640, 480);
-        awaitUntil(() -> !captured.isEmpty());
-
-        BitmapFactory.Options bounds = bounds(captured.get(0));
-        assertEquals(640, bounds.outWidth);
-        assertEquals(480, bounds.outHeight);
-    }
-
-    /** A burst's pictures are squared too, and its end waits for the last of them. */
-    @Test
-    public void aBurstsPicturesArriveSquare() throws Exception {
+    public void aBurstsPicturesArriveBeforeItsEnd() throws Exception {
         cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_1_1);
         open();
         List<File> burst = new ArrayList<>();
@@ -121,34 +117,14 @@ public class CameraViewSquareTest {
         awaitUntil(() -> finished[0] >= 0);
 
         assertEquals(2, finished[0]);
-        for (File picture : burst) {
-            assertSquare(picture, 480);
-        }
+        assertEquals("every picture before the end", 2, burst.size());
     }
 
-    private void assertSquare(File picture, int side) {
-        BitmapFactory.Options bounds = bounds(picture);
-        assertEquals(side, bounds.outWidth);
-        assertEquals(side, bounds.outHeight);
-    }
-
-    private static BitmapFactory.Options bounds(File picture) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(picture.getPath(), bounds);
-        return bounds;
-    }
-
-    /** Hands the camera a real JPEG for the picture it asked for. */
+    /** Hands the camera a JPEG's bytes for the picture it asked for. */
     private static void deliver(int width, int height) {
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        bitmap.eraseColor(Color.GRAY);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out);
         ImageReader reader = ShadowInjectableImageReader.latestReader();
         assertNotNull("the picture session should have made a reader", reader);
-        ShadowInjectableImageReader.offerImage(reader,
-                FakeImage.jpeg(width, height, out.toByteArray()));
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.jpeg(width, height, JPEG));
         idle();
         idle();
     }
