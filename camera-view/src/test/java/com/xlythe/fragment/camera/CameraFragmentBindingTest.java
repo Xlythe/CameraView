@@ -231,6 +231,33 @@ public class CameraFragmentBindingTest {
         assertEquals(0, fragment.takePictureCalls.get());
     }
 
+    /**
+     * A hold sets a photo mode aside to record. Behind a capture delay the recording waits for the
+     * count, so the mode stays aside until the hold is let go, which cancels the count.
+     */
+    @Test
+    public void aHoldKeepsThePhotoModeAsideThroughItsCountdown() {
+        FullFragment fragment = addFullFragment();
+        CameraView camera = requireView(fragment, R.id.camera);
+        View capture = requireView(fragment, R.id.capture);
+        camera.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        camera.setCaptureDelay(3_000);
+
+        long now = SystemClock.uptimeMillis();
+        long held = ViewConfiguration.getLongPressTimeout() + 50;
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofMillis(held));
+
+        assertEquals("set aside while the count runs",
+                CameraView.PhotoMode.NONE, camera.getPhotoMode());
+
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_UP, now, now + held + 50));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals("back once the hold is let go",
+                CameraView.PhotoMode.NIGHT, camera.getPhotoMode());
+    }
+
     @Test
     public void enablementIsDelegatedToTheCaptureButton() {
         FullFragment fragment = addFullFragment();

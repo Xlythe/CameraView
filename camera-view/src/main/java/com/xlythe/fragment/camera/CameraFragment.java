@@ -679,7 +679,9 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
                 mCamera.setPhotoMode(CameraView.PhotoMode.NONE);
             }
             mCamera.startRecording();
-            if (!mCamera.isRecording()) {
+            // A recording behind a capture delay starts once the count ends, so the mode stays
+            // aside until the hold is let go, which stops the recording or cancels the count.
+            if (!mCamera.isRecording() && mCamera.getCaptureDelay() <= 0) {
                 restorePhotoMode(0);
             }
             if (mCamera.isRecording()) {
