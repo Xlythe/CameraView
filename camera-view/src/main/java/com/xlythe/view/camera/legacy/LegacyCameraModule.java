@@ -528,6 +528,26 @@ public class LegacyCameraModule extends ICameraModule {
         return best;
     }
 
+    /**
+     * The capture rate a time-lapse the camera hands straight to the recorder is given: a quarter
+     * of a frame quicker than one frame in every {@code speed} at the recording's frame rate.
+     *
+     * <p>The recorder keeps the first frame taken at least one capture interval after the last
+     * frame it kept. Given exactly {@code speed} frames' time, a camera whose frames come a whole
+     * number to the interval, as at 15, 24, 30 or 60 frames a second, has one land a hair short
+     * of it about as often as not, and the recorder keeps the one after: at 15 frames a second, a
+     * sixth frame rather than a fifth, which plays twelve times as fast for ten. The recorder also
+     * takes a pause off the frames after it on the scale of the rate it was given, which then
+     * puts the first frame after a pause almost on top of the last before it. The quarter frame
+     * takes in timestamps that jitter, and still leaves out the frame before for a camera up to
+     * twice the recording's frame rate.</p>
+     */
+    @AnyThread
+    @VisibleForTesting
+    static double timeLapseCaptureRate(int frameRate, int speed) {
+        return frameRate / (speed - 0.25);
+    }
+
     /** Whether one preview frame rate range suits {@link #previewFpsRange} better than another. */
     @AnyThread
     private static boolean isBetterPreviewFpsRange(@NonNull int[] range, @NonNull int[] than) {
@@ -1081,7 +1101,9 @@ public class LegacyCameraModule extends ICameraModule {
         } else {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, 1);
+            mVideoRecorder.setCaptureRate(
+                    timeLapseCaptureRate(profile.videoFrameRate, timeLapseSpeed));
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());

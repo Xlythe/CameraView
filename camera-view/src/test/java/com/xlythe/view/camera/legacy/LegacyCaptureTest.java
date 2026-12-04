@@ -59,6 +59,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -593,10 +594,38 @@ public class LegacyCaptureTest {
         assertTrue(module.isRecording());
         Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
         assertNotNull("the recorder is told to keep one frame in ten", captureRate);
-        assertEquals("three frames a second, played at thirty", 3.0, captureRate, 1e-9);
+        assertEquals("a quarter frame quicker than three frames a second, played at thirty",
+                30 / 9.75, captureRate, 1e-9);
         assertNull("a time-lapse has no sound", ShadowGeotaggingMediaRecorder.getLastAudioSource());
         module.stopRecording();
         idle();
+    }
+
+    /**
+     * The recorder keeps one frame in ten at ten times from a camera at any of the usual frame
+     * rates, though its frames' times jitter by up to a millisecond. It keeps the first frame
+     * taken at least one capture interval, rounded to the microsecond, after the last one it kept,
+     * as AOSP's CameraSourceTimeLapse does. Given exactly ten frames' time, a Galaxy S25 Ultra's
+     * old-API camera at 15 frames a second had every sixth frame kept, not every fifth.
+     */
+    @Test
+    public void theRecorderKeepsOneFrameInTenAtTheCamerasFrameRate() {
+        long intervalUs = Math.round(1e6 / LegacyCameraModule.timeLapseCaptureRate(30, 10));
+        Random jitter = new Random(42);
+        for (int fps : new int[] {15, 24, 30, 60}) {
+            double frameUs = 1e6 / fps;
+            int kept = 0;
+            long lastKeptUs = 0;
+            // Eight seconds, which ten times as fast at thirty frames a second is 24 frames.
+            for (int frame = 0; frame < 8 * fps; frame++) {
+                long takenUs = Math.round(frame * frameUs) + jitter.nextInt(2_001) - 1_000;
+                if (kept == 0 || takenUs >= lastKeptUs + intervalUs) {
+                    kept++;
+                    lastKeptUs = takenUs;
+                }
+            }
+            assertEquals("frames kept from a camera at " + fps + " fps", 24, kept);
+        }
     }
 
     /** A recording at normal speed keeps its sound and every frame. */
