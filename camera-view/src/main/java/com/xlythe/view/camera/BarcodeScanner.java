@@ -122,6 +122,13 @@ class BarcodeScanner {
     for (com.google.mlkit.vision.barcode.common.Barcode barcode : barcodes) {
       list.add(new Barcode(barcode));
     }
+    BarcodeHighlight.Feed feed = BarcodeHighlight.Scanning.feedOf(mListener);
+    if (feed != null) {
+      // While the frame is still ours to read: the highlight cuts the codes out of it.
+      feed.offer(frame.getImage(), frame.getRotationDegrees(), true /* displayRelative */,
+              null /* the whole frame is shown */, frame.isMirrored(),
+              frame.getImage().getTimestamp(), list);
+    }
     mListener.onBarcodeFound(list);
   }
 }
