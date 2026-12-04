@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
@@ -16,8 +17,11 @@ import androidx.annotation.WorkerThread;
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public interface PcmProcessor {
-    /** Says what the samples will be, before the first buffer and whenever it changes. */
-    @WorkerThread
+    /**
+     * Says what the samples will be, before the first buffer and whenever it changes, on the
+     * thread that sets the recording up.
+     */
+    @AnyThread
     void configure(int sampleRate, int channelCount);
 
     /**

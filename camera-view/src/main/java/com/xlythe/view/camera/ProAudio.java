@@ -333,7 +333,7 @@ final class ProAudio {
         /** How many channels the samples are interleaved by. */
         private int mChannels = 1;
 
-        @WorkerThread
+        @AnyThread
         void configure(int sampleRate, int channelCount) {
             mChannels = Math.max(1, channelCount);
             double w0 = 2 * Math.PI * WIND_CUTOFF_HZ / Math.max(1, sampleRate);

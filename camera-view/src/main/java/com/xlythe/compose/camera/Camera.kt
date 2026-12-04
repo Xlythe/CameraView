@@ -11,6 +11,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.DisplayListener
 import android.media.AudioDeviceInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
@@ -959,7 +960,7 @@ private fun CameraView.readCameraState(): CameraState {
         isCapturingPanorama = isCapturingPanorama,
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
         isSubjectTrackingSupported = isSubjectTrackingSupported,
-        audioInputs = audioInputs,
+        audioInputs = if (Build.VERSION.SDK_INT >= 23) audioInputs else emptyList(),
         isWindNoiseReductionSupported = isWindNoiseReductionSupported
     )
 }
@@ -2081,7 +2082,9 @@ private fun CameraImpl(
         view.captureDelay = captureDelayMillis
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
-        view.audioInput = audioInput
+        if (Build.VERSION.SDK_INT >= 23) {
+            view.audioInput = audioInput
+        }
         view.audioGain = audioGain
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled

@@ -123,7 +123,6 @@ import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
-import com.xlythe.view.camera.PcmProcessor;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
@@ -2742,18 +2741,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
             // combinations promise.
-            Recorder.Builder recorderBuilder = new Recorder.Builder().setQualitySelector(
-                    mBesideOthers ? QualitySelector.from(Quality.FHD,
+            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
+                    ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector());
-            PcmProcessor processor = ownSound ? null : newSoundProcessor();
-            if (processor != null) {
-                // CameraX's own sound path, with the app's gain, mute, wind reduction and level
-                // meter between its microphone and its encoder.
-                recorderBuilder.setAudioProcessors(
-                        Collections.singletonList(new ProcessedAudio(processor)));
-            }
-            recorder = recorderBuilder.build();
+                    : createQualitySelector()).build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
@@ -2936,12 +2927,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * CameraX runs the app's processors in its own sound path, but records from the microphone
-     * it chooses, so a recording from a chosen input has its sound recorded apart.
+     * CameraX's recorder neither processes its sound for an app nor records from an input of
+     * the app's choosing, so a recording that asks for either has its sound recorded apart.
      */
     @Override
     protected boolean recordsSoundItself(boolean processing, boolean input) {
-        return !input;
+        return !processing && !input;
     }
 
     @Override public boolean isRecording() {

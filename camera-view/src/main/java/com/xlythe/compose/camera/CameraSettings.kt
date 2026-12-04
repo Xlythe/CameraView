@@ -3,6 +3,7 @@ package com.xlythe.compose.camera
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import androidx.annotation.FloatRange
 import androidx.annotation.IntRange
 import androidx.annotation.RawRes
@@ -180,6 +181,9 @@ class CameraSettings {
     /** Finds the input the settings were saved with among those connected, once. */
     internal fun restoreAudioInput(context: Context) {
         val id = restoredAudioInputId ?: return
+        if (Build.VERSION.SDK_INT < 23) {
+            return
+        }
         restoredAudioInputId = null
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         audioInput = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
@@ -203,7 +207,8 @@ class CameraSettings {
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
                     it.captureDelayMillis,
-                    it.audioInput?.id, it.audioGain, it.audioMuted, it.windNoiseReductionEnabled,
+                    if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
+                    it.audioMuted, it.windNoiseReductionEnabled,
                 )
             },
             restore = { saved ->
