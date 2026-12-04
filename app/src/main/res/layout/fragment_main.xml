@@ -176,6 +176,17 @@
                 android:textSize="12sp"
                 android:visibility="gone" />
 
+            <!-- Three pictures two stops apart, for an HDR merge -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/bracket"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:text="@string/bracket"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
         </LinearLayout>
 
         <!-- Zoom presets, filled in by MainFragment once the camera opens -->

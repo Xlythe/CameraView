@@ -9,6 +9,7 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import kotlin.math.abs
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -91,6 +92,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Bracket
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
@@ -508,6 +510,30 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("View", fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            // Three pictures two stops apart, filed in the gallery, for an HDR merge. The metered
+            // one is the one View opens.
+            var bracketing by remember { mutableStateOf(false) }
+            TextButton(
+                onClick = {
+                    bracketing = true
+                    cameraController.takeBracket(
+                        Bracket.exposure(-2f, 0f, 2f),
+                        onImageSaved = { uri, step ->
+                            if (abs(step) < 0.1f || lastSaved == null) lastSaved = uri
+                        },
+                        onFinished = { count ->
+                            bracketing = false
+                            Toast.makeText(context, "Bracketed $count pictures", Toast.LENGTH_SHORT)
+                                .show()
+                        }
+                    )
+                },
+                enabled = cameraState != null && !bracketing,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Text("±2 EV", fontWeight = FontWeight.SemiBold)
             }
         } else {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {

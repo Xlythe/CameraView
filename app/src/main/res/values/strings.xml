@@ -157,6 +157,10 @@
     <string name="iso_auto">ISO auto</string>
     <string name="iso_value">ISO %1$d</string>
     <string name="shutter_auto">Shutter auto</string>
+    <!-- Takes three pictures two stops apart in exposure, for an HDR merge -->
+    <string name="bracket">±2 EV</string>
+    <!-- How many pictures a bracket filed in the gallery -->
+    <string name="bracket_taken">Bracketed %1$d pictures</string>
     <string name="shutter_value">1/%1$d s</string>
     <string name="iso_auto_reading">Auto ISO %1$d</string>
     <string name="shutter_auto_reading">Auto 1/%1$d s</string>
