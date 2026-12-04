@@ -16,10 +16,15 @@ class ViewerTest {
             MediaView.MOTION_PHOTO), editable)
     }
 
-    /** The editor is reached from the viewer, so the drawer leaves it out. */
+    /**
+     * The viewer is reached from the camera's last capture and the editor from the viewer, so the
+     * drawer leaves both out; the viewer keeps its bar, with a way back, and the editor has its own.
+     */
     @Test
-    fun theDrawerLeavesOutTheEditor() {
-        assertEquals(DemoScreen.entries - DemoScreen.EDITOR,
+    fun theDrawerLeavesOutTheViewerAndTheEditor() {
+        assertEquals(DemoScreen.entries - DemoScreen.VIEWER - DemoScreen.EDITOR,
             DemoScreen.entries.filter { it.inDrawer })
+        assertEquals(DemoScreen.entries - DemoScreen.EDITOR,
+            DemoScreen.entries.filter { it.hasBar })
     }
 }
