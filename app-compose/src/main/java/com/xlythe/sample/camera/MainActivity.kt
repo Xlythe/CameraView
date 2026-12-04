@@ -297,7 +297,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
-        // Codes, documents and the text on them are noticed while framing, and offered as chips.
+        // Codes, documents and the text on them are noticed while framing, with actions offered
+        // beside them.
         detections = Suggestion.BARCODE or Suggestion.DOCUMENT or Suggestion.TEXT
     }
     val cameraController = rememberCameraController()
@@ -323,8 +324,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val recording = cameraState?.isRecording == true
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
-    // What the camera notices while framing.
-    var suggestions by remember { mutableStateOf(emptyList<Suggestion>()) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
     var uiStatusText by remember { mutableStateOf("") }
 
@@ -406,22 +405,24 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     onImageSaved = { uri -> lastSaved = uri },
                     onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
-                    onSuggestions = { suggestions = it }
-                )
-                SuggestionOverlay(
-                    suggestions = suggestions,
-                    onScan = {
-                        // A document's picture opens where it can be cropped square.
-                        scope.launch {
-                            when (val result = cameraController.capturePicture()) {
-                                is CaptureResult.Success -> {
-                                    lastSaved = result.uris.last()
-                                    onView(result.uri)
+                    // What the camera notices gets its actions drawn beside it.
+                    onCreateSuggestionActions = { suggestion, menu ->
+                        addSuggestionActions(suggestion, menu)
+                    },
+                    onSuggestionActionClicked = { suggestion, item ->
+                        onSuggestionAction(context, suggestion, item, onScan = {
+                            // A document's picture opens where it can be cropped square.
+                            scope.launch {
+                                when (val result = cameraController.capturePicture()) {
+                                    is CaptureResult.Success -> {
+                                        lastSaved = result.uris.last()
+                                        onView(result.uri)
+                                    }
+                                    is CaptureResult.Failure ->
+                                        uiStatusText = describe(result.error) ?: ""
                                 }
-                                is CaptureResult.Failure ->
-                                    uiStatusText = describe(result.error) ?: ""
                             }
-                        }
+                        })
                     }
                 )
             }
