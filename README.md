@@ -161,7 +161,7 @@ cameraController.stopRecording()
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
-doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn.
+pauses too, and plays straight through.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -423,8 +423,8 @@ Stops recording
 mCameraView.stopRecording();
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
-stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn.
+stopRecording() finishes a paused recording as it does any other. A time-lapse pauses too, and
+plays straight through.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();

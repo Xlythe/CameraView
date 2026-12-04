@@ -13,6 +13,7 @@ import android.os.Looper;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
@@ -113,33 +114,105 @@ public class TimeLapseRecordingTest {
     }
 
     /**
-     * A time-lapse doesn't pause, whoever keeps its frames: asking leaves it recording, unpaused,
-     * and its recorder is never paused. The speed it started at answers while it records.
+     * A time-lapse a renderer draws pauses its schedule, not its recorder: the recorder would take
+     * the time paused off frames stamped on a compressed schedule, putting them behind the ones
+     * before it. Pausing it is supported before API 30 too, since it has no sound, and the speed
+     * it started at answers while it records.
      */
     @Test
-    @Config(sdk = 37)
-    public void aTimeLapseDoesNotPause() {
+    public void aTimeLapsePausesItsScheduleNotItsRecorder() {
         module.setTimeLapseSpeed(SPEED);
         module.open();
         FakeCamera2.idleMainLooper();
-        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        assertTrue("the next recording is a time-lapse, which pauses",
+                module.isRecordingPauseSupported());
 
         module.startRecording(output);
         FakeCamera2.idleMainLooper();
         module.setTimeLapseSpeed(1);
-        assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+        assertTrue("the running time-lapse answers", module.isRecordingPauseSupported());
         module.pauseRecording();
         FakeCamera2.idleMainLooper();
 
         assertTrue(module.isRecording());
-        assertFalse(module.isRecordingPaused());
+        assertTrue(module.isRecordingPaused());
+        assertTrue("the schedule is paused",
+                (boolean) field(TimeLapse.class, recordingTimeLapse(), "mPaused"));
         ShadowGeotaggingMediaRecorder recorder =
                 Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
-        assertEquals(0, recorder.getPauseCount());
+        assertEquals("the recorder records on", 0, recorder.getPauseCount());
+
+        module.resumeRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(module.isRecordingPaused());
+        assertFalse((boolean) field(TimeLapse.class, recordingTimeLapse(), "mPaused"));
+        assertEquals(0, recorder.getResumeCount());
         module.stopRecording();
         FakeCamera2.idleMainLooper();
-        assertTrue("the next recording, at normal speed, pauses",
-                module.isRecordingPauseSupported());
+    }
+
+    /**
+     * Where GL will not run, MediaRecorder keeps a time-lapse's frames itself, so it is the
+     * recorder that pauses: it takes the time paused off them on the time-lapse's own scale.
+     */
+    @Test
+    @Config(sdk = 29, shadows = {ShadowUnavailableEgl.class})
+    public void aTimeLapseTheCameraWritesPausesItsRecorder() {
+        module.setTimeLapseSpeed(SPEED);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+        assertTrue(module.isRecordingPaused());
+        assertEquals(1, recorder.getPauseCount());
+        module.resumeRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(module.isRecordingPaused());
+        assertEquals(1, recorder.getResumeCount());
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+    }
+
+    /** Before API 30 a recording with sound still doesn't pause. */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30OnlyATimeLapsePauses() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(module.isRecordingPauseSupported());
+    }
+
+    /**
+     * On Android 8 to 11, the session's countdown to a time-lapse's maximum duration stands
+     * still while it is paused, as the time-lapse's schedule does.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void aPausedTimeLapsesMaximumDurationWaits() {
+        startATimeLapseWithAMaximumDuration();
+        idleFor(MAX_DURATION_MILLIS * SPEED / 2);
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        idleFor(MAX_DURATION_MILLIS * SPEED);
+        assertTrue("a pause does not count against the limit", module.isRecording());
+        module.resumeRecording();
+        FakeCamera2.idleMainLooper();
+        idleFor(MAX_DURATION_MILLIS * SPEED / 2 - 100);
+        assertTrue("half the limit was left", module.isRecording());
+
+        idleFor(200);
+
+        assertFalse("and then the recording ends", module.isRecording());
     }
 
     /** Where GL will not run, the recorder keeps a time-lapse's frames itself. */

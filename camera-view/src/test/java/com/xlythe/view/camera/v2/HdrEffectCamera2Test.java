@@ -450,12 +450,11 @@ public class HdrEffectCamera2Test {
     }
 
     /**
-     * An HDR recording drawn through a filter doesn't pause, since the HLG recorder that writes
-     * it has no pause: asking leaves it recording, unpaused, and nothing reaches for a
-     * MediaRecorder it doesn't have.
+     * An HDR recording drawn through a filter pauses its HLG recorder, which keeps nothing
+     * captured in the pause, and carries on when resumed.
      */
     @Test
-    public void aFilteredHdrRecordingDoesNotPause() {
+    public void aFilteredHdrRecordingPausesItsHlgRecorder() throws ReflectiveOperationException {
         givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
         givenHlgWindows();
         givenMain10Encoder();
@@ -463,26 +462,33 @@ public class HdrEffectCamera2Test {
         module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
         module.open();
         settle();
-        assertFalse("the next recording goes to an HLG recorder",
+        assertTrue("the next recording goes to an HLG recorder, which pauses",
                 module.isRecordingPauseSupported());
 
         module.startRecording(output);
         settle();
         VideoSession session = (VideoSession) activeSession();
         assertTrue(session.recordsThroughHlgRecorder());
-        assertFalse(module.isRecordingPauseSupported());
+        assertTrue(module.isRecordingPauseSupported());
         module.pauseRecording();
-        session.pauseRecording();
-        session.resumeRecording();
         settle();
 
         assertTrue(module.isRecording());
+        assertTrue(module.isRecordingPaused());
+        Object recorder = readField(VideoSession.VideoSurface.class,
+                readField(VideoSession.class, session, "mVideoSurface"), "mHlgRecorder");
+        List<?> pauses = (List<?>) readField(HlgRecorder.class, recorder, "mPauseStarts");
+        List<?> resumes = (List<?>) readField(HlgRecorder.class, recorder, "mPauseEnds");
+        assertEquals("the HLG recorder is paused", 1, pauses.size());
+        assertEquals(0, resumes.size());
+
+        module.resumeRecording();
+        settle();
+
         assertFalse(module.isRecordingPaused());
+        assertEquals("and resumed", 1, resumes.size());
         module.stopRecording();
         settle();
-        module.setFrameRenderer(null);
-        settle();
-        assertTrue("an HDR recording without a filter pauses", module.isRecordingPauseSupported());
     }
 
     /**

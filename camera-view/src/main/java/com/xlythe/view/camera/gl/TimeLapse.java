@@ -25,6 +25,12 @@ import androidx.annotation.WorkerThread;
  * An encoder drops every frame stamped before it started, and a time-lapse stamps its frames
  * behind the time they were taken, so a schedule begun earlier would lose its first seconds.</p>
  *
+ * <p>A paused time-lapse keeps nothing, and resumed, it carries on with its schedule as though
+ * the pause had not happened: the time paused is left out once, on the compressed scale, so the
+ * file plays straight through. The encoder is not paused. A recorder takes the time it was
+ * paused off the frames after it, which would put a time-lapse's frames, stamped far behind the
+ * time they were taken, behind the ones before the pause.</p>
+ *
  * <p>Started and finished from the main thread and read on the render thread, hence the lock.</p>
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -70,6 +76,30 @@ public final class TimeLapse {
 
     /** The presentation time the last kept frame was given, which the next must come after. */
     private long mLastPresentationNanos;
+
+    /** Whether the recording is paused, during which nothing is kept. */
+    private boolean mPaused;
+
+    /** When the pause in progress, or the last one, began, on the monotonic clock. */
+    private long mPausedMonotonicNanos;
+
+    /** The same moment on the clock that counts sleep. */
+    private long mPausedRealtimeNanos;
+
+    /**
+     * When the last pause ended, on the monotonic clock. A frame taken before it, arriving after
+     * it, is left out: it was taken during the pause.
+     */
+    private long mResumedMonotonicNanos;
+
+    /** The same moment on the clock that counts sleep. */
+    private long mResumedRealtimeNanos;
+
+    /** How long the recording has been paused in all, on the monotonic clock. */
+    private long mPausedTotalMonotonicNanos;
+
+    /** The same on the clock that counts sleep, which a device asleep during a pause adds to. */
+    private long mPausedTotalRealtimeNanos;
 
     /**
      * @param speed how many times faster than it happened the recording plays
@@ -136,6 +166,57 @@ public final class TimeLapse {
         mStarted = true;
         mStartedMonotonicNanos = monotonicNanos;
         mStartedRealtimeNanos = realtimeNanos;
+        if (mPaused) {
+            // Paused before the encoder started, the pause counts from the start: the schedule
+            // cannot begin before it, or the encoder would drop its first frames.
+            mPausedMonotonicNanos = monotonicNanos;
+            mPausedRealtimeNanos = realtimeNanos;
+        }
+    }
+
+    /** The recording is paused, so nothing is kept until {@link #resume}. */
+    @RequiresApi(17)
+    @AnyThread
+    public void pause() {
+        pause(System.nanoTime(), SystemClock.elapsedRealtimeNanos());
+    }
+
+    @VisibleForTesting
+    synchronized void pause(long monotonicNanos, long realtimeNanos) {
+        if (mPaused) {
+            return;
+        }
+        mPaused = true;
+        mPausedMonotonicNanos = mStarted
+                ? Math.max(monotonicNanos, mStartedMonotonicNanos) : monotonicNanos;
+        mPausedRealtimeNanos = mStarted
+                ? Math.max(realtimeNanos, mStartedRealtimeNanos) : realtimeNanos;
+    }
+
+    /**
+     * The recording carries on, so frames taken from now on are kept again, on a schedule that
+     * leaves the pause out.
+     */
+    @RequiresApi(17)
+    @AnyThread
+    public void resume() {
+        resume(System.nanoTime(), SystemClock.elapsedRealtimeNanos());
+    }
+
+    @VisibleForTesting
+    synchronized void resume(long monotonicNanos, long realtimeNanos) {
+        if (!mPaused) {
+            return;
+        }
+        mPaused = false;
+        if (!mStarted) {
+            // Nothing is kept before the start anyway, so a pause over before it is no pause.
+            return;
+        }
+        mPausedTotalMonotonicNanos += Math.max(0, monotonicNanos - mPausedMonotonicNanos);
+        mPausedTotalRealtimeNanos += Math.max(0, realtimeNanos - mPausedRealtimeNanos);
+        mResumedMonotonicNanos = monotonicNanos;
+        mResumedRealtimeNanos = realtimeNanos;
     }
 
     /**
@@ -175,16 +256,27 @@ public final class TimeLapse {
         if (timestampNanos < startedNanos) {
             return SKIP;
         }
+        if (mPaused && timestampNanos
+                >= (realtimeClock ? mPausedRealtimeNanos : mPausedMonotonicNanos)) {
+            return SKIP;
+        }
+        if (timestampNanos < (realtimeClock ? mResumedRealtimeNanos : mResumedMonotonicNanos)) {
+            return SKIP;
+        }
+        // When the frame was taken on the recording's own clock, which stood still while it was
+        // paused.
+        long recordedNanos = timestampNanos
+                - (realtimeClock ? mPausedTotalRealtimeNanos : mPausedTotalMonotonicNanos);
         if (!mHasFirstFrame) {
             mHasFirstFrame = true;
-            mFirstFrameNanos = timestampNanos;
+            mFirstFrameNanos = recordedNanos;
             mLastSlot = 0;
-            mLastPresentationNanos = timestampNanos;
+            mLastPresentationNanos = recordedNanos;
             return mLastPresentationNanos;
         }
         // The place in the schedule this frame has reached, counting one up to half a frame
         // early as there, so a camera running a little fast still fills each place.
-        long slot = (timestampNanos - mFirstFrameNanos + mFrameNanos / 2) / mIntervalNanos;
+        long slot = (recordedNanos - mFirstFrameNanos + mFrameNanos / 2) / mIntervalNanos;
         if (slot <= mLastSlot) {
             return SKIP;
         }

@@ -147,7 +147,7 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
 
-    /** Whether {@link #mVideoRecorder} records a time-lapse, which does not pause. */
+    /** Whether {@link #mVideoRecorder} records a time-lapse, which has no sound. */
     private boolean mRecordingTimeLapse;
 
     /** Whether the platform's click is silenced so the library can play the app's sound. */
@@ -1228,14 +1228,15 @@ public class LegacyCameraModule extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse does not pause on any camera, so it doesn't here either: the speed it was
+     * <p>A time-lapse records no sound, so it pauses from API 24. MediaRecorder keeps its frames
+     * itself, and takes the time paused off them on the time-lapse's own scale. The speed it was
      * started at answers while it records, and the speed the next recording takes otherwise.</p>
      */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
     @Override
     public boolean isRecordingPauseSupported() {
         boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return Build.VERSION.SDK_INT >= 30 && !timeLapse;
+        return Build.VERSION.SDK_INT >= 30 || (timeLapse && Build.VERSION.SDK_INT >= 24);
     }
 
     @MainThread

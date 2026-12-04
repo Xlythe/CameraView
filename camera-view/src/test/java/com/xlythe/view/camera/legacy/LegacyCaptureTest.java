@@ -18,6 +18,7 @@ import android.location.LocationManager;
 import android.media.CamcorderProfile;
 import android.media.MediaActionSound;
 import android.media.MediaRecorder;
+import android.os.Build;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -448,34 +449,39 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
-     * answers while it records, not a speed set since.
+     * A time-lapse pauses its recorder, which keeps its frames itself and takes the time paused
+     * off them on the time-lapse's own scale. It has no sound, so it pauses before API 30 too;
+     * the speed it started at answers while it records, not a speed set since.
      */
     @Test
-    @Config(sdk = 37)
-    public void aTimeLapseDoesNotPause() throws IOException {
+    @Config(sdk = {28, 37})
+    public void aTimeLapsePauses() throws IOException {
         cameraView.setTimeLapseSpeed(10);
         cameraView.open();
         idle();
-        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        assertTrue("the next recording is a time-lapse, which pauses",
+                cameraView.isRecordingPauseSupported());
         File file = File.createTempFile("legacy-time-lapse", ".mp4");
         file.deleteOnExit();
         cameraView.startRecording(file);
         idle();
         cameraView.setTimeLapseSpeed(1);
-        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        assertTrue("the running time-lapse answers", cameraView.isRecordingPauseSupported());
         ShadowGeotaggingMediaRecorder recorder =
                 Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
 
         cameraView.pauseRecording();
 
-        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecordingPaused());
         assertTrue(cameraView.isRecording());
-        assertEquals(0, recorder.getPauseCount());
+        assertEquals(1, recorder.getPauseCount());
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertEquals(1, recorder.getResumeCount());
         cameraView.stopRecording();
         idle();
-        assertTrue("the next recording, at normal speed, pauses",
-                cameraView.isRecordingPauseSupported());
+        assertEquals("the next recording, at normal speed, pauses from API 30",
+                Build.VERSION.SDK_INT >= 30, cameraView.isRecordingPauseSupported());
     }
 
     /** A recording stopped while paused is delivered, and the next one starts unpaused. */

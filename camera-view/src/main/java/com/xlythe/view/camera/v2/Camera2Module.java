@@ -899,10 +899,10 @@ public class Camera2Module extends ICameraModule {
     private boolean mRecordingPaused;
 
     /**
-     * Whether the recording in progress is one that does not pause: see
-     * {@link #nextRecordingRefusesPause}. Decided as it starts, from what it was started with.
+     * Whether the recording in progress is a time-lapse, which has no sound, so it pauses before
+     * API 30 too. Decided as it starts, from the speed it was started with.
      */
-    private boolean mRecordingRefusesPause;
+    private boolean mRecordingTimeLapse;
 
     /**
      * Incremented for every open/close cycle so callbacks from an obsolete camera request can be
@@ -3696,7 +3696,7 @@ public class Camera2Module extends ICameraModule {
 
         mIsRecording = true;
         mRecordingPaused = false;
-        mRecordingRefusesPause = nextRecordingRefusesPause();
+        mRecordingTimeLapse = getTimeLapseSpeed() > 1;
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
@@ -3732,38 +3732,19 @@ public class Camera2Module extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>Nor does every recording pause: see {@link #nextRecordingRefusesPause}. The recording in
-     * progress answers for itself, and the settings the next one would start with otherwise.</p>
+     * <p>A time-lapse records no sound, so it pauses from API 24, which MediaRecorder needs only
+     * where the camera writes the time-lapse straight into it. One a renderer draws pauses its
+     * own schedule. The recording in progress answers for itself, and the speed the next one
+     * takes otherwise.</p>
      */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
     @Override
     public boolean isRecordingPauseSupported() {
-        if (Build.VERSION.SDK_INT < 30) {
-            return false;
-        }
-        if (!mIsRecording) {
-            return !nextRecordingRefusesPause();
-        }
-        // The session says once it has built its recorder, in case what decides it has changed
-        // since the recording was asked for.
-        return !mRecordingRefusesPause && !(mActiveSession instanceof VideoSession
-                && ((VideoSession) mActiveSession).recordsThroughHlgRecorder());
-    }
-
-    /**
-     * Whether a recording started now would be one that does not pause. A time-lapse doesn't: it
-     * stamps the frames it keeps on a schedule, which the gap a recorder takes out for a pause
-     * would put behind the frames before it. Nor does HDR drawn through an effect, which an
-     * {@link HlgRecorder} writes in MediaRecorder's place, and that has no pause.
-     */
-    private boolean nextRecordingRefusesPause() {
-        if (getTimeLapseSpeed() > 1) {
+        if (Build.VERSION.SDK_INT >= 30) {
             return true;
         }
-        // As VideoSession decides it: slow motion and a time-lapse are SDR, and the rest of HDR
-        // drawn through an effect goes to an HlgRecorder from API 34.
-        return Build.VERSION.SDK_INT >= 34 && getSlowMotionFrameRate() == 0 && recordsHdr()
-                && getEffect() != null;
+        boolean timeLapse = mIsRecording ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
+        return timeLapse && Build.VERSION.SDK_INT >= 24;
     }
 
     @MainThread
