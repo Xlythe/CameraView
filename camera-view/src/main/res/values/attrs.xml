@@ -78,6 +78,7 @@
         <attr name="zebraThreshold" format="fraction" />
         <!-- The zebra stripes' colour; the theme's colorAccent when unset. -->
         <attr name="zebraColor" format="color" />
+        <attr name="barcodeHighlightEnabled" format="boolean" />
     </declare-styleable>
     <declare-styleable name="VideoView">
         <attr name="filePath" format="string" />

@@ -42,6 +42,7 @@ import android.view.Surface;
 
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
@@ -52,9 +53,11 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -75,6 +78,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -868,6 +872,12 @@ public class Camera2Module extends ICameraModule {
     /** Whether a focus request is still waiting on the camera to report what came of it. */
     private boolean mIsFocusPending;
 
+    /** The ISO the camera's own metering last chose, or 0 before it has. Main thread. */
+    private int mMeteredIso;
+
+    /** The exposure time it last chose, in nanoseconds, or 0 before it has. Main thread. */
+    private long mMeteredTimeNanos;
+
     /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
      * written into every session's requests, so it survives a session change, a lens switch and a
@@ -891,6 +901,18 @@ public class Camera2Module extends ICameraModule {
     private boolean mIsRecording = false;
 
     /**
+     * Whether the recording is paused. A recorder that has not started yet starts paused, and
+     * one built again for the same file starts paused too.
+     */
+    private boolean mRecordingPaused;
+
+    /**
+     * Whether the recording in progress is one that does not pause: see
+     * {@link #nextRecordingRefusesPause}. Decided as it starts, from what it was started with.
+     */
+    private boolean mRecordingRefusesPause;
+
+    /**
      * Incremented for every open/close cycle so callbacks from an obsolete camera request can be
      * rejected without disturbing the current device.
      */
@@ -898,6 +920,14 @@ public class Camera2Module extends ICameraModule {
 
     /** Number of consecutive reopen attempts since the last usable capture session. */
     private int mReopenAttempts;
+
+    /**
+     * What went wrong with the device while its sessions are being torn down because of it, or
+     * null otherwise. A capture lost in the teardown is reported as this, rather than as one the
+     * camera closing called off.
+     */
+    @Nullable
+    private CameraError mDeviceFailure;
 
     /** Opens the camera again while another client holds it, for a short while. */
     @NonNull private final BusyCameraRetry mBusyRetry;
@@ -996,14 +1026,17 @@ public class Camera2Module extends ICameraModule {
                 // Disconnected before it opened, the camera was taken by another client while
                 // this one was connecting, which is a camera changing hands.
                 handleCameraFailure(cameraDevice, generation, "Camera disconnected",
-                        !mOpened /* busy */, false /* permanent */);
+                        !mOpened /* busy */, false /* permanent */, mOpened
+                                ? new CameraError.CameraDisconnected("Camera disconnected")
+                                : new CameraError.CameraBusy("Camera taken by another client"));
             }
 
             @Override
             public void onError(@NonNull CameraDevice cameraDevice, int error) {
                 handleCameraFailure(cameraDevice, generation,
                         "Camera device error: " + Camera2Module.toString(error),
-                        isBusy(error), error == ERROR_CAMERA_DISABLED);
+                        isBusy(error), error == ERROR_CAMERA_DISABLED,
+                        Camera2Errors.fromDeviceError(error));
             }
 
             @Override
@@ -1095,9 +1128,10 @@ public class Camera2Module extends ICameraModule {
      * @param busy whether another client refused or took it, which is tried again for a short
      *     while
      * @param permanent whether it refuses however often it is asked, which is reported at once
+     * @param error what a capture lost to it, and the app, are told
      */
     private void handleCameraFailure(@NonNull CameraDevice cameraDevice, int generation,
-            String message, boolean busy, boolean permanent) {
+            String message, boolean busy, boolean permanent, @NonNull CameraError error) {
         Log.e(TAG, message);
         if (mPictureDrain != null && mPictureDrain.mDevice == cameraDevice) {
             // A camera that has failed will not deliver the picture it was kept open for.
@@ -1111,17 +1145,17 @@ public class Camera2Module extends ICameraModule {
         }
 
         if (busy && mIsOpen) {
-            closeCameraResources();
+            closeCameraResources(error);
             if (!retryWhileBusy()) {
                 mIsOpen = false;
                 letCameraGo();
-                onCameraError(new IllegalStateException(message));
+                onCameraError(new IllegalStateException(message, error));
             }
             return;
         }
 
         boolean shouldReopen = mIsOpen && !permanent && mReopenAttempts < MAX_REOPEN_ATTEMPTS;
-        closeCameraResources();
+        closeCameraResources(error);
         if (shouldReopen) {
             mReopenAttempts++;
             int retryGeneration = ++mGeneration;
@@ -1133,7 +1167,7 @@ public class Camera2Module extends ICameraModule {
         } else if (mIsOpen) {
             mIsOpen = false;
             letCameraGo();
-            onCameraError(new IllegalStateException(message));
+            onCameraError(new IllegalStateException(message, error));
         }
     }
 
@@ -1272,7 +1306,8 @@ public class Camera2Module extends ICameraModule {
                         return;
                     }
                     mAwaitingStillSession = false;
-                    cancelPendingPicture();
+                    cancelPendingPicture(new CameraError.Unknown(
+                            "The session for this picture could not be configured"));
                     cancelPendingBurst();
                     failSession(session, cameraCaptureSession,
                             "Failed to configure " + session.getClass().getSimpleName(), null);
@@ -1693,6 +1728,27 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /** Tears down the device and its sessions, reporting what they lose as {@code error}. */
+    private void closeCameraResources(@NonNull CameraError error) {
+        mDeviceFailure = error;
+        try {
+            closeCameraResources();
+        } finally {
+            mDeviceFailure = null;
+        }
+    }
+
+    /**
+     * The error for a capture the camera's closing loses: what went wrong with the device, if
+     * that is why it is closing, or a capture called off.
+     */
+    @NonNull
+    CameraError closedError() {
+        CameraError failure = mDeviceFailure;
+        return failure != null ? failure
+                : new CameraError.Cancelled("The camera closed before the capture finished");
+    }
+
     private void closeCameraResources() {
         CameraCaptureSession captureSession = mCaptureSession;
         Session registeringSession = mRegisteringSession;
@@ -1797,7 +1853,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void close() {
         mAwaitingStillSession = false;
-        cancelPendingPicture();
+        cancelPendingPicture(new CameraError.Cancelled("The camera closed before the picture"));
         cancelPendingBurst();
         stopSegmentation();
         closeFaceStream();
@@ -1910,6 +1966,26 @@ public class Camera2Module extends ICameraModule {
             Log.e(TAG, "Failed to query camera", e);
         }
         return false;
+    }
+
+    /**
+     * Whether the active camera is built in, rather than one plugged in, whose lens points
+     * wherever it was put.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isLensInDevice() {
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                    .get(CameraCharacteristics.LENS_FACING);
+            return facing == null || facing != CameraCharacteristics.LENS_FACING_EXTERNAL;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.e(TAG, "Failed to query camera", e);
+        }
+        return true;
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -2051,8 +2127,11 @@ public class Camera2Module extends ICameraModule {
         }
 
         try {
-            if (!supportsFocus(getActiveCamera())) {
-                Log.w(TAG, "Focus not available on this camera");
+            // A fixed-focus camera, as many front cameras are, still meters where it is asked.
+            // Only the focus is left out, and with it the report, since no focus will answer it.
+            boolean focusable = supportsFocus(getActiveCamera());
+            if (!focusable && !supportsMetering(getActiveCamera())) {
+                Log.w(TAG, "Neither focus nor metering is available on this camera");
                 return;
             }
 
@@ -2061,24 +2140,26 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
 
-            // Our metering Rect ranges from -1000 to 1000. We need to remap it to fit the camera dimensions (0 to width).
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(getActiveCamera());
-            Rect arraySize = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-            if (arraySize == null) {
+            // The metering Rect spans -1000 to 1000 across the region the preview shows: the crop
+            // region when zoom crops, and otherwise the whole active array.
+            Rect region = previewedRegion();
+            if (region == null) {
                 Log.w(TAG, "Unable to load the active array size");
                 return;
             }
-            resize(metering, arraySize.width(), arraySize.height());
+            resize(metering, region);
 
             // Now we can update our request
             mActiveSession.setMeteringRectangle(new MeteringRectangle(metering, MeteringRectangle.METERING_WEIGHT_MAX));
             // Watched before the request goes out, because the result that answers it can arrive
             // on the very first frame the new request produces.
-            mIsFocusPending = true;
+            mIsFocusPending = focusable;
             if (!mIsPaused) {
                 mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
             }
-            onFocusRequested(focus);
+            if (focusable) {
+                onFocusRequested(focus);
+            }
         } catch (CameraAccessException | RuntimeException e) {
             // Crashes if the Camera is interacted with while still loading
             Log.e(TAG, "Failed to focus", e);
@@ -2086,16 +2167,16 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Resizes a Rect from its original dimensions of -1000 to 1000 to 0 to width/height.
+     * Resizes a Rect from its original span of -1000 to 1000 onto a region of the active array.
      */
-    private static void resize(Rect metering, int maxWidth, int maxHeight) {
+    private static void resize(Rect metering, Rect region) {
         // We can calculate the new width by scaling it to its new dimensions
-        int newWidth = metering.width() * maxWidth / 2000;
-        int newHeight = metering.height() * maxHeight / 2000;
+        int newWidth = metering.width() * region.width() / 2000;
+        int newHeight = metering.height() * region.height() / 2000;
 
         // Then we calculate how far from the top/left corner it should be
-        int leftOffset = (metering.left + 1000) * maxWidth / 2000;
-        int topOffset = (metering.top + 1000) * maxHeight / 2000;
+        int leftOffset = region.left + (metering.left + 1000) * region.width() / 2000;
+        int topOffset = region.top + (metering.top + 1000) * region.height() / 2000;
 
         // And now we can resize the Rect to its new dimensions
         metering.left = leftOffset;
@@ -2576,6 +2657,55 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    @MainThread
+    @Override
+    protected void onWhiteBalanceChanged() {
+        reissueRepeatingRequest("white balance");
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? super.getSupportedWhiteBalances()
+                : WhiteBalanceRequest.supportedPresets(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isColorTemperatureSupported() {
+        return colorTemperatureRange() != null;
+    }
+
+    @MainThread
+    @Override
+    public int getMinColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The colour temperatures the open camera balances for, or null where it can't. */
+    @Nullable
+    private Range<Integer> colorTemperatureRange() {
+        CameraCharacteristics characteristics = openCharacteristics();
+        return characteristics == null ? null
+                : WhiteBalanceRequest.colorTemperatureRange(characteristics);
+    }
+
+    /** The open camera's characteristics, or null with none open. */
+    @Nullable
+    private CameraCharacteristics openCharacteristics() {
+        return mCameraDevice == null ? null : getCameraCharacteristics();
+    }
+
     /**
      * Whether the camera can hold its exposure: what the session asks of it, which is everything
      * a camera does not publish that it cannot lock.
@@ -2639,6 +2769,134 @@ public class Camera2Module extends ICameraModule {
     Integer getRequestedExposureCompensation() {
         Range<Integer> range = exposureCompensationRange(getCameraCharacteristics());
         return range == null ? null : range.clamp(getExposureCompensation());
+    }
+
+    /** MANUAL_SENSOR is what takes an ISO, an exposure time and a frame duration of the app's. */
+    @MainThread
+    @Override
+    public boolean isManualExposureSupported() {
+        if (mCameraDevice == null) {
+            return false;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        int[] capabilities = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (capabilities != null) {
+            for (int capability : capabilities) {
+                if (capability
+                        == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @MainThread
+    @Override
+    public int getMinIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    @MainThread
+    @Override
+    public long getMinExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public long getMaxExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The ISOs the active camera takes, or null where it takes none of the app's. */
+    @Nullable
+    private Range<Integer> isoRange() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return characteristics == null || !isManualExposureSupported() ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+    }
+
+    /** The exposure times the active camera takes, or null where it takes none of the app's. */
+    @Nullable
+    private Range<Long> exposureTimeRange() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return characteristics == null || !isManualExposureSupported() ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+    }
+
+    @MainThread
+    @Override
+    protected void onManualExposureChanged() {
+        if (mCameraDevice != null) {
+            reissueRepeatingRequest("the manual exposure");
+        }
+    }
+
+    /**
+     * The ISO and exposure time to ask for, or null to leave exposure to the camera.
+     *
+     * @param maxFrameNanos the longest a frame of the request may be exposed, or 0 for a
+     *     picture, which takes as long as the app asked
+     */
+    @Nullable
+    ManualExposure manualExposure(long maxFrameNanos) {
+        Range<Integer> isos = isoRange();
+        Range<Long> times = exposureTimeRange();
+        if (!isExposureManual() || isos == null || times == null) {
+            return null;
+        }
+        Integer index = getRequestedExposureCompensation();
+        float compensation = index == null ? 0f : index * getExposureCompensationStep();
+        ManualExposure exposure = ManualExposure.of(getIso(), getExposureTimeNanos(),
+                mMeteredIso, mMeteredTimeNanos, compensation, isos.getLower(), isos.getUpper(),
+                times.getLower(), times.getUpper());
+        return exposure == null || maxFrameNanos <= 0 ? exposure
+                : exposure.withinFrame(maxFrameNanos, isos.getUpper());
+    }
+
+    /**
+     * Reads a frame's result: what the camera's own metering chose, while it chooses, for working
+     * out an exposure with one half fixed, and the readings for the view.
+     */
+    @MainThread
+    void onFrameResult(@NonNull CaptureResult result) {
+        Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (!isExposureManual() && iso != null && time != null) {
+            mMeteredIso = iso;
+            mMeteredTimeNanos = time;
+        }
+        if (!wantsReadings()) {
+            return;
+        }
+        Float focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
+        Integer temperature = Build.VERSION.SDK_INT >= 36
+                ? result.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE) : null;
+        onCaptureReadings(iso == null ? 0 : iso, time == null ? 0 : time,
+                focus == null ? Float.NaN : focus, temperature == null ? 0 : temperature);
+    }
+
+    @MainThread
+    @Override
+    public void onReadingsWanted() {
+        reissueRepeatingRequest("readings");
+    }
+
+    /** Whether the repeating request needs each frame's result for metering or readings. */
+    boolean wantsFrameResults() {
+        return wantsReadings() || (mCameraDevice != null && isManualExposureSupported());
     }
 
     /** Holds the index to the range of the camera now configured, for one set before it was. */
@@ -2982,14 +3240,15 @@ public class Camera2Module extends ICameraModule {
      * session that never configures.</p>
      */
     private void awaitSessionThenCapture(@NonNull File file) {
-        cancelPendingPicture();
+        cancelPendingPicture(new CameraError.Cancelled("A newer picture took its place"));
         mPendingPictureFile = file;
         mPendingPictureTimeout = () -> {
             mPendingPictureTimeout = null;
             if (mPendingPictureFile != null) {
                 Log.w(TAG, "The session this picture waits for never configured");
                 mPendingPictureFile = null;
-                onImageFailed();
+                onImageFailed(new CameraError.Unknown(
+                        "The session this picture waits for never configured"));
             }
         };
         mHandler.postDelayed(mPendingPictureTimeout, PENDING_PICTURE_TIMEOUT_MILLIS);
@@ -3010,14 +3269,14 @@ public class Camera2Module extends ICameraModule {
     }
 
     /** Drops a waiting capture, reporting the failure the caller is owed. */
-    private void cancelPendingPicture() {
+    private void cancelPendingPicture(@NonNull CameraError error) {
         if (mPendingPictureTimeout != null) {
             mHandler.removeCallbacks(mPendingPictureTimeout);
             mPendingPictureTimeout = null;
         }
         if (mPendingPictureFile != null) {
             mPendingPictureFile = null;
-            onImageFailed();
+            onImageFailed(error);
         }
     }
 
@@ -3427,7 +3686,7 @@ public class Camera2Module extends ICameraModule {
                     return;
                 }
                 Rect sensorArea = new Rect(area);
-                resize(sensorArea, activeArray.width(), activeArray.height());
+                resize(sensorArea, new Rect(0, 0, activeArray.width(), activeArray.height()));
                 region = new MeteringRectangle(sensorArea, MeteringRectangle.METERING_WEIGHT_MAX);
             }
             mActiveSession.setMeteringRectangle(region);
@@ -3520,10 +3779,7 @@ public class Camera2Module extends ICameraModule {
      */
     @NonNull
     private Matrix faceToViewTransform() {
-        Rect region = mActiveSession == null ? null : mActiveSession.getCropRegion();
-        if (region == null) {
-            region = activeArraySize();
-        }
+        Rect region = previewedRegion();
         if (region == null) {
             return new Matrix();
         }
@@ -3531,6 +3787,25 @@ public class Camera2Module extends ICameraModule {
                 TransformMath.within360(getSensorOrientation() - getDisplayRotation()),
                 false /* the Camera2 preview is not mirrored */,
                 getView().getWidth(), getView().getHeight());
+    }
+
+    /**
+     * The region of the active array the preview shows: the crop region when zoom is being done
+     * by cropping, and the whole array when the camera handles zoom itself through
+     * CONTROL_ZOOM_RATIO. Null when the camera can't say.
+     */
+    @Nullable
+    private Rect previewedRegion() {
+        Rect region = mActiveSession == null ? null : mActiveSession.getCropRegion();
+        return region != null ? region : activeArraySize();
+    }
+
+    /** The region the preview shows, which taps are placed on and focus areas span. */
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Rect region = previewedRegion();
+        return region == null ? null : new RectF(region);
     }
 
     @Nullable
@@ -3559,7 +3834,7 @@ public class Camera2Module extends ICameraModule {
         }
         if (mCaptureSession == null || mActiveSession == null || mCameraDevice == null) {
             Log.w(TAG, "Cannot take picture before Camera2 preview is ready");
-            onImageFailed();
+            onImageFailed(notOpenError("The camera is not ready for a picture"));
             return;
         }
 
@@ -3567,7 +3842,9 @@ public class Camera2Module extends ICameraModule {
             PictureSession pictureSession = (PictureSession) mActiveSession;
             pictureSession.takePicture(file, mCameraDevice, mCaptureSession);
         } else {
-            onImageFailed();
+            // A recording on a camera that cannot take a picture beside it, or a stream.
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "This camera cannot take a picture in its current mode"));
         }
     }
 
@@ -3606,7 +3883,7 @@ public class Camera2Module extends ICameraModule {
             throw new IllegalArgumentException("Video destination cannot be null");
         }
         if (mCameraDevice == null || !mIsOpen) {
-            onVideoFailed();
+            onVideoFailed(notOpenError("The camera is not open to record"));
             return;
         }
         if (mIsRecording) {
@@ -3616,6 +3893,14 @@ public class Camera2Module extends ICameraModule {
 
         VideoSession.HighSpeed highSpeed = null;
         int slowMotionFrameRate = getSlowMotionFrameRate();
+        if (slowMotionFrameRate > 0 && getTimeLapseSpeed() > 1) {
+            // A recording cannot play both faster and slower than it happened, and recording it at
+            // either speed alone is a speed nobody asked for.
+            String reason = "A recording cannot be both a time-lapse and slow motion";
+            Log.w(TAG, reason);
+            onVideoFailed(new CameraError.UnsupportedFeature(reason));
+            return;
+        }
         if (slowMotionFrameRate > 0) {
             // Refused rather than recorded at the normal rate, which would be a file that plays
             // at a speed nobody asked for. A renderer would have to draw every frame at the
@@ -3626,15 +3911,18 @@ public class Camera2Module extends ICameraModule {
             // high-speed session.
             highSpeed = drawing || mBesideOthers ? null : highSpeedFor(slowMotionFrameRate);
             if (highSpeed == null) {
-                Log.w(TAG, "This camera cannot record slow motion at " + slowMotionFrameRate
+                String reason = "This camera cannot record slow motion at " + slowMotionFrameRate
                         + " frames a second" + (drawing ? " while frames are drawn"
-                        : mBesideOthers ? " beside another camera" : ""));
-                onVideoFailed();
+                        : mBesideOthers ? " beside another camera" : "");
+                Log.w(TAG, reason);
+                onVideoFailed(new CameraError.UnsupportedFeature(reason));
                 return;
             }
         }
 
         mIsRecording = true;
+        mRecordingPaused = false;
+        mRecordingRefusesPause = nextRecordingRefusesPause();
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
@@ -3654,6 +3942,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void stopRecording() {
         mIsRecording = false;
+        mRecordingPaused = false;
         expectPreviewTransition();
         setSession(newPictureSession());
     }
@@ -3663,16 +3952,87 @@ public class Camera2Module extends ICameraModule {
         return mIsRecording;
     }
 
+    /**
+     * MediaRecorder pauses from API 24, but until API 30 it resumes with the sound it had queued
+     * before the pause still to encode. Stamped from before the pause, that sound lands behind
+     * what was already written, the file's writer gives up on it, and stop() fails: the
+     * recording is lost. So a recording pauses here from API 30.
+     *
+     * <p>Nor does every recording pause: see {@link #nextRecordingRefusesPause}. The recording in
+     * progress answers for itself, and the settings the next one would start with otherwise.</p>
+     */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    @Override
+    public boolean isRecordingPauseSupported() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return false;
+        }
+        if (!mIsRecording) {
+            return !nextRecordingRefusesPause();
+        }
+        // The session says once it has built its recorder, in case what decides it has changed
+        // since the recording was asked for.
+        return !mRecordingRefusesPause && !(mActiveSession instanceof VideoSession
+                && ((VideoSession) mActiveSession).recordsThroughHlgRecorder());
+    }
+
+    /**
+     * Whether a recording started now would be one that does not pause. A time-lapse doesn't: it
+     * stamps the frames it keeps on a schedule, which the gap a recorder takes out for a pause
+     * would put behind the frames before it. Nor does HDR drawn through an effect, which an
+     * {@link HlgRecorder} writes in MediaRecorder's place, and that has no pause.
+     */
+    private boolean nextRecordingRefusesPause() {
+        if (getTimeLapseSpeed() > 1) {
+            return true;
+        }
+        // As VideoSession decides it: slow motion and a time-lapse are SDR, and the rest of HDR
+        // drawn through an effect goes to an HlgRecorder from API 34.
+        return Build.VERSION.SDK_INT >= 34 && getSlowMotionFrameRate() == 0 && recordsHdr()
+                && getEffect() != null;
+    }
+
+    @MainThread
+    @Override
+    public void pauseRecording() {
+        if (!isRecordingPauseSupported()) {
+            return;
+        }
+        mRecordingPaused = true;
+        if (mActiveSession instanceof VideoSession) {
+            ((VideoSession) mActiveSession).pauseRecording();
+        }
+    }
+
+    @MainThread
+    @Override
+    public void resumeRecording() {
+        if (Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        mRecordingPaused = false;
+        if (mActiveSession instanceof VideoSession) {
+            ((VideoSession) mActiveSession).resumeRecording();
+        }
+    }
+
+    @Override
+    public boolean isRecordingPaused() {
+        return mIsRecording && mRecordingPaused;
+    }
+
     @Override
     public void showVideoConfirmation(File file) {
         super.showVideoConfirmation(file);
         mIsRecording = false;
+        mRecordingPaused = false;
     }
 
     @Override
-    public void onVideoFailed() {
-        super.onVideoFailed();
+    public void onVideoFailed(@NonNull CameraError error) {
+        super.onVideoFailed(error);
         mIsRecording = false;
+        mRecordingPaused = false;
     }
 
     /**
@@ -3950,6 +4310,13 @@ public class Camera2Module extends ICameraModule {
     private boolean supportsFocus(String cameraId) throws CameraAccessException {
         CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
         Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        return maxRegions != null && maxRegions >= 1;
+    }
+
+    /** Whether this camera's auto-exposure takes a region to meter. */
+    private boolean supportsMetering(String cameraId) throws CameraAccessException {
+        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
         return maxRegions != null && maxRegions >= 1;
     }
 
