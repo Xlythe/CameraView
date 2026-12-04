@@ -12,6 +12,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -358,11 +359,13 @@ public final class FrameRenderThread {
      * the LUT makes of the recording. HLG windows other than encoders are not for a log
      * recording, which the backend shows on SDR outputs. Takes effect from the next frame.
      */
+    @AnyThread
     public void setLogEncoding(boolean log) {
         mLogEncoding = log;
     }
 
     /** Whether {@link #setLogEncoding} asked for log. */
+    @AnyThread
     public boolean isLogEncoding() {
         return mLogEncoding;
     }
