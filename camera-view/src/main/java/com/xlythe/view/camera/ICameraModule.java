@@ -758,7 +758,8 @@ public abstract class ICameraModule {
     private void takeMergedPicture(@NonNull File file, @CameraView.PhotoMode int photoMode) {
         if (mMergeBurst != null) {
             Log.w(TAG, "Cannot take a picture while the last one's frames are being taken");
-            onImageFailed();
+            onImageFailed(new CameraError.Cancelled(
+                    "The last picture's frames are still being taken"));
             return;
         }
         File directory = new File(getContext().getCacheDir(),
@@ -766,7 +767,8 @@ public abstract class ICameraModule {
                         + MERGE_FOLDERS.incrementAndGet());
         if (!directory.isDirectory() && !directory.mkdirs()) {
             Log.w(TAG, "Could not make a folder for the photo mode's frames");
-            onImageFailed();
+            onImageFailed(CameraErrors.writeFailed(
+                    "Could not make a folder for the photo mode's frames", directory, null));
             return;
         }
         List<File> frames = new ArrayList<>();
@@ -784,12 +786,14 @@ public abstract class ICameraModule {
                         mMergeShutterPending = false;
                         if (frames.isEmpty()) {
                             deleteFrames(directory);
-                            onImageFailed();
+                            onImageFailed(new CameraError.Unknown(
+                                    "The photo mode's frames could not be taken"));
                             return;
                         }
                         // Made here, on the main thread, where each of them runs.
                         Runnable delivered = () -> showImageConfirmation(file);
-                        Runnable failed = ICameraModule.this::onImageFailed;
+                        Runnable failed = () -> onImageFailed(new CameraError.Unknown(
+                                "The photo mode's frames could not be merged"));
                         PHOTO_MODE_EXECUTOR.execute(() -> {
                             boolean merged = photoModeProcessor().merge(frames, file, photoMode,
                                     quality);
