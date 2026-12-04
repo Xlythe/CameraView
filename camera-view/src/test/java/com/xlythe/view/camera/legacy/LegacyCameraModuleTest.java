@@ -37,6 +37,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
@@ -356,6 +357,33 @@ public class LegacyCameraModuleTest {
         assertEquals(-6, module.getMinExposureCompensation());
         assertEquals(6, module.getMaxExposureCompensation());
         assertEquals(0.5f, module.getExposureCompensationStep(), 0f);
+    }
+
+    /**
+     * The presets are the camera's own, a chosen one reaches its parameters by this API's name, one
+     * it lacks leaves it on auto, and no colour temperature is offered.
+     */
+    @Test
+    public void whiteBalancePresetsReachTheCamera() throws Exception {
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO), module.getSupportedWhiteBalances());
+        module.open();
+        Camera.Parameters parameters = openCamera().getParameters();
+        parameters.set("whitebalance-values", "auto,incandescent,daylight");
+        parameters.set("whitebalance", "auto");
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO, CameraView.WhiteBalance.DAYLIGHT,
+                CameraView.WhiteBalance.TUNGSTEN), module.getSupportedWhiteBalances());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+        assertEquals("incandescent", openCamera().getParameters().getWhiteBalance());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
+        assertEquals(CameraView.WhiteBalance.SHADE, module.getWhiteBalance());
+
+        module.setColorTemperature(3000);
+        assertFalse(module.isColorTemperatureSupported());
+        assertEquals(0, module.getMaxColorTemperature());
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
     }
 
     /**

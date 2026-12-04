@@ -311,6 +311,7 @@ class VideoSession extends PictureSession {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -342,6 +343,7 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});

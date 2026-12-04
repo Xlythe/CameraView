@@ -24,6 +24,7 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import androidx.annotation.AnyThread;
@@ -54,6 +55,9 @@ public class MainFragment extends CameraFragment {
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
+    /** The colour temperatures the white balance button offers after the presets: tungsten, sun. */
+    private static final int[] TEMPERATURES = {3200, 5600};
+
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
     private CameraView mCameraView;
@@ -73,6 +77,10 @@ public class MainFragment extends CameraFragment {
     /** Shows what the picked index is worth, in EV. */
     @Nullable
     private TextView mExposureValue;
+
+    /** Steps through white balance: auto, the camera's presets, then {@link #TEMPERATURES}. */
+    @Nullable
+    private Button mWhiteBalance;
 
     /** Takes a DNG beside each JPEG, shown only where the camera can. */
     @Nullable
@@ -137,6 +145,7 @@ public class MainFragment extends CameraFragment {
         mExposureControl = view.findViewById(R.id.exposure_control);
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
+        mWhiteBalance = view.findViewById(R.id.white_balance);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
@@ -252,6 +261,13 @@ public class MainFragment extends CameraFragment {
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
+        mWhiteBalance.setOnClickListener(button -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                stepWhiteBalance(cameraView);
+                showWhiteBalance();
+            }
+        });
         Button burst = view.findViewById(R.id.burst);
         burst.setOnTouchListener((button, event) -> onBurstTouched(burst, event));
     }
@@ -311,6 +327,7 @@ public class MainFragment extends CameraFragment {
         mExposureControl = null;
         mExposureSlider = null;
         mExposureValue = null;
+        mWhiteBalance = null;
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
@@ -332,6 +349,7 @@ public class MainFragment extends CameraFragment {
         }
         showZoomPresets();
         showExposureControl();
+        showWhiteBalance();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -342,9 +360,10 @@ public class MainFragment extends CameraFragment {
     protected void onToggle() {
         super.onToggle();
         // The presets belong to the lens, and the other one may have different stops. So may its
-        // exposure range and step.
+        // exposure range and step, and its white balances.
         showZoomPresets();
         showExposureControl();
+        showWhiteBalance();
         showRaw();
         showHdr();
         showMotionPhoto();
@@ -501,6 +520,75 @@ public class MainFragment extends CameraFragment {
     private void showExposureValue(int index, float step) {
         if (mExposureValue != null) {
             mExposureValue.setText(formatExposure(requireContext(), index, step));
+        }
+    }
+
+    /**
+     * Moves white balance on a step: to the next preset the camera offers, then to each of
+     * {@link #TEMPERATURES} where it balances for a colour temperature, and round to auto.
+     */
+    @MainThread
+    private static void stepWhiteBalance(@NonNull CameraView cameraView) {
+        List<CameraView.WhiteBalance> presets =
+                new ArrayList<>(cameraView.getSupportedWhiteBalances());
+        int temperatures = cameraView.isColorTemperatureSupported() ? TEMPERATURES.length : 0;
+        int current = presets.indexOf(cameraView.getWhiteBalance());
+        for (int i = 0; i < TEMPERATURES.length; i++) {
+            if (TEMPERATURES[i] == cameraView.getColorTemperature()) {
+                current = presets.size() + i;
+            }
+        }
+        int next = (current + 1) % (presets.size() + temperatures);
+        if (next < presets.size()) {
+            cameraView.setColorTemperature(CameraView.COLOR_TEMPERATURE_AUTO);
+            cameraView.setWhiteBalance(presets.get(next));
+        } else {
+            cameraView.setWhiteBalance(CameraView.WhiteBalance.AUTO);
+            cameraView.setColorTemperature(TEMPERATURES[next - presets.size()]);
+        }
+    }
+
+    /** Names the white balance on its button, or hides it where the camera offers no choice. */
+    @MainThread
+    private void showWhiteBalance() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mWhiteBalance == null) {
+            return;
+        }
+        boolean choosable = cameraView.getSupportedWhiteBalances().size() > 1
+                || cameraView.isColorTemperatureSupported();
+        mWhiteBalance.setVisibility(choosable ? View.VISIBLE : View.GONE);
+        int kelvin = cameraView.getColorTemperature();
+        if (kelvin != CameraView.COLOR_TEMPERATURE_AUTO) {
+            mWhiteBalance.setText(getString(R.string.white_balance_kelvin, kelvin));
+            return;
+        }
+        switch (cameraView.getWhiteBalance()) {
+            case DAYLIGHT:
+                mWhiteBalance.setText(R.string.white_balance_daylight);
+                break;
+            case CLOUDY:
+                mWhiteBalance.setText(R.string.white_balance_cloudy);
+                break;
+            case SHADE:
+                mWhiteBalance.setText(R.string.white_balance_shade);
+                break;
+            case TWILIGHT:
+                mWhiteBalance.setText(R.string.white_balance_twilight);
+                break;
+            case TUNGSTEN:
+                mWhiteBalance.setText(R.string.white_balance_tungsten);
+                break;
+            case FLUORESCENT:
+                mWhiteBalance.setText(R.string.white_balance_fluorescent);
+                break;
+            case WARM_FLUORESCENT:
+                mWhiteBalance.setText(R.string.white_balance_warm_fluorescent);
+                break;
+            case AUTO:
+            default:
+                mWhiteBalance.setText(R.string.white_balance_auto);
+                break;
         }
     }
 

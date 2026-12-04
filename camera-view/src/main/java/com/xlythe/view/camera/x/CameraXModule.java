@@ -129,6 +129,7 @@ import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
@@ -1750,43 +1751,138 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Override public void setExposureLocked(boolean locked) {
         super.setExposureLocked(locked);
-        applyExposureLockOnMainThread();
+        applyRequestOptionsOnMainThread();
+    }
+
+    @MainThread
+    @Override
+    protected void onWhiteBalanceChanged() {
+        applyRequestOptionsOnMainThread();
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? super.getSupportedWhiteBalances()
+                : WhiteBalanceRequest.supportedPresets(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isColorTemperatureSupported() {
+        return colorTemperatureRange() != null;
+    }
+
+    @MainThread
+    @Override
+    public int getMinColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxColorTemperature() {
+        Range<Integer> range = colorTemperatureRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The colour temperatures the bound camera balances for, or null where it can't. */
+    @MainThread
+    @Nullable
+    private Range<Integer> colorTemperatureRange() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? null
+                : WhiteBalanceRequest.colorTemperatureRange(characteristics);
+    }
+
+    /** Whether a bind needs request options of the app's: a lock, or a white balance. */
+    @MainThread
+    private boolean needsRequestOptions() {
+        return isExposureLocked() || getWhiteBalance() != CameraView.WhiteBalance.AUTO
+                || getColorTemperature() != CameraView.COLOR_TEMPERATURE_AUTO;
     }
 
     /**
-     * Holds or frees auto-exposure and auto white balance on the bound camera. CameraX has no
-     * lock of its own, so it goes through Camera2 interop as request options, which CameraX adds
-     * to every repeating request; a rebind applies it again.
+     * Holds or frees auto-exposure and auto white balance on the bound camera, and balances white
+     * as the app asked. CameraX has neither of its own, so they go through Camera2 interop as
+     * request options, which CameraX adds to every request; a rebind applies them again.
      */
     @MainThread
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
-    private void applyExposureLockOnMainThread() {
+    private void applyRequestOptionsOnMainThread() {
         Camera camera = mActiveCamera;
         if (camera == null) {
             return;
         }
         boolean locked = isExposureLocked();
-        CaptureRequestOptions options = new CaptureRequestOptions.Builder()
+        CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked)
-                .build();
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked);
+        CameraCharacteristics characteristics = cameraCharacteristics(camera);
+        WhiteBalanceRequest whiteBalance = characteristics == null ? null
+                : WhiteBalanceRequest.of(characteristics, getWhiteBalance(),
+                        getColorTemperature(), getColorTint());
+        if (whiteBalance != null) {
+            applyWhiteBalance(builder, whiteBalance);
+        }
+        CaptureRequestOptions options = builder.build();
         try {
+            // Set rather than added, so that a white balance the app has let go of goes too.
             ListenableFuture<Void> result = Camera2CameraControl.from(camera.getCameraControl())
-                    .addCaptureRequestOptions(options);
+                    .setCaptureRequestOptions(options);
             result.addListener(() -> {
                 try {
                     result.get();
-                    Log.i(TAG, locked ? "The camera holds its exposure and white balance"
-                            : "The camera's exposure and white balance run again");
+                    Log.i(TAG, (locked ? "The camera holds its exposure and white balance"
+                            : "The camera's exposure and white balance run again")
+                            + (whiteBalance == null ? "" : ", balancing white as asked"));
                 } catch (CancellationException | ExecutionException error) {
                     // A rebind cancels it, and applies it again once bound.
-                    if (DEBUG) Log.d(TAG, "Exposure lock not applied", error);
+                    if (DEBUG) Log.d(TAG, "Request options not applied", error);
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                 }
             }, mMainExecutor);
         } catch (IllegalArgumentException error) {
-            Log.w(TAG, "This camera cannot hold its exposure", error);
+            Log.w(TAG, "This camera refused the request options", error);
+        }
+    }
+
+    /** Puts a white balance into the options every request of the bind carries. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void applyWhiteBalance(@NonNull CaptureRequestOptions.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, request.awbMode);
+        if (request.colorCorrectionMode != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE,
+                    request.colorCorrectionMode);
+        }
+        if (request.gains != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS, request.gains);
+        }
+        if (request.transform != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                    request.transform);
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            applyColorTemperature(builder, request);
+        }
+    }
+
+    @RequiresApi(36)
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void applyColorTemperature(@NonNull CaptureRequestOptions.Builder builder,
+            @NonNull WhiteBalanceRequest request) {
+        if (request.colorTemperature != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
+                    request.colorTemperature);
+        }
+        if (request.colorTint != null) {
+            builder.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_COLOR_TINT,
+                    request.colorTint);
         }
     }
 
@@ -3454,7 +3550,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mRequestedExposureCompensation != 0) {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
-            if (isExposureLocked()) applyExposureLockOnMainThread();
+            if (needsRequestOptions()) applyRequestOptionsOnMainThread();
             if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
             return true;
@@ -3639,7 +3735,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mRequestedExposureCompensation != 0) {
             setExposureCompensationOnMainThread(mRequestedExposureCompensation);
         }
-        if (isExposureLocked()) applyExposureLockOnMainThread();
+        if (needsRequestOptions()) applyRequestOptionsOnMainThread();
         return true;
     }
 
