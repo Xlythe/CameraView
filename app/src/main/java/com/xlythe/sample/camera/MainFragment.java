@@ -3,6 +3,7 @@ package com.xlythe.sample.camera;
 import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.content.Context;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
@@ -10,6 +11,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CompoundButton;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageButton;
@@ -64,6 +66,12 @@ public class MainFragment extends CameraFragment {
     @CameraView.PhotoMode
     private int mPickedPhotoMode = CameraView.PhotoMode.NONE;
 
+    /**
+     * The time-lapse speeds the speed button steps through after a normal recording: a crowd at
+     * ten times, clouds at thirty, a sunset at a hundred and twenty.
+     */
+    private static final int[] TIME_LAPSE_SPEEDS = {10, 30, 120};
+
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
@@ -106,6 +114,14 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mMotionPhoto;
 
+    /** Turns the palm timer on and off, shown only where the timer can run. */
+    @Nullable
+    private CheckBox mPalmTimerToggle;
+
+    /** Starts the self-timer on a raised palm while it is on; null while there is no view. */
+    @Nullable
+    private PalmTimer mPalmTimer;
+
     /** Shows the speed the next recording plays at, and steps it on a tap. */
     @Nullable
     private Button mSpeed;
@@ -123,6 +139,13 @@ public class MainFragment extends CameraFragment {
         // The layout contains a CameraView and control buttons (capture, confirm, cancel).
         // CameraFragment automatically binds to these controls using their resource IDs.
         return inflater.inflate(R.layout.fragment_main, container, false);
+    }
+
+    /** Labels the speed button once the camera has restored the speed it was left at. */
+    @Override
+    public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
+        super.onViewStateRestored(savedInstanceState);
+        showSpeed();
     }
 
     @Override
@@ -147,6 +170,7 @@ public class MainFragment extends CameraFragment {
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
+        mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
@@ -170,16 +194,42 @@ public class MainFragment extends CameraFragment {
                 cameraView.setMotionPhotoEnabled(checked);
             }
         });
-        // Holding capture records, so a slow-motion video is made by holding it below 1x.
+        // A raised palm starts the self-timer, as in Samsung's camera. Off until it is turned on,
+        // and offered only where the palm detector can run.
+        mPalmTimer = new PalmTimer(requireContext(), mCameraView, new PalmTimer.Listener() {
+            @Override
+            public void onPalm() {
+                startSelfTimer();
+            }
+
+            @Override
+            public void onUnavailable() {
+                if (mPalmTimerToggle != null) {
+                    mPalmTimerToggle.setChecked(false);
+                }
+                report(getString(R.string.palm_timer_unavailable));
+            }
+        });
+        mPalmTimerToggle.setVisibility(PalmTimer.isOffered() ? View.VISIBLE : View.GONE);
+        mPalmTimerToggle.setOnCheckedChangeListener((button, checked) -> {
+            if (mPalmTimer != null) {
+                mPalmTimer.setEnabled(checked);
+            }
+        });
+        // Holding capture records, so a time-lapse is made by holding it above 1x, and a
+        // slow-motion video by holding it below.
         mSpeed.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
-                cameraView.setSlowMotionFrameRate(nextSlowMotionFrameRate(
-                        cameraView.getSupportedSlowMotionFrameRates(),
-                        cameraView.getSlowMotionFrameRate()));
+                int[] next = nextSpeed(cameraView.getTimeLapseSpeed(),
+                        cameraView.getSlowMotionFrameRate(),
+                        cameraView.getSupportedSlowMotionFrameRates());
+                cameraView.setTimeLapseSpeed(next[0]);
+                cameraView.setSlowMotionFrameRate(next[1]);
                 showSpeed();
             }
         });
+        showSpeed();
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -191,6 +241,29 @@ public class MainFragment extends CameraFragment {
         // Heard for a pinch as well as for a tap on a preset, so the highlight follows the zoom
         // however it got there.
         mCameraView.setOnZoomChangedListener(this::highlightZoomPreset);
+        // A tap follows what it lands on, as a phone's camera app does, with a box around it.
+        SubjectBox subjectBox = view.findViewById(R.id.subject_box);
+        mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull RectF bounds) {
+                subjectBox.show(bounds);
+            }
+
+            @Override
+            public void onSubjectLost() {
+                subjectBox.hide();
+            }
+        });
+        // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
+        // Through the toggle, so that it shows which lens is in use.
+        CompoundButton toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
+        mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
+        mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
+        mCameraView.setOnGestureListener(gesture -> {
+            if (toggle != null && toggle.getVisibility() == View.VISIBLE) {
+                toggle.toggle();
+            }
+        });
         mExposureSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -272,6 +345,11 @@ public class MainFragment extends CameraFragment {
         mRaw = null;
         mHdr = null;
         mMotionPhoto = null;
+        if (mPalmTimer != null) {
+            mPalmTimer.release();
+            mPalmTimer = null;
+        }
+        mPalmTimerToggle = null;
         mSpeed = null;
         mViewLast = null;
         super.onDestroyView();
@@ -286,6 +364,9 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onCameraOpened() {
         super.onCameraOpened();
+        if (mPalmTimer != null) {
+            mPalmTimer.onCameraOpened();
+        }
         showZoomPresets();
         showExposureControl();
         showCaptureOptions();
@@ -421,8 +502,22 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
-     * Offers slow motion where this lens records it, showing the speed the next recording plays
-     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
+     * Starts the self-timer a raised palm asks for. The picture is taken the way the shutter
+     * button takes it; until the view can count a capture down, it is taken at once.
+     */
+    @MainThread
+    private void startSelfTimer() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || !cameraView.isOpen()) {
+            return;
+        }
+        cameraView.takePicture();
+        onTakePicture();
+    }
+
+    /**
+     * Offers slow motion where this lens records it, shows the speed the next recording plays at,
+     * and goes back to normal speed on a lens that cannot keep the slow-motion rate asked for.
      */
     @MainThread
     private void showSpeed() {
@@ -430,21 +525,32 @@ public class MainFragment extends CameraFragment {
         if (cameraView == null || mSpeed == null) {
             return;
         }
-        List<Integer> rates = cameraView.getSupportedSlowMotionFrameRates();
         int rate = cameraView.getSlowMotionFrameRate();
-        if (rate != 0 && !rates.contains(rate)) {
+        if (rate != 0 && !cameraView.getSupportedSlowMotionFrameRates().contains(rate)) {
             rate = 0;
             cameraView.setSlowMotionFrameRate(rate);
         }
-        mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
+        mSpeed.setText(rate == 0 ? getString(R.string.speed, cameraView.getTimeLapseSpeed())
                 : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
-        mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    /** The slow-motion frame rate after this one, back to normal speed after the slowest. */
-    private static int nextSlowMotionFrameRate(List<Integer> rates, int rate) {
-        int next = rates.indexOf(rate) + 1;
-        return next < rates.size() ? rates.get(next) : 0;
+    /**
+     * The speed after this one, as a time-lapse speed and a slow-motion frame rate, one of which
+     * is normal: from a normal recording up through the time-lapse speeds, then through the
+     * slow-motion rates this lens records at, and back to normal.
+     */
+    @VisibleForTesting
+    static int[] nextSpeed(int timeLapseSpeed, int slowMotionFrameRate, List<Integer> rates) {
+        if (slowMotionFrameRate != 0) {
+            int next = rates.indexOf(slowMotionFrameRate) + 1;
+            return new int[] {1, next > 0 && next < rates.size() ? rates.get(next) : 0};
+        }
+        for (int speed : TIME_LAPSE_SPEEDS) {
+            if (speed > timeLapseSpeed) {
+                return new int[] {speed, 0};
+            }
+        }
+        return new int[] {1, rates.isEmpty() ? 0 : rates.get(0)};
     }
 
     /**

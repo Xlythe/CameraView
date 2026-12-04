@@ -25,12 +25,32 @@ public class ShadowSlowPictureCamera extends ShadowCamera {
     private static Camera.PictureCallback sJpeg;
     /** The camera that callback belongs to. */
     private static Camera sCamera;
+    /** Whether the shutter waits for {@link #fireShutter()} rather than firing as it is asked. */
+    private static boolean sHoldShutter;
+    /** The shutter callback held, or null. */
+    private static Camera.ShutterCallback sShutter;
 
     /** Forgets every picture asked for. */
     public static void reset() {
         sRequests = 0;
         sJpeg = null;
         sCamera = null;
+        sHoldShutter = false;
+        sShutter = null;
+    }
+
+    /** Holds each picture's shutter until {@link #fireShutter()}, as a camera metering does. */
+    public static void holdShutter() {
+        sHoldShutter = true;
+    }
+
+    /** Fires the shutter held for the picture being taken. */
+    public static void fireShutter() {
+        Camera.ShutterCallback shutter = sShutter;
+        sShutter = null;
+        if (shutter != null) {
+            shutter.onShutter();
+        }
     }
 
     /** How many times a picture has been asked of the camera, refused by the module or not. */
@@ -52,7 +72,9 @@ public class ShadowSlowPictureCamera extends ShadowCamera {
     protected void takePicture(Camera.ShutterCallback shutter, Camera.PictureCallback raw,
             Camera.PictureCallback jpeg) {
         sRequests++;
-        if (shutter != null) {
+        if (sHoldShutter) {
+            sShutter = shutter;
+        } else if (shutter != null) {
             shutter.onShutter();
         }
         sJpeg = jpeg;

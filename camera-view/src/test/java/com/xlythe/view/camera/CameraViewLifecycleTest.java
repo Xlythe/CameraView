@@ -495,6 +495,7 @@ public class CameraViewLifecycleTest {
     }
 
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        // After the Camera2 backend's closing thread, whose onClosed a lens switch waits for.
+        FakeCamera2.idleMainLooper();
     }
 }

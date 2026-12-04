@@ -5,7 +5,9 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
@@ -26,6 +28,8 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
@@ -43,35 +47,46 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
-import androidx.annotation.UiThread;
+import androidx.annotation.StyleRes;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
+import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
+import com.xlythe.view.camera.viewer.MediaListener;
+import com.xlythe.view.camera.viewer.MediaView;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A {@link View} that displays a preview of the camera with methods {@link #takePicture()},
@@ -81,6 +96,11 @@ import java.util.Locale;
  * opened/closed. It's recommended to call {@link #open()} in
  * {@link android.app.Activity#onStart()} and {@link #close()} in
  * {@link android.app.Activity#onStop()}.
+ *
+ * <p>CameraView is used from the main thread, like any View. A call that changes it from another
+ * thread is posted to the main thread, and a getter read from another thread may be stale. Listeners are called on the main thread, apart from the frame analyzer and the
+ * renderers, which say which thread they run on, and the barcode listener, which can be called
+ * on the thread reading frames.</p>
  */
 public class CameraView extends FrameLayout {
     static final String TAG = CameraView.class.getSimpleName();
@@ -130,6 +150,9 @@ public class CameraView extends FrameLayout {
     /** The backend a CameraView uses when its layout does not name one. */
     private static volatile Backend sDefaultBackend = Backend.AUTO;
 
+    /** Whether a static method has warned of a call from another thread. One warning is enough. */
+    private static final AtomicBoolean sWarnedOffMainThread = new AtomicBoolean();
+
     /**
      * Chooses the backend for every CameraView created from now on.
      *
@@ -137,10 +160,17 @@ public class CameraView extends FrameLayout {
      * view picks its backend once, when it is created. A single view can be told directly with
      * {@code app:backend} in its layout.</p>
      */
+    @MainThread
     public static void setDefaultBackend(@NonNull Backend backend) {
+        if (!isMainThread()) {
+            postToMainThread(sWarnedOffMainThread, "setDefaultBackend",
+                    () -> setDefaultBackend(backend));
+            return;
+        }
         sDefaultBackend = backend;
     }
 
+    @MainThread
     @NonNull
     public static Backend getDefaultBackend() {
         return sDefaultBackend;
@@ -217,6 +247,8 @@ public class CameraView extends FrameLayout {
      */
     private static final String EXTRA_ZOOM_RATIO = "zoom_ratio";
     private static final String EXTRA_PINCH_TO_ZOOM_ENABLED = "pinch_to_zoom_enabled";
+    /** Saved-state key for the gestures turned on, as a mask of {@link Gesture} ids. */
+    private static final String EXTRA_GESTURES = "gestures";
     private static final String EXTRA_FLASH = "flash";
     private static final String EXTRA_LENS_FACING = "lens_facing";
     private static final String EXTRA_MAX_VIDEO_DURATION = "max_video_duration";
@@ -239,6 +271,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_PHOTO_MODE_OWN_ONLY = "photo_mode_own_only";
     /** Saved-state key for stabilization. */
     private static final String EXTRA_STABILIZATION = "stabilization";
+    /** Saved-state key for the time-lapse speed. */
+    private static final String EXTRA_TIME_LAPSE_SPEED = "time_lapse_speed";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
     /** Saved-state key for torch state. */
@@ -253,6 +287,33 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_SHUTTER_SOUND = "shutter_sound";
     /** Saved-state key for the app's own shutter sound. */
     private static final String EXTRA_SHUTTER_SOUND_RES = "shutter_sound_res";
+    /** Saved-state key for how long a capture counts down before it is taken. */
+    private static final String EXTRA_CAPTURE_DELAY = "capture_delay";
+
+    /** Above this many seconds left, the count shows only every {@value #COUNT_STEP_SECONDS}. */
+    private static final int COUNT_EVERY_SECOND_BELOW = 10;
+
+    /** How many seconds apart the count shows while more than ten are left. */
+    private static final int COUNT_STEP_SECONDS = 5;
+
+    /** Saved-state key for whether the recording awaiting confirmation is shown mirrored. */
+    private static final String EXTRA_PENDING_VIDEO_MIRRORED = "pending_video_mirrored";
+
+    /**
+     * How loud a recording awaiting confirmation plays: quietly, since it starts on its own and
+     * the phone is often still held up to the scene.
+     */
+    private static final float CONFIRMATION_VOLUME = 0.3f;
+    /**
+     * Stands for a colour the layout did not set: fully transparent with the low bit set, which
+     * no layout means, since nothing would see it.
+     */
+    @ColorInt
+    private static final int UNSET_COLOR = 0x00000001;
+    /** Saved-state key for whether the grid shows. */
+    private static final String EXTRA_GRID = "grid";
+    /** Saved-state key for whether the level shows. */
+    private static final String EXTRA_LEVEL = "level";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -324,7 +385,12 @@ public class CameraView extends FrameLayout {
      * Adjusts which camera to use.
      */
     public enum LensFacing {
-        BACK(0), FRONT(1);
+        BACK(0), FRONT(1),
+        /**
+         * A camera plugged into the device, such as a USB webcam, on a device whose firmware
+         * offers one to apps. {@link #hasCamera} says whether one is plugged in now.
+         */
+        EXTERNAL(2);
 
         private final int id;
 
@@ -493,7 +559,12 @@ public class CameraView extends FrameLayout {
         }
 
         @Override
-        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
+        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+            // TextureView has just reset the texture's buffers to the view's own size, which it
+            // does on every size change. The camera's stream is not the view's size, so it gets
+            // its own size back before a session can be configured from the reset one.
+            applyPreviewBufferSize(texture);
+        }
 
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -513,7 +584,7 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            mCameraModule.onPreviewFrameShown();
+            mCameraModule.dispatchPreviewFrameShown();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
@@ -527,6 +598,12 @@ public class CameraView extends FrameLayout {
             }
         }
     };
+
+    /**
+     * The size the camera streams the preview at, which TextureView's resets are undone to, or
+     * null while no camera stream has asked for one.
+     */
+    @Nullable private PreviewBuffer mPreviewBuffer;
 
     /** The current internal camera lifecycle status. Guarded by this CameraView monitor. */
     private Status mStatus = Status.CLOSED;
@@ -567,6 +644,59 @@ public class CameraView extends FrameLayout {
     @ColorInt
     private int mFocusReticleLockedColor = FocusReticle.DEFAULT_LOCKED_COLOR;
 
+    /** How long a capture counts down on screen before it is taken, in ms; 0 for at once. */
+    private long mCaptureDelayMillis;
+    /** The capture waiting out its countdown, or null while none is. */
+    @Nullable
+    private Runnable mDelayedCapture;
+    /** Whether the capture waiting is a recording, which stopRecording cancels. */
+    private boolean mDelayedCaptureIsVideo;
+    /**
+     * The listener of the capture waiting, which hears a cancelled count as a failure, or null
+     * when it has none.
+     */
+    @Nullable
+    private OnCaptureResultListener mDelayedCaptureListener;
+    /** Hears the count, or null. */
+    @Nullable
+    private OnCountdownListener mOnCountdownListener;
+    /** When the capture waiting is taken, in {@link SystemClock#uptimeMillis()}. */
+    private long mCaptureAtMillis;
+    /** Whether the count has shown its first number yet, which it shows whatever it is. */
+    private boolean mShownFirstCount;
+    /** Counts down to the capture waiting, a second at a time. */
+    private final Runnable mCountdownTick = this::onCountdownTick;
+    /** Shows the count over the preview. */
+    @Nullable
+    private CountdownView mCountdown;
+    /** The count's text appearance from the layout, or 0 for the theme's. */
+    @StyleRes
+    private int mCountdownTextAppearance;
+    /** Divides the preview into thirds each way while {@link #mGridEnabled}. */
+    @Nullable
+    private PreviewGrid mGrid;
+    /** Whether the grid shows. Off by default. */
+    private boolean mGridEnabled;
+    /** The grid's colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mGridColor = UNSET_COLOR;
+    /** The grid's line width from the layout, or a negative number for the default. */
+    private float mGridLineWidth = -1;
+    /** Shows how far the phone is from level while {@link #mLevelEnabled}. */
+    @Nullable
+    private LevelIndicator mLevel;
+    /** Whether the level shows. Off by default. */
+    private boolean mLevelEnabled;
+    /** The level's colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mLevelColor = UNSET_COLOR;
+    /** The level's colour once level, from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mLevelActivatedColor = UNSET_COLOR;
+    /** The level's pitch guide colour, from the layout, or {@link #UNSET_COLOR} for green. */
+    @ColorInt
+    private int mLevelGuideColor = UNSET_COLOR;
+
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
     private boolean mVolumeKeysEnabled;
@@ -585,6 +715,19 @@ public class CameraView extends FrameLayout {
     // For pinch-to-zoom
     private PinchToZoomGestureDetector mScaleDetector;
     private boolean mIsPinchToZoomEnabled = true;
+
+    // For the gestures an app turns on
+    /** Picks swipes and double taps out of the touches on the preview. */
+    private final PreviewGestures mPreviewGestures = new PreviewGestures(
+            mTouchSlop,
+            ViewConfiguration.get(getContext()).getScaledDoubleTapSlop(),
+            ViewConfiguration.getDoubleTapTimeout(),
+            mLongPressTimeout);
+    /** The gestures {@link #mOnGestureListener} hears. None until the app turns one on. */
+    private final EnumSet<Gesture> mEnabledGestures = EnumSet.noneOf(Gesture.class);
+    /** Hears the gestures in {@link #mEnabledGestures}. */
+    @Nullable
+    private OnGestureListener mOnGestureListener;
 
     /** Told of every zoom change. See {@link #setOnZoomChangedListener}. */
     @Nullable
@@ -617,6 +760,19 @@ public class CameraView extends FrameLayout {
     @Nullable
     private OnCameraStateChangedListener mOnCameraStateChangedListener;
 
+    /**
+     * The lens the app last asked for with {@link #setLensFacing}, or null once
+     * {@link #toggleCamera()} has picked one instead. Kept while that lens is unplugged, so the
+     * camera goes back to it when it is plugged in again.
+     */
+    @Nullable
+    private LensFacing mRequestedLensFacing;
+
+    /** Notices cameras being plugged in or out while the camera is open; null below API 21. */
+    @Nullable
+    private final CameraPlugWatcher mPlugWatcher = Build.VERSION.SDK_INT >= 21
+            ? new CameraPlugWatcher(getContext(), this::onCamerasChanged) : null;
+
     /** The burst being taken, or null when none is. Only one runs at a time. */
     @Nullable
     private Burst mBurst;
@@ -624,8 +780,11 @@ public class CameraView extends FrameLayout {
     private TextureView mCameraView;
     /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
     private final HdrStreams mHdrStreams = new HdrStreams(this);
-    private ImageView mImagePreview;
-    private VideoView mVideoPreview;
+    /**
+     * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
+     * did; hidden while nothing waits.
+     */
+    private MediaView mConfirmationView;
 
     private File mImagePendingConfirmation;
     /**
@@ -634,6 +793,24 @@ public class CameraView extends FrameLayout {
      */
     private List<File> mImagePendingFiles = Collections.emptyList();
     private File mVideoPendingConfirmation;
+    /**
+     * Whether {@link #mVideoPendingConfirmation} is shown mirrored, because it came from the
+     * user-facing lens unmirrored while its preview was mirrored.
+     */
+    private boolean mVideoPendingMirrored;
+
+    /** The pictures asked for and not yet reported, so each result reaches its own listener. */
+    private final CaptureRequests mPictureRequests = new CaptureRequests();
+
+    /** The recordings asked for and not yet reported. */
+    private final CaptureRequests mRecordingRequests = new CaptureRequests();
+
+    /**
+     * Why the camera last failed to open, or null since it last began opening. A capture asked
+     * of a camera that is not open is told this, rather than only that the camera is closed.
+     */
+    @Nullable
+    private CameraError mOpenError;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -642,6 +819,17 @@ public class CameraView extends FrameLayout {
     private BarcodeScanner mBarcodeScanner;
     /** Whether the active backend owns a native barcode analysis use case. */
     private boolean mUsingModuleBarcodeScanner;
+    /** The listener the barcode scanner was entered with, told when a code is chosen. */
+    @Nullable
+    private BarcodeDetectorListener mBarcodeListener;
+    /** Whether found codes are highlighted, and one lifted out of the scene once chosen. */
+    private boolean mBarcodeHighlightEnabled;
+    /** Draws the barcode highlight, made the first time it is turned on. */
+    @Nullable
+    private BarcodeHighlight mBarcodeHighlight;
+    /** Carries the scanner's frames to {@link #mBarcodeHighlight}, from whichever backend. */
+    @Nullable
+    private BarcodeHighlight.Feed mBarcodeFeed;
     /** Whether enterBackgroundReplacement is in force. */
     private boolean mReplacingBackground;
     /**
@@ -650,6 +838,23 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private BackgroundReplacer mBackgroundReplacer;
+    /**
+     * The mask the face tracker's faces go to while {@link #applyFaceMask} has one on; null
+     * otherwise.
+     */
+    @Nullable
+    private FaceMask mFaceMask;
+    /**
+     * Finds the faces for {@link #mFaceMask}, held while it is shown, or null while there is no
+     * mask or its model is still loading.
+     */
+    @Nullable
+    private FaceTracker mFaceTracker;
+    /**
+     * Counts the masks put on and taken off, so a model that finishes loading for a mask since
+     * taken off or replaced is released rather than used.
+     */
+    private int mFaceMaskGeneration;
 
     /** The caller's own frame analyzer, if one is running. */
     @Nullable
@@ -671,6 +876,16 @@ public class CameraView extends FrameLayout {
     @Nullable
     private FaceDetectionListener mFaceDetectionListener;
 
+    /**
+     * The caller's subject listener. While one is set, a tap follows a subject rather than
+     * focusing once.
+     */
+    @Nullable
+    private SubjectTrackingListener mSubjectTrackingListener;
+
+    /** Follows the subject a tap picked, for {@link #mSubjectTrackingListener}. */
+    private SubjectTracking mSubjectTracking;
+
     // When true, avoid adding/removing views. While usually harmless (although it can cause state
     // loss), it's especially important since calling removeView(TextureView) after
     // onSaveInstanceState() will trigger a NPE on Android N.
@@ -682,6 +897,19 @@ public class CameraView extends FrameLayout {
      * detach, and the outer detach would release a surface the inner one already let go of.
      */
     private boolean mSurfaceDestroying;
+
+    /**
+     * Whether this view has warned of a call from another thread. Only the first is logged: it is
+     * enough to find the caller, and a call made on every frame would flood the log.
+     */
+    private final AtomicBoolean mWarnedOffMainThread = new AtomicBoolean();
+
+    /**
+     * Whether the constructor has finished. Until it has, the view belongs to the thread building
+     * it, which need not be the main thread, so the attributes it applies to itself take effect at
+     * once rather than being posted.
+     */
+    private volatile boolean mConstructed;
 
     public CameraView(Context context) {
         this(context, null);
@@ -747,6 +975,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Which implementation this view ended up driving. */
+    @MainThread
     @NonNull
     public Backend getBackend() {
         // Below 21 there is only legacy, and asking about Camera2Module would load it.
@@ -768,6 +997,7 @@ public class CameraView extends FrameLayout {
             chosen.recycle();
         }
         mCameraModule = createModule(backend);
+        mSubjectTracking = new SubjectTracking(this, mCameraModule);
 
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.CameraView);
@@ -801,10 +1031,23 @@ public class CameraView extends FrameLayout {
             setLowLightBoostEnabled(a.getBoolean(R.styleable.CameraView_lowLightBoostEnabled, isLowLightBoostEnabled()));
             setMotionPhotoEnabled(a.getBoolean(R.styleable.CameraView_motionPhotoEnabled, isMotionPhotoEnabled()));
             mFocusReticleEnabled = a.getBoolean(R.styleable.CameraView_focusReticleEnabled, true);
+            mBarcodeHighlightEnabled = a.getBoolean(
+                    R.styleable.CameraView_barcodeHighlightEnabled, false);
             mFocusReticleColor = a.getColor(
                     R.styleable.CameraView_focusReticleColor, FocusReticle.DEFAULT_FOCUSING_COLOR);
             mFocusReticleLockedColor = a.getColor(
                     R.styleable.CameraView_focusReticleLockedColor, FocusReticle.DEFAULT_LOCKED_COLOR);
+            setCaptureDelay(a.getInteger(R.styleable.CameraView_captureDelay, 0));
+            mCountdownTextAppearance = a.getResourceId(
+                    R.styleable.CameraView_countdownTextAppearance, 0);
+            mGridEnabled = a.getBoolean(R.styleable.CameraView_gridEnabled, false);
+            mGridColor = a.getColor(R.styleable.CameraView_gridColor, UNSET_COLOR);
+            mGridLineWidth = a.getDimension(R.styleable.CameraView_gridLineWidth, -1);
+            mLevelEnabled = a.getBoolean(R.styleable.CameraView_levelEnabled, false);
+            mLevelColor = a.getColor(R.styleable.CameraView_levelColor, UNSET_COLOR);
+            mLevelActivatedColor = a.getColor(
+                    R.styleable.CameraView_levelActivatedColor, UNSET_COLOR);
+            mLevelGuideColor = a.getColor(R.styleable.CameraView_levelGuideColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -814,9 +1057,13 @@ public class CameraView extends FrameLayout {
 
         mScaleDetector = new PinchToZoomGestureDetector(context);
         ensurePreviewViews();
+        if (mBarcodeHighlightEnabled) {
+            ensureBarcodeHighlight().setHighlighting(true);
+        }
         // Focusable, so that a keyboard, a remote or a D-pad can reach the shutter keys. Not in
         // touch mode, where it would take focus from the app's own fields.
         setFocusable(true);
+        mConstructed = true;
     }
 
     @Override
@@ -830,20 +1077,48 @@ public class CameraView extends FrameLayout {
             return;
         }
         addView(mCameraView = new TextureView(getContext()));
-        addView(mImagePreview = new ImageView(getContext()));
-        addView(mVideoPreview = new VideoView(getContext()));
+        // The grid and the level are drawn over the preview and under a capture awaiting
+        // confirmation, which covers them, since neither means anything over a still.
+        addView(mGrid = new PreviewGrid(getContext()));
+        if (mGridColor != UNSET_COLOR) {
+            mGrid.setLineColor(mGridColor);
+        }
+        if (mGridLineWidth >= 0) {
+            mGrid.setLineWidth(mGridLineWidth);
+        }
+        mGrid.setVisibility(mGridEnabled ? View.VISIBLE : View.GONE);
+        addView(mLevel = new LevelIndicator(getContext()));
+        mLevel.setColors(mLevelColor != UNSET_COLOR ? mLevelColor : mLevel.getColor(),
+                mLevelActivatedColor != UNSET_COLOR
+                        ? mLevelActivatedColor : mLevel.getLevelColor());
+        if (mLevelGuideColor != UNSET_COLOR) {
+            mLevel.setGuideColor(mLevelGuideColor);
+        }
+        mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
+        addView(mConfirmationView = new MediaView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
             mPanoramaGuide.setVisibility(View.GONE);
         }
+        addView(mCountdown = new CountdownView(getContext()));
+        if (mCountdownTextAppearance != 0) {
+            mCountdown.setTextAppearance(mCountdownTextAppearance);
+        }
         addView(mFocusReticle = new FocusReticle(getContext()));
         mFocusReticle.setColors(mFocusReticleColor, mFocusReticleLockedColor);
-        mImagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        mImagePreview.setVisibility(View.GONE);
-        mVideoPreview.setVisibility(View.GONE);
+        // It opens cropped to the view as the preview was, so nothing moves when it replaces it.
+        mConfirmationView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        // The confirmation has always looked like the preview, with nothing drawn over it.
+        mConfirmationView.setProgressVisible(false);
+        mConfirmationView.setMediaListener(mConfirmationListener);
+        // A tap reaches the app's own click listener, as it did when nothing sat over the preview,
+        // and makes the click sound there, once, only if the app listens.
+        mConfirmationView.setOnClickListener(view -> performClick());
+        mConfirmationView.setSoundEffectsEnabled(false);
+        mConfirmationView.setVisibility(View.GONE);
         // The confirmation's playback is the view's to run, so its keys stay with the shutter.
-        mVideoPreview.setFocusable(false);
-        mVideoPreview.setPlaybackSessionEnabled(false);
+        mConfirmationView.setFocusable(false);
+        mConfirmationView.setPlaybackSessionEnabled(false);
         mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
     }
 
@@ -861,6 +1136,7 @@ public class CameraView extends FrameLayout {
         state.putFloat(EXTRA_ZOOM_RATIO,
                 mZoomAnimator != null ? mZoomAnimationTarget : getZoomRatio());
         state.putBoolean(EXTRA_PINCH_TO_ZOOM_ENABLED, isPinchToZoomEnabled());
+        state.putInt(EXTRA_GESTURES, Gesture.toMask(mEnabledGestures));
         state.putInt(EXTRA_FLASH, getFlash().id);
         state.putInt(EXTRA_LENS_FACING, getLensFacing().id);
         state.putLong(EXTRA_MAX_VIDEO_DURATION, getMaxVideoDuration());
@@ -872,6 +1148,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_PHOTO_MODE, getPhotoMode());
         state.putBoolean(EXTRA_PHOTO_MODE_OWN_ONLY, mCameraModule.isPhotoModeOwnOnly());
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
+        state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
@@ -879,6 +1156,9 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_SLOW_MOTION_FRAME_RATE, getSlowMotionFrameRate());
         state.putBoolean(EXTRA_SHUTTER_SOUND, isShutterSoundEnabled());
         state.putInt(EXTRA_SHUTTER_SOUND_RES, getShutterSound());
+        state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
+        state.putBoolean(EXTRA_GRID, isGridEnabled());
+        state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -889,6 +1169,8 @@ public class CameraView extends FrameLayout {
         }
         if (mVideoPendingConfirmation != null) {
             state.putString(EXTRA_PENDING_VIDEO_FILE_PATH, mVideoPendingConfirmation.getAbsolutePath());
+            // The backend that knew whether the file is mirrored may not know after a restore.
+            state.putBoolean(EXTRA_PENDING_VIDEO_MIRRORED, mVideoPendingMirrored);
         }
         mHasSavedState = true;
         return state;
@@ -903,6 +1185,9 @@ public class CameraView extends FrameLayout {
             setQuality(Quality.fromId(state.getInt(EXTRA_QUALITY)));
             setZoomRatio(state.getFloat(EXTRA_ZOOM_RATIO, 1f));
             setPinchToZoomEnabled(state.getBoolean(EXTRA_PINCH_TO_ZOOM_ENABLED));
+            for (Gesture gesture : Gesture.values()) {
+                setGestureEnabled(gesture, Gesture.inMask(state.getInt(EXTRA_GESTURES), gesture));
+            }
             setFlash(Flash.fromId(state.getInt(EXTRA_FLASH)));
             setLensFacing(LensFacing.fromId(state.getInt(EXTRA_LENS_FACING)));
             setMaxVideoDuration(state.getLong(EXTRA_MAX_VIDEO_DURATION));
@@ -918,6 +1203,7 @@ public class CameraView extends FrameLayout {
                 setPhotoMode(photoMode);
             }
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
+            setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
@@ -925,6 +1211,9 @@ public class CameraView extends FrameLayout {
             setSlowMotionFrameRate(state.getInt(EXTRA_SLOW_MOTION_FRAME_RATE));
             setShutterSoundEnabled(state.getBoolean(EXTRA_SHUTTER_SOUND, true));
             setShutterSound(state.getInt(EXTRA_SHUTTER_SOUND_RES));
+            setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
+            setGridEnabled(state.getBoolean(EXTRA_GRID));
+            setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -937,6 +1226,11 @@ public class CameraView extends FrameLayout {
                 File file = new File(state.getString(EXTRA_PENDING_VIDEO_FILE_PATH));
                 if (file.exists()) {
                     showVideoConfirmation(file);
+                    if (mVideoPendingConfirmation != null) {
+                        mVideoPendingMirrored = state.getBoolean(EXTRA_PENDING_VIDEO_MIRRORED,
+                                mVideoPendingMirrored);
+                        showPendingConfirmation();
+                    }
                 }
             }
         } else {
@@ -945,11 +1239,12 @@ public class CameraView extends FrameLayout {
         mHasSavedState = false;
     }
 
+    @MainThread
     protected synchronized Status getStatus() {
         return mStatus;
     }
 
-    @UiThread
+    @MainThread
     private synchronized void setStatus(Status status) {
         if (mStatus == status) {
             return;
@@ -960,11 +1255,65 @@ public class CameraView extends FrameLayout {
         mStatus = status;
     }
 
-    private void runOnMainThread(Runnable runnable) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+    /** Whether the caller is on the main thread. */
+    private static boolean isMainThread() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    /** Runs at once on the main thread, and posts to it from any other. */
+    private static void runOnMainThread(Runnable runnable) {
+        if (isMainThread()) {
             runnable.run();
         } else {
-            mHandler.post(runnable);
+            // A handler of its own rather than the view's, so that a static method can post too.
+            new Handler(Looper.getMainLooper()).post(runnable);
+        }
+    }
+
+    /**
+     * Posts a call made from another thread to the main thread, where it runs as it would have
+     * if made there. Returns false on the main thread, where the caller goes on to do the work.
+     *
+     * <p>CameraView is used from the main thread, but an app may still call it from another.
+     * Posting keeps such an app working, where running the call on its own thread raced the main
+     * thread for the camera.</p>
+     *
+     * @param method the method called, which the warning names
+     * @param call the same call, made again on the main thread
+     */
+    private boolean postedToMainThread(@NonNull String method, @NonNull Runnable call) {
+        if (isMainThread() || !mConstructed) {
+            return false;
+        }
+        postToMainThread(mWarnedOffMainThread, method, call);
+        return true;
+    }
+
+    /**
+     * Posts a call to the main thread, warning of the first one {@code warned} has seen.
+     *
+     * <p>A posted call can find the view changed by the time it runs: the picture already
+     * confirmed, the camera closed. What it would have thrown at its caller is logged instead,
+     * since thrown on the main thread it would end the app. Each method makes the checks it can
+     * before posting, so a caller still hears of a mistake at the time of the call.</p>
+     */
+    private static void postToMainThread(
+            @NonNull AtomicBoolean warned, @NonNull String method, @NonNull Runnable call) {
+        warnOffMainThread(warned, method);
+        runOnMainThread(() -> {
+            try {
+                call.run();
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                Log.e(TAG, method + "() could not run once it reached the main thread", e);
+            }
+        });
+    }
+
+    /** Warns of a call from another thread, if {@code warned} has not already. */
+    private static void warnOffMainThread(@NonNull AtomicBoolean warned, @NonNull String method) {
+        if (warned.compareAndSet(false, true)) {
+            Log.w(TAG, method + "() was called off the main thread. CameraView is used from the"
+                    + " main thread, like any View.");
         }
     }
 
@@ -979,12 +1328,16 @@ public class CameraView extends FrameLayout {
      * {@link #startRecording()}, which below API 29 needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}.
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public synchronized void open() {
-        runOnMainThread(this::openOnMainThread);
+        if (postedToMainThread("open", this::openOnMainThread)) {
+            return;
+        }
+        openOnMainThread();
     }
 
-    @UiThread
+    @MainThread
     private void openOnMainThread() {
         Status state = getStatus();
         if (state == Status.OPEN || state == Status.OPENING) {
@@ -996,6 +1349,7 @@ public class CameraView extends FrameLayout {
         }
 
         setStatus(Status.OPENING);
+        mOpenError = null;
         try {
             onOpen();
             // A backend that opens asynchronously reports for itself through onCameraReady, so
@@ -1030,6 +1384,9 @@ public class CameraView extends FrameLayout {
                 return;
             }
             setStatus(Status.OPEN);
+            if (mSubjectTrackingListener != null) {
+                mSubjectTracking.prepare();
+            }
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraOpened();
             }
@@ -1039,12 +1396,18 @@ public class CameraView extends FrameLayout {
     /*
      * Closes the camera.
      */
+    @MainThread
     public synchronized void close() {
-        runOnMainThread(this::closeOnMainThread);
+        if (postedToMainThread("close", this::closeOnMainThread)) {
+            return;
+        }
+        closeOnMainThread();
     }
 
-    @UiThread
+    @MainThread
     private void closeOnMainThread() {
+        // A count can start before the camera has finished opening, so it goes whatever the state.
+        cancelCapture();
         Status state = getStatus();
         if (state == Status.CLOSED || state == Status.CLOSING) {
             return;
@@ -1064,6 +1427,7 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if camera is currently open
      */
+    @MainThread
     public synchronized boolean isOpen() {
         return getStatus() == Status.OPEN;
     }
@@ -1071,9 +1435,23 @@ public class CameraView extends FrameLayout {
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
             Log.e(TAG, "Camera operation failed", error);
+            mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
-
         });
+    }
+
+    /**
+     * What a capture asked of a camera that is not open is told: that the camera permission is
+     * missing, if it is; why the camera failed, if it did; and otherwise that the capture was
+     * called off, since the camera is closed or still opening.
+     */
+    @NonNull
+    CameraError notOpenError(@NonNull String message) {
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.CAMERA)) {
+            return new CameraError.PermissionDenied(Manifest.permission.CAMERA);
+        }
+        CameraError openError = mOpenError;
+        return openError != null ? openError : new CameraError.Cancelled(message);
     }
 
     /**
@@ -1087,6 +1465,7 @@ public class CameraView extends FrameLayout {
      *
      * @return One of 0, 90, 180, 270.
      */
+    @MainThread
     protected int getDisplayRotation() {
         Display display;
         if (Build.VERSION.SDK_INT >= 17) {
@@ -1128,6 +1507,7 @@ public class CameraView extends FrameLayout {
         return displayRotation;
     }
 
+    @MainThread
     public TextureView asTextureView() {
         return mCameraView;
     }
@@ -1138,28 +1518,97 @@ public class CameraView extends FrameLayout {
         return mHdrStreams;
     }
 
-    @UiThread
+    @MainThread
     public SurfaceTexture getSurfaceTexture() {
         return mCameraView.getSurfaceTexture();
     }
 
-    @UiThread
+    /**
+     * Sizes the preview's buffers for the camera stream that writes into them, and keeps that
+     * size when the view is resized.
+     *
+     * <p>TextureView resets its SurfaceTexture's buffers to the view's own size on every size
+     * change. A camera reads that size while it configures a session: from a reset texture it
+     * streams at whatever supported size is nearest the view, not the size it chose, and on
+     * Android 17 a reset that lands while the session is being created leaves the camera
+     * framework with no record of the preview output, so the session's first request fails and
+     * the camera closes. Each reset is undone from {@code onSurfaceTextureSizeChanged}.</p>
+     *
+     * @param owner the stream writing at this size, which alone can let it go again
+     */
+    @MainThread
+    void setPreviewBufferSize(@NonNull Object owner, @NonNull SurfaceTexture texture,
+            int width, int height) {
+        mPreviewBuffer = new PreviewBuffer(owner, width, height);
+        applyPreviewBufferSize(texture);
+    }
+
+    /**
+     * Stops keeping the preview's buffers at the size {@code owner} asked for, once it no longer
+     * writes into them. A size asked for since by another stream is kept.
+     */
+    @MainThread
+    void clearPreviewBufferSize(@NonNull Object owner) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        if (buffer != null && buffer.mOwner == owner) {
+            mPreviewBuffer = null;
+        }
+    }
+
+    /** Gives the texture's buffers the camera stream's size, if a stream has asked for one. */
+    @MainThread
+    private void applyPreviewBufferSize(@NonNull SurfaceTexture texture) {
+        PreviewBuffer buffer = mPreviewBuffer;
+        // Below API 15 a texture's buffer size can't be set, and the old camera API, the only
+        // backend there, sizes its stream from its parameters regardless.
+        if (buffer != null && Build.VERSION.SDK_INT >= 15) {
+            texture.setDefaultBufferSize(buffer.mWidth, buffer.mHeight);
+        }
+    }
+
+    /** A size a camera stream writes the preview at, and the stream that asked for it. */
+    private static final class PreviewBuffer {
+        /** The stream writing at this size, compared by identity. */
+        @NonNull final Object mOwner;
+        /** The width of the buffers the stream writes. */
+        final int mWidth;
+        /** The height of the buffers the stream writes. */
+        final int mHeight;
+
+        PreviewBuffer(@NonNull Object owner, int width, int height) {
+            mOwner = owner;
+            mWidth = width;
+            mHeight = height;
+        }
+    }
+
+    @MainThread
     protected Matrix getTransform(Matrix matrix) {
         return mCameraView.getTransform(matrix);
     }
 
-    @UiThread
+    @MainThread
     protected void setTransform(final Matrix matrix) {
+        if (postedToMainThread("setTransform", () -> setTransform(matrix))) {
+            return;
+        }
         mCameraView.setTransform(matrix);
     }
 
     /**
      * When enabled, requires images to be confirmed before
      * {@link OnImageCapturedListener#onImageCaptured(File)} or
-     * {@link OnImageCapturedListener#onImageSaved(Uri)} is triggered. A preview of the image will
-     * be displayed in CameraView's preview.
+     * {@link OnImageCapturedListener#onImageSaved(Uri)} is triggered. The picture shows in place
+     * of the preview, cropped to the view just as the preview was, and can be pinched to zoom
+     * in or out to all of it. HDR shows as HDR where the display can, and a motion photo plays
+     * its clip while it is held.
      */
+    @MainThread
     public void setImageConfirmationEnabled(boolean enabled) {
+        if (postedToMainThread("setImageConfirmationEnabled",
+                () -> setImageConfirmationEnabled(enabled))) {
+            return;
+        }
         mIsImageConfirmationEnabled = enabled;
     }
 
@@ -1168,6 +1617,7 @@ public class CameraView extends FrameLayout {
      * {@link OnImageCapturedListener#onImageConfirmation()} callback. To continue,  call
      * {@link #confirmPicture()}.
      */
+    @MainThread
     public boolean isImageConfirmationEnabled() {
         return mIsImageConfirmationEnabled;
     }
@@ -1175,10 +1625,15 @@ public class CameraView extends FrameLayout {
     /**
      * When enabled, requires videos to be confirmed before
      * {@link OnVideoCapturedListener#onVideoCaptured(File)} or
-     * {@link OnVideoCapturedListener#onVideoSaved(Uri)} is triggered. A preview of the video will
-     * be displayed in CameraView's preview.
+     * {@link OnVideoCapturedListener#onVideoSaved(Uri)} is triggered. The video plays on a loop,
+     * quietly, in place of the preview, cropped to the view just as the preview was.
      */
+    @MainThread
     public void setVideoConfirmationEnabled(boolean enabled) {
+        if (postedToMainThread("setVideoConfirmationEnabled",
+                () -> setVideoConfirmationEnabled(enabled))) {
+            return;
+        }
         mIsVideoConfirmationEnabled = enabled;
     }
 
@@ -1187,6 +1642,7 @@ public class CameraView extends FrameLayout {
      * {@link OnVideoCapturedListener#onVideoConfirmation()} callback. To continue,  call
      * {@link #confirmVideo()}.
      */
+    @MainThread
     public boolean isVideoConfirmationEnabled() {
         return mIsVideoConfirmationEnabled;
     }
@@ -1203,16 +1659,20 @@ public class CameraView extends FrameLayout {
      *     {@link PictureFormat#RAW_JPEG}. They are filed in this order after {@code file}, and
      *     rejecting the picture deletes them all.
      */
-    @UiThread
+    @MainThread
     void showImageConfirmation(File file, List<File> files) {
         Log.d(TAG, "Saved the picture to " + file);
         List<File> written = reportedFirst(file, files);
         if (isImageConfirmationEnabled()) {
             mCameraModule.pause();
-            mImagePreview.setVisibility(View.VISIBLE);
-            Image.with(getContext()).load(file).into(mImagePreview);
             mImagePendingConfirmation = file;
             mImagePendingFiles = written;
+            showPendingConfirmation();
+
+            CaptureRequests.Request request = mPictureRequests.find(file);
+            if (request != null) {
+                request.mAwaitingConfirmation = true;
+            }
 
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onImageConfirmation();
@@ -1221,6 +1681,49 @@ public class CameraView extends FrameLayout {
             deliverPicture(file, written);
         }
     }
+
+    /**
+     * Shows whatever waits to be confirmed, or hides the confirmation when nothing does. A video
+     * shows ahead of a picture taken while it recorded, and the picture shows once the video is
+     * dealt with.
+     */
+    @MainThread
+    private void showPendingConfirmation() {
+        if (mVideoPendingConfirmation != null) {
+            // A recording written unmirrored from the user-facing lens is turned round for
+            // display, so it shows as its preview did. Mirroring it in the file instead would
+            // take a track matrix Android's players read as no rotation at all.
+            mConfirmationView.setScaleX(mVideoPendingMirrored ? -1f : 1f);
+            mConfirmationView.setLooping(true);
+            mConfirmationView.setVolume(CONFIRMATION_VOLUME);
+            mConfirmationView.setFile(mVideoPendingConfirmation);
+            mConfirmationView.setVisibility(View.VISIBLE);
+        } else if (mImagePendingConfirmation != null) {
+            // A picture is written mirrored as its preview showed it.
+            mConfirmationView.setScaleX(1f);
+            mConfirmationView.setFile(mImagePendingConfirmation);
+            mConfirmationView.setVisibility(View.VISIBLE);
+        } else {
+            // Lets go of the file and every pixel decoded from it.
+            mConfirmationView.setFile(null);
+            mConfirmationView.setVisibility(View.GONE);
+        }
+    }
+
+    /** Plays a recording as soon as it is ready, as the confirmation always has. */
+    private final MediaListener mConfirmationListener = new MediaListener() {
+        @Override
+        public void onMediaLoaded(int type) {
+            if (mVideoPendingConfirmation != null && !mConfirmationView.play()) {
+                Log.w(TAG, "Failed to play the video awaiting confirmation");
+            }
+        }
+
+        @Override
+        public void onMediaFailed() {
+            Log.w(TAG, "Unable to show the capture awaiting confirmation");
+        }
+    };
 
     /** {@code files} with {@code file} at the front, once, so it is filed and reported first. */
     private static List<File> reportedFirst(File file, List<File> files) {
@@ -1251,11 +1754,43 @@ public class CameraView extends FrameLayout {
      * A picture given a file is reported by that file alone, since the caller named it and the
      * others are documented as lying beside it.
      */
+    @SuppressWarnings("deprecation")
     private void deliverPicture(File file, List<File> files) {
+        CaptureRequests.Request request = mPictureRequests.remove(file);
         if (isOwnCapture(file)) {
-            fileCapture(files, false /* isVideo */);
-        } else if (getOnImageCapturedListener() != null) {
+            fileCapture(files, false /* isVideo */, request);
+            return;
+        }
+        if (getOnImageCapturedListener() != null) {
             getOnImageCapturedListener().onImageCaptured(file);
+        }
+        succeed(request, urisOf(files), file);
+    }
+
+    /** The uri of each file, in order. */
+    private static List<Uri> urisOf(List<File> files) {
+        List<Uri> uris = new ArrayList<>(files.size());
+        for (File file : files) {
+            uris.add(Uri.fromFile(file));
+        }
+        return uris;
+    }
+
+    /** Tells a request's listener, if it has one, that its capture worked. */
+    @MainThread
+    private void succeed(@Nullable CaptureRequests.Request request, List<Uri> uris,
+            @Nullable File file) {
+        if (request != null && request.mListener != null) {
+            CaptureResults.succeed(getContext(), uris, file, request.mListener);
+        }
+    }
+
+    /** Tells a request's listener, if it has one, that its capture failed. */
+    @MainThread
+    private static void fail(@Nullable CaptureRequests.Request request,
+            @NonNull CameraError error) {
+        if (request != null && request.mListener != null) {
+            request.mListener.onCaptureResult(new CaptureResult.Failure(error));
         }
     }
 
@@ -1267,35 +1802,40 @@ public class CameraView extends FrameLayout {
         });
     }
 
-    void onImageFailed() {
-        Log.d(TAG, "Failed to take a picture");
-        if (isImageConfirmationEnabled()) {
-            mCameraModule.resume();
-        }
+    /**
+     * Reports a picture that failed to the request it answers, and to the image listener.
+     * Backends report from their own threads as well as the main one, and listeners are told on
+     * the main thread.
+     */
+    @SuppressWarnings("deprecation")
+    void onImageFailed(@NonNull CameraError error) {
+        runOnMainThread(() -> {
+            Log.d(TAG, "Failed to take a picture", error);
+            if (isImageConfirmationEnabled()) {
+                mCameraModule.resume();
+            }
 
-        if (getOnImageCapturedListener() != null) {
-            getOnImageCapturedListener().onFailure();
-        }
+            fail(mPictureRequests.removeFailed(), error);
+            if (getOnImageCapturedListener() != null) {
+                getOnImageCapturedListener().onFailure();
+            }
+        });
     }
 
     void showVideoConfirmation(File file) {
         Log.d(TAG, "Saved the video to " + file);
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
-
-            mVideoPreview.setVisibility(View.VISIBLE);
             // Mirrored for display only where the file is not, so the confirmation looks like
             // the preview either way.
-            mVideoPreview.setShouldMirror(
-                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored());
-            mVideoPreview.setShouldLoop(true);
-            mVideoPreview.setVolume(0.3f);
-            mVideoPreview.setFile(file);
-            if (!mVideoPreview.play()) {
-                Log.w(TAG, "Failed to play video preview");
-            }
-
+            mVideoPendingMirrored =
+                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored();
             mVideoPendingConfirmation = file;
+            CaptureRequests.Request request = mRecordingRequests.find(file);
+            if (request != null) {
+                request.mAwaitingConfirmation = true;
+            }
+            showPendingConfirmation();
 
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
@@ -1306,12 +1846,17 @@ public class CameraView extends FrameLayout {
     }
 
     /** Hands over a finished video: filed and reported by uri if it is ours, as a file if not. */
+    @SuppressWarnings("deprecation")
     private void deliverVideo(File file) {
+        CaptureRequests.Request request = mRecordingRequests.remove(file);
         if (isOwnCapture(file)) {
-            fileCapture(Collections.singletonList(file), true /* isVideo */);
-        } else if (getOnVideoCapturedListener() != null) {
+            fileCapture(Collections.singletonList(file), true /* isVideo */, request);
+            return;
+        }
+        if (getOnVideoCapturedListener() != null) {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
+        succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -1324,9 +1869,19 @@ public class CameraView extends FrameLayout {
      * in order, once all of them are filed, or that they could not be. A capture that loses any
      * of its files is filed nowhere. The cache copies go either way, since the caller never had
      * them.
+     *
+     * @param request the request the capture answers, which hears the result too, or null
      */
-    private void fileCapture(List<File> captures, boolean isVideo) {
-        MediaStoreSaver.save(getContext(), captures, isVideo, uris -> {
+    @SuppressWarnings("deprecation")
+    private void fileCapture(List<File> captures, boolean isVideo,
+            @Nullable CaptureRequests.Request request) {
+        MediaStoreSaver.save(getContext(), captures, isVideo, (uris, error) -> {
+            if (uris == null) {
+                fail(request, error != null ? error
+                        : new CameraError.Unknown("Could not file the capture"));
+            } else {
+                succeed(request, uris, null);
+            }
             if (isVideo) {
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
@@ -1386,21 +1941,34 @@ public class CameraView extends FrameLayout {
         return format == PictureFormat.RAW ? ".dng" : ".jpg";
     }
 
-    void onVideoFailed() {
-        Log.d(TAG, "Failed to record a video");
-        if (isVideoConfirmationEnabled()) {
-            mCameraModule.resume();
-        }
+    /**
+     * Reports a recording that failed to the request it answers, and to the video listener, on
+     * the main thread.
+     */
+    @SuppressWarnings("deprecation")
+    void onVideoFailed(@NonNull CameraError error) {
+        runOnMainThread(() -> {
+            Log.d(TAG, "Failed to record a video", error);
+            if (isVideoConfirmationEnabled()) {
+                mCameraModule.resume();
+            }
 
-        if (getOnVideoCapturedListener() != null) {
-            getOnVideoCapturedListener().onFailure();
-        }
+            fail(mRecordingRequests.removeFailed(), error);
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onFailure();
+            }
+        });
     }
 
     /**
      * Attempts to match image and video outputs to the preview aspect ratio.
      */
+    @MainThread
     public void setMatchPreviewAspectRatio(boolean enabled) {
+        if (postedToMainThread("setMatchPreviewAspectRatio",
+                () -> setMatchPreviewAspectRatio(enabled))) {
+            return;
+        }
         mCameraModule.setMatchPreviewAspectRatio(enabled);
     }
 
@@ -1412,6 +1980,7 @@ public class CameraView extends FrameLayout {
      * showing the preview. Having this enabled also ensures that what the user sees is what the
      * picture/video output.
      */
+    @MainThread
     public boolean isMatchPreviewAspectRatioEnabled() {
         return mCameraModule.isMatchPreviewAspectRatioEnabled();
     }
@@ -1419,7 +1988,11 @@ public class CameraView extends FrameLayout {
     /**
      * Sets the quality for image and video outputs.
      */
+    @MainThread
     public void setQuality(Quality quality) {
+        if (postedToMainThread("setQuality", () -> setQuality(quality))) {
+            return;
+        }
         mCameraModule.setQuality(quality);
     }
 
@@ -1429,10 +2002,15 @@ public class CameraView extends FrameLayout {
      * <p>Without this every device picks its own number, which is not the same on any two phones.
      * </p>
      */
+    @MainThread
     public void setPictureQuality(int percent) {
+        if (postedToMainThread("setPictureQuality", () -> setPictureQuality(percent))) {
+            return;
+        }
         mCameraModule.setPictureQuality(percent);
     }
 
+    @MainThread
     public int getPictureQuality() {
         return mCameraModule.getPictureQuality();
     }
@@ -1440,6 +2018,7 @@ public class CameraView extends FrameLayout {
     /**
      * Gets the current quality for image and video outputs.
      */
+    @MainThread
     public Quality getQuality() {
         return mCameraModule.getQuality();
     }
@@ -1448,7 +2027,11 @@ public class CameraView extends FrameLayout {
      * Sets the maximum video duration before {@link OnVideoCapturedListener#onVideoCaptured(File)}
      * is called automatically. Use {@link #INDEFINITE_VIDEO_DURATION} to disable the timeout.
      */
+    @MainThread
     public void setMaxVideoDuration(long duration) {
+        if (postedToMainThread("setMaxVideoDuration", () -> setMaxVideoDuration(duration))) {
+            return;
+        }
         mCameraModule.setMaxVideoDuration(duration);
     }
 
@@ -1456,6 +2039,7 @@ public class CameraView extends FrameLayout {
      * Returns the maximum duration of videos, or {@link #INDEFINITE_VIDEO_DURATION} if there is
      * no timeout.
      */
+    @MainThread
     public long getMaxVideoDuration() {
         return mCameraModule.getMaxVideoDuration();
     }
@@ -1465,7 +2049,11 @@ public class CameraView extends FrameLayout {
      * {@link OnVideoCapturedListener#onVideoCaptured(File)} is called automatically. Use
      * {@link #INDEFINITE_VIDEO_SIZE} to disable the size restriction.
      */
+    @MainThread
     public void setMaxVideoSize(long size) {
+        if (postedToMainThread("setMaxVideoSize", () -> setMaxVideoSize(size))) {
+            return;
+        }
         mCameraModule.setMaxVideoSize(size);
     }
 
@@ -1473,6 +2061,7 @@ public class CameraView extends FrameLayout {
      * Returns the maximum size of videos in bytes, or {@link #INDEFINITE_VIDEO_SIZE} if there is
      * no timeout.
      */
+    @MainThread
     public long getMaxVideoSize() {
         return mCameraModule.getMaxVideoSize();
     }
@@ -1489,14 +2078,26 @@ public class CameraView extends FrameLayout {
         return mAmbientSensors;
     }
 
+    @MainThread
     protected void onOpen() {
+        if (postedToMainThread("onOpen", () -> onOpen())) {
+            return;
+        }
         mCameraModule.loadSounds();
         mCameraModule.open();
         resumeBackgroundReplacement();
         mCameraModule.applyBlurFallback();
+        FaceMask mask = mFaceMask;
+        if (mask != null && mFaceTracker != null) {
+            // The backend hands the tracker frames again as it opens.
+            mask.setTrackedByCamera(true);
+        }
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
         mAmbientSensors.start();
+        if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
+            mPlugWatcher.start();
+        }
     }
 
     /**
@@ -1514,25 +2115,41 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    @MainThread
     protected void onClose() {
+        if (postedToMainThread("onClose", () -> onClose())) {
+            return;
+        }
         mShutterKeys.cancel();
         // A camera being closed is no reason to lose the half of a room already swept.
         stopPanorama();
         stopBurst();
         exitBarcodeScanner();
         stopFrameAnalysis();
+        mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
+        if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
+            mPlugWatcher.stop();
+        }
         finishZoomAnimation();
         // Before the camera, so the segmenter stops with the frames it reads. It starts again
         // when the camera reopens.
         mCameraModule.stopBlurFallback();
         mCameraModule.close();
+        // A recording the close ends keeps what was read until it is written.
+        mCameraModule.stopRecordingMotion();
         // After the camera, which was feeding it. A picture whose clip is still being cut keeps
         // the frames already in.
         mCameraModule.releaseMotionPhotoRecorder();
         mCameraModule.releaseSounds();
         mHdrStreams.reset();
+        FaceMask mask = mFaceMask;
+        if (mask != null) {
+            // Faces found before the close say nothing of the frames after it. The tracker
+            // stays loaded, and the backend hands it frames again when the camera reopens.
+            mask.setTrackedByCamera(false);
+        }
 
         if (!mHasSavedState && !mSurfaceDestroying) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
@@ -1561,35 +2178,116 @@ public class CameraView extends FrameLayout {
      * <p>Below API 29 that means writing to shared storage, which needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}. Without it the picture cannot be filed,
      * and {@link OnImageCapturedListener#onFailure()} is called instead.</p>
+     *
+     * <p>{@link #takePicture(OnCaptureResultListener)} takes the same picture and reports it, or
+     * why it failed, to a listener of its own.</p>
      */
+    @MainThread
     public void takePicture() {
+        if (postedToMainThread("takePicture", () -> takePicture())) {
+            return;
+        }
         takePicture(newCaptureFile(getContext(), pictureExtension(getPictureFormat())));
     }
 
     /**
      * Takes a picture and calls {@link OnImageCapturedListener#onImageCaptured(File)} when done.
+     *
+     * <p>With a {@link #setCaptureDelay capture delay}, it counts down on screen first, and
+     * calling it again while it counts cancels the count instead.</p>
+     *
+     * <p>{@link #takePicture(File, OnCaptureResultListener)} takes the same picture and reports
+     * it, or why it failed, to a listener of its own.</p>
+     *
      * @param file The destination.
      */
+    @MainThread
     public void takePicture(File file) {
+        if (postedToMainThread("takePicture", () -> takePicture(file))) {
+            return;
+        }
+        requestPicture(file, null);
+    }
+
+    /**
+     * Takes a picture and files it where the gallery looks, as {@link #takePicture()} does, then
+     * tells {@code listener} what came of it: a {@link CaptureResult.Success} with the picture's
+     * content uri and metadata, or a {@link CaptureResult.Failure} saying why. The listener hears
+     * exactly once, on the main thread; with image confirmation on, once the picture is confirmed
+     * or rejected.
+     *
+     * <p>The image listener hears of the picture too, as it does for every picture.</p>
+     */
+    @MainThread
+    public void takePicture(@NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("takePicture", () -> takePicture(listener))) {
+            return;
+        }
+        requestPicture(newCaptureFile(getContext(), pictureExtension(getPictureFormat())),
+                listener);
+    }
+
+    /**
+     * Takes a picture into {@code file}, as {@link #takePicture(File)} does, then tells
+     * {@code listener} what came of it: a {@link CaptureResult.Success} with the file and its
+     * metadata, or a {@link CaptureResult.Failure} saying why. The listener hears exactly once, on
+     * the main thread; with image confirmation on, once the picture is confirmed or rejected.
+     *
+     * <p>The image listener hears of the picture too, as it does for every picture.</p>
+     */
+    @MainThread
+    public void takePicture(@NonNull File file, @NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("takePicture", () -> takePicture(file, listener))) {
+            return;
+        }
+        requestPicture(file, listener);
+    }
+
+    /**
+     * Takes a picture into {@code file}, reported to {@code listener} if there is one, once any
+     * capture delay has counted down.
+     */
+    private void requestPicture(@NonNull File file, @Nullable OnCaptureResultListener listener) {
+        // A picture taken while recording is a snapshot of the recording, and is not delayed.
+        if (countDownFirst(false /* isVideo */, listener,
+                () -> takePictureNow(file, listener))) {
+            return;
+        }
+        takePictureNow(file, listener);
+    }
+
+    /** Takes a picture without counting down, reported to {@code listener} if there is one. */
+    @SuppressWarnings("deprecation")
+    private void takePictureNow(@NonNull File file, @Nullable OnCaptureResultListener listener) {
         Log.v(TAG, "Taking a picture");
         if (mBurst != null) {
             Log.w(TAG, "Cannot take a picture while a burst is running");
+            fail(new CaptureRequests.Request(file, listener),
+                    new CameraError.Cancelled("A burst is running"));
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onFailure();
             }
             return;
         }
-        boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
-        // Freezing the preview to show the picture is right for a still, and wrong in the middle
-        // of a recording: the recording would freeze with it. A motion photo keeps the camera
-        // running for the second and a half after the shutter that its clip needs, and a photo
-        // mode the library merges keeps it running for its frames; both freeze when shown.
-        if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto
-                && !mCameraModule.capturesBurst()) {
-            mCameraModule.pause();
-        }
+        // Recorded before the backend is asked, since a camera refusing the picture says so
+        // during the call.
+        CaptureRequests.Request request = mPictureRequests.begin(file, listener);
+        try {
+            boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
+            // Freezing the preview to show the picture is right for a still, and wrong in the
+            // middle of a recording: the recording would freeze with it. A motion photo keeps the
+            // camera running for the second and a half after the shutter that its clip needs, and
+            // a photo mode the library merges keeps it running for its frames; both freeze when
+            // shown.
+            if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto
+                    && !mCameraModule.capturesBurst()) {
+                mCameraModule.pause();
+            }
 
-        mCameraModule.capturePicture(file);
+            mCameraModule.capturePicture(file);
+        } finally {
+            mPictureRequests.end(request);
+        }
     }
 
     /**
@@ -1613,7 +2311,7 @@ public class CameraView extends FrameLayout {
      *
      * @throws IllegalArgumentException if count is less than 1
      */
-    @UiThread
+    @MainThread
     public void startBurst(int count, @NonNull OnBurstListener listener) {
         startBurst(captureDirectory(getContext()), count, listener, true /* fileInGallery */);
     }
@@ -1626,16 +2324,20 @@ public class CameraView extends FrameLayout {
      *
      * @throws IllegalArgumentException if count is less than 1
      */
-    @UiThread
+    @MainThread
     public void startBurst(@NonNull File directory, int count, @NonNull OnBurstListener listener) {
         startBurst(directory, count, listener, false /* fileInGallery */);
     }
 
-    @UiThread
+    @MainThread
     private void startBurst(@NonNull File directory, int count,
             @NonNull OnBurstListener listener, boolean fileInGallery) {
         if (count < 1) {
             throw new IllegalArgumentException("A burst takes at least one picture");
+        }
+        if (postedToMainThread("startBurst",
+                () -> startBurst(directory, count, listener, fileInGallery))) {
+            return;
         }
         // A burst writes JPEGs. Writing them where DNGs were asked for would leave the caller no
         // way to tell, so a RAW format refuses the burst instead.
@@ -1662,8 +2364,11 @@ public class CameraView extends FrameLayout {
     }
 
     /** Ends a burst before it reaches its count. Pictures already being taken still arrive. */
-    @UiThread
+    @MainThread
     public void stopBurst() {
+        if (postedToMainThread("stopBurst", () -> stopBurst())) {
+            return;
+        }
         if (mBurst != null) {
             Log.v(TAG, "Stopping a burst");
             mBurst.end();
@@ -1708,8 +2413,8 @@ public class CameraView extends FrameLayout {
         }
 
         /** Hears where a picture was filed, or that it could not be. */
-        @UiThread
-        private void onFiled(@Nullable List<Uri> uris) {
+        @MainThread
+        private void onFiled(@Nullable List<Uri> uris, @Nullable CameraError error) {
             mFiling--;
             if (uris != null) {
                 mDelivered++;
@@ -1746,11 +2451,13 @@ public class CameraView extends FrameLayout {
      * {@link #rejectPicture()} both throw when there is nothing pending, which from a button's
      * click handler is a crash.</p>
      */
+    @MainThread
     public boolean isImageConfirmationPending() {
         return mImagePendingConfirmation != null;
     }
 
     /** Whether a video is waiting to be confirmed or rejected. */
+    @MainThread
     public boolean isVideoConfirmationPending() {
         return mVideoPendingConfirmation != null;
     }
@@ -1758,42 +2465,55 @@ public class CameraView extends FrameLayout {
     /**
      * Confirms a picture that is currently being displayed on the preview.
      */
+    @MainThread
     public void confirmPicture() {
         if (mImagePendingConfirmation == null) {
             throw new IllegalStateException("confirmPicture() called, but no picture was awaiting confirmation");
+        }
+        if (postedToMainThread("confirmPicture", () -> confirmPicture())) {
+            return;
         }
         if (isImageConfirmationEnabled()) {
             mCameraModule.resume();
         }
 
-        Image.clear(mImagePreview);
-        mImagePreview.setVisibility(View.GONE);
-        deliverPicture(mImagePendingConfirmation, mImagePendingFiles);
+        File confirmed = mImagePendingConfirmation;
+        List<File> files = mImagePendingFiles;
         mImagePendingConfirmation = null;
         mImagePendingFiles = Collections.emptyList();
+        showPendingConfirmation();
+        deliverPicture(confirmed, files);
     }
 
     /**
      * Rejects a picture that is currently being displayed on the preview, and deletes every file
      * it wrote.
      */
+    @MainThread
     public void rejectPicture() {
         if (mImagePendingConfirmation == null) {
             throw new IllegalStateException("rejectPicture() called, but no picture was awaiting confirmation");
+        }
+        if (postedToMainThread("rejectPicture", () -> rejectPicture())) {
+            return;
         }
         if (isImageConfirmationEnabled()) {
             mCameraModule.resume();
         }
 
-        Image.clear(mImagePreview);
-        mImagePreview.setVisibility(View.GONE);
-        for (File file : mImagePendingFiles) {
+        List<File> files = mImagePendingFiles;
+        File rejectedPicture = mImagePendingConfirmation;
+        mImagePendingConfirmation = null;
+        mImagePendingFiles = Collections.emptyList();
+        // The confirmation lets go of the file first, so nothing goes on showing a deleted one.
+        showPendingConfirmation();
+        for (File file : files) {
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "Attempted to clean up pending image file " + file + ", but failed");
             }
         }
-        mImagePendingConfirmation = null;
-        mImagePendingFiles = Collections.emptyList();
+        fail(mPictureRequests.remove(rejectedPicture),
+                new CameraError.Cancelled("The picture was rejected"));
     }
 
     /**
@@ -1805,9 +2525,16 @@ public class CameraView extends FrameLayout {
      * than at {@link #open()}. Below API 29, filing means writing to shared storage, which needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}. Without it the video cannot be filed,
      * and {@link OnVideoCapturedListener#onFailure()} is called instead.</p>
+     *
+     * <p>{@link #startRecording(OnCaptureResultListener)} records the same video and reports it,
+     * or why it failed, to a listener of its own.</p>
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording() {
+        if (postedToMainThread("startRecording", () -> startRecording())) {
+            return;
+        }
         startRecording(newCaptureFile(getContext(), ".mp4"));
     }
 
@@ -1818,39 +2545,127 @@ public class CameraView extends FrameLayout {
      * than at {@link #open()}. Needs API 16; below it, and while a {@link #setPhotoMode photo
      * mode} is on, {@link OnVideoCapturedListener#onFailure()} is called instead.</p>
      *
+     * <p>{@link #startRecording(File, OnCaptureResultListener)} records the same video and
+     * reports it, or why it failed, to a listener of its own.</p>
+     *
      * @param file The destination.
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     public void startRecording(File file) {
-        recordTo(file);
+        if (postedToMainThread("startRecording", () -> startRecording(file))) {
+            return;
+        }
+        requestRecording(file, null);
     }
 
     /**
-     * Records a video into the file. The microphone is the caller's to check: the public methods
-     * require it of their callers, and a held key checks it itself, since nothing above a key
-     * press can be asked to hold it.
+     * Records a video and files it where the gallery looks, as {@link #startRecording()} does,
+     * then tells {@code listener} what came of it once the recording ends, at
+     * {@link #stopRecording()} or a duration or size limit: a {@link CaptureResult.Success} with
+     * the video's content uri and metadata, or a {@link CaptureResult.Failure} saying why. The
+     * listener hears exactly once, on the main thread; with video confirmation on, once the video
+     * is confirmed or rejected.
+     *
+     * <p>The video listener hears of the video too, as it does for every video.</p>
      */
-    private void recordTo(File file) {
-        if (mCameraModule.isPhotoModeOn()) {
-            Log.w(TAG, "A video cannot be recorded while a photo mode is on");
-            onVideoFailed();
+    @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    public void startRecording(@NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("startRecording", () -> startRecording(listener))) {
             return;
         }
-        Log.v(TAG, "Recording a video");
-        if (mBurst != null) {
-            Log.w(TAG, "Cannot record while a burst is running");
+        requestRecording(newCaptureFile(getContext(), ".mp4"), listener);
+    }
+
+    /**
+     * Records a video into {@code file}, as {@link #startRecording(File)} does, then tells
+     * {@code listener} what came of it once the recording ends: a {@link CaptureResult.Success}
+     * with the file and its metadata, or a {@link CaptureResult.Failure} saying why. The listener
+     * hears exactly once, on the main thread; with video confirmation on, once the video is
+     * confirmed or rejected.
+     *
+     * <p>The video listener hears of the video too, as it does for every video.</p>
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    public void startRecording(@NonNull File file, @NonNull OnCaptureResultListener listener) {
+        if (postedToMainThread("startRecording", () -> startRecording(file, listener))) {
+            return;
+        }
+        requestRecording(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file}, reported to {@code listener} if there is one, once any
+     * capture delay has counted down. The microphone is the caller's to check, as it is for
+     * {@link #recordTo}.
+     */
+    private void requestRecording(@NonNull File file,
+            @Nullable OnCaptureResultListener listener) {
+        if (countDownFirst(true /* isVideo */, listener, () -> recordTo(file, listener))) {
+            return;
+        }
+        recordTo(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file} without counting down, reported to {@code listener} if
+     * there is one. The microphone is the caller's to check: the public methods require it of
+     * their callers, and a held key checks it itself, since nothing above a key press can be
+     * asked to hold it.
+     */
+    @SuppressWarnings("deprecation")
+    private void recordTo(@NonNull File file, @Nullable OnCaptureResultListener listener) {
+        if (mCameraModule.isPhotoModeOn()) {
+            String refusal = "A video cannot be recorded while a photo mode is on";
+            Log.w(TAG, refusal);
+            fail(new CaptureRequests.Request(file, listener),
+                    new CameraError.UnsupportedFeature(refusal));
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
             return;
         }
-        mCameraModule.startRecording(file);
+        Log.v(TAG, "Recording a video");
+        // Refused here for every backend alike: one would end the recording already running, and
+        // another would start a second recorder over the first.
+        String refusal = mBurst != null ? "Cannot record while a burst is running"
+                : isRecording() ? "Cannot record while a recording is running" : null;
+        if (refusal != null) {
+            Log.w(TAG, refusal);
+            fail(new CaptureRequests.Request(file, listener), new CameraError.Cancelled(refusal));
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onFailure();
+            }
+            return;
+        }
+        // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
+        // recording ends tracking on all of them alike.
+        mSubjectTracking.stop();
+        CaptureRequests.Request request = mRecordingRequests.begin(file, listener);
+        try {
+            mCameraModule.noteRecordingCamera();
+            // The sensors start first, so a backend whose recorder starts at once can say when.
+            mCameraModule.startRecordingMotion();
+            mCameraModule.startRecording(file);
+        } finally {
+            mRecordingRequests.end(request);
+        }
     }
 
     /**
-     * Stops an in progress video.
+     * Stops an in progress video. A recording still counting down is cancelled instead.
      */
+    @MainThread
     public void stopRecording() {
+        if (postedToMainThread("stopRecording", () -> stopRecording())) {
+            return;
+        }
+        if (mDelayedCapture != null && mDelayedCaptureIsVideo) {
+            cancelCapture();
+            return;
+        }
         Log.v(TAG, "Stopped recording a video");
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
@@ -1862,6 +2677,7 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if currently recording.
      */
+    @MainThread
     public boolean isRecording() {
         return mCameraModule.isRecording();
     }
@@ -1869,37 +2685,47 @@ public class CameraView extends FrameLayout {
     /**
      * Confirms a video that is currently being displayed on the preview.
      */
+    @MainThread
     public void confirmVideo() {
         if (mVideoPendingConfirmation == null) {
             throw new IllegalStateException("confirmVideo() called, but no video was awaiting confirmation");
+        }
+        if (postedToMainThread("confirmVideo", () -> confirmVideo())) {
+            return;
         }
         if (isVideoConfirmationEnabled()) {
             mCameraModule.resume();
         }
 
-        mVideoPreview.pause();
-        mVideoPreview.setVisibility(View.GONE);
-        deliverVideo(mVideoPendingConfirmation);
+        File confirmed = mVideoPendingConfirmation;
         mVideoPendingConfirmation = null;
+        showPendingConfirmation();
+        deliverVideo(confirmed);
     }
 
     /**
      * Rejects a video that is currently being displayed on the preview.
      */
+    @MainThread
     public void rejectVideo() {
         if (mVideoPendingConfirmation == null) {
             throw new IllegalStateException("rejectVideo() called, but no video was awaiting confirmation");
+        }
+        if (postedToMainThread("rejectVideo", () -> rejectVideo())) {
+            return;
         }
         if (isVideoConfirmationEnabled()) {
             mCameraModule.resume();
         }
 
-        mVideoPreview.pause();
-        mVideoPreview.setVisibility(View.GONE);
-        if (!mVideoPendingConfirmation.delete()) {
+        File rejected = mVideoPendingConfirmation;
+        mVideoPendingConfirmation = null;
+        showPendingConfirmation();
+        if (!rejected.delete()) {
             Log.w(TAG, "Attempted to clean up pending video file, but failed");
         }
-        mVideoPendingConfirmation = null;
+        fail(mRecordingRequests.remove(rejected),
+                new CameraError.Cancelled("The video was rejected"));
     }
 
     /**
@@ -1907,6 +2733,7 @@ public class CameraView extends FrameLayout {
      *
      * @return A stream that can be shared to a remote device.
      */
+    @MainThread
     @RequiresPermission(allOf = {
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
@@ -1923,6 +2750,7 @@ public class CameraView extends FrameLayout {
      * @throws IllegalStateException if the stream has video and the camera is not open, or a
      *     {@link #setPhotoMode photo mode} is on
      */
+    @MainThread
     @RequiresPermission(allOf = {
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
@@ -1935,12 +2763,63 @@ public class CameraView extends FrameLayout {
         if (params.isVideoEnabled() && mCameraModule.isPhotoModeOn()) {
             throw new IllegalStateException("A video stream cannot start while a photo mode is on");
         }
+        if (!isMainThread()) {
+            // Built here rather than posted, because the caller is handed the running stream.
+            // Its encoders run on threads of their own whichever thread starts them.
+            warnOffMainThread(mWarnedOffMainThread, "stream");
+        }
 
         return new VideoStream.Builder().attach(mCameraModule).setParams(params).build();
     }
 
     public interface BarcodeDetectorListener {
         void onBarcodeFound(List<Barcode> barcodes);
+
+        /**
+         * Called on the main thread as the barcode highlight chooses a code: the only one in
+         * view once it has held still, or the one the user tapped. The code lifts out of the
+         * scene and stays up until {@link CameraView#dismissBarcode()}, or a tap beside it.
+         * Only called while {@link CameraView#setBarcodeHighlightEnabled} is on.
+         */
+        @MainThread
+        default void onBarcodeChosen(@NonNull Barcode barcode) {}
+
+        /**
+         * Called on the main thread as the code {@link #onBarcodeChosen} handed over is put
+         * back into the scene: by {@link CameraView#dismissBarcode()}, by a tap beside it, or
+         * by turning the highlight off. Whatever the app showed for it can close now.
+         */
+        @MainThread
+        default void onBarcodeDismissed(@NonNull Barcode barcode) {}
+
+        /**
+         * Called on the main thread as the barcode highlight chooses a code, after
+         * {@link #onBarcodeChosen}, for the actions to offer beside it. Each item added to
+         * {@code menu}, in order, grows out of the lifted code as a round button drawn with the
+         * item's icon, beside the code as a text selection's toolbar floats beside the
+         * selection. Nothing is drawn as text: the item's content description, or else its
+         * title, is what accessibility services read out. Items with no icon, hidden items, and
+         * any that don't fit in a row across the view are left out; disabled ones show dimmed.
+         * Add none, as by default, and the code lifts on its own.
+         *
+         * <p>The menu can be filled in code or from a menu resource, with a
+         * {@link android.view.MenuInflater}. An item's {@code android:iconTint} tints its icon,
+         * which is white otherwise.</p>
+         */
+        @MainThread
+        default void onCreateBarcodeActions(@NonNull Barcode barcode, @NonNull Menu menu) {}
+
+        /**
+         * Called on the main thread when one of the actions beside the chosen code is pressed.
+         * The code stays up until {@link CameraView#dismissBarcode()}, or a tap beside it.
+         *
+         * @return whether the press was handled. If not, the item's intent, if it has one, is
+         *     started, as an unhandled menu item's is.
+         */
+        @MainThread
+        default boolean onBarcodeActionClicked(@NonNull Barcode barcode, @NonNull MenuItem item) {
+            return false;
+        }
     }
 
     /**
@@ -1951,6 +2830,7 @@ public class CameraView extends FrameLayout {
      *     Kit's {@code com.google.mlkit:barcode-scanning}, or when its barcode model is not
      *     available on this device.
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean enterBarcodeScanner(BarcodeDetectorListener listener, @Barcode.Format int format, @Barcode.Format int... formats) {
         if (!isOpen()) {
@@ -1968,6 +2848,10 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Barcodes cannot be scanned while the background is being replaced");
             return false;
         }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Barcodes cannot be scanned while a face mask is shown");
+            return false;
+        }
 
         if (mCameraModule.isPhotoModeOn()) {
             Log.w(TAG, "Barcodes cannot be scanned while a photo mode is on");
@@ -1979,13 +2863,31 @@ public class CameraView extends FrameLayout {
             return false;
         }
 
-        mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(listener, format, formats);
-        if (mUsingModuleBarcodeScanner) {
+        if (postedToMainThread("enterBarcodeScanner",
+                () -> enterBarcodeScanner(listener, format, formats))) {
             return true;
+        }
+        // The scanner takes the frames tracking was reading.
+        mSubjectTracking.release();
+        if (mBarcodeFeed == null) {
+            mBarcodeFeed = new BarcodeHighlight.Feed(mHandler);
+            mBarcodeFeed.attach(mBarcodeHighlightEnabled ? mBarcodeHighlight : null);
+        }
+        // Every backend's scanner hands its frames to the highlight through this listener.
+        BarcodeDetectorListener scanning = new BarcodeHighlight.Scanning(listener, mBarcodeFeed);
+        mUsingModuleBarcodeScanner = mCameraModule.startBarcodeScanner(scanning, format, formats);
+        if (mUsingModuleBarcodeScanner) {
+            mBarcodeListener = listener;
+            return true;
+        }
+        if (!mCameraModule.isFrameAnalysisSupported()) {
+            // The shared scanner reads frames from a surface, which this camera can only paint.
+            Log.w(TAG, "The " + getBackend() + " backend cannot scan barcodes on this device");
+            return false;
         }
         try {
             mBarcodeScanner = new BarcodeScanner(
-                    mCameraModule.getCanvas(), this, listener, format, formats);
+                    mCameraModule.getCanvas(), this, scanning, format, formats);
         } catch (RuntimeException | LinkageError error) {
             // Building the client is what reaches for the model, and it throws rather than
             // returning anything when ML Kit was never initialised.
@@ -1994,6 +2896,7 @@ public class CameraView extends FrameLayout {
             return false;
         }
         mBarcodeScanner.start();
+        mBarcodeListener = listener;
         return true;
     }
 
@@ -2022,6 +2925,7 @@ public class CameraView extends FrameLayout {
      *     on this device.
      * @throws IllegalStateException if the camera is not open
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean enterBackgroundReplacement(@NonNull BackgroundReplacer replacer) {
         if (!isOpen()) {
@@ -2036,10 +2940,20 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "The background cannot be replaced while a photo mode is on");
             return false;
         }
+        if (mFaceMask != null) {
+            Log.w(TAG, "The background cannot be replaced while a face mask is shown");
+            return false;
+        }
         if (!isFrameEffectSupported()) {
             Log.w(TAG, "This backend draws no effects, so there is nothing to composite with");
             return false;
         }
+        if (postedToMainThread("enterBackgroundReplacement",
+                () -> enterBackgroundReplacement(replacer))) {
+            return true;
+        }
+        // The segmenter takes the frames tracking was reading.
+        mSubjectTracking.release();
         setFrameRenderer(replacer);
         if (!mCameraModule.startSegmentation(replacer::setMask)) {
             setFrameRenderer(null);
@@ -2077,7 +2991,11 @@ public class CameraView extends FrameLayout {
     }
 
     /** Stops replacing the background, and shows the camera's own frames again. */
+    @MainThread
     public void exitBackgroundReplacement() {
+        if (postedToMainThread("exitBackgroundReplacement", () -> exitBackgroundReplacement())) {
+            return;
+        }
         if (!mReplacingBackground) {
             return;
         }
@@ -2092,17 +3010,196 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether a background is currently being replaced. */
+    @MainThread
     public boolean isReplacingBackground() {
         return mReplacingBackground;
     }
 
+    /**
+     * Paints the mask's texture onto every face the camera sees, in the preview, the recording
+     * and the pictures, across a lens switch and the camera closing and opening again, or stops
+     * painting it when the mask is null. A mask becomes the frame renderer, in place of any
+     * other, and replaces a mask already shown; with null the camera's own frames show again.
+     *
+     * <p>Faces are found by MediaPipe's face landmarker, which the app adds along with its model;
+     * see {@link FaceMask}. The model takes a moment to load, which it does off the main thread:
+     * the mask draws the camera's frames meanwhile, and the faces once it finds them. The model
+     * stays loaded, the camera open or closed, until the mask is cleared with null. A model that
+     * MediaPipe refuses takes the mask off again, which {@link #isShowingFaceMask()} then
+     * says.</p>
+     *
+     * @param mask the mask to paint, or null to clear the one shown
+     * @return whether the mask is now as asked: true once null clears it. Returns false,
+     *     changing nothing, while {@link #startFrameAnalysis frame analysis}, the barcode scanner,
+     *     a sweep or a background replacement is running, since they read the same frames, and
+     *     while a {@link #setPhotoMode photo mode} is on. False also where frames cannot be drawn,
+     *     which {@link #isFrameEffectSupported()} says in advance; below API 24; when the app does
+     *     not include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when the mask's
+     *     model is missing.
+     * @throws IllegalStateException if a mask is given while the camera is not open
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean applyFaceMask(@Nullable FaceMask mask) {
+        if (mask == null) {
+            if (!postedToMainThread("applyFaceMask", () -> applyFaceMask(null))) {
+                clearFaceMask();
+            }
+            return true;
+        }
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before showing a face mask");
+        }
+        if (isReadingFrames() || mReplacingBackground) {
+            Log.w(TAG, "A face mask cannot be shown while frames are being analyzed");
+            return false;
+        }
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "A face mask cannot be shown while a photo mode is on");
+            return false;
+        }
+        if (!isFrameEffectSupported()) {
+            Log.w(TAG, "This backend draws no effects, so there is nothing to draw a mask with");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 21 || !FaceTracker.isAvailable()) {
+            Log.w(TAG, "Face masks need API 24 and MediaPipe's tasks-vision library");
+            return false;
+        }
+        if (!hasFaceModel(mask)) {
+            Log.w(TAG, "The face mask's model is missing");
+            return false;
+        }
+        if (postedToMainThread("applyFaceMask", () -> applyFaceMask(mask))) {
+            return true;
+        }
+        clearFaceMask();
+        // The face tracker takes the frames tracking was reading.
+        mSubjectTracking.release();
+        setFrameRenderer(mask);
+        mFaceMask = mask;
+        // Comes and goes in the library's motion, which the system's animation scale times.
+        mask.setDurationScale(Motion.durationScale(getContext()));
+        int generation = ++mFaceMaskGeneration;
+        loadInBackground(() -> loadFaceTracker(mask, generation));
+        return true;
+    }
+
+    /**
+     * Whether the mask's model is there, which is quick to ask, where reading it is too slow for
+     * the main thread.
+     */
+    private boolean hasFaceModel(@NonNull FaceMask mask) {
+        File file = mask.getModelFile();
+        if (file != null) {
+            return file.isFile();
+        }
+        String asset = mask.getModelAsset();
+        try (InputStream ignored = getContext().getAssets().open(
+                asset == null ? FaceMask.DEFAULT_MODEL_ASSET : asset)) {
+            return true;
+        } catch (IOException missing) {
+            return false;
+        }
+    }
+
+    /** Runs a model's load on a thread of its own. */
+    @VisibleForTesting
+    void loadInBackground(@NonNull Runnable load) {
+        new Thread(load, "CameraView-FaceModel").start();
+    }
+
+    /** Loads the mask's model, then hands the tracker to the main thread. */
+    @WorkerThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void loadFaceTracker(@NonNull FaceMask mask, int generation) {
+        FaceTracker tracker = Build.VERSION.SDK_INT >= 21 ? createFaceTracker(mask) : null;
+        mHandler.post(() -> onFaceTrackerLoaded(generation, tracker));
+    }
+
+    /**
+     * Starts the tracker a mask's model loaded into, or releases it if the mask has since been
+     * taken off or replaced. A model that would not load takes the mask off.
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    private void onFaceTrackerLoaded(int generation, @Nullable FaceTracker tracker) {
+        if (generation != mFaceMaskGeneration) {
+            if (Build.VERSION.SDK_INT >= 21 && tracker != null) {
+                tracker.close();
+            }
+            return;
+        }
+        if (tracker == null) {
+            Log.w(TAG, "The face model would not load, so the face mask is taken off");
+            clearFaceMask();
+            return;
+        }
+        mFaceTracker = tracker;
+        // A camera closed meanwhile hands the tracker frames once it opens again.
+        if (!mCameraModule.startFaceTracking(tracker)) {
+            Log.w(TAG, "The face tracker would not start, so the face mask is taken off");
+            clearFaceMask();
+            return;
+        }
+        // A picture then waits, within a bound, for the faces found at its own moment.
+        FaceMask mask = mFaceMask;
+        if (mask != null) {
+            mask.setTrackedByCamera(true);
+        }
+    }
+
+    /**
+     * Loads the mask's model into a tracker that hands it each frame's faces, or returns null,
+     * logged, when MediaPipe or the model is missing.
+     */
+    @VisibleForTesting
+    @RequiresApi(21)
+    @Nullable
+    FaceTracker createFaceTracker(@NonNull FaceMask mask) {
+        return FaceTracker.create(getContext(), mask, true /* video */, mask::setFaces);
+    }
+
+    /** Stops showing the face mask, if one is shown, and shows the camera's own frames again. */
+    private void clearFaceMask() {
+        FaceMask mask = mFaceMask;
+        if (mask == null) {
+            return;
+        }
+        mFaceMask = null;
+        mFaceMaskGeneration++;
+        mCameraModule.stopFaceTracking();
+        closeFaceTracker();
+        mask.setTrackedByCamera(false);
+        setFrameRenderer(null);
+    }
+
+    /** Whether a face mask is on, its model loaded or still loading. */
+    @MainThread
+    public boolean isShowingFaceMask() {
+        return mFaceMask != null;
+    }
+
+    /** Releases the face model, which the camera has stopped handing frames to. */
+    private void closeFaceTracker() {
+        FaceTracker tracker = mFaceTracker;
+        mFaceTracker = null;
+        if (Build.VERSION.SDK_INT >= 21 && tracker != null) {
+            tracker.close();
+        }
+    }
+
     /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
-    private boolean isReadingFrames() {
+    boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
                 || mPanoramaSession != null;
     }
 
+    @MainThread
     public void exitBarcodeScanner() {
+        if (postedToMainThread("exitBarcodeScanner", () -> exitBarcodeScanner())) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 21 && mBarcodeScanner != null) {
             mBarcodeScanner.stop();
             mBarcodeScanner = null;
@@ -2111,6 +3208,123 @@ public class CameraView extends FrameLayout {
             mCameraModule.stopBarcodeScanner();
             mUsingModuleBarcodeScanner = false;
         }
+        if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.scannerStopped();
+        }
+        // A code still lifted is the app's until it is put back, which the listener hears of.
+        if (mBarcodeHighlight == null || !mBarcodeHighlight.isHolding()) {
+            mBarcodeListener = null;
+        }
+    }
+
+    /**
+     * Highlights the codes the barcode scanner finds, in the library's own look, and lifts the
+     * one chosen out of the scene. Off by default.
+     *
+     * <p>Brackets of light settle on each code's corners and follow it. The only code in view
+     * is chosen once it has held still; with several, the one the user taps is. The chosen
+     * code's pixels, cut from the frame it was found in and squared up, float enlarged above
+     * the dimmed preview, and {@link BarcodeDetectorListener#onBarcodeChosen} is called. It
+     * stays there until {@link #dismissBarcode()}, or until the user taps beside it, and
+     * {@link BarcodeDetectorListener#onBarcodeDismissed} is called as it goes back.</p>
+     *
+     * <p>Actions the app offers for the chosen code, through
+     * {@link BarcodeDetectorListener#onCreateBarcodeActions}, grow out of it as round buttons
+     * drawn with their icons, beside it where there is room, and go back into it with it.</p>
+     *
+     * <p>Colours come from the theme's {@code colorControlActivated}, and the system's animator
+     * duration scale sets the pace; with animations off, each step shows at once.</p>
+     */
+    @MainThread
+    public void setBarcodeHighlightEnabled(boolean enabled) {
+        mBarcodeHighlightEnabled = enabled;
+        if (enabled) {
+            ensureBarcodeHighlight().setHighlighting(true);
+        } else if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.setHighlighting(false);
+        }
+        if (mBarcodeFeed != null) {
+            mBarcodeFeed.attach(enabled ? mBarcodeHighlight : null);
+        }
+    }
+
+    /** Returns whether found codes are highlighted. */
+    @MainThread
+    public boolean isBarcodeHighlightEnabled() {
+        return mBarcodeHighlightEnabled;
+    }
+
+    /**
+     * Puts the code the barcode highlight lifted back where it sits in the scene, and lifts the
+     * dim from the preview. Does nothing if no code is lifted.
+     */
+    @MainThread
+    public void dismissBarcode() {
+        if (mBarcodeHighlight != null) {
+            mBarcodeHighlight.dismiss();
+        }
+    }
+
+    /** The barcode highlight, over everything else in the view, made on first use. */
+    @NonNull
+    private BarcodeHighlight ensureBarcodeHighlight() {
+        if (mBarcodeHighlight == null) {
+            mBarcodeHighlight = new BarcodeHighlight(getContext());
+            mBarcodeHighlight.setHost(new BarcodeHighlight.Host() {
+                @Override
+                public int getDisplayRotation() {
+                    return CameraView.this.getDisplayRotation();
+                }
+
+                @Override
+                public void onBarcodeChosen(@NonNull Barcode barcode) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null) {
+                        listener.onBarcodeChosen(barcode);
+                    }
+                }
+
+                @Override
+                public void onBarcodeDismissed(@NonNull Barcode barcode) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (mBarcodeScanner == null && !mUsingModuleBarcodeScanner) {
+                        // The scanner stopped while the code was up; that was the last word.
+                        mBarcodeListener = null;
+                    }
+                    if (listener != null) {
+                        listener.onBarcodeDismissed(barcode);
+                    }
+                }
+
+                @Override
+                public void onCreateBarcodeActions(@NonNull Barcode barcode, @NonNull Menu menu) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null) {
+                        listener.onCreateBarcodeActions(barcode, menu);
+                    }
+                }
+
+                @Override
+                public void onBarcodeActionClicked(@NonNull Barcode barcode,
+                        @NonNull MenuItem item) {
+                    BarcodeDetectorListener listener = mBarcodeListener;
+                    if (listener != null && listener.onBarcodeActionClicked(barcode, item)) {
+                        return;
+                    }
+                    Intent intent = item.getIntent();
+                    if (intent == null) {
+                        return;
+                    }
+                    try {
+                        getContext().startActivity(intent);
+                    } catch (ActivityNotFoundException | SecurityException e) {
+                        Log.w(TAG, "Nothing could open the action " + item.getTitle(), e);
+                    }
+                }
+            });
+            addView(mBarcodeHighlight);
+        }
+        return mBarcodeHighlight;
     }
 
     /**
@@ -2129,6 +3343,7 @@ public class CameraView extends FrameLayout {
      *     {@link #setPhotoMode photo mode} is on.
      * @throws IllegalStateException if the camera is not open, or analysis is already running
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean startFrameAnalysis(@NonNull FrameStream.Analyzer analyzer) {
         return startFrameAnalysis(analyzer, new FrameStream.Params());
@@ -2139,6 +3354,7 @@ public class CameraView extends FrameLayout {
      *
      * @see FrameStream.Params#setMaxSize
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean startFrameAnalysis(
             @NonNull FrameStream.Analyzer analyzer, @NonNull FrameStream.Params params) {
@@ -2159,10 +3375,19 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a photo mode is on");
             return false;
         }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
+            return false;
+        }
         if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameAnalysisSupported()) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
+        if (postedToMainThread("startFrameAnalysis", () -> startFrameAnalysis(analyzer, params))) {
+            return true;
+        }
+        // The app's analyzer takes the frames tracking was reading.
+        mSubjectTracking.release();
         mFrameStream = new FrameStream(mCameraModule.getCanvas(), this, params, analyzer);
         mFrameStream.start();
         return true;
@@ -2181,17 +3406,23 @@ public class CameraView extends FrameLayout {
      *
      * @return the angle in degrees, or 0 if the camera is closed or does not publish its optics
      */
+    @MainThread
     public float getHorizontalFieldOfView() {
         return mCameraModule.getHorizontalFieldOfView();
     }
 
     /** The vertical angle of view, on the same terms as {@link #getHorizontalFieldOfView}. */
+    @MainThread
     public float getVerticalFieldOfView() {
         return mCameraModule.getVerticalFieldOfView();
     }
 
     /** Stops the analyzer started by {@link #startFrameAnalysis}. */
+    @MainThread
     public void stopFrameAnalysis() {
+        if (postedToMainThread("stopFrameAnalysis", () -> stopFrameAnalysis())) {
+            return;
+        }
         if (mFrameStream != null) {
             mFrameStream.close();
             mFrameStream = null;
@@ -2199,6 +3430,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether an analyzer is receiving frames. */
+    @MainThread
     public boolean isAnalyzingFrames() {
         return mFrameStream != null && mFrameStream.isAnalyzing();
     }
@@ -2245,7 +3477,7 @@ public class CameraView extends FrameLayout {
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, and without it
      * {@link PanoramaListener#onPanoramaFailed()} is called instead.
      */
-    @UiThread
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean startPanorama(@NonNull PanoramaMode mode, @NonNull PanoramaListener listener) {
         return startPanorama(newCaptureFile(getContext(), ".jpg"), mode, listener,
@@ -2275,14 +3507,14 @@ public class CameraView extends FrameLayout {
      * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
      *     camera's frames are already going to a barcode scanner, a frame analyzer or a recording
      */
-    @UiThread
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean startPanorama(@NonNull File file, @NonNull PanoramaMode mode,
             @NonNull PanoramaListener listener) {
         return startPanorama(file, mode, listener, false /* gallery */);
     }
 
-    @UiThread
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     private boolean startPanorama(@NonNull File file, @NonNull PanoramaMode mode,
             @NonNull PanoramaListener listener, boolean gallery) {
@@ -2307,6 +3539,16 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "A sweep cannot run while a photo mode is on");
             return false;
         }
+        if (mFaceMask != null) {
+            Log.w(TAG, "A sweep cannot run while a face mask is shown");
+            return false;
+        }
+        if (postedToMainThread("startPanorama",
+                () -> startPanorama(file, mode, listener, gallery))) {
+            return true;
+        }
+        // The sweep takes the frames tracking was reading.
+        mSubjectTracking.release();
         PanoramaCallback callback = new PanoramaCallback(listener, gallery);
         PanoramaSession session = new PanoramaSession(getContext(),
                 mode == PanoramaMode.PHOTOSPHERE, file, getPictureQuality(),
@@ -2348,16 +3590,22 @@ public class CameraView extends FrameLayout {
      * Ends a sweep and saves what it covered, however much that is: half a sweep is a panorama
      * of half a room, and its metadata says which half. The listener hears when it is written.
      */
-    @UiThread
+    @MainThread
     public void stopPanorama() {
+        if (postedToMainThread("stopPanorama", () -> stopPanorama())) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && mPanoramaSession != null) {
             mPanoramaSession.finish();
         }
     }
 
     /** Ends a sweep and saves nothing. The listener is not called again. */
-    @UiThread
+    @MainThread
     public void cancelPanorama() {
+        if (postedToMainThread("cancelPanorama", () -> cancelPanorama())) {
+            return;
+        }
         PanoramaSession session = mPanoramaSession;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT || session == null) {
             return;
@@ -2368,6 +3616,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether a sweep is running or being saved. */
+    @MainThread
     public boolean isCapturingPanorama() {
         return mPanoramaSession != null;
     }
@@ -2445,7 +3694,7 @@ public class CameraView extends FrameLayout {
                 return;
             }
             List<File> files = Collections.singletonList(file);
-            MediaStoreSaver.save(getContext(), files, false /* isVideo */, uris -> {
+            MediaStoreSaver.save(getContext(), files, false /* isVideo */, (uris, error) -> {
                 if (uris != null) {
                     mListener.onPanoramaSaved(uris.get(0));
                 } else {
@@ -2482,11 +3731,16 @@ public class CameraView extends FrameLayout {
      * @param renderer what draws each frame, or null for the camera's own frames
      * @see #startFrameAnalysis for reading frames rather than drawing them
      */
+    @MainThread
     public void setFrameRenderer(@Nullable FrameRenderer renderer) {
+        if (postedToMainThread("setFrameRenderer", () -> setFrameRenderer(renderer))) {
+            return;
+        }
         mCameraModule.setFrameRenderer(renderer);
     }
 
     /** @see #setFrameRenderer */
+    @MainThread
     @Nullable
     public FrameRenderer getFrameRenderer() {
         return mCameraModule.getFrameRenderer();
@@ -2502,11 +3756,17 @@ public class CameraView extends FrameLayout {
      * @param provider who creates the texture and consumes its frames, or null for the library's
      *     own texture
      */
+    @MainThread
     public void setCameraTextureProvider(@Nullable CameraTextureProvider provider) {
+        if (postedToMainThread("setCameraTextureProvider",
+                () -> setCameraTextureProvider(provider))) {
+            return;
+        }
         mCameraModule.setCameraTextureProvider(provider);
     }
 
     /** @see #setCameraTextureProvider */
+    @MainThread
     @Nullable
     public CameraTextureProvider getCameraTextureProvider() {
         return mCameraModule.getCameraTextureProvider();
@@ -2521,6 +3781,7 @@ public class CameraView extends FrameLayout {
      * <p>False also once drawing has failed on this device, after which the camera keeps showing
      * its own frames.</p>
      */
+    @MainThread
     public boolean isFrameEffectSupported() {
         return mCameraModule.isFrameEffectSupported();
     }
@@ -2544,6 +3805,7 @@ public class CameraView extends FrameLayout {
      * reports the profile, and a picture saved in a colour space the viewer ignores looks
      * oversaturated rather than better.</p>
      */
+    @MainThread
     public boolean isColorSpaceSupported(ColorSpace colorSpace) {
         return mCameraModule.isColorSpaceSupported(colorSpace);
     }
@@ -2554,10 +3816,15 @@ public class CameraView extends FrameLayout {
      * <p>Takes effect the next time the camera configures its session, so set it before opening
      * or expect a brief reconfiguration.</p>
      */
+    @MainThread
     public void setColorSpace(ColorSpace colorSpace) {
+        if (postedToMainThread("setColorSpace", () -> setColorSpace(colorSpace))) {
+            return;
+        }
         mCameraModule.setColorSpace(colorSpace);
     }
 
+    @MainThread
     public ColorSpace getColorSpace() {
         return mCameraModule.getColorSpace();
     }
@@ -2571,6 +3838,7 @@ public class CameraView extends FrameLayout {
      * format the camera writes is supported again once nothing is drawing. The same holds while
      * a {@link #setPhotoMode photo mode} is on, which writes a JPEG of its own.</p>
      */
+    @MainThread
     public boolean isPictureFormatSupported(PictureFormat format) {
         return mCameraModule.isPictureFormatSupported(format);
     }
@@ -2579,10 +3847,15 @@ public class CameraView extends FrameLayout {
      * The format pictures are written in, JPEG by default. A format this camera cannot write is
      * logged and dropped.
      */
+    @MainThread
     public void setPictureFormat(PictureFormat format) {
+        if (postedToMainThread("setPictureFormat", () -> setPictureFormat(format))) {
+            return;
+        }
         mCameraModule.setPictureFormat(format);
     }
 
+    @MainThread
     public PictureFormat getPictureFormat() {
         return mCameraModule.getPictureFormat();
     }
@@ -2595,6 +3868,7 @@ public class CameraView extends FrameLayout {
      * is false, {@link #takePicture} during a recording reports a failure and the recording
      * continues.</p>
      */
+    @MainThread
     public boolean isSnapshotWhileRecordingSupported() {
         return mCameraModule.isSnapshotWhileRecordingSupported();
     }
@@ -2609,15 +3883,28 @@ public class CameraView extends FrameLayout {
      * took to record.</p>
      *
      * <p>Read when a recording starts, so a change waits for the next one. A recording started at
-     * a rate the active camera does not take, or while a {@link FrameRenderer} or a
-     * {@link CameraTextureProvider} is set, reports a failure. While a slow-motion recording
-     * runs, {@link #takePicture} reports a failure and the recording continues.</p>
+     * a rate the active camera does not take, while a {@link FrameRenderer} or a
+     * {@link CameraTextureProvider} is set, or while another CameraView streams beside this one,
+     * reports a failure, and so does one asked to be a time-lapse as well, with
+     * {@link #setTimeLapseSpeed}. While a slow-motion recording runs, {@link #takePicture}
+     * reports a failure and the recording continues.</p>
      */
+    @MainThread
     public void setSlowMotionFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            // Checked before posting, so the caller hears of the mistake.
+            throw new IllegalArgumentException(
+                    "Slow-motion frame rate cannot be negative: " + framesPerSecond);
+        }
+        if (postedToMainThread("setSlowMotionFrameRate",
+                () -> setSlowMotionFrameRate(framesPerSecond))) {
+            return;
+        }
         mCameraModule.setSlowMotionFrameRate(framesPerSecond);
     }
 
     /** Returns how many frames a second the next recording is taken at, or 0 for normally. */
+    @MainThread
     @IntRange(from = 0)
     public int getSlowMotionFrameRate() {
         return mCameraModule.getSlowMotionFrameRate();
@@ -2628,6 +3915,7 @@ public class CameraView extends FrameLayout {
      * empty list for a camera that cannot. Cameras on one device can differ, so read it once the
      * camera has opened, and again after a lens switch.
      */
+    @MainThread
     @NonNull
     public List<Integer> getSupportedSlowMotionFrameRates() {
         return mCameraModule.getSupportedSlowMotionFrameRates();
@@ -2640,6 +3928,7 @@ public class CameraView extends FrameLayout {
      * work is already being done in hardware. A camera that cannot is usually an external or
      * virtual one.</p>
      */
+    @MainThread
     public boolean isFaceDetectionSupported() {
         return mCameraModule.isFaceDetectionSupported();
     }
@@ -2655,7 +3944,14 @@ public class CameraView extends FrameLayout {
      * @return whether the camera took it on. False means this camera cannot report faces, and the
      *     listener will never be called.
      */
+    @MainThread
     public boolean setFaceDetectionListener(@Nullable FaceDetectionListener listener) {
+        if (postedToMainThread("setFaceDetectionListener",
+                () -> setFaceDetectionListener(listener))) {
+            // What the camera answers on the main thread: one that cannot report faces turns the
+            // listener down there too.
+            return listener == null || isFaceDetectionSupported();
+        }
         mFaceDetectionListener = listener;
         boolean enabled = mCameraModule.setFaceDetectionEnabled(listener != null);
         if (!enabled) {
@@ -2675,6 +3971,7 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if the device supports a front facing camera.
      */
+    @MainThread
     public boolean hasFrontFacingCamera() {
         return mCameraModule.hasFrontFacingCamera();
     }
@@ -2682,6 +3979,7 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if CameraView is currently using a front facing camera.
      */
+    @MainThread
     public boolean isUsingFrontFacingCamera() {
         return mCameraModule.isUsingFrontFacingCamera();
     }
@@ -2690,34 +3988,114 @@ public class CameraView extends FrameLayout {
      * Toggles the active camera to the next available camera. Typically, this toggles between
      * the front and back facing cameras.
      */
+    @MainThread
     public void toggleCamera() {
+        if (postedToMainThread("toggleCamera", () -> toggleCamera())) {
+            return;
+        }
         cancelZoomAnimation();
+        mRequestedLensFacing = null;
+        // A subject seen through one lens is not in the other's frames, and the frames are sized
+        // for the old lens, so both go; the next tap starts them again.
+        mSubjectTracking.release();
         mCameraModule.toggleCamera();
     }
 
     /**
-     * Sets which camera (front or back) to use.
+     * Sets which camera (front, back, or one plugged in) to use.
+     *
+     * <p>A lens the device does not have now is ignored, and the camera stays as it is. One that is
+     * unplugged while in use gives way to the back camera, and the camera goes back to it when it
+     * is plugged in again; {@link OnCameraStateChangedListener#onCamerasChanged()} hears both.</p>
      */
+    @MainThread
     public void setLensFacing(LensFacing lensFacing) {
+        if (postedToMainThread("setLensFacing", () -> setLensFacing(lensFacing))) {
+            return;
+        }
+        mRequestedLensFacing = lensFacing;
         if (getLensFacing().equals(lensFacing)) {
             return;
         }
 
         cancelZoomAnimation();
+        mSubjectTracking.release();
         mCameraModule.setLensFacing(lensFacing);
     }
 
     /**
-     * Returns which camera (front or back) is being used.
+     * Returns which camera (front, back, or one plugged in) is being used.
      */
+    @MainThread
     public LensFacing getLensFacing() {
-        return mCameraModule.isUsingFrontFacingCamera() ? LensFacing.FRONT : LensFacing.BACK;
+        return mCameraModule.getLensFacing();
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. {@link LensFacing#EXTERNAL} is true
+     * while a camera is plugged in that the device offers to apps, which needs Android 6 and
+     * firmware that supports it; the old camera API has none.
+     */
+    @MainThread
+    public boolean hasCamera(@NonNull LensFacing lensFacing) {
+        return mCameraModule.hasCamera(lensFacing);
+    }
+
+    /**
+     * Follows a camera being plugged in or out: off a lens that is gone, back onto the one the
+     * app asked for once it returns, and then tells the app.
+     */
+    @VisibleForTesting
+    void onCamerasChanged() {
+        LensFacing current = getLensFacing();
+        LensFacing requested = mRequestedLensFacing;
+        if (!mCameraModule.hasCamera(current)) {
+            LensFacing fallback = mCameraModule.hasCamera(LensFacing.BACK)
+                    ? LensFacing.BACK : LensFacing.FRONT;
+            Log.i(TAG, "The " + current + " camera went away; using the " + fallback + " one");
+            cancelZoomAnimation();
+            mSubjectTracking.release();
+            mCameraModule.setLensFacing(fallback);
+        } else if (requested != null && requested != current
+                && mCameraModule.hasCamera(requested)) {
+            Log.i(TAG, "The " + requested + " camera is back");
+            cancelZoomAnimation();
+            mSubjectTracking.release();
+            mCameraModule.setLensFacing(requested);
+        }
+        OnCameraStateChangedListener listener = mOnCameraStateChangedListener;
+        if (listener != null) {
+            listener.onCamerasChanged();
+        }
+    }
+
+    /**
+     * Whether a second CameraView on the {@code other} lens can open beside this one, with both
+     * showing their previews and each able to record or stream at the same time.
+     *
+     * <p>Ask before showing the second view. Where this is false, the second view may fail to
+     * open, or may take this view's camera. It is also false where both could preview but only
+     * one could record at a time, and for this view's own lens or one the device lacks. It can be
+     * asked before either view opens, and is cheap enough to ask while laying out.</p>
+     *
+     * <p>While both are open, each streams at the sizes the device promises two cameras at once:
+     * a preview of at most 720p, and pictures and recordings of at most 1440p. Open the second
+     * view before this one starts recording; a recording that began alone keeps its own sizes,
+     * and the second view then opens without this promise.</p>
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull LensFacing other) {
+        return mCameraModule.canStreamWith(other);
     }
 
     /**
      * Focuses the camera on the given area. Limited from -1000 to 1000.
      */
+    @MainThread
     public void focus(Rect focus, Rect metering) {
+        if (postedToMainThread("focus", () -> focus(focus, metering))) {
+            return;
+        }
         mCameraModule.focus(focus, metering);
     }
 
@@ -2728,6 +4106,7 @@ public class CameraView extends FrameLayout {
      * most front cameras and every external one, accepts no focus area, and
      * {@link #focus(Rect, Rect)} on one does nothing rather than failing.</p>
      */
+    @MainThread
     public boolean isFocusSupported() {
         return mCameraModule.isFocusSupported();
     }
@@ -2769,12 +4148,16 @@ public class CameraView extends FrameLayout {
      * <p>Both a tap on the preview and a {@link #focus(Rect, Rect)} of your own are reported, so
      * an affordance driven from here follows the camera rather than the touch.</p>
      */
+    @MainThread
     public void setFocusListener(@Nullable FocusListener listener) {
+        if (postedToMainThread("setFocusListener", () -> setFocusListener(listener))) {
+            return;
+        }
         mFocusListener = listener;
     }
 
     /** Called by the active backend, on the main thread. */
-    @UiThread
+    @MainThread
     void onFocusRequested(@NonNull RectF area) {
         // One focus at a time: a second request supersedes the first rather than queueing behind
         // it, because that is what the camera itself does with the region.
@@ -2790,7 +4173,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Called by the active backend, on the main thread. */
-    @UiThread
+    @MainThread
     void onFocusCompleted(boolean locked) {
         RectF area = mPendingFocusArea;
         if (area == null) {
@@ -2812,15 +4195,304 @@ public class CameraView extends FrameLayout {
      * Whether to draw a reticle where a focus request lands. On by default; turn it off to draw
      * your own from a {@link FocusListener}.
      */
+    @MainThread
     public void setFocusReticleEnabled(boolean enabled) {
+        if (postedToMainThread("setFocusReticleEnabled", () -> setFocusReticleEnabled(enabled))) {
+            return;
+        }
         mFocusReticleEnabled = enabled;
         if (!enabled && mFocusReticle != null) {
             mFocusReticle.settle(false);
         }
     }
 
+    @MainThread
     public boolean isFocusReticleEnabled() {
         return mFocusReticleEnabled;
+    }
+
+    /**
+     * Follows a subject picked by a tap on the preview, as a camera app's tap-to-track does.
+     *
+     * <p>This library draws nothing over the preview, so an app that wants a box around the
+     * subject draws its own from here.</p>
+     *
+     * @see #setSubjectTrackingListener
+     */
+    public interface SubjectTrackingListener {
+        /**
+         * Called on the main thread each time the subject is found in a new frame.
+         *
+         * @param bounds where the subject is, in this view's coordinates
+         */
+        void onSubjectTracked(@NonNull RectF bounds);
+
+        /**
+         * Called on the main thread once a subject {@link #onSubjectTracked} reported is gone:
+         * it left the frame, a tap on nothing to follow replaced it, the camera closed or changed
+         * lens, a recording started, a photo mode was set, or frame analysis, the barcode
+         * scanner, a sweep, a replaced background or a face mask took the frames. Focus goes back
+         * to the camera's own choice until the next tap. A tap that never found anything to
+         * follow is not reported.
+         */
+        void onSubjectLost();
+    }
+
+    /**
+     * Makes a tap on the preview follow what it lands on, or focus once again when given null.
+     *
+     * <p>The camera then keeps its focus and exposure on the subject as it or the camera moves,
+     * until the subject is lost or another tap picks a new one. A tap on something with nothing
+     * to follow, such as a blank wall, focuses there once. A camera that cannot track keeps
+     * focusing once per tap, and the listener is not called.</p>
+     *
+     * <p>Following a subject reads the camera's frames, so it gives way to
+     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
+     * background, a {@link #applyFaceMask face mask} and a {@link #setPhotoMode photo mode}, and
+     * does not start while any of them runs.</p>
+     *
+     * @see #isSubjectTrackingSupported
+     */
+    @MainThread
+    public void setSubjectTrackingListener(@Nullable SubjectTrackingListener listener) {
+        if (postedToMainThread("setSubjectTrackingListener",
+                () -> setSubjectTrackingListener(listener))) {
+            return;
+        }
+        mSubjectTrackingListener = listener;
+        if (listener == null) {
+            mSubjectTracking.release();
+        } else if (isOpen()) {
+            mSubjectTracking.prepare();
+        }
+    }
+
+    /**
+     * Whether this camera can follow a subject.
+     *
+     * <p>Worth asking before offering tap-to-track: it needs a camera whose frames can be read
+     * and that can be told where to focus or meter, which most external cameras cannot.</p>
+     */
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return mCameraModule.isSubjectTrackingSupported();
+    }
+
+    /** The listener set by {@link #setSubjectTrackingListener}, for the tracker to report to. */
+    @Nullable
+    SubjectTrackingListener getSubjectTrackingListener() {
+        return mSubjectTrackingListener;
+    }
+
+    /** Focuses once on a point on this view, as a tap does when it is not following a subject. */
+    @MainThread
+    void focusAt(float x, float y) {
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (area(focusArea) != 0 && area(meteringArea) != 0) {
+            focus(focusArea, meteringArea);
+        }
+    }
+
+    /**
+     * Delays every picture and recording by some milliseconds, counting down on screen, as a
+     * camera's self-timer does; 0, the default, takes them at once.
+     *
+     * <p>A large number counts the last ten seconds down, one a second, in the middle of the
+     * preview; a longer delay shows the seconds left every five seconds until then. The numbers
+     * take their typeface and colour from the theme's {@code textAppearanceLarge}, or the
+     * {@code countdownTextAppearance} attribute. With the shutter sound on, each second ticks.
+     * An {@link OnCountdownListener} hears each second.</p>
+     *
+     * <p>A tap on the preview, {@link #cancelCapture()}, the camera closing or the view leaving
+     * the screen cancels the count, and the {@link OnCountdownListener} hears it, as does an
+     * {@link OnCaptureResultListener} the capture was asked for with, as a
+     * {@link CaptureResult.Failure}. A picture taken while recording is a snapshot of the
+     * recording, and is taken at once.</p>
+     */
+    @MainThread
+    public void setCaptureDelay(long delayMillis) {
+        if (postedToMainThread("setCaptureDelay", () -> setCaptureDelay(delayMillis))) {
+            return;
+        }
+        mCaptureDelayMillis = Math.max(0, delayMillis);
+    }
+
+    @MainThread
+    public long getCaptureDelay() {
+        return mCaptureDelayMillis;
+    }
+
+    /**
+     * Cancels a picture or recording that is counting down to its {@link #setCaptureDelay
+     * delay}, and tells the {@link OnCountdownListener}. Does nothing when nothing is counting
+     * down.
+     */
+    @MainThread
+    public void cancelCapture() {
+        if (postedToMainThread("cancelCapture", () -> cancelCapture())) {
+            return;
+        }
+        if (mDelayedCapture == null) {
+            return;
+        }
+        mDelayedCapture = null;
+        OnCaptureResultListener listener = mDelayedCaptureListener;
+        mDelayedCaptureListener = null;
+        mHandler.removeCallbacks(mCountdownTick);
+        if (mCountdown != null) {
+            mCountdown.clear();
+        }
+        Log.v(TAG, "Cancelled a delayed capture");
+        if (mOnCountdownListener != null) {
+            mOnCountdownListener.onCountdownCancelled();
+        }
+        if (listener != null) {
+            listener.onCaptureResult(new CaptureResult.Failure(
+                    new CameraError.Cancelled("The countdown was cancelled")));
+        }
+    }
+
+    /** Hears each second of a delayed capture's count, and its cancelling. */
+    @MainThread
+    public void setOnCountdownListener(@Nullable OnCountdownListener listener) {
+        if (postedToMainThread("setOnCountdownListener",
+                () -> setOnCountdownListener(listener))) {
+            return;
+        }
+        mOnCountdownListener = listener;
+    }
+
+    /** Whether a capture is counting down to its delay. */
+    boolean isCountingDown() {
+        return mDelayedCapture != null;
+    }
+
+    /**
+     * Starts the countdown for a capture, when there is a delay, or cancels the one running.
+     *
+     * @param listener the capture's own listener, if it has one, which hears it come to nothing
+     *     when the count is cancelled
+     * @return whether the capture is taken care of, so it is not to be taken now
+     */
+    private boolean countDownFirst(boolean isVideo, @Nullable OnCaptureResultListener listener,
+            @NonNull Runnable capture) {
+        if (mDelayedCapture != null) {
+            // Asking again while it counts is how a self-timer is stopped.
+            cancelCapture();
+            if (listener != null) {
+                // This call took nothing, so its own listener hears that too.
+                listener.onCaptureResult(new CaptureResult.Failure(
+                        new CameraError.Cancelled("The call cancelled a countdown")));
+            }
+            return true;
+        }
+        if (mCaptureDelayMillis <= 0 || (!isVideo && isRecording())) {
+            return false;
+        }
+        mDelayedCapture = capture;
+        mDelayedCaptureIsVideo = isVideo;
+        mDelayedCaptureListener = listener;
+        mCaptureAtMillis = SystemClock.uptimeMillis() + mCaptureDelayMillis;
+        mShownFirstCount = false;
+        onCountdownTick();
+        return true;
+    }
+
+    /**
+     * Counts down one second: reports it, shows and ticks it where it is to be shown, and comes
+     * back at the next whole second left. At none left, takes the capture.
+     */
+    private void onCountdownTick() {
+        Runnable capture = mDelayedCapture;
+        if (capture == null) {
+            return;
+        }
+        long remaining = mCaptureAtMillis - SystemClock.uptimeMillis();
+        if (remaining <= 0) {
+            mDelayedCapture = null;
+            mDelayedCaptureListener = null;
+            capture.run();
+            return;
+        }
+        int seconds = (int) ((remaining + 999) / 1000);
+        if (mOnCountdownListener != null) {
+            mOnCountdownListener.onCountdown(remaining);
+        }
+        if (mDelayedCapture != capture) {
+            // The listener cancelled it.
+            return;
+        }
+        if (isCountShown(seconds, !mShownFirstCount)) {
+            mShownFirstCount = true;
+            if (mCountdown != null) {
+                mCountdown.show(seconds);
+            }
+        }
+        mCameraModule.onCountdownTick();
+        mHandler.postDelayed(mCountdownTick, remaining - (seconds - 1) * 1000L);
+    }
+
+    /**
+     * Whether a number of seconds left is shown: every one of the last ten, every fifth before
+     * that, and the first, whatever it is, so the count starts on screen.
+     */
+    static boolean isCountShown(int seconds, boolean first) {
+        return first || seconds <= COUNT_EVERY_SECOND_BELOW || seconds % COUNT_STEP_SECONDS == 0;
+    }
+
+    /**
+     * Whether to draw a grid over the preview, two lines each way that divide what the user sees
+     * of it into thirds. Off by default.
+     *
+     * <p>The lines are the theme's {@code colorControlNormal}, 1dp wide, over a faint shadow so
+     * they show on a bright scene too. The {@code gridColor} and {@code gridLineWidth} attributes
+     * change them.</p>
+     */
+    @MainThread
+    public void setGridEnabled(boolean enabled) {
+        mGridEnabled = enabled;
+        if (mGrid != null) {
+            mGrid.setShown(enabled);
+        }
+    }
+
+    @MainThread
+    public boolean isGridEnabled() {
+        return mGridEnabled;
+    }
+
+    /**
+     * Whether to show a level over the preview. Off by default.
+     *
+     * <p>Held nearly upright, in portrait or landscape, a thin ring sits in the middle of the
+     * preview, with a line across it that follows the horizon as the phone rolls, fixed marks
+     * either side, and a ladder of dashes for how far the camera points up or down. Within a
+     * degree of level the line settles on the marks and lights up, and the phone ticks once if
+     * the user has touch feedback on. The dash nearest the camera's pitch lights in a guide
+     * colour, and within a degree of pointing level the middle of the ladder lights instead,
+     * whatever the roll. Rolled past 10 degrees it fades out with the roll. Pointed at the floor
+     * or the ceiling, a dot marks straight down (or up) inside the ring; within a degree of flat
+     * it drops into a small target in the middle and lights up, with the same tick. At other
+     * angles it fades away. It reads the phone's motion sensors only while it can be seen.</p>
+     *
+     * <p>The lines are white, lit amber once aligned, and the guide is green. Amber rather
+     * than the theme's accent, because aligned is a status an accent can't carry: a green one
+     * is lost beside the guide, a red one reads as an error, a blue one as information. The
+     * {@code levelColor}, {@code levelActivatedColor} and {@code levelGuideColor} attributes
+     * change them.</p>
+     */
+    @MainThread
+    public void setLevelEnabled(boolean enabled) {
+        mLevelEnabled = enabled;
+        if (mLevel != null) {
+            mLevel.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @MainThread
+    public boolean isLevelEnabled() {
+        return mLevelEnabled;
     }
 
     /**
@@ -2830,11 +4502,16 @@ public class CameraView extends FrameLayout {
      *
      * <p>Some countries require these sounds, and there they play whatever this is set to.</p>
      */
+    @MainThread
     public void setShutterSoundEnabled(boolean enabled) {
+        if (postedToMainThread("setShutterSoundEnabled", () -> setShutterSoundEnabled(enabled))) {
+            return;
+        }
         mCameraModule.setShutterSoundEnabled(enabled);
     }
 
     /** Returns whether the camera's sounds are wanted. */
+    @MainThread
     public boolean isShutterSoundEnabled() {
         return mCameraModule.isShutterSoundEnabled();
     }
@@ -2846,11 +4523,16 @@ public class CameraView extends FrameLayout {
      * <p>Where a shutter sound is required this one counts, and plays just as the click would.
      * </p>
      */
+    @MainThread
     public void setShutterSound(@RawRes int soundRes) {
+        if (postedToMainThread("setShutterSound", () -> setShutterSound(soundRes))) {
+            return;
+        }
         mCameraModule.setShutterSound(soundRes);
     }
 
     /** Returns the app's own shutter sound, or 0 for the platform's click. */
+    @MainThread
     @RawRes
     public int getShutterSound() {
         return mCameraModule.getShutterSound();
@@ -2859,13 +4541,18 @@ public class CameraView extends FrameLayout {
     /**
      * Sets the active flash strategy.
      */
+    @MainThread
     public void setFlash(Flash flashMode) {
+        if (postedToMainThread("setFlash", () -> setFlash(flashMode))) {
+            return;
+        }
         mCameraModule.setFlash(flashMode);
     }
 
     /**
      * Gets the active flash strategy.
      */
+    @MainThread
     public Flash getFlash() {
         return mCameraModule.getFlash();
     }
@@ -2873,21 +4560,28 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if the camera supports flash.
      */
+    @MainThread
     public boolean hasFlash() {
         return mCameraModule.hasFlash();
     }
 
     /** Sets the requested video dynamic range. */
+    @MainThread
     public void setDynamicRange(DynamicRange dynamicRange) {
+        if (postedToMainThread("setDynamicRange", () -> setDynamicRange(dynamicRange))) {
+            return;
+        }
         mCameraModule.setDynamicRange(dynamicRange);
     }
 
     /** Returns the requested video dynamic range. */
+    @MainThread
     public DynamicRange getDynamicRange() {
         return mCameraModule.getDynamicRange();
     }
 
     /** Returns whether the active backend and lens support the requested dynamic range. */
+    @MainThread
     public boolean isDynamicRangeSupported(DynamicRange dynamicRange) {
         return mCameraModule.isDynamicRangeSupported(dynamicRange);
     }
@@ -2898,7 +4592,7 @@ public class CameraView extends FrameLayout {
      * to decide.
      */
     @VisibleForTesting
-    @UiThread
+    @MainThread
     boolean isHdrPreviewSupported() {
         return mCameraModule.isHdrPreviewSupported();
     }
@@ -2911,14 +4605,20 @@ public class CameraView extends FrameLayout {
      *     ordinary pictures.
      */
     @Deprecated
+    @MainThread
     public void setExtension(Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
+        if (postedToMainThread("setExtension", () -> setExtension(extension))) {
+            return;
+        }
         if (extension != Extension.NONE && extension.photoMode != getPhotoMode()) {
             String busy = whatAPhotoModeWaitsFor();
             if (busy != null) {
                 Log.w(TAG, "A photo mode cannot be set while " + busy);
                 return;
             }
+            // Tracking reads frames, which a photo mode's camera does not hand out.
+            mSubjectTracking.release();
         }
         mCameraModule.setExtension(extension);
     }
@@ -2929,6 +4629,7 @@ public class CameraView extends FrameLayout {
      * @deprecated Use {@link #getPhotoMode}.
      */
     @Deprecated
+    @MainThread
     public Extension getExtension() {
         return Extension.fromPhotoMode(getPhotoMode());
     }
@@ -2940,6 +4641,7 @@ public class CameraView extends FrameLayout {
      * @deprecated Use {@link #isPhotoModeSupported}.
      */
     @Deprecated
+    @MainThread
     public boolean isExtensionSupported(Extension extension) {
         return mCameraModule.isExtensionSupported(extension);
     }
@@ -2978,7 +4680,9 @@ public class CameraView extends FrameLayout {
      *     <li>{@link #startRecording} fails, calling {@link OnVideoCapturedListener#onFailure()};
      *     </li>
      *     <li>{@link #startFrameAnalysis}, {@link #enterBarcodeScanner},
-     *     {@link #enterBackgroundReplacement} and {@link #startPanorama} return false;</li>
+     *     {@link #enterBackgroundReplacement}, {@link #applyFaceMask} and {@link #startPanorama}
+     *     return false, and a tap focuses once rather than
+     *     {@link #setSubjectTrackingListener following a subject};</li>
      *     <li>{@link #stream} throws, and a {@link #startBurst burst} finishes at once with no
      *     pictures;</li>
      *     <li>the flash never fires, and the torch, low-light boost and stabilization stay off,
@@ -2991,8 +4695,9 @@ public class CameraView extends FrameLayout {
      * </ul>
      *
      * <p>Setting a mode is refused, and changes nothing, while one of those is already running:
-     * a recording, a stream, frame analysis, a barcode scan, a background replacement, a burst or
-     * a panorama. Turning the mode off is never refused.</p>
+     * a recording, a stream, frame analysis, a barcode scan, a background replacement, a face
+     * mask, a burst or a panorama. A subject being followed is let go. Turning the mode off is
+     * never refused.</p>
      *
      * <p>A mode can take longer to capture than an ordinary picture: a night mode combines
      * frames over a second or more, so the phone should be held still until
@@ -3002,14 +4707,20 @@ public class CameraView extends FrameLayout {
      * @param photoMode the mode, or {@link PhotoMode#NONE}
      * @throws IllegalArgumentException for a number that is not a {@link PhotoMode}
      */
+    @MainThread
     public void setPhotoMode(@PhotoMode int photoMode) {
         checkPhotoMode(photoMode);
+        if (postedToMainThread("setPhotoMode", () -> setPhotoMode(photoMode))) {
+            return;
+        }
         if (photoMode != PhotoMode.NONE && photoMode != getPhotoMode()) {
             String busy = whatAPhotoModeWaitsFor();
             if (busy != null) {
                 Log.w(TAG, "A photo mode cannot be set while " + busy);
                 return;
             }
+            // Tracking reads frames, which a photo mode's camera does not hand out.
+            mSubjectTracking.release();
         }
         mCameraModule.setPhotoMode(photoMode);
     }
@@ -3019,6 +4730,7 @@ public class CameraView extends FrameLayout {
      * {@link #setPhotoMode}.
      */
     @PhotoMode
+    @MainThread
     public int getPhotoMode() {
         return mCameraModule.getPhotoMode();
     }
@@ -3028,6 +4740,7 @@ public class CameraView extends FrameLayout {
      * processing or the library's. Cameras on one device can differ, so read it once the camera
      * has opened, and again after a lens switch. {@link PhotoMode#NONE} is always supported.
      */
+    @MainThread
     public boolean isPhotoModeSupported(@PhotoMode int photoMode) {
         return photoMode >= PhotoMode.NONE && photoMode <= LAST_PHOTO_MODE
                 && mCameraModule.isPhotoModeSupported(photoMode);
@@ -3039,6 +4752,7 @@ public class CameraView extends FrameLayout {
      * camera has opened, and again after a lens switch.
      */
     @NonNull
+    @MainThread
     public List<Integer> getSupportedPhotoModes() {
         List<Integer> photoModes = new ArrayList<>();
         for (int photoMode = PhotoMode.NONE; photoMode <= LAST_PHOTO_MODE; photoMode++) {
@@ -3059,6 +4773,9 @@ public class CameraView extends FrameLayout {
         }
         if (mReplacingBackground) {
             return "the background is replaced";
+        }
+        if (mFaceMask != null) {
+            return "a face mask is shown";
         }
         if (isReadingFrames() || mCameraModule.hasCallerStreams()) {
             return "frames are analyzed or streamed";
@@ -3089,7 +4806,11 @@ public class CameraView extends FrameLayout {
      * a recording the change waits: the recording keeps the setting it started with, and the
      * change applies once the recording ends.</p>
      */
+    @MainThread
     public void setStabilizationEnabled(boolean enabled) {
+        if (postedToMainThread("setStabilizationEnabled", () -> setStabilizationEnabled(enabled))) {
+            return;
+        }
         mCameraModule.setStabilizationEnabled(enabled);
     }
 
@@ -3098,6 +4819,7 @@ public class CameraView extends FrameLayout {
      * camera that cannot steady: one switched to after it was turned on, or one opened after it
      * was asked for. See {@link #setStabilizationEnabled}.
      */
+    @MainThread
     public boolean isStabilizationEnabled() {
         return mCameraModule.isStabilizationEnabled();
     }
@@ -3106,8 +4828,42 @@ public class CameraView extends FrameLayout {
      * Returns whether the active camera can steady either the preview or a recording. Cameras on
      * one device can differ, so read it once the camera has opened, and again after a lens switch.
      */
+    @MainThread
     public boolean isStabilizationSupported() {
         return mCameraModule.isStabilizationSupported();
+    }
+
+    /**
+     * Records time-lapses: how many times faster than real time a recording plays back, where 1,
+     * the default, records normally.
+     *
+     * <p>Above 1, a recording keeps one frame in every {@code speed} and plays them back at the
+     * normal frame rate, so a minute recorded at 30 plays for two seconds. It has no sound, since
+     * sound sped up that far is noise. A maximum duration is the length of the video, not the time
+     * it took to record.</p>
+     *
+     * <p>Read when a recording starts, so a change waits for the next one. A camera that cannot
+     * keep one frame in many reports the recording as a failure rather than recording it at the
+     * normal speed, and so does a recording asked to be slow motion as well, with
+     * {@link #setSlowMotionFrameRate}.</p>
+     */
+    @MainThread
+    public void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            // Checked before posting, so the caller hears of the mistake.
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        if (postedToMainThread("setTimeLapseSpeed", () -> setTimeLapseSpeed(speed))) {
+            return;
+        }
+        mCameraModule.setTimeLapseSpeed(speed);
+    }
+
+    /** Returns how many times faster than real time the next recording plays back. */
+    @MainThread
+    @IntRange(from = 1)
+    public int getTimeLapseSpeed() {
+        return mCameraModule.getTimeLapseSpeed();
     }
 
     /**
@@ -3133,14 +4889,19 @@ public class CameraView extends FrameLayout {
      * <p>Changing it reconfigures the camera, which can interrupt the preview for a moment. During
      * a recording the change waits until the recording ends.</p>
      */
+    @MainThread
     public void setMotionPhotoEnabled(boolean enabled) {
-        runOnMainThread(() -> mCameraModule.setMotionPhotoEnabled(enabled));
+        if (postedToMainThread("setMotionPhotoEnabled", () -> setMotionPhotoEnabled(enabled))) {
+            return;
+        }
+        mCameraModule.setMotionPhotoEnabled(enabled);
     }
 
     /**
      * Returns whether motion photos are turned on. It reports the request, so it can be true on a
      * camera that cannot take them. See {@link #setMotionPhotoEnabled}.
      */
+    @MainThread
     public boolean isMotionPhotoEnabled() {
         return mCameraModule.isMotionPhotoEnabled();
     }
@@ -3149,6 +4910,7 @@ public class CameraView extends FrameLayout {
      * Returns whether the active camera can take motion photos. Cameras on one device can differ,
      * so read it once the camera has opened, and again after a lens switch.
      */
+    @MainThread
     public boolean isMotionPhotoSupported() {
         return mCameraModule.isMotionPhotoSupported();
     }
@@ -3184,7 +4946,12 @@ public class CameraView extends FrameLayout {
      * @param exposureCompensation the index, where 0 is the exposure the camera would choose by
      *     itself
      */
+    @MainThread
     public void setExposureCompensation(int exposureCompensation) {
+        if (postedToMainThread("setExposureCompensation",
+                () -> setExposureCompensation(exposureCompensation))) {
+            return;
+        }
         mCameraModule.setExposureCompensation(exposureCompensation);
     }
 
@@ -3197,6 +4964,7 @@ public class CameraView extends FrameLayout {
      * camera that can. Multiply it by {@link #getExposureCompensationStep()} for the shift in EV.
      * See {@link #setExposureCompensation}.</p>
      */
+    @MainThread
     public int getExposureCompensation() {
         return mCameraModule.getExposureCompensation();
     }
@@ -3210,6 +4978,7 @@ public class CameraView extends FrameLayout {
      * <p>Read it once the camera has opened, and again after a lens switch. See
      * {@link #setExposureCompensation}.</p>
      */
+    @MainThread
     public int getMinExposureCompensation() {
         return mCameraModule.getMinExposureCompensation();
     }
@@ -3223,6 +4992,7 @@ public class CameraView extends FrameLayout {
      * <p>Read it once the camera has opened, and again after a lens switch. See
      * {@link #setExposureCompensation}.</p>
      */
+    @MainThread
     public int getMaxExposureCompensation() {
         return mCameraModule.getMaxExposureCompensation();
     }
@@ -3239,6 +5009,7 @@ public class CameraView extends FrameLayout {
      * <p>The step belongs to the active camera, so read it once the camera has opened, and again
      * after a lens switch: two cameras on one device can step differently.</p>
      */
+    @MainThread
     public float getExposureCompensationStep() {
         return mCameraModule.getExposureCompensationStep();
     }
@@ -3251,6 +5022,7 @@ public class CameraView extends FrameLayout {
      * <p>Cameras on one device can differ, so read it once the camera has opened, and again after
      * a lens switch.</p>
      */
+    @MainThread
     public boolean isExposureCompensationSupported() {
         return mCameraModule.isExposureCompensationSupported();
     }
@@ -3272,7 +5044,11 @@ public class CameraView extends FrameLayout {
      * <p>The torch and low-light boost cannot be on together, since each takes over the camera's
      * automatic exposure, so turning the torch on turns low-light boost off.</p>
      */
+    @MainThread
     public void setTorchEnabled(boolean enabled) {
+        if (postedToMainThread("setTorchEnabled", () -> setTorchEnabled(enabled))) {
+            return;
+        }
         mCameraModule.setTorchEnabled(enabled);
     }
 
@@ -3281,6 +5057,7 @@ public class CameraView extends FrameLayout {
      * torch is dark: before the camera opens, or on a lens without a flash that was switched to
      * after it was lit. See {@link #setTorchEnabled}.
      */
+    @MainThread
     public boolean isTorchEnabled() {
         return mCameraModule.isTorchEnabled();
     }
@@ -3298,7 +5075,11 @@ public class CameraView extends FrameLayout {
      * <p>Low-light boost and the torch cannot be on together, since each takes over the camera's
      * automatic exposure, so turning low-light boost on turns the torch off.</p>
      */
+    @MainThread
     public void setLowLightBoostEnabled(boolean enabled) {
+        if (postedToMainThread("setLowLightBoostEnabled", () -> setLowLightBoostEnabled(enabled))) {
+            return;
+        }
         mCameraModule.setLowLightBoostEnabled(enabled);
     }
 
@@ -3307,6 +5088,7 @@ public class CameraView extends FrameLayout {
      * camera without it: one switched to after it was turned on, or one opened after it was asked
      * for. See {@link #setLowLightBoostEnabled}.
      */
+    @MainThread
     public boolean isLowLightBoostEnabled() {
         return mCameraModule.isLowLightBoostEnabled();
     }
@@ -3315,10 +5097,12 @@ public class CameraView extends FrameLayout {
      * Returns whether the active camera offers low-light boost. Cameras on one device can differ,
      * so read it once the camera has opened, and again after a lens switch.
      */
+    @MainThread
     public boolean isLowLightBoostSupported() {
         return mCameraModule.isLowLightBoostSupported();
     }
 
+    @MainThread
     protected int getRelativeCameraOrientation() {
         return mCameraModule.getRelativeCameraOrientation();
     }
@@ -3326,6 +5110,25 @@ public class CameraView extends FrameLayout {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
+        // The preview fills its texture view, cropped to it, so that is what the user sees of it.
+        if (mCountdown != null) {
+            mCountdown.setArea(mCameraView.getLeft() - mCountdown.getLeft(),
+                    mCameraView.getTop() - mCountdown.getTop(),
+                    mCameraView.getRight() - mCountdown.getLeft(),
+                    mCameraView.getBottom() - mCountdown.getTop());
+        }
+        if (mGrid != null) {
+            mGrid.setArea(mCameraView.getLeft() - mGrid.getLeft(),
+                    mCameraView.getTop() - mGrid.getTop(),
+                    mCameraView.getRight() - mGrid.getLeft(),
+                    mCameraView.getBottom() - mGrid.getTop());
+        }
+        if (mLevel != null) {
+            mLevel.setArea(mCameraView.getLeft() - mLevel.getLeft(),
+                    mCameraView.getTop() - mLevel.getTop(),
+                    mCameraView.getRight() - mLevel.getLeft(),
+                    mCameraView.getBottom() - mLevel.getTop());
+        }
         if (changed) {
             // The transform is re-aimed on every pass, so the preview keeps showing the scene at
             // the right shape throughout. Reconfiguring the camera waits: a resize arrives as a
@@ -3338,7 +5141,11 @@ public class CameraView extends FrameLayout {
     }
 
     /** Re-aims the preview at the bounds of a layout pass. Called for every one that changed. */
+    @MainThread
     protected void onLayoutChanged() {
+        if (postedToMainThread("onLayoutChanged", () -> onLayoutChanged())) {
+            return;
+        }
         mCameraModule.onLayoutChanged();
     }
 
@@ -3348,7 +5155,11 @@ public class CameraView extends FrameLayout {
      * <p>Called once {@link #LAYOUT_SETTLE_DELAY_MILLIS} has passed with no further change, so a
      * resize costs one reconfiguration rather than one per layout pass.</p>
      */
+    @MainThread
     protected void onLayoutSettled() {
+        if (postedToMainThread("onLayoutSettled", () -> onLayoutSettled())) {
+            return;
+        }
         mCameraModule.onLayoutSettled();
     }
 
@@ -3358,9 +5169,20 @@ public class CameraView extends FrameLayout {
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);
+        cancelCapture();
         mShutterKeys.cancel();
         // The window outlives the view, and should not stay in HDR on its behalf.
         mHdrStreams.reset();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        // Leaving the app hides the window, and a capture of a scene nobody is framing is not
+        // wanted.
+        if (visibility != VISIBLE) {
+            cancelCapture();
+        }
     }
 
     @Override
@@ -3464,11 +5286,16 @@ public class CameraView extends FrameLayout {
      * Bluetooth selfie remote, which sends volume up. Off by default, because it takes the keys
      * from the system's volume control while the view has them.
      */
+    @MainThread
     public void setVolumeKeysEnabled(boolean enabled) {
+        if (postedToMainThread("setVolumeKeysEnabled", () -> setVolumeKeysEnabled(enabled))) {
+            return;
+        }
         mVolumeKeysEnabled = enabled;
     }
 
     /** Whether the volume keys work the shutter. See {@link #setVolumeKeysEnabled}. */
+    @MainThread
     public boolean isVolumeKeysEnabled() {
         return mVolumeKeysEnabled;
     }
@@ -3477,11 +5304,16 @@ public class CameraView extends FrameLayout {
      * Chooses what holding a shutter key, or the stylus's button, does: {@link KeyHoldAction#RECORD}
      * by default, as on Pixel cameras, or {@link KeyHoldAction#BURST}, as on Samsung's.
      */
+    @MainThread
     public void setKeyHoldAction(@NonNull KeyHoldAction action) {
+        if (postedToMainThread("setKeyHoldAction", () -> setKeyHoldAction(action))) {
+            return;
+        }
         mKeyHoldAction = action;
     }
 
     /** What holding a shutter key does. See {@link #setKeyHoldAction}. */
+    @MainThread
     @NonNull
     public KeyHoldAction getKeyHoldAction() {
         return mKeyHoldAction;
@@ -3528,7 +5360,7 @@ public class CameraView extends FrameLayout {
                         return false;
                     }
                     mKeyHoldInProgress = KeyHoldAction.RECORD;
-                    recordTo(newCaptureFile(getContext(), ".mp4"));
+                    recordTo(newCaptureFile(getContext(), ".mp4"), null);
                     return true;
                 case BURST:
                     mKeyHoldInProgress = KeyHoldAction.BURST;
@@ -3627,6 +5459,17 @@ public class CameraView extends FrameLayout {
         if (mPanoramaSession == null) {
             mScaleDetector.onTouchEvent(event);
         }
+        // Read before the pinch below returns early, since a second finger is what tells a pinch
+        // from a swipe.
+        Gesture gesture = mPreviewGestures.onTouchEvent(event, getHeight(),
+                mEnabledGestures.contains(Gesture.SWIPE_VERTICAL),
+                mEnabledGestures.contains(Gesture.DOUBLE_TAP));
+        if (gesture == Gesture.DOUBLE_TAP) {
+            // The second tap is the gesture's, and neither clicks nor focuses. The first did both.
+            mHandler.removeCallbacks(mLongPressRunnable);
+            dispatchGesture(gesture);
+            return true;
+        }
         if (event.getPointerCount() == 2 && isPinchToZoomEnabled() && isZoomSupported()) {
             return true;
         }
@@ -3650,21 +5493,38 @@ public class CameraView extends FrameLayout {
                 break;
             case MotionEvent.ACTION_UP:
                 mHandler.removeCallbacks(mLongPressRunnable);
-                if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent) {
+                if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent
+                        && isCountingDown()) {
+                    // While a capture counts down, a tap on the preview stops it.
+                    cancelCapture();
+                } else if (!movedBeyondTouchSlop(event) && !mIsLongPressMotionEvent) {
+                    if (mBarcodeHighlight != null
+                            && mBarcodeHighlight.onTap(event.getX(), event.getY())) {
+                        // A tap on a code, or beside a lifted one, is the highlight's.
+                        break;
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
-                    } else {
-                        Rect focusArea = meteringArea(event.getX(), event.getY(), 1f);
-                        Rect meteringArea = meteringArea(event.getX(), event.getY(), 1.5f);
-                        if (area(focusArea) != 0 && area(meteringArea) != 0) {
-                            focus(focusArea, meteringArea);
-                        }
+                    } else if (mSubjectTrackingListener == null || isRecording()
+                            || !mSubjectTracking.start(event.getX(), event.getY())) {
+                        focusAt(event.getX(), event.getY());
                     }
                 }
                 break;
         }
+        if (gesture != null) {
+            dispatchGesture(gesture);
+        }
         return true;
+    }
+
+    /** Tells the app's listener about a gesture it turned on. */
+    private void dispatchGesture(@NonNull Gesture gesture) {
+        OnGestureListener listener = mOnGestureListener;
+        if (listener != null) {
+            listener.onGesture(gesture);
+        }
     }
 
     private boolean movedBeyondTouchSlop(MotionEvent event) {
@@ -3683,21 +5543,105 @@ public class CameraView extends FrameLayout {
     /** The area a camera should focus or meter on for a touch at this point on the view. */
     private Rect meteringArea(float x, float y, float coefficient) {
         return TransformMath.meteringArea(x, y, getWidth(), getHeight(),
-                getRelativeCameraOrientation(), coefficient);
+                mCameraModule.getAreaOrientation(), coefficient);
     }
 
     /**
      * When enabled, the user can pinch the camera to zoom in/out.
      */
+    @MainThread
     public void setPinchToZoomEnabled(boolean enabled) {
+        if (postedToMainThread("setPinchToZoomEnabled", () -> setPinchToZoomEnabled(enabled))) {
+            return;
+        }
         mIsPinchToZoomEnabled = enabled;
     }
 
     /**
      * @return True if pinch to zoom is enabled.
      */
+    @MainThread
     public boolean isPinchToZoomEnabled() {
         return mIsPinchToZoomEnabled;
+    }
+
+    /**
+     * A gesture on the preview that the camera apps people know respond to, reported to an
+     * {@link OnGestureListener} once {@link #setGestureEnabled} turns it on. The view does nothing
+     * with one itself: what it does is the app's to choose, such as {@link #toggleCamera()}.
+     */
+    public enum Gesture {
+        /**
+         * A swipe up or down across the preview, at least a tenth of its height and mostly
+         * vertical. Samsung's camera switches between the front and back cameras on it.
+         */
+        SWIPE_VERTICAL(0),
+        /**
+         * Two taps in quick succession at about the same place. Instagram and Snapchat switch
+         * cameras on it. The first tap still focuses, or clicks, as a tap does; the second only
+         * reports the gesture.
+         */
+        DOUBLE_TAP(1);
+
+        /** Stable saved-state identifier, a bit in the mask {@link #toMask} makes. */
+        private final int id;
+
+        Gesture(int id) {
+            this.id = id;
+        }
+
+        /** The gestures as a mask, one bit per {@link #id}, for saved state. */
+        static int toMask(@NonNull Set<Gesture> gestures) {
+            int mask = 0;
+            for (Gesture gesture : gestures) {
+                mask |= 1 << gesture.id;
+            }
+            return mask;
+        }
+
+        /** Whether the mask {@link #toMask} made has this gesture in it. */
+        static boolean inMask(int mask, @NonNull Gesture gesture) {
+            return (mask & (1 << gesture.id)) != 0;
+        }
+    }
+
+    /** Hears the gestures {@link #setGestureEnabled} turned on. */
+    public interface OnGestureListener {
+        /** Called on the main thread as a gesture finishes, as the finger lifts. */
+        @MainThread
+        void onGesture(@NonNull Gesture gesture);
+    }
+
+    /**
+     * Turns a gesture on or off. Each is off until turned on, and one that is off leaves the
+     * touches it would use to tap-to-focus, pinch-to-zoom and clicks exactly as before. Gestures
+     * are not reported while a capture waits for confirmation.
+     */
+    @MainThread
+    public void setGestureEnabled(@NonNull Gesture gesture, boolean enabled) {
+        if (postedToMainThread("setGestureEnabled", () -> setGestureEnabled(gesture, enabled))) {
+            return;
+        }
+        if (enabled) {
+            mEnabledGestures.add(gesture);
+        } else {
+            mEnabledGestures.remove(gesture);
+        }
+    }
+
+    /** Whether a gesture is on. See {@link #setGestureEnabled}. */
+    @MainThread
+    public boolean isGestureEnabled(@NonNull Gesture gesture) {
+        return mEnabledGestures.contains(gesture);
+    }
+
+    /** Sets the listener the gestures turned on with {@link #setGestureEnabled} are reported to. */
+    @MainThread
+    public void setOnGestureListener(@Nullable OnGestureListener listener) {
+        if (postedToMainThread("setOnGestureListener", () -> setOnGestureListener(listener))) {
+            return;
+        }
+        mOnGestureListener = listener;
     }
 
     /**
@@ -3707,6 +5651,7 @@ public class CameraView extends FrameLayout {
      * several lenses the camera switches between them as the ratio crosses from one to the next,
      * so the whole range is one smooth zoom.</p>
      */
+    @MainThread
     public void setZoomRatio(float zoomRatio) {
         setZoomRatio(zoomRatio, false /* animate */);
     }
@@ -3721,8 +5666,11 @@ public class CameraView extends FrameLayout {
      * a lens switch stops it where it is; closing the camera lands it on the ratio it was heading
      * for. Before the camera is open there is nothing to watch, so the zoom is set at once.</p>
      */
-    @UiThread
+    @MainThread
     public void setZoomRatio(float zoomRatio, boolean animate) {
+        if (postedToMainThread("setZoomRatio", () -> setZoomRatio(zoomRatio, animate))) {
+            return;
+        }
         if (!(zoomRatio > 0f) || Float.isInfinite(zoomRatio)) {
             Log.w(TAG, "Ignoring a zoom ratio of " + zoomRatio);
             return;
@@ -3787,16 +5735,19 @@ public class CameraView extends FrameLayout {
     }
 
     /** The current zoom. See {@link #setZoomRatio}. */
+    @MainThread
     public float getZoomRatio() {
         return mCameraModule.getZoomRatio();
     }
 
     /** The widest the camera can see: below 1 on a phone with an ultra-wide lens, otherwise 1. */
+    @MainThread
     public float getMinZoomRatio() {
         return mCameraModule.getMinZoomRatio();
     }
 
     /** The furthest the camera can zoom in, or 1 if it cannot zoom. */
+    @MainThread
     public float getMaxZoomRatio() {
         return mCameraModule.getMaxZoomRatio();
     }
@@ -3810,6 +5761,7 @@ public class CameraView extends FrameLayout {
      * where the main sensor can crop to it without upscaling. They belong to the lens in use, so
      * read them again after switching.</p>
      */
+    @MainThread
     @NonNull
     public List<ZoomPreset> getZoomPresets() {
         return ZoomPreset.of(mCameraModule.getZoomPresets(), Locale.getDefault());
@@ -3822,17 +5774,23 @@ public class CameraView extends FrameLayout {
      * the maximum at the top, on a log scale so that equal travel multiplies the zoom by the same
      * amount.</p>
      */
+    @MainThread
     public void setZoomLevel(int zoomLevel) {
+        if (postedToMainThread("setZoomLevel", () -> setZoomLevel(zoomLevel))) {
+            return;
+        }
         cancelZoomAnimation();
         mCameraModule.setZoomLevel(zoomLevel);
     }
 
     /** The current zoom, as a level. See {@link #setZoomLevel}. */
+    @MainThread
     public int getZoomLevel() {
         return mCameraModule.getZoomLevel();
     }
 
     /** The top of the zoom level scale, which is the same on every camera. */
+    @MainThread
     public int getMaxZoomLevel() {
         return mCameraModule.getMaxZoomLevel();
     }
@@ -3840,6 +5798,7 @@ public class CameraView extends FrameLayout {
     /**
      * @return True if the camera supports zooming.
      */
+    @MainThread
     public boolean isZoomSupported() {
         return mCameraModule.isZoomSupported();
     }
@@ -3849,12 +5808,17 @@ public class CameraView extends FrameLayout {
      * animated one, {@link #setZoomLevel}, a pinch, or a lens switch to a camera that cannot reach
      * the old zoom. This is what keeps preset buttons in step with a pinch.
      */
+    @MainThread
     public void setOnZoomChangedListener(@Nullable OnZoomChangedListener listener) {
+        if (postedToMainThread("setOnZoomChangedListener",
+                () -> setOnZoomChangedListener(listener))) {
+            return;
+        }
         mOnZoomChangedListener = listener;
     }
 
     /** Passes a zoom change on to the listener, unless it is the ratio last passed on. */
-    @UiThread
+    @MainThread
     void onZoomChanged(float zoomRatio) {
         if (zoomRatio == mLastReportedZoomRatio) {
             return;
@@ -3868,11 +5832,16 @@ public class CameraView extends FrameLayout {
     /**
      * Enables listening for image-related callbacks.
      */
+    @MainThread
     public void setOnImageCapturedListener(OnImageCapturedListener l) {
+        if (postedToMainThread("setOnImageCapturedListener", () -> setOnImageCapturedListener(l))) {
+            return;
+        }
         mOnImageCapturedListener = l;
         mCameraModule.setOnImageCapturedListener(l);
     }
 
+    @MainThread
     protected OnImageCapturedListener getOnImageCapturedListener() {
         return mOnImageCapturedListener;
     }
@@ -3880,11 +5849,16 @@ public class CameraView extends FrameLayout {
     /**
      * Enables listening for video-related callbacks.
      */
+    @MainThread
     public void setOnVideoCapturedListener(OnVideoCapturedListener l) {
+        if (postedToMainThread("setOnVideoCapturedListener", () -> setOnVideoCapturedListener(l))) {
+            return;
+        }
         mOnVideoCapturedListener = l;
         mCameraModule.setOnVideoCapturedListener(l);
     }
 
+    @MainThread
     protected OnVideoCapturedListener getOnVideoCapturedListener() {
         return mOnVideoCapturedListener;
     }
@@ -3892,10 +5866,16 @@ public class CameraView extends FrameLayout {
     /**
      * Enables listening for callbacks about the camera being opened or closed.
      */
+    @MainThread
     public void setOnCameraStateChangedListener(OnCameraStateChangedListener l) {
+        if (postedToMainThread("setOnCameraStateChangedListener",
+                () -> setOnCameraStateChangedListener(l))) {
+            return;
+        }
         mOnCameraStateChangedListener = l;
     }
 
+    @MainThread
     protected OnCameraStateChangedListener getOnCameraStateChangedListener() {
         return mOnCameraStateChangedListener;
     }
@@ -3916,7 +5896,14 @@ public class CameraView extends FrameLayout {
         /** A picture is showing in the preview, waiting for confirmPicture or rejectPicture. */
         void onImageConfirmation();
 
-        /** A picture from {@link CameraView#takePicture(File)} has been written to that file. */
+        /**
+         * A picture from {@link CameraView#takePicture(File)} has been written to that file.
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the file and its metadata.
+         */
+        @Deprecated
         default void onImageCaptured(File file) {}
 
         /**
@@ -3924,14 +5911,24 @@ public class CameraView extends FrameLayout {
          *
          * <p>Called once for each file filed. {@link PictureFormat#RAW_JPEG} files two, and this
          * hears the JPEG first and then the DNG, only once both are filed.</p>
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has every uri it was filed under.
          */
+        @Deprecated
         default void onImageSaved(@NonNull Uri uri) {}
 
         /**
          * The picture could not be taken, or could not be filed. A picture of two files that
          * loses either is filed as neither.
+         *
+         * @deprecated Take the picture with
+         *     {@link CameraView#takePicture(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Failure} says why it failed.
          */
-        void onFailure();
+        @Deprecated
+        default void onFailure() {}
     }
 
     /**
@@ -3942,15 +5939,15 @@ public class CameraView extends FrameLayout {
      */
     public interface OnBurstListener {
         /** A picture has been written into the directory the burst was given. */
-        @UiThread
+        @MainThread
         default void onBurstImageCaptured(@NonNull File file) {}
 
         /** A picture has been filed in the gallery. */
-        @UiThread
+        @MainThread
         default void onBurstImageSaved(@NonNull Uri uri) {}
 
         /** The burst is over, and count pictures arrived. Nothing more arrives after this. */
-        @UiThread
+        @MainThread
         void onBurstFinished(int count);
     }
 
@@ -3964,28 +5961,89 @@ public class CameraView extends FrameLayout {
         /** A video is playing in the preview, waiting for confirmVideo or rejectVideo. */
         void onVideoConfirmation();
 
-        /** A video from {@link CameraView#startRecording(File)} has been written to that file. */
+        /**
+         * A video from {@link CameraView#startRecording(File)} has been written to that file.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the file and its metadata.
+         */
+        @Deprecated
         default void onVideoCaptured(File file) {}
 
         /**
          * A video from {@link CameraView#startRecording()} has been filed in the gallery.
          * {@link VideoView#setUri(Uri)} plays it.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Success} has the uri it was filed under.
          */
+        @Deprecated
         default void onVideoSaved(@NonNull Uri uri) {}
 
-        /** The video could not be recorded, or could not be filed. */
-        void onFailure();
+        /**
+         * The video could not be recorded, or could not be filed.
+         *
+         * @deprecated Record the video with
+         *     {@link CameraView#startRecording(File, OnCaptureResultListener)}, whose
+         *     {@link CaptureResult.Failure} says why it failed.
+         */
+        @Deprecated
+        default void onFailure() {}
+    }
+
+    /**
+     * Hears what one picture or recording came to: a {@link CaptureResult.Success} or a
+     * {@link CaptureResult.Failure}. Handed to {@link CameraView#takePicture(File,
+     * OnCaptureResultListener)} and {@link CameraView#startRecording(File,
+     * OnCaptureResultListener)} and their gallery forms, and told exactly once for the capture it
+     * was handed with.
+     */
+    public interface OnCaptureResultListener {
+        /** Called once, on the main thread, when the capture is written or has failed. */
+        @MainThread
+        void onCaptureResult(@NonNull CaptureResult result);
+    }
+
+    /**
+     * Hears a picture or recording count down to its {@link CameraView#setCaptureDelay delay},
+     * on the main thread. Its own listener rather than methods on the capture listeners, which an
+     * app often implements both of in one class.
+     */
+    public interface OnCountdownListener {
+        /**
+         * A delayed picture or recording is counting down: called as it starts and then once a
+         * second, with how long is left.
+         */
+        @MainThread
+        void onCountdown(long remainingMillis);
+
+        /**
+         * A picture or recording counting down was cancelled before it was taken: by a tap on
+         * the preview, {@link CameraView#cancelCapture()}, asking for another capture,
+         * {@link CameraView#stopRecording()}, the camera closing, or the view leaving the screen.
+         */
+        @MainThread
+        default void onCountdownCancelled() {}
     }
 
     public interface OnCameraStateChangedListener {
         void onCameraOpened();
         void onCameraClosed();
+
+        /**
+         * A camera was plugged in or out, such as a USB webcam, while this one was open, so a
+         * lens picker can offer what {@link CameraView#hasCamera} says is there now.
+         */
+        @MainThread
+        default void onCamerasChanged() {}
     }
 
     /** Hears every change of zoom. See {@link #setOnZoomChangedListener}. */
     public interface OnZoomChangedListener {
         /** Called on the main thread, once per change. */
-        @UiThread
+        @MainThread
         void onZoomChanged(float zoomRatio);
     }
 

@@ -46,6 +46,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -139,6 +141,11 @@ public abstract class ICameraModule {
             Collections.synchronizedSet(new HashSet<VideoRecorder.SurfaceProvider>());
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
+    /**
+     * How many times faster than it happened the next recording plays, where 1 records normally.
+     * Read once when a recording starts. See {@link CameraView#setTimeLapseSpeed}.
+     */
+    private int mTimeLapseSpeed = 1;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /** Whether auto-exposure and auto white balance are held where they settled. */
@@ -184,6 +191,12 @@ public abstract class ICameraModule {
     private MotionPhotos mMotionPhotos;
 
     /**
+     * Carries the preview between the transforms of the sessions before and after a recording
+     * starts or stops. Touched on the main thread only.
+     */
+    private final PreviewTransition mPreviewTransition;
+
+    /**
      * Writes captures' ambient conditions one at a time, in order, on a thread that ends when
      * idle.
      */
@@ -198,6 +211,8 @@ public abstract class ICameraModule {
 
     public ICameraModule(CameraView view) {
         mView = view;
+        mPreviewTransition = new PreviewTransition(view::setTransform,
+                view.getResources().getInteger(android.R.integer.config_shortAnimTime));
     }
 
     public Context getContext() {
@@ -452,6 +467,20 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
+
+    /**
+     * Starts handing frames to a face tracker until {@link #stopFaceTracking}, starting again
+     * whenever the camera reopens or switches lens. The tracker stays the caller's to close.
+     *
+     * @return whether it started. False where this camera cannot hand out frames.
+     */
+    @RequiresPermission(Manifest.permission.CAMERA)
+    protected boolean startFaceTracking(@NonNull FaceTracker tracker) {
+        return false;
+    }
+
+    /** Stops handing frames to the face tracker. */
+    protected void stopFaceTracking() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return canvas(true /* counted */);
@@ -562,6 +591,27 @@ public abstract class ICameraModule {
         return mView.getSurfaceTexture();
     }
 
+    /**
+     * Sizes the preview's buffers for the stream this backend writes into them, and keeps that
+     * size when the view is resized, which would otherwise reset it to the view's size.
+     *
+     * @param owner the stream writing at this size, which alone can let it go again with
+     *     {@link #clearPreviewBufferSize}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void setPreviewBufferSize(@NonNull Object owner,
+            @NonNull SurfaceTexture texture, int width, int height) {
+        mView.setPreviewBufferSize(owner, texture, width, height);
+    }
+
+    /** Stops keeping the preview's buffers at {@code owner}'s size, once it no longer streams. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected final void clearPreviewBufferSize(@NonNull Object owner) {
+        mView.clearPreviewBufferSize(owner);
+    }
+
     protected Matrix getTransform(Matrix matrix) {
         return mView.getTransform(matrix);
     }
@@ -580,7 +630,49 @@ public abstract class ICameraModule {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mView.post(() -> setTransform(matrix));
         } else {
-            mView.setTransform(matrix);
+            mPreviewTransition.set(matrix);
+        }
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * <p>Like {@link #setTransform}, except that the transform of a session rebuilt to start or
+     * stop recording, announced with {@link #expectPreviewTransition}, is reached without the
+     * preview jumping. See {@link PreviewTransition}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, int bufferWidth, int bufferHeight) {
+        setPreviewTransform(matrix, null, bufferWidth, bufferHeight);
+    }
+
+    /**
+     * Shows the preview through a transform made for a camera buffer of the given size.
+     *
+     * @param equivalent the transform that shows, on this buffer, what the preview shows now,
+     *     when this buffer is another size than the one before it; null when that is not known
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void setPreviewTransform(@NonNull Matrix matrix, @Nullable Matrix equivalent,
+            int bufferWidth, int bufferHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(() -> setPreviewTransform(matrix, equivalent, bufferWidth, bufferHeight));
+        } else {
+            mPreviewTransition.show(matrix, equivalent, bufferWidth, bufferHeight,
+                    mView.getWidth(), mView.getHeight());
+        }
+    }
+
+    /**
+     * Says that the next preview transform comes from a session rebuilt to start or stop
+     * recording, so that it is held or glided to rather than snapped to.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected void expectPreviewTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mView.post(this::expectPreviewTransition);
+        } else {
+            mPreviewTransition.expect();
         }
     }
 
@@ -592,10 +684,40 @@ public abstract class ICameraModule {
      */
     public abstract void open();
 
-    /*
-     * Closes the camera.
+    /**
+     * Closes the camera, without losing a capture the camera has already started.
+     *
+     * <p>A close is not the user cancelling: it is an activity pausing, an app switch, or a lens
+     * toggle, any of which can land a moment after the shutter button. So every backend draws the
+     * same line, at the shutter:</p>
+     *
+     * <ul>
+     *   <li>A picture whose shutter has fired, which is the moment {@link #onShutter} reports, is
+     *       finished. The camera stays open, with its preview stopped, until the picture's frame
+     *       arrives, and is then released; the picture is saved and reported as usual. A camera
+     *       that never delivers the frame is given up on after
+     *       {@link #FINISH_PICTURE_TIMEOUT_MILLIS}, and the picture fails.</li>
+     *   <li>A picture whose shutter has not fired fails at once, through {@link #onImageFailed}.
+     *       It may still be metering for its flash, and finishing it would mean firing the flash
+     *       and holding the camera after the user has gone, for a frame the user never saw
+     *       exposed. An app that heard onShutter therefore always hears about the picture.</li>
+     *   <li>A recording is stopped and finalized before the camera goes, and reported as usual.
+     *   </li>
+     * </ul>
+     *
+     * <p>Opening again while a picture finishes takes effect once the picture is in, since the
+     * camera it would open may be the one still finishing.</p>
      */
     public abstract void close();
+
+    /**
+     * How long a closed camera keeps waiting for a picture it has already exposed.
+     *
+     * <p>A frame normally arrives within a second of its shutter, so this only bounds a camera
+     * that has stopped answering, which would otherwise hold the device open indefinitely.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected static final long FINISH_PICTURE_TIMEOUT_MILLIS = 10_000;
 
     /**
      * Takes a picture. Set a OnImageCapturedListener to be
@@ -761,7 +883,19 @@ public abstract class ICameraModule {
         });
     }
 
+    /**
+     * Reports a picture that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onImageFailed(CameraError)}.
+     */
+    @Deprecated
     public void onImageFailed() {
+        onImageFailed(new CameraError.Unknown("The picture failed"));
+    }
+
+    /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onImageFailed(@NonNull CameraError error) {
         // A picture that failed is not processed; a later one may have its name.
         synchronized (mPicturesToProcess) {
             mPicturesToProcess.clear();
@@ -770,7 +904,17 @@ public abstract class ICameraModule {
         if (motionPhotos != null) {
             motionPhotos.fail();
         }
-        mView.onImageFailed();
+        mView.onImageFailed(error);
+    }
+
+    /**
+     * The error for a capture asked of a camera that is not open: the missing camera permission,
+     * why the camera failed, or that the capture was called off while it is closed or opening.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError notOpenError(@NonNull String message) {
+        return mView.notOpenError(message);
     }
 
     /** Called as a picture is exposed: the click plays, and the listener hears of it. */
@@ -859,6 +1003,14 @@ public abstract class ICameraModule {
         }
     }
 
+    /**
+     * Called each second a delayed capture counts down: a tick, where the caller wants the
+     * camera's sounds. A tick is never required, so it is silent otherwise.
+     */
+    public void onCountdownTick() {
+        mSounds.playTick(getContext(), mShutterSoundEnabled);
+    }
+
     /** Called once the recorder has stopped, so the tone is not in the recording. */
     public void onRecordingStopped() {
         if (!playsSystemSounds()) {
@@ -943,8 +1095,218 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        attachAmbientConditions(Collections.singletonList(file),
+        List<MotionRecorder.Reading> motion = mMotion == null || file == null
+                ? null : mMotion.takeReadings();
+        if (motion == null || motion.isEmpty()) {
+            videoConfirmation(file).run();
+            return;
+        }
+        // The motion track is written off the thread the recording ended on, before the ambient
+        // conditions, and the view hears of the video once its file is finished. Where the track
+        // is timed from is read on the main thread's next turn: frames captured before the stop
+        // can still be queued there behind it, and the last of them is the video's last.
+        MotionRecorder recorder = mMotion;
+        Runnable confirmation = videoConfirmation(file);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
+            MOTION_WRITER.execute(() -> {
+                MotionRecorder.writeQuietly(file, motion, anchors);
+                onMainThread(confirmation);
+            });
+        });
+    }
+
+    /**
+     * Records the ambient conditions in a finished video and then shows it, as a task for the
+     * main thread, made apart from the writer's task that posts it so each runs on the thread it
+     * says.
+     */
+    @NonNull
+    private Runnable videoConfirmation(@Nullable File file) {
+        return () -> attachAmbientConditions(Collections.singletonList(file),
                 () -> mView.showVideoConfirmation(file));
+    }
+
+    /**
+     * Records the camera's motion with each video, or null before the first one. Volatile, as
+     * the camera's threads tell it of frames.
+     */
+    @Nullable
+    private volatile MotionRecorder mMotion;
+
+    /** Where every module writes a finished recording's motion track, one at a time. */
+    private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
+
+    /**
+     * The camera the video starting now is recorded through, which it says in its metadata:
+     * whether it faces the same way as the screen, or null before the first video.
+     */
+    @Nullable
+    private volatile Boolean mRecordingFront;
+
+    /**
+     * The lens the video starting now is recorded through, or null where the backend cannot
+     * say, which leaves its 35 mm equivalent focal length out of the video's metadata.
+     */
+    @Nullable
+    private volatile LensGeometry mRecordingLens;
+
+    /**
+     * Notes the camera and lens a video starting now is recorded through, for its metadata,
+     * before the backend reconfigures for it.
+     */
+    void noteRecordingCamera() {
+        mRecordingFront = isUsingFrontFacingCamera();
+        LensGeometry lens = null;
+        try {
+            lens = getLensGeometry();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to read the lens the recording is made through", e);
+        }
+        mRecordingLens = lens;
+    }
+
+    /**
+     * The active camera's lens: its focal length, the sensor area it covers and the zoom, as a
+     * recording's 35 mm equivalent focal length is worked out from, or null where the backend
+     * cannot say.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Nullable
+    protected LensGeometry getLensGeometry() {
+        return null;
+    }
+
+    /**
+     * Starts recording the gyroscope and accelerometer for a video that is starting now, in the
+     * axes of the camera recording it.
+     */
+    void startRecordingMotion() {
+        if (mMotion == null) {
+            mMotion = new MotionRecorder(getContext());
+        }
+        mMotion.start(getSensorOrientation(), isUsingFrontFacingCamera(), recordingTimeScale(),
+                uprightRecordingTurn());
+    }
+
+    /**
+     * How far the sensor's picture turns clockwise to stand upright, unmirrored, with the screen
+     * as it is now: the turn a recorder that stores the sensor's picture tags its file with. Not
+     * the preview's turn, which the old camera API takes the other way round for a front camera,
+     * because it mirrors that preview after turning it.
+     */
+    int uprightRecordingTurn() {
+        return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(),
+                isUsingFrontFacingCamera(), false);
+    }
+
+    /**
+     * How much longer the next recording shows a moment than it took: a slow-motion recording's
+     * capture rate over the rate it plays at, one over a time-lapse's speed, and 1 for any other.
+     */
+    private double recordingTimeScale() {
+        int frameRate = getSlowMotionFrameRate();
+        if (frameRate > 0 && Build.VERSION.SDK_INT >= 21) {
+            return frameRate / (double) SlowMotion.PLAYBACK_FRAME_RATE;
+        }
+        return 1d / getTimeLapseSpeed();
+    }
+
+    /**
+     * Notes that the recorder starts taking frames now, so the camera's motion is timed from the
+     * first frame it takes. Each backend calls it just before its recorder starts, or, where the
+     * recorder starts on its own, as soon as it says it has.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStarted() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStarted();
+        }
+    }
+
+    /**
+     * Notes that the recorder is told to stop now, so the camera's motion is timed back from the
+     * last frame captured before it. Each backend calls it just before it tells its recorder to
+     * stop.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStopping() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStopping();
+        }
+    }
+
+    /**
+     * Notes that the recorder ended on its own at a duration or size limit, so the stop that
+     * follows says nothing about its last frame.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStoppedItself() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStoppedItself();
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame, by its timestamp, as a backend sees each one while
+     * recording, up to and past the recorder's stop.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrame(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onFrame(timestampNs);
+        }
+    }
+
+    /**
+     * Notes how long the sensor took to read a frame out, from its first row to its last, as
+     * the camera reports it for each frame while recording.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onFrameReadout(long readoutNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onReadout(readoutNs);
+        }
+    }
+
+    /**
+     * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
+     * backend that hears of frames only that way. The preview shows frames late and skips some,
+     * so the frames it never showed before the recorder's stop are counted along the frame rate.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onCameraFrameShown(long timestampNs) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onShownFrame(timestampNs);
+        }
+    }
+
+    /** Stops reading the sensors, keeping what they read for the video being finished. */
+    void stopRecordingMotion() {
+        if (mMotion != null) {
+            mMotion.stop();
+        }
+    }
+
+    /**
+     * How far the active camera's sensor turns its picture clockwise to stand it upright on the
+     * device in its natural orientation, as Camera2 says it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    protected int getSensorOrientation() {
+        return 0;
     }
 
     /**
@@ -963,6 +1325,20 @@ public abstract class ICameraModule {
                 .set(VideoMetadata.Tag.SOFTWARE, Exif.softwareName(getContext()))
                 .set(VideoMetadata.Tag.CREATION_DATE, isoDate(now))
                 .set(VideoMetadata.Tag.YEAR, year(now));
+        Boolean front = mRecordingFront;
+        if (front != null) {
+            metadata.set(VideoMetadata.Tag.CAMERA_IDENTIFIER,
+                    front ? RecordedMotion.FRONT : RecordedMotion.BACK);
+            // Which way round the backend stored the picture: the old API stores a front
+            // camera's as the lens saw it, the others mirrored as the preview showed it.
+            metadata.setLibraryKey(VideoMetadata.KEY_MIRRORED,
+                    front && isFrontVideoMirrored() ? 1 : 0);
+        }
+        int focalLength35mm = focalLength35mm(file, mRecordingLens);
+        if (focalLength35mm > 0) {
+            metadata.set(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM,
+                    Integer.toString(focalLength35mm));
+        }
         Location location = getLocation();
         if (location != null) {
             metadata.setLocation(location.getLatitude(), location.getLongitude())
@@ -1028,6 +1404,18 @@ public abstract class ICameraModule {
         }
     }
 
+    /**
+     * A recorded video's 35 mm equivalent focal length, from the lens it was recorded through
+     * and the shape of its frame, or 0 where either is not known.
+     */
+    private static int focalLength35mm(@NonNull File file, @Nullable LensGeometry lens) {
+        if (lens == null) {
+            return 0;
+        }
+        int[] size = VideoMetadata.videoSize(file);
+        return size == null ? 0 : lens.focalLength35mm(size[0], size[1]);
+    }
+
     /** ISO 8601, which is what a reader expects to find in the creation-date box. */
     private static String isoDate(long timestamp) {
         SimpleDateFormat format =
@@ -1040,8 +1428,38 @@ public abstract class ICameraModule {
         return new SimpleDateFormat("yyyy", Locale.US).format(new Date(timestamp));
     }
 
+    /**
+     * Reports a recording that failed, for no reason the backend could name.
+     *
+     * @deprecated Say why, with {@link #onVideoFailed(CameraError)}.
+     */
+    @Deprecated
     public void onVideoFailed() {
-        mView.onVideoFailed();
+        onVideoFailed(new CameraError.Unknown("The recording failed"));
+    }
+
+    /** Reports a recording that failed, and why. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void onVideoFailed(@NonNull CameraError error) {
+        if (mMotion != null) {
+            mMotion.discard();
+        }
+        mView.onVideoFailed(error);
+    }
+
+    /**
+     * The error for a recorder that could not be prepared or started: the missing microphone
+     * permission, if it is missing, since a recorder asked for sound refuses without it; then the
+     * volume, if it is full; then the cause.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public CameraError recordingError(@NonNull String message, @Nullable File file,
+            @Nullable Throwable cause) {
+        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) {
+            return new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO, cause);
+        }
+        return CameraErrors.writeFailed(message, file, cause);
     }
 
     protected void onCameraError(Throwable error) {
@@ -1054,7 +1472,42 @@ public abstract class ICameraModule {
 
     public abstract boolean hasFrontFacingCamera();
 
+    /**
+     * Whether a second view on the other lens can open beside this one, with both previewing and
+     * each able to record or stream at the same time. False here: the old camera API streams one
+     * camera at a time.
+     */
+    @MainThread
+    public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
+
     public abstract boolean isUsingFrontFacingCamera();
+
+    /**
+     * Which way the camera in use faces. A backend that can open a camera plugged into the device
+     * overrides this to report {@link CameraView.LensFacing#EXTERNAL} for one.
+     */
+    @NonNull
+    public CameraView.LensFacing getLensFacing() {
+        return isUsingFrontFacingCamera() ? CameraView.LensFacing.FRONT : CameraView.LensFacing.BACK;
+    }
+
+    /**
+     * Whether the device has a camera facing that way now. A backend that can open a camera
+     * plugged into the device overrides this; otherwise there is never an external one.
+     */
+    public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
+        switch (lensFacing) {
+            case FRONT:
+                return hasFrontFacingCamera();
+            case BACK:
+                return true;
+            case EXTERNAL:
+            default:
+                return false;
+        }
+    }
 
     public abstract void focus(Rect focus, Rect metering);
 
@@ -1108,6 +1561,16 @@ public abstract class ICameraModule {
     }
 
     protected abstract int getRelativeCameraOrientation();
+
+    /**
+     * Degrees the camera's own coordinates, which focus and metering areas are in, are turned
+     * from the view, so that a tap lands under the finger and an area is shown where the camera
+     * looks. The relative orientation, for a backend that reports it without taking off a front
+     * camera's mirroring.
+     */
+    protected int getAreaOrientation() {
+        return getRelativeCameraOrientation();
+    }
 
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
@@ -1509,6 +1972,24 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** See {@link CameraView#setTimeLapseSpeed}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setTimeLapseSpeed(@IntRange(from = 1) int speed) {
+        if (speed < 1) {
+            throw new IllegalArgumentException("Time-lapse speed must be at least 1: " + speed);
+        }
+        mTimeLapseSpeed = speed;
+    }
+
+    /** How many times faster than it happened the next recording plays; 1 records normally. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 1)
+    public synchronized int getTimeLapseSpeed() {
+        return mTimeLapseSpeed;
+    }
+
     public synchronized void setStabilizationEnabled(boolean enabled) {
         mStabilizationEnabled = enabled;
     }
@@ -1764,6 +2245,28 @@ public abstract class ICameraModule {
         return true;
     }
 
+    /**
+     * Whether this camera can follow a subject: it needs preview frames to find the subject in,
+     * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isSubjectTrackingSupported() {
+        return false;
+    }
+
+    /**
+     * Keeps focus and exposure on an area that moves, given as {@link #focus} takes it: -1000 to
+     * 1000 across the sensor, in the sensor's own orientation.
+     *
+     * <p>Unlike {@link #focus}, nothing is announced and no reticle is drawn: the area follows a
+     * subject several times a second, and the app hears about the subject instead. Null hands the
+     * choice back to the camera.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void setSubjectArea(@Nullable Rect area) {}
+
     /** What draws each camera frame on its way out, or null to leave the frames alone. */
     @Nullable private FrameRenderer mFrameRenderer;
 
@@ -1878,7 +2381,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getRelativeCameraOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
@@ -1956,6 +2459,17 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onPreviewFrameShown() {}
+
+    /**
+     * Called by the view as it takes each new preview frame, before it draws it, so that a
+     * transform waiting for a new buffer's first frame is drawn with it.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void dispatchPreviewFrameShown() {
+        mPreviewTransition.onFrameShown();
+        onPreviewFrameShown();
+    }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;

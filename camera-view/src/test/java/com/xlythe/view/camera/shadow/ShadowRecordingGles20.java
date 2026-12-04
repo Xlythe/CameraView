@@ -12,6 +12,7 @@ import org.robolectric.annotation.Resetter;
 
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -70,6 +71,15 @@ public class ShadowRecordingGles20 {
 
     /** Every draw call, in order, with the state it was made in. */
     private static final List<Draw> sDraws = new ArrayList<>();
+
+    /** Every {@code glDrawElements}, in order, with the blending it was made with. */
+    private static final List<ElementDraw> sElementDraws = new ArrayList<>();
+
+    /** Whether {@code GL_BLEND} is enabled. */
+    private static boolean sBlending;
+
+    /** What was last passed to {@code glBlendFunc}, as the source then the destination factor. */
+    private static int[] sBlendFunction = {GLES20.GL_ONE, GLES20.GL_ZERO};
 
     /** Programs given back with {@code glDeleteProgram}. */
     private static final Set<Integer> sDeletedPrograms = new HashSet<>();
@@ -144,6 +154,29 @@ public class ShadowRecordingGles20 {
         }
     }
 
+    /** One {@code glDrawElements}, with the indices it drew and how it blended. */
+    public static final class ElementDraw {
+        /** The program in use. */
+        public final int program;
+        /** The texture bound to {@code GL_TEXTURE_2D}. */
+        public final int texture2d;
+        /** The indices drawn, in order. */
+        public final short[] indices;
+        /** Whether blending was on. */
+        public final boolean blending;
+        /** The source and destination blend factors. */
+        public final int[] blendFunction;
+
+        private ElementDraw(int program, int texture2d, short[] indices, boolean blending,
+                int[] blendFunction) {
+            this.program = program;
+            this.texture2d = texture2d;
+            this.indices = indices;
+            this.blending = blending;
+            this.blendFunction = blendFunction;
+        }
+    }
+
     /** Makes every shader compile or none, for the path taken on a driver that refuses one. */
     public static void setShadersCompile(boolean compile) {
         synchronized (sLock) {
@@ -177,6 +210,19 @@ public class ShadowRecordingGles20 {
 
     /** Every draw call so far, in order. */
     @NonNull
+    public static List<ElementDraw> elementDraws() {
+        synchronized (sLock) {
+            return new ArrayList<>(sElementDraws);
+        }
+    }
+
+    /** Whether {@code GL_BLEND} is enabled now. */
+    public static boolean isBlending() {
+        synchronized (sLock) {
+            return sBlending;
+        }
+    }
+
     public static List<Draw> draws() {
         synchronized (sLock) {
             return new ArrayList<>(sDraws);
@@ -221,6 +267,9 @@ public class ShadowRecordingGles20 {
             sLastUniformByName.clear();
             sUploads.clear();
             sDraws.clear();
+            sElementDraws.clear();
+            sBlending = false;
+            sBlendFunction = new int[] {GLES20.GL_ONE, GLES20.GL_ZERO};
             sDeletedPrograms.clear();
             sDeletedTextures.clear();
             sFramebuffersCreated = 0;
@@ -415,6 +464,44 @@ public class ShadowRecordingGles20 {
             sDraws.add(new Draw(sProgramInUse, sFramebufferBound, sViewport.clone(),
                     matrix == null ? null : matrix.clone(), sTexture2dBound,
                     sExternalTextureBound));
+        }
+    }
+
+    @Implementation
+    protected static void glDrawElements(int mode, int count, int type, Buffer indices) {
+        short[] drawn = new short[count];
+        if (indices instanceof ShortBuffer) {
+            ShortBuffer copy = ((ShortBuffer) indices).duplicate();
+            copy.get(drawn, 0, Math.min(count, copy.remaining()));
+        }
+        synchronized (sLock) {
+            sElementDraws.add(new ElementDraw(sProgramInUse, sTexture2dBound, drawn, sBlending,
+                    sBlendFunction.clone()));
+        }
+    }
+
+    @Implementation
+    protected static void glEnable(int capability) {
+        synchronized (sLock) {
+            if (capability == GLES20.GL_BLEND) {
+                sBlending = true;
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glDisable(int capability) {
+        synchronized (sLock) {
+            if (capability == GLES20.GL_BLEND) {
+                sBlending = false;
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glBlendFunc(int source, int destination) {
+        synchronized (sLock) {
+            sBlendFunction = new int[] {source, destination};
         }
     }
 

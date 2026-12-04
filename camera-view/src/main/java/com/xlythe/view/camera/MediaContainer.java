@@ -73,6 +73,22 @@ abstract class MediaContainer {
         return keeps(field);
     }
 
+    /**
+     * Whether the format keeps its metadata in a sidecar beside the file rather than in it, so
+     * it can only be written when it was opened from a file.
+     */
+    boolean needsSidecar() {
+        return false;
+    }
+
+    /**
+     * Whether a field's XMP is read ahead of the format's own, as a sidecar's is: it holds the
+     * changes made since the file was written, which the file itself never takes.
+     */
+    boolean xmpFirst() {
+        return false;
+    }
+
     /** A text field as the format keeps it, or null. */
     @Nullable
     String text(@Field int field) {
@@ -91,6 +107,14 @@ abstract class MediaContainer {
     /** When the content was captured, in milliseconds since the epoch, or -1. */
     long captureTime() {
         return -1;
+    }
+
+    /**
+     * Whether the format's own form keeps a capture time to its second, which every format
+     * does but ID3v2.3, whose time is only an hour and a minute.
+     */
+    boolean keepsCaptureTime(long millis) {
+        return true;
     }
 
     /** Stages the capture time, or its removal for -1. */
@@ -261,6 +285,12 @@ abstract class MediaContainer {
     /** The video's display size, upright, or null if it is not a video or does not say. */
     @Nullable
     int[] videoSize() {
+        return null;
+    }
+
+    /** Where a recording's camera motion samples are, or null if it has none. */
+    @Nullable
+    CameraMotionTrack.Table cameraMotion() {
         return null;
     }
 
