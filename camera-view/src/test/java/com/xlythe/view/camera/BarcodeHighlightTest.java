@@ -15,10 +15,12 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Menu;
@@ -153,6 +155,29 @@ public class BarcodeHighlightTest {
 
         assertArrayEquals("as a frame already turned for the display", only().target,
                 deviceTurned, 0.01f);
+    }
+
+    /**
+     * An NV21 frame with too few bytes to cut from still places its codes, without pixels, as a
+     * frame in a format that can't be cut does.
+     */
+    @Test
+    public void anNv21FrameTooShortToCutStillPlacesItsCodes() {
+        BarcodeHighlight.Feed feed = new BarcodeHighlight.Feed(new Handler(Looper.getMainLooper()));
+        feed.attach(view);
+        com.google.mlkit.vision.barcode.common.Barcode mlKit =
+                mock(com.google.mlkit.vision.barcode.common.Barcode.class);
+        when(mlKit.getRawValue()).thenReturn("a");
+        when(mlKit.getFormat()).thenReturn(Barcode.Format.QR_CODE);
+        when(mlKit.getCornerPoints()).thenReturn(new Point[] {new Point(100, 100),
+                new Point(200, 100), new Point(200, 200), new Point(100, 200)});
+
+        feed.offer(new byte[RAW_WIDTH * RAW_HEIGHT], RAW_WIDTH, RAW_HEIGHT, 90, false,
+                System.nanoTime(), Collections.singletonList(new Barcode(mlKit)));
+        idle(0);
+
+        assertNull(only().pixels);
+        assertEquals("a", only().barcode.getRawValue());
     }
 
     @Test
