@@ -25,6 +25,8 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.gl.LogCurve;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -113,6 +115,12 @@ final class HlgRecorder {
         final long maxDurationMillis;
         /** The largest the file may be, in bytes, or 0 or less for no limit. */
         final long maxFileSize;
+        /**
+         * Whether the effect draws log ({@link LogCurve}) rather than
+         * HLG, which the file is tagged as instead: BT.2020, with no transfer of HLG's, so a
+         * player shows it flat, as log footage is, and a grading tool decodes it.
+         */
+        boolean log;
 
         Settings(@NonNull Size size, int frameRate, int videoBitRate, int level,
                 int audioSampleRate, int audioChannels, int audioBitRate, int orientationHint,
@@ -218,7 +226,8 @@ final class HlgRecorder {
             format.setInteger(MediaFormat.KEY_LEVEL, settings.level);
         }
         format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
-        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, settings.log
+                ? MediaFormat.COLOR_TRANSFER_SDR_VIDEO : MediaFormat.COLOR_TRANSFER_HLG);
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         // Suspended until the recording starts, so what the effect draws before it is dropped.
         format.setInteger(MediaFormat.KEY_CREATE_INPUT_SURFACE_SUSPENDED, 1);

@@ -473,11 +473,14 @@ public class Camera2Module extends ICameraModule {
             // A subclass that draws the frames itself, which the AR backend does.
             return;
         }
-        boolean wanted = getFrameRenderer() != null || getCameraTextureProvider() != null;
+        FrameRenderer renderer = effectRenderer();
+        boolean wanted = renderer != null || getCameraTextureProvider() != null;
         boolean hdrAllowed = wanted && allowsHdrEffect();
+        boolean log = hdrAllowed && getDynamicRange() == CameraView.DynamicRange.LOG;
         FrameRenderThread running = mEffect;
         if (running != null && wanted && running.isHdrInputAllowed() == hdrAllowed) {
-            running.setFrameRenderer(getFrameRenderer());
+            running.setFrameRenderer(renderer);
+            running.setLogEncoding(log);
             return;
         }
         if (running == null && !wanted) {
@@ -492,8 +495,9 @@ public class Camera2Module extends ICameraModule {
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
             effect.setCameraTextureProvider(getCameraTextureProvider());
-            effect.setFrameRenderer(getFrameRenderer());
+            effect.setFrameRenderer(renderer);
             effect.setHdrInputAllowed(hdrAllowed);
+            effect.setLogEncoding(log);
             if (!effect.start()) {
                 // A device whose driver will not give us a context is a device the camera still
                 // has to work on, so the effect is refused and not offered again.
@@ -517,14 +521,37 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * What draws the frames: the caller's renderer, or, for a log recording without one, the
+     * camera's own frames drawn as they are, which brings up the pipeline that encodes them in
+     * log. Null when nothing needs to draw.
+     */
+    @Nullable
+    private FrameRenderer effectRenderer() {
+        FrameRenderer renderer = getFrameRenderer();
+        if (renderer == null && getDynamicRange() == CameraView.DynamicRange.LOG
+                && Build.VERSION.SDK_INT >= 34) {
+            return CAMERA_FRAMES;
+        }
+        return renderer;
+    }
+
+    /** Draws the camera's frames as they are, in HLG or SDR, for a log recording. */
+    private static final HdrFrameRenderer CAMERA_FRAMES = frame -> false;
+
+    /**
      * Whether an effect may be handed the camera's HLG stream: HDR is wanted, on Android 14 or
      * later, for an output that is HDR, and the frames are drawn by one of the library's own
      * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
      * caller's, is drawn from SDR frames as it always has been.
      */
     private boolean allowsHdrEffect() {
-        return getDynamicRange() == CameraView.DynamicRange.HDR && effectCouldDrawHdr()
-                && drawsHdrOutput();
+        return wantsHlg() && effectCouldDrawHdr() && drawsHdrOutput();
+    }
+
+    /** Whether the dynamic range asked for is recorded from the camera's HLG: HDR, or log. */
+    private boolean wantsHlg() {
+        CameraView.DynamicRange range = getDynamicRange();
+        return range == CameraView.DynamicRange.HDR || range == CameraView.DynamicRange.LOG;
     }
 
     /**
@@ -547,7 +574,7 @@ public class Camera2Module extends ICameraModule {
      * one of the library's own, on Android 14 and up, where EGL makes HLG windows.
      */
     private boolean effectCouldDrawHdr() {
-        return Build.VERSION.SDK_INT >= 34 && getFrameRenderer() instanceof HdrFrameRenderer
+        return Build.VERSION.SDK_INT >= 34 && effectRenderer() instanceof HdrFrameRenderer
                 && getCameraTextureProvider() == null
                 && HdrEglSurface.isSupported(HdrEglSurface.HLG);
     }
@@ -582,8 +609,10 @@ public class Camera2Module extends ICameraModule {
     @RequiresApi(33)
     long effectInputProfile(boolean recordsHdr) {
         FrameRenderThread effect = mEffect;
+        // A log recording's preview streams HLG too, to be shown through the LUT.
         if (effect == null || !effect.isHdrInputReady() || !effect.canDrawHlgOutput()
-                || !allowsHdrEffect() || !(recordsHdr || showsHdrPreview())) {
+                || !allowsHdrEffect() || !(recordsHdr || showsHdrPreview()
+                        || getDynamicRange() == CameraView.DynamicRange.LOG)) {
             return STANDARD_PROFILE;
         }
         return streamsHlgBesideSdr(getCameraCharacteristics())
@@ -1531,6 +1560,18 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public synchronized boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
+        if (dynamicRange == CameraView.DynamicRange.LOG) {
+            // Encoded through the pipeline from the camera's HLG, as an HDR recording drawn
+            // through one of the library's own renderers is.
+            FrameRenderer renderer = getFrameRenderer();
+            return Build.VERSION.SDK_INT >= 34
+                    && (renderer == null || renderer instanceof HdrFrameRenderer)
+                    && getCameraTextureProvider() == null && isGlAvailable()
+                    && HdrEglSurface.isSupported(HdrEglSurface.HLG)
+                    && streamsHlgBesideSdr(getCameraCharacteristics())
+                    && hdrProfile(getCameraCharacteristics()) != STANDARD_PROFILE
+                    && main10Level() > 0;
+        }
         if (dynamicRange != CameraView.DynamicRange.HDR) {
             return super.isDynamicRangeSupported(dynamicRange);
         }
@@ -1549,9 +1590,12 @@ public class Camera2Module extends ICameraModule {
         super.setDynamicRange(dynamicRange);
         if (getDynamicRange() != before) {
             // Whether an effect takes HDR is decided by the context it was made with, so one
-            // that has to change is made again, which restarts the session itself.
+            // that has to change is made again, which restarts the session itself. Log brings
+            // a pipeline up, or takes it down, whatever was drawing.
             FrameRenderThread effect = mEffect;
-            if (effect != null && effect.isHdrInputAllowed() != allowsHdrEffect()) {
+            boolean log = getDynamicRange() == CameraView.DynamicRange.LOG;
+            if ((effect != null && effect.isHdrInputAllowed() != allowsHdrEffect())
+                    || log != (before == CameraView.DynamicRange.LOG)) {
                 runOnMainThread(this::applyFrameEffect);
                 return;
             }
@@ -1563,8 +1607,7 @@ public class Camera2Module extends ICameraModule {
 
     /** Whether an HDR recording is wanted, and this camera can make one. */
     boolean recordsHdr() {
-        if (getDynamicRange() != CameraView.DynamicRange.HDR
-                || !isDynamicRangeSupported(CameraView.DynamicRange.HDR)) {
+        if (!wantsHlg() || !isDynamicRangeSupported(getDynamicRange())) {
             return false;
         }
         // Through an effect, only where it came up able to draw HLG into the encoder.
@@ -1579,10 +1622,19 @@ public class Camera2Module extends ICameraModule {
                 && getHdrStreams().isAvailable();
     }
 
-    /** Whether a preview that streams HDR would be shown as HDR. */
+    /**
+     * Whether a preview that streams HDR would be shown as HDR. A log recording's preview is
+     * shown through its LUT, in SDR.
+     */
     @MainThread
     boolean showsHdrPreview() {
-        return getHdrStreams().isAvailable();
+        return getDynamicRange() != CameraView.DynamicRange.LOG && getHdrStreams().isAvailable();
+    }
+
+    /** Whether the recording is in log, encoded from the camera's HLG. */
+    @MainThread
+    boolean recordsLog() {
+        return getDynamicRange() == CameraView.DynamicRange.LOG && recordsHdr();
     }
 
     /** Shows a preview that streams HDR as HDR. */

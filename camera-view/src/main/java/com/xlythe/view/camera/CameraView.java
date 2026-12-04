@@ -56,8 +56,10 @@ import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.ColorLut;
 import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.LogCurve;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
@@ -69,8 +71,10 @@ import com.xlythe.view.camera.viewer.MediaListener;
 import com.xlythe.view.camera.viewer.MediaView;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -300,6 +304,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_GRID = "grid";
     /** Saved-state key for whether the level shows. */
     private static final String EXTRA_LEVEL = "level";
+    /** What {@link #getLogLut()} names its copy of the LUT in the cache. */
+    private static final String LOG_LUT_FILE = "cameraview-log-to-srgb.cube";
+    /** Held while the LUT is copied, so two callers never write it at once. */
+    private static final Object LOG_LUT_LOCK = new Object();
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -413,7 +421,15 @@ public class CameraView extends FrameLayout {
 
     /** Selects standard or high dynamic range video when supported by the active backend. */
     public enum DynamicRange {
-        SDR(0), HDR(1);
+        SDR(0), HDR(1),
+
+        /**
+         * A flat log recording for grading, in 10 bits: the camera's HLG encoded with Apple
+         * Log's published curve, in BT.2020's primaries, which grading tools read as Apple Log.
+         * The preview shows it through the LUT {@link CameraView#getLogLut()} returns, so it
+         * looks as the graded recording will. Pictures are taken as they would be in SDR.
+         */
+        LOG(2);
 
         /** Stable XML and saved-state identifier. */
         private final int id;
@@ -3894,6 +3910,44 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isDynamicRangeSupported(DynamicRange dynamicRange) {
         return mCameraModule.isDynamicRangeSupported(dynamicRange);
+    }
+
+    /**
+     * The LUT that grades a {@link DynamicRange#LOG} recording: a {@code .cube} file, 33
+     * samples a side, from the log curve to sRGB, as the preview showed it. Hand it to a
+     * grading tool or an editor with the recording, or read it with
+     * {@link ColorLut#fromCube}. The same file every time, kept in
+     * the app's cache.
+     *
+     * @throws IOException if the file can't be written there
+     */
+    @WorkerThread
+    @NonNull
+    public Uri getLogLut() throws IOException {
+        File lut = new File(getContext().getCacheDir(), LOG_LUT_FILE);
+        synchronized (LOG_LUT_LOCK) {
+            copyLogLut(lut);
+        }
+        return Uri.fromFile(lut);
+    }
+
+    /** Copies the bundled log LUT into the cache, unless it is there already. */
+    @WorkerThread
+    private void copyLogLut(@NonNull File lut) throws IOException {
+        if (!lut.exists() || lut.length() == 0) {
+            File partial = new File(lut.getPath() + ".partial");
+            try (InputStream in = getContext().getAssets().open(LogCurve.LUT_ASSET);
+                 OutputStream out = new FileOutputStream(partial)) {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, read);
+                }
+            }
+            if (!partial.renameTo(lut)) {
+                throw new IOException("Unable to keep the log LUT at " + lut);
+            }
+        }
     }
 
     /**

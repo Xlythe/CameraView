@@ -45,6 +45,9 @@ import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val TAG = "Camera"
 
@@ -103,7 +106,13 @@ enum class PictureFormat {
 /** Standard or high dynamic range video. See [CameraState.supportedDynamicRanges]. */
 enum class DynamicRange {
     SDR,
-    HDR
+    HDR,
+    /**
+     * A flat log recording for grading, in 10 bits, previewed through the LUT that
+     * `CameraView.getLogLut()` returns. [CameraState.supportedDynamicRanges] says where it can be
+     * recorded.
+     */
+    LOG
 }
 
 /** What a sweep covers. See [CameraController.startPanorama]. */
@@ -429,6 +438,13 @@ interface CameraController {
 
     /** Stops replacing the background, and draws through [Camera]'s frameRenderer again. */
     fun exitBackgroundReplacement()
+
+    /**
+     * The LUT that grades a [DynamicRange.LOG] recording, the one its preview was shown
+     * through: a `.cube` file in the app's cache, 33 samples a side, from the log curve to sRGB.
+     * Null while no camera shows this controller, or if the file can't be written.
+     */
+    suspend fun getLogLut(): Uri? = null
 
     /**
      * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
@@ -802,6 +818,18 @@ private class CameraControllerImpl(
         onCameraStateChanged()
     }
 
+    override suspend fun getLogLut(): Uri? {
+        val view = getView() ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                view.logLut
+            } catch (e: IOException) {
+                Log.e(TAG, "Unable to write the log LUT", e)
+                null
+            }
+        }
+    }
+
     override fun exitBackgroundReplacement() {
         val view = getView()
         if (view == null) {
@@ -958,6 +986,7 @@ private fun PictureFormat.toCameraView() = when (this) {
 private fun DynamicRange.toCameraView() = when (this) {
     DynamicRange.SDR -> CameraView.DynamicRange.SDR
     DynamicRange.HDR -> CameraView.DynamicRange.HDR
+    DynamicRange.LOG -> CameraView.DynamicRange.LOG
 }
 
 private fun PanoramaMode.toCameraView() = when (this) {

@@ -2,9 +2,14 @@ package com.xlythe.sample.camera;
 
 import static com.xlythe.sample.camera.MainActivity.TAG;
 
+import android.content.ContentValues;
 import android.content.Context;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -23,6 +28,8 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
 
 import androidx.annotation.AnyThread;
@@ -78,6 +85,13 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mHdr;
 
+    /** Records log video for grading, shown only where this lens can. */
+    @Nullable
+    private CheckBox mLog;
+
+    /** Whether the grading LUT has been filed in Downloads this session. */
+    private boolean mLogLutSaved;
+
     /** Makes pictures motion photos, shown only where the camera can take them. */
     @Nullable
     private CheckBox mMotionPhoto;
@@ -125,19 +139,30 @@ public class MainFragment extends CameraFragment {
         mExposureValue = view.findViewById(R.id.exposure_value);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
+        mLog = view.findViewById(R.id.log);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
-        // HDR and RAW are each a picture format, so turning one on turns the other off.
+        // HDR and RAW are each a picture format, so turning one on turns the other off. Log and
+        // HDR are each a dynamic range, likewise.
         if (mHdr != null) {
             mHdr.setOnCheckedChangeListener((button, checked) -> {
                 if (checked && mRaw != null) {
                     mRaw.setChecked(false);
                 }
+                if (checked && mLog != null) {
+                    mLog.setChecked(false);
+                }
                 applyCaptureFormat();
             });
         }
+        mLog.setOnCheckedChangeListener((button, checked) -> {
+            if (checked && mHdr != null) {
+                mHdr.setChecked(false);
+            }
+            applyCaptureFormat();
+        });
         mRaw.setOnCheckedChangeListener((button, checked) -> {
             if (checked && mHdr != null) {
                 mHdr.setChecked(false);
@@ -282,6 +307,7 @@ public class MainFragment extends CameraFragment {
         mExposureValue = null;
         mRaw = null;
         mHdr = null;
+        mLog = null;
         mMotionPhoto = null;
         if (mPalmTimer != null) {
             mPalmTimer.release();
@@ -303,6 +329,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showLog();
         showMotionPhoto();
         showSpeed();
     }
@@ -316,6 +343,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showLog();
         showMotionPhoto();
         showSpeed();
     }
@@ -392,8 +420,10 @@ public class MainFragment extends CameraFragment {
         }
         boolean hdr = mHdr != null && mHdr.isChecked();
         boolean raw = mRaw != null && mRaw.isChecked();
-        cameraView.setDynamicRange(hdr
-                && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
+        boolean log = mLog != null && mLog.isChecked()
+                && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.LOG);
+        cameraView.setDynamicRange(log ? CameraView.DynamicRange.LOG
+                : hdr && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
                 ? CameraView.DynamicRange.HDR : CameraView.DynamicRange.SDR);
         CameraView.PictureFormat format = CameraView.PictureFormat.JPEG;
         if (hdr && cameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)) {
@@ -404,6 +434,62 @@ public class MainFragment extends CameraFragment {
         if (cameraView.getPictureFormat() != format) {
             cameraView.setPictureFormat(format);
         }
+    }
+
+    /** Offers log video where this lens records it, and turns it off where it cannot. */
+    @MainThread
+    private void showLog() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mLog == null) {
+            return;
+        }
+        boolean supported = cameraView.isDynamicRangeSupported(CameraView.DynamicRange.LOG);
+        if (!supported) {
+            mLog.setChecked(false);
+        }
+        mLog.setVisibility(supported ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Files the LUT that grades log recordings in Downloads, once, so it goes to the editor with
+     * the footage. Written off the main thread, since the camera copies it out of its assets.
+     */
+    @MainThread
+    private void saveLogLut() {
+        CameraView cameraView = mCameraView;
+        if (mLogLutSaved || cameraView == null || Build.VERSION.SDK_INT < 29) {
+            return;
+        }
+        mLogLutSaved = true;
+        Context context = requireContext().getApplicationContext();
+        new Thread(() -> {
+            try {
+                Uri lut = cameraView.getLogLut();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, "CameraView Log to sRGB.cube");
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                Uri saved = context.getContentResolver()
+                        .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (saved == null) {
+                    return;
+                }
+                try (InputStream in = context.getContentResolver().openInputStream(lut);
+                     OutputStream out = context.getContentResolver().openOutputStream(saved)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while (in != null && out != null && (read = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (isAdded()) {
+                        report(getString(R.string.log_lut_saved));
+                    }
+                });
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Unable to file the grading LUT", e);
+            }
+        }, "LogLut").start();
     }
 
     /** Offers motion photos where this lens can take them, and keeps the switch's state. */
@@ -562,6 +648,10 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onVideoSaved(@NonNull Uri uri) {
         report("Video saved to " + uri);
+        CameraView cameraView = mCameraView;
+        if (cameraView != null && cameraView.getDynamicRange() == CameraView.DynamicRange.LOG) {
+            saveLogLut();
+        }
     }
 
     /**

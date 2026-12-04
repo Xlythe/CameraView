@@ -206,6 +206,8 @@ internal class HoistedCameraController : CameraController {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
     }
 
+    override suspend fun getLogLut(): Uri? = target("getLogLut")?.getLogLut()
+
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun applyFaceMask(mask: FaceMask?): Boolean =
         target("applyFaceMask")?.applyFaceMask(mask) ?: false

@@ -53,6 +53,10 @@
     <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can
          show it -->
     <string name="hdr">HDR</string>
+    <!-- Records log video for grading -->
+    <string name="log">Log</string>
+    <!-- Said once a log recording's LUT is filed beside it -->
+    <string name="log_lut_saved">Grading LUT saved to Downloads</string>
     <string name="motion_photo">Motion photo</string>
     <!-- Starts the self-timer when a palm is raised -->
     <string name="palm_timer">Palm timer</string>

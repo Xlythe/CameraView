@@ -445,6 +445,85 @@ public class HdrEffectCamera2Test {
     }
 
     /**
+     * Log, with no renderer of the caller's, brings up the pipeline: the camera streams HLG into
+     * it, even before recording, so the preview is shown through the LUT; the recording is made
+     * by an HLG recorder whose encoder is shown the log, tagged as log rather than HLG.
+     */
+    @Test
+    public void logIsRecordedThroughThePipeline() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.open();
+        settle();
+        assertTrue(module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+        assertNull("no pipeline before log", module.getEffect());
+
+        module.setDynamicRange(CameraView.DynamicRange.LOG);
+        settle();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull("log brings the pipeline up", effect);
+        assertTrue(effect.isHdrInputAllowed());
+        assertTrue(effect.isLogEncoding());
+        assertTrue("the preview streams HLG, for the LUT",
+                lastSession().profiles.contains(DynamicRangeProfiles.HLG10));
+
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsLog());
+        Camera2Module.Session session = activeSession();
+        assertTrue(session instanceof VideoSession);
+        assertTrue(((VideoSession) session).recordsThroughHlgRecorder());
+        ShadowFrameSurfaceTexture.setFrameDataSpace(HLG_DATASPACE);
+        ShadowFrameSurfaceTexture.deliverFrame(module.getEffect().getInputSurfaceTexture());
+        assertTrue("the encoder is drawn through an HLG window", madeAnHlgWindow());
+        module.stopRecording();
+        settle();
+
+        module.setDynamicRange(CameraView.DynamicRange.SDR);
+        settle();
+        assertNull("and takes it down again", module.getEffect());
+    }
+
+    /** Log is never shown as an HDR preview: it is shown through its LUT, in SDR. */
+    @Test
+    public void logIsNotAnHdrPreview() {
+        givenEverythingHdr();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.LOG);
+        module.open();
+        settle();
+        assertFalse(module.showsHdrPreview());
+        assertFalse(module.hdrStreams().isShowing());
+    }
+
+    /** A caller's renderer draws SDR, so log can't be encoded through it. */
+    @Test
+    public void aCallersRendererCannotRecordLog() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setFrameRenderer(new CallersRenderer());
+        module.open();
+        settle();
+        assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        settle();
+        assertTrue("one of the library's own draws HLG",
+                module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+    }
+
+    /** A camera without HLG, or an older release, can't record log. */
+    @Test
+    public void logNeedsHlg() {
+        givenMain10Encoder();
+        module.open();
+        settle();
+        assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+    }
+
+    /**
      * The HLG recorder starts through the session as MediaRecorder does, so the camera's motion
      * is timed from the first frame it keeps.
      */
