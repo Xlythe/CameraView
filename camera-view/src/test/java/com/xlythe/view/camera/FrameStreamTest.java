@@ -11,6 +11,7 @@ import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.media.FakeImage;
 import android.media.ImageReader;
+import android.os.Looper;
 import android.util.Size;
 import android.view.Surface;
 
@@ -29,6 +30,7 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,7 +69,7 @@ public class FrameStreamTest {
      * stream is the one calling attachSurface, so a backend that asked on the caller's thread
      * would deadlock. Real backends ask from their camera thread.</p>
      */
-    private static final class FakeCanvas implements VideoRecorder.Canvas {
+    private static class FakeCanvas implements VideoRecorder.Canvas {
         private final int mWidth;
         private final int mHeight;
         private final int mOrientation;
@@ -272,6 +274,32 @@ public class FrameStreamTest {
         assertTrue("the backend has to be told the surface is going",
                 canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertFalse(stream.isAnalyzing());
+    }
+
+    /**
+     * Closed on the main thread, the stream lets the camera go before close() returns, so a
+     * session rebuilt without it is on its way before anything asked for next. The pump's own
+     * detach waits on the main thread, which close() holds while it waits for the pump.
+     */
+    @Test
+    public void closingOnTheMainThreadLetsTheCameraGoAtOnce() throws Exception {
+        List<Thread> detachedOn = new CopyOnWriteArrayList<>();
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false) {
+            @Override
+            public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                detachedOn.add(Thread.currentThread());
+                super.detachSurface(surfaceProvider);
+            }
+        };
+        FrameStream stream = start(canvas, frame -> {}, new FrameStream.Params());
+        awaitReader(canvas);
+        assertSame("the test runs on the main thread", Looper.getMainLooper().getThread(),
+                Thread.currentThread());
+
+        stream.close();
+
+        assertFalse("told before close() returned", detachedOn.isEmpty());
+        assertSame("by the main thread itself", Thread.currentThread(), detachedOn.get(0));
     }
 
     @Test

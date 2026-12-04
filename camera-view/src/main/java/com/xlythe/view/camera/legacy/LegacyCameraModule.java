@@ -177,6 +177,12 @@ public class LegacyCameraModule extends ICameraModule {
      */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
+    /**
+     * The longest the preview callback waits after a recording for it to be reported: a
+     * recording's file is reported within a second of its stop.
+     */
+    private static final long CALLBACK_AFTER_RECORDING_MILLIS = 5000;
+
     /** The burst being taken, or null when none is. */
     @Nullable private Burst mBurst;
 
@@ -1183,16 +1189,15 @@ public class LegacyCameraModule extends ICameraModule {
     public void stopRecording() {
         if (mVideoRecorder != null) {
             try {
-                // A recording turns off the camera's preview callback, though it is still set on
-                // this side, and the camera restarts its preview as the recorder stops. Turned
-                // back on before then, the callback is part of that restart; turned on after, it
-                // makes the camera build its streams once more, which holds the main thread for
-                // 380 ms on a Pixel 6 Pro, and the recording's hand-over behind it. The camera
-                // takes calls from this side while the recorder records.
-                installPreviewCallback();
                 // MediaRecorder keeps the frames captured until stop() is called.
                 onRecorderStopping();
                 mVideoRecorder.stop();
+                // A recording turns off the camera's preview callback, and leaves it off once
+                // stopped, though it is still set on this side. Turning it back on makes the
+                // camera build its streams again, which holds the main thread for 390 ms on a
+                // Pixel 6 Pro, so it waits until the recording has been reported rather than
+                // holding the recording's file back.
+                awaitRecordingReport();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Failed to stop video recorder. This can happen if a video is stopped too quickly. :(", e);
@@ -1205,10 +1210,10 @@ public class LegacyCameraModule extends ICameraModule {
             if (mCamera != null) {
                 applyPreviewFpsRange(mCamera);
             }
-            // A camera that turned the callback off again as the recorder stopped would leave
-            // everything reading preview frames without another until it reopened. Setting it
-            // again turns it back on there, and changes nothing where it is on.
-            installPreviewCallback();
+            // A recording that couldn't be finished has nothing to report first.
+            if (!mCallbackAfterRecording) {
+                installPreviewCallback();
+            }
         } else {
             onVideoFailed(new CameraError.Unknown("No recording was running"));
         }
@@ -1217,6 +1222,45 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isRecording() {
         return mVideoRecorder != null;
+    }
+
+    /**
+     * Whether the preview callback stays off until the recording just stopped is reported.
+     * Main thread only.
+     */
+    private boolean mCallbackAfterRecording;
+
+    /** Turns the preview callback back on for a recording never reported. */
+    private final Runnable mCallbackAfterRecordingTimeout = this::restorePreviewCallback;
+
+    /**
+     * Leaves the preview callback off until the recording just stopped is reported, or for at
+     * most {@link #CALLBACK_AFTER_RECORDING_MILLIS}, so that nothing reading preview frames goes
+     * without them for longer.
+     */
+    @MainThread
+    private void awaitRecordingReport() {
+        mCallbackAfterRecording = true;
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        mHandler.postDelayed(mCallbackAfterRecordingTimeout, CALLBACK_AFTER_RECORDING_MILLIS);
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void onVideoReported() {
+        restorePreviewCallback();
+    }
+
+    /** Turns the preview callback back on, if it waited for a recording to be reported. */
+    @MainThread
+    private void restorePreviewCallback() {
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        if (!mCallbackAfterRecording) {
+            return;
+        }
+        mCallbackAfterRecording = false;
+        installPreviewCallback();
     }
 
     /**
