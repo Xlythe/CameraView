@@ -337,36 +337,50 @@ public class LegacyCameraModule extends ICameraModule {
         return mCamera != null;
     }
 
-    /**
-     * The size to record at for a ratio asked for: the largest the camera lists of that shape
-     * within the quality's bound, as a picture's is chosen. Null where no ratio was asked for,
-     * or none fits, and the profile's size stands.
-     */
+    /** The sizes the open camera records at, or null where it won't say. */
     @Nullable
-    private Point shapedVideoSize() {
-        float ratio = outputRatio();
-        if (ratio <= 0 || mCamera == null) {
-            return null;
-        }
-        List<Camera.Size> listed;
+    private List<Point> listedVideoSizes() {
         try {
             Camera.Parameters parameters = mCamera.getParameters();
-            listed = parameters.getSupportedVideoSizes();
+            List<Camera.Size> listed = parameters.getSupportedVideoSizes();
             if (listed == null) {
                 // The camera records at its preview sizes.
                 listed = parameters.getSupportedPreviewSizes();
             }
+            return listed == null ? null : toPoints(listed);
         } catch (RuntimeException e) {
             Log.w(TAG, "Camera would not say what sizes it records at", e);
             return null;
         }
-        if (listed == null) {
+    }
+
+    /**
+     * The size to record at for a ratio asked for: the largest of the camera's sizes of that
+     * shape that fits within the profile's, which is what its encoder was set up for. Null where
+     * no ratio was asked for, or none fits, and the profile's size stands.
+     */
+    @VisibleForTesting
+    @Nullable
+    Point shapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
+        float ratio = outputRatio();
+        if (ratio <= 0) {
             return null;
         }
-        Point size = choosePictureSize(toPoints(listed), getQuality(),
-                new Point(Math.round(ratio * 1000), 1000), true /* matchPreview */,
-                true /* strict */);
-        return size != null && Math.abs((float) size.x / size.y - ratio) < 0.01f ? size : null;
+        int longSide = Math.max(profileWidth, profileHeight);
+        int shortSide = Math.min(profileWidth, profileHeight);
+        Point best = null;
+        for (Point size : sizes) {
+            int sizeLong = Math.max(size.x, size.y);
+            int sizeShort = Math.min(size.x, size.y);
+            if (sizeLong > longSide || sizeShort > shortSide
+                    || Math.abs((float) sizeLong / sizeShort - ratio) >= 0.01f) {
+                continue;
+            }
+            if (best == null || area(size) > area(best)) {
+                best = size;
+            }
+        }
+        return best;
     }
 
     @Override
@@ -1100,7 +1114,7 @@ public class LegacyCameraModule extends ICameraModule {
 
         // Read while the camera is still the app's: from unlock() until the recorder starts, the
         // camera service refuses its parameters.
-        Point shapedVideoSize = shapedVideoSize();
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1115,35 +1129,38 @@ public class LegacyCameraModule extends ICameraModule {
         // overload returns the first back-facing camera's profile whatever camera is open, so on
         // the front camera it handed MediaRecorder a size and encoder configuration belonging to
         // a different sensor - which is one way to get a recording full of green lines.
+        CamcorderProfile profile;
         switch (getQuality()) {
             case MAX:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH));
+                    mVideoRecorder.setProfile(profile = CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH));
                     break;
                 }
                 // Fall-through
             case HIGH:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_1080P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P));
+                    mVideoRecorder.setProfile(profile = CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_1080P));
                     break;
                 }
                 // Fall-through
             case MEDIUM:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_720P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P));
+                    mVideoRecorder.setProfile(profile = CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_720P));
                     break;
                 }
                 // Fall-through
             case LOW:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_480P)) {
-                    mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P));
+                    mVideoRecorder.setProfile(profile = CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_480P));
                     break;
                 }
                 // Fall-through
             default:
-                mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW));
+                mVideoRecorder.setProfile(profile = CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW));
                 break;
         }
+        Point shapedVideoSize = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
         if (shapedVideoSize != null) {
             mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }

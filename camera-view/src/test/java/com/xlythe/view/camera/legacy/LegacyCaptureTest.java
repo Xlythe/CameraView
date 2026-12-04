@@ -634,6 +634,24 @@ public class LegacyCaptureTest {
         idle();
     }
 
+    /**
+     * A recording's shape is kept within the profile's size, which its encoder is set up for:
+     * a 4:3 size taller than a 720p profile would fail to start, as 1024x768 did on an emulator.
+     */
+    @Test
+    public void aShapedRecordingFitsTheProfile() {
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        List<Point> sizes = Arrays.asList(new Point(1024, 768), new Point(960, 720),
+                new Point(640, 480), new Point(1280, 720));
+
+        assertEquals(new Point(960, 720), module.shapedVideoSize(sizes, 1280, 720));
+        assertNull("no 4:3 size fits a QCIF profile",
+                module.shapedVideoSize(sizes, 176, 144));
+        module.setAspectRatio(CameraView.AspectRatio.AUTO);
+        assertNull("nothing asked for keeps the profile's",
+                module.shapedVideoSize(sizes, 1280, 720));
+    }
+
     private File savePicture() throws IOException {
         return savePicture(EMPTY_JPEG);
     }
