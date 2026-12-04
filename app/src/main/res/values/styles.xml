@@ -40,7 +40,8 @@
     <style name="CameraControl.Burst" parent="Widget.MaterialComponents.Button.TextButton">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">56dp</item>
-        <item name="android:layout_marginHorizontal">12dp</item>
+        <item name="android:layout_marginStart">12dp</item>
+        <item name="android:layout_marginEnd">12dp</item>
         <item name="android:minWidth">56dp</item>
         <item name="android:textColor">#FFFFFF</item>
         <item name="android:maxLines">1</item>
