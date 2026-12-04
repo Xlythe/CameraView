@@ -698,6 +698,9 @@ public class CameraView extends FrameLayout {
     /** Follows the ambient sensors while the camera is open, for the backend to record. */
     private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
+    /** Follows which way the device points while the camera is open, for captures to record. */
+    private final CameraAttitude mCameraAttitude = new CameraAttitude(getContext());
+
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
@@ -2003,6 +2006,12 @@ public class CameraView extends FrameLayout {
         return mAmbientSensors;
     }
 
+    /** Read by {@link ICameraModule} for the way a capture's lens pointed. */
+    @NonNull
+    CameraAttitude getCameraAttitude() {
+        return mCameraAttitude;
+    }
+
     @MainThread
     protected void onOpen() {
         if (postedToMainThread("onOpen", () -> onOpen())) {
@@ -2019,6 +2028,7 @@ public class CameraView extends FrameLayout {
         // After the camera, so that one that throws on opening leaves nothing listening.
         mLocationTracker.start();
         mAmbientSensors.start();
+        mCameraAttitude.start();
         if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
             mPlugWatcher.start();
         }
@@ -2053,6 +2063,7 @@ public class CameraView extends FrameLayout {
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
+        mCameraAttitude.stop();
         if (Build.VERSION.SDK_INT >= 21 && mPlugWatcher != null) {
             mPlugWatcher.stop();
         }
@@ -2203,6 +2214,7 @@ public class CameraView extends FrameLayout {
                 mCameraModule.pause();
             }
 
+            mCameraModule.noteCaptureStarting(file);
             mCameraModule.takePicture(file);
         } finally {
             mPictureRequests.end(request);
@@ -2552,6 +2564,7 @@ public class CameraView extends FrameLayout {
         mSubjectTracking.stop();
         CaptureRequests.Request request = mRecordingRequests.begin(file, listener);
         try {
+            mCameraModule.noteCaptureStarting(file);
             mCameraModule.noteRecordingCamera();
             // The sensors start first, so a backend whose recorder starts at once can say when.
             mCameraModule.startRecordingMotion();
