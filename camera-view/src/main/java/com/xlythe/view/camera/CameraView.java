@@ -827,6 +827,14 @@ public class CameraView extends FrameLayout {
     /** Hear the suggestions as they change. */
     private final List<SuggestionListener> mSuggestionListeners = new ArrayList<>();
 
+    /** Offers actions for suggestions, which this view draws beside them; null for none. */
+    @Nullable
+    private SuggestionActionCallback mSuggestionActionCallback;
+
+    /** Draws the actions offered for suggestions, made once a callback offers some. */
+    @Nullable
+    private SuggestionHighlight mSuggestionHighlight;
+
     /** The panorama or photosphere being swept, or null when none is. */
     @Nullable
     private PanoramaSession mPanoramaSession;
@@ -2799,6 +2807,118 @@ public class CameraView extends FrameLayout {
         mSuggestionListeners.remove(listener);
     }
 
+    /**
+     * Offers actions on what detections notice, as a text selection's toolbar offers actions on
+     * the selected text.
+     *
+     * @see #setSuggestionActionCallback
+     */
+    public interface SuggestionActionCallback {
+        /**
+         * Called on the main thread as a suggestion comes into view, for the actions to offer on
+         * it. Each item added to {@code menu}, in order, is drawn beside it as a round button with
+         * the item's icon, in the barcode highlight's style. Nothing is drawn as text: the item's
+         * content description, or else its title, is what accessibility services read out. Items
+         * with no icon, hidden items, and any that don't fit in a row across the view are left
+         * out; disabled ones show dimmed. Add none, and nothing is drawn for it.
+         *
+         * <p>The menu can be filled in code or from a menu resource, with a
+         * {@link android.view.MenuInflater}. An item's {@code android:iconTint} tints its icon,
+         * which is white otherwise.</p>
+         */
+        @MainThread
+        void onCreateSuggestionActions(@NonNull Suggestion suggestion, @NonNull Menu menu);
+
+        /**
+         * Called on the main thread when one of the actions beside a suggestion is pressed.
+         *
+         * @return whether the press was handled. If not, the item's intent, if it has one, is
+         *     started, as an unhandled menu item's is.
+         */
+        @MainThread
+        default boolean onSuggestionActionClicked(@NonNull Suggestion suggestion,
+                @NonNull MenuItem item) {
+            return false;
+        }
+    }
+
+    /**
+     * Draws actions beside what detections notice, which the callback offers: brackets of light
+     * on the thing's corners, and the actions as round buttons beside it that grow out of its
+     * edge, as the barcode highlight draws a chosen code's. One thing's actions are out at a
+     * time: a code's before text's, and text's before a document's, with those of anything it lies
+     * on, or that lies on it, beside them. While the camera moves they follow it, subtle; once it
+     * holds still they settle, with a tick the first time; when it leaves view they go back into
+     * it.
+     *
+     * <p>Colours come from the theme's {@code colorControlActivated}, and the system's animator
+     * duration scale sets the pace; with animations off, each step shows at once.</p>
+     *
+     * @param callback offers the actions, or null to draw nothing, as by default
+     * @see #setDetections
+     */
+    @MainThread
+    public void setSuggestionActionCallback(@Nullable SuggestionActionCallback callback) {
+        if (postedToMainThread("setSuggestionActionCallback",
+                () -> setSuggestionActionCallback(callback))) {
+            return;
+        }
+        mSuggestionActionCallback = callback;
+        if (callback == null) {
+            if (mSuggestionHighlight != null) {
+                mSuggestionHighlight.clear();
+            }
+            return;
+        }
+        SuggestionHighlight highlight = ensureSuggestionHighlight();
+        // Asked afresh, so this callback offers the actions for what's already in view.
+        highlight.clear();
+        highlight.onSuggestionsChanged(mSuggestionTracker.getSuggestions());
+    }
+
+    /** The suggestion highlight, over the preview, made on first use. */
+    @NonNull
+    private SuggestionHighlight ensureSuggestionHighlight() {
+        if (mSuggestionHighlight == null) {
+            mSuggestionHighlight = new SuggestionHighlight(getContext());
+            mSuggestionHighlight.setHost(new SuggestionHighlight.Host() {
+                @Override
+                public void onCreateSuggestionActions(@NonNull Suggestion suggestion,
+                        @NonNull Menu menu) {
+                    SuggestionActionCallback callback = mSuggestionActionCallback;
+                    if (callback != null) {
+                        callback.onCreateSuggestionActions(suggestion, menu);
+                    }
+                }
+
+                @Override
+                public void onSuggestionActionClicked(@NonNull Suggestion suggestion,
+                        @NonNull MenuItem item) {
+                    SuggestionActionCallback callback = mSuggestionActionCallback;
+                    if (callback != null && callback.onSuggestionActionClicked(suggestion, item)) {
+                        return;
+                    }
+                    startItemIntent(item);
+                }
+            });
+            addView(mSuggestionHighlight);
+        }
+        return mSuggestionHighlight;
+    }
+
+    /** Starts a pressed action's intent, as an unhandled menu item's is, if it has one. */
+    private void startItemIntent(@NonNull MenuItem item) {
+        Intent intent = item.getIntent();
+        if (intent == null) {
+            return;
+        }
+        try {
+            getContext().startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w(TAG, "Nothing could open the action " + item.getTitle(), e);
+        }
+    }
+
     /** The detections asked for that this device can make. */
     @Suggestion.Kind
     private static int supportedDetections(@Suggestion.Kind int detections) {
@@ -2873,6 +2993,9 @@ public class CameraView extends FrameLayout {
     @MainThread
     private void notifySuggestions() {
         List<Suggestion> suggestions = mSuggestionTracker.getSuggestions();
+        if (mSuggestionHighlight != null && mSuggestionActionCallback != null) {
+            mSuggestionHighlight.onSuggestionsChanged(suggestions);
+        }
         // A listener may remove itself as it hears.
         for (SuggestionListener listener : new ArrayList<>(mSuggestionListeners)) {
             listener.onSuggestionsChanged(suggestions);
@@ -3461,15 +3584,7 @@ public class CameraView extends FrameLayout {
                     if (listener != null && listener.onBarcodeActionClicked(barcode, item)) {
                         return;
                     }
-                    Intent intent = item.getIntent();
-                    if (intent == null) {
-                        return;
-                    }
-                    try {
-                        getContext().startActivity(intent);
-                    } catch (ActivityNotFoundException | SecurityException e) {
-                        Log.w(TAG, "Nothing could open the action " + item.getTitle(), e);
-                    }
+                    startItemIntent(item);
                 }
             });
             addView(mBarcodeHighlight);
@@ -5477,6 +5592,11 @@ public class CameraView extends FrameLayout {
                     if (mBarcodeHighlight != null
                             && mBarcodeHighlight.onTap(event.getX(), event.getY())) {
                         // A tap on a code, or beside a lifted one, is the highlight's.
+                        break;
+                    }
+                    if (mSuggestionHighlight != null
+                            && mSuggestionHighlight.onTap(event.getX(), event.getY())) {
+                        // A tap on an action offered beside a suggestion is the action's.
                         break;
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
