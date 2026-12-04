@@ -166,14 +166,10 @@ public class TimeLapseRecordingTest {
         assertFalse(module.isRecording());
     }
 
-    /**
-     * Elsewhere, the recorder ends a time-lapse at its maximum duration, as it does any other
-     * recording: from Android 12, and before Android 8, whose stop() hands its encoder no stop
-     * time.
-     */
+    /** From Android 12, the recorder ends a time-lapse at its maximum duration, as any other. */
     @Test
-    @Config(sdk = {25, 37})
-    public void elsewhereTheRecorderEndsATimeLapseAtItsMaximumDuration() {
+    @Config(sdk = 37)
+    public void fromAndroid12TheRecorderEndsATimeLapseAtItsMaximumDuration() {
         startATimeLapseWithAMaximumDuration();
 
         assertEquals(MAX_DURATION_MILLIS, recorderMaxDuration());
@@ -181,6 +177,23 @@ public class TimeLapseRecordingTest {
                 (long) field(recordingTimeLapse().getClass(), recordingTimeLapse(), "mLimitNanos"));
         idleFor(MAX_DURATION_MILLIS * SPEED * 2);
         assertTrue("the session leaves the recorder to stop", module.isRecording());
+    }
+
+    /**
+     * Only a time-lapse on Android 8 to 11 has its maximum duration kept by the session: before
+     * Android 8, stop() hands the encoder no stop time, and from Android 12 it checks the encoder
+     * is still there.
+     */
+    @Test
+    public void theSessionKeepsTheLimitOnlyForATimeLapseOnAndroid8To11() {
+        assertEquals(0, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 25));
+        assertEquals(1_000, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 26));
+        assertEquals(1_000, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 30));
+        assertEquals(0, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 31));
+        assertEquals("a normal recording", 0,
+                VideoSession.VideoSurface.sessionDurationLimitMillis(1, 1_000, 28));
+        assertEquals("no limit", 0, VideoSession.VideoSurface.sessionDurationLimitMillis(
+                10, CameraView.INDEFINITE_VIDEO_DURATION, 28));
     }
 
     /** A recording at normal speed still has its sound, and the recorder keeps every frame. */
