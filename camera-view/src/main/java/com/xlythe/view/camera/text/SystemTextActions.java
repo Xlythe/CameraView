@@ -8,6 +8,8 @@ import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -29,6 +31,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * The system's own reading of text: the phone numbers, addresses, email addresses, links and
@@ -82,7 +86,46 @@ public final class SystemTextActions {
         }
     }
 
+    /** Hears what {@link #findAsync} found. */
+    public interface Callback {
+        /** What was found, in the order it appears; empty for nothing. */
+        @MainThread
+        void onFound(@NonNull List<Link> links);
+    }
+
+    /** Reads text with the classifier, one text at a time, off the main thread. */
+    @Nullable
+    private static ExecutorService sReader;
+
     private SystemTextActions() {}
+
+    /**
+     * Finds what the text holds, as {@link #find} does, on a thread of its own, and answers on
+     * the main thread.
+     */
+    @AnyThread
+    public static void findAsync(@NonNull Context context, @NonNull String text,
+            boolean withActions, @NonNull Callback callback) {
+        Context app = context.getApplicationContext();
+        Handler main = new Handler(Looper.getMainLooper());
+        reader().execute(() -> {
+            List<Link> links = find(app != null ? app : context, text, withActions);
+            main.post(() -> callback.onFound(links));
+        });
+    }
+
+    /** The thread texts are read on, started the first time one is. */
+    @NonNull
+    private static synchronized ExecutorService reader() {
+        if (sReader == null) {
+            sReader = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-TextClassifier");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        return sReader;
+    }
 
     /**
      * Finds what the text holds, and the system's actions on each. Slow, since the classifier
@@ -142,15 +185,16 @@ public final class SystemTextActions {
 
     /**
      * Adds an action to a menu as an item with the system's title and icon, its icon in its own
-     * colours, as {@link android.R.id#textAssist} items, the id a text view gives the system's
-     * actions. The item's pending intent is kept in {@code intents}, to be sent with
-     * {@link #send} when the item is pressed and the app doesn't handle it.
+     * colours, as an {@link android.R.id#textAssist} item, the id a text view gives the system's
+     * actions. It is in {@link Menu#CATEGORY_SECONDARY}, so the app's own items, added without a
+     * category, come first. The item's pending intent is kept in {@code intents}, to be sent
+     * with {@link #send} when the item is pressed and the app doesn't handle it.
      */
     @MainThread
     public static void add(@NonNull Menu menu, @NonNull RemoteAction action,
             @NonNull Drawable icon, @NonNull Map<MenuItem, PendingIntent> intents) {
-        MenuItem item = menu.add(Menu.NONE, android.R.id.textAssist, menu.size(),
-                action.getTitle());
+        MenuItem item = menu.add(Menu.NONE, android.R.id.textAssist,
+                Menu.CATEGORY_SECONDARY | menu.size(), action.getTitle());
         item.setIcon(icon);
         item.setContentDescription(action.getContentDescription());
         item.setEnabled(action.isEnabled());
