@@ -16,9 +16,13 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.textclassifier.TextClassificationManager;
+import android.view.textclassifier.TextClassifier;
+import android.view.textclassifier.TextLinks;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
@@ -114,9 +118,10 @@ public final class EntityActionsDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                 ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
-            RecognizedText text = readCard(scenario, digits);
-            assertNotNull(backend + " never read the card; run with the scene's camera on it",
-                    text);
+            AtomicReference<String> lastRead = new AtomicReference<>();
+            RecognizedText text = readCard(scenario, digits, lastRead);
+            assertNotNull(backend + " never read the card's number as one; run with the scene's"
+                    + " camera on it. Last read: " + lastRead.get(), text);
             Log.i(TAG, backend + " read " + text.getText().replace('\n', '|'));
 
             AtomicReference<TextSelectionView> held = new AtomicReference<>();
@@ -192,23 +197,58 @@ public final class EntityActionsDeviceTest {
         return held.get();
     }
 
-    /** Reads live until the text holds the number, then stops reading. */
+    /**
+     * Reads live until a read holds the number, written so that the system takes it for a phone
+     * number, then stops reading. A soft frame can misread a digit ("+d4 20 7946 0358"), which
+     * the system then doesn't offer as a number, and a later frame can read it right.
+     *
+     * @param lastRead set to the last read that held the digits, for the failure to say
+     */
     @Nullable
     private RecognizedText readCard(@NonNull ActivityScenario<CameraTestActivity> scenario,
-            @NonNull String digits) throws InterruptedException {
-        CountDownLatch read = new CountDownLatch(1);
-        AtomicReference<RecognizedText> card = new AtomicReference<>();
+            @NonNull String digits, @NonNull AtomicReference<String> lastRead)
+            throws InterruptedException {
+        AtomicReference<RecognizedText> latest = new AtomicReference<>();
         scenario.onActivity(activity -> activity.getCameraView().enterTextRecognizer(text -> {
-            String all = text.getText();
-            if (card.get() == null && all.contains(digits)) {
-                card.set(text);
-                read.countDown();
+            if (text.getText().contains(digits)) {
+                latest.set(text);
             }
         }, TextRecognizer.SCRIPT_LATIN));
-        read.await(READ_SECONDS, TimeUnit.SECONDS);
+        RecognizedText card = null;
+        long deadline = SystemClock.uptimeMillis() + READ_SECONDS * 1000;
+        while (card == null && SystemClock.uptimeMillis() < deadline) {
+            RecognizedText read = latest.getAndSet(null);
+            if (read == null) {
+                SystemClock.sleep(200);
+                continue;
+            }
+            lastRead.set(read.getText().replace('
+', '|'));
+            // The test runs from API 28, where the system's classifier finds numbers.
+            if (Build.VERSION.SDK_INT >= 28 && holdsAPhoneNumber(read.getText(), digits)) {
+                card = read;
+            }
+        }
         // The words hold still under the finger: no newer text while it selects.
         scenario.onActivity(activity -> activity.getCameraView().exitTextRecognizer());
-        return card.get();
+        return card;
+    }
+
+    /** Whether the system's classifier finds a phone number holding the digits in the text. */
+    @RequiresApi(28)
+    private static boolean holdsAPhoneNumber(@NonNull String text, @NonNull String digits) {
+        TextClassificationManager manager = InstrumentationRegistry.getInstrumentation()
+                .getTargetContext().getSystemService(TextClassificationManager.class);
+        TextLinks links = manager.getTextClassifier().generateLinks(
+                new TextLinks.Request.Builder(text).build());
+        for (TextLinks.TextLink link : links.getLinks()) {
+            String found = text.substring(link.getStart(), link.getEnd());
+            if (found.contains(digits)
+                    && link.getConfidenceScore(TextClassifier.TYPE_PHONE) > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
