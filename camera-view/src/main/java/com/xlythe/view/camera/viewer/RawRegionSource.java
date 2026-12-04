@@ -52,6 +52,10 @@ final class RawRegionSource implements RegionSource {
     @Nullable
     private final float[] mRecipe;
 
+    /** A linear raw's LinearizationTable as the add-on follows it, or null. */
+    @Nullable
+    private final float[] mLinearization;
+
     /** How to develop it, for a CFA raw; null for a linear raw. */
     @Nullable
     private final CfaRaws.Recipe mCfaRecipe;
@@ -79,19 +83,22 @@ final class RawRegionSource implements RegionSource {
      * Takes over an open raw file, to close it once closed itself.
      *
      * @param recipe how to develop a linear raw, or null for a CFA raw
+     * @param linearization a linear raw's LinearizationTable, or null
      * @param cfaRecipe how to develop a CFA raw, or null for a linear raw
      * @param overview the overview, answering in the raw's shown pixels
      * @param overviewSampleSize the sample size it was developed at, above 1
      */
     RawRegionSource(@NonNull ParcelFileDescriptor descriptor, @NonNull FileInputStream input,
             @NonNull RawPreview.Found raw, @Nullable float[] recipe,
-            @Nullable CfaRaws.Recipe cfaRecipe, @NonNull RegionSource overview,
+            @Nullable float[] linearization, @Nullable CfaRaws.Recipe cfaRecipe,
+            @NonNull RegionSource overview,
             int overviewSampleSize) {
         mDescriptor = descriptor;
         mInput = input;
         mChannel = input.getChannel();
         mRaw = raw;
         mRecipe = recipe;
+        mLinearization = linearization;
         mCfaRecipe = cfaRecipe;
         mOverview = overview;
         mOverviewSampleSize = overviewSampleSize;
@@ -135,7 +142,8 @@ final class RawRegionSource implements RegionSource {
         try {
             return mCfaRecipe != null
                     ? JxlTiles.developCfaRegion(mChannel, mRaw, mCfaRecipe, inside, sampleSize)
-                    : JxlTiles.developRegion(mChannel, mRaw, recipe(), inside, sampleSize);
+                    : JxlTiles.developRegion(mChannel, mRaw, recipe(), mLinearization, inside,
+                            sampleSize);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             Log.w(TAG, "Unable to develop " + inside + " of a raw at 1/" + sampleSize, e);
             return null;

@@ -34,6 +34,13 @@ final class JxlTiles {
     /** The longest a single strip or tile may be, against a file that lies. */
     private static final long MAX_PIECE_BYTES = 256L * 1024 * 1024;
 
+    /**
+     * The most stored pixels across or down a corrected CFA raw is developed in at once. The
+     * add-on gathers everything a corrected part reads at once, about 8 bytes a stored pixel and
+     * 12 a pixel of a warp's source, so a larger part is developed a piece of this at a time.
+     */
+    private static final int CORRECTED_PIECE = 2048;
+
     /** A strip or tile that can't be read, as the add-on's list of them throws it. */
     private static final class UnreadablePiece extends RuntimeException {
         UnreadablePiece(@NonNull IOException cause) {
@@ -58,8 +65,8 @@ final class JxlTiles {
         if (!preview.jpegXl || preview.isRaw() || !JpegXl.isAvailable()) {
             throw new IOException("A JPEG XL preview needs the JPEG XL add-on");
         }
-        return lay(channel, preview, null, new Rect(0, 0, preview.width, preview.height),
-                sampleSize);
+        return lay(channel, preview, null, null,
+                new Rect(0, 0, preview.width, preview.height), sampleSize);
     }
 
     /**
@@ -76,8 +83,22 @@ final class JxlTiles {
     @NonNull
     static Bitmap develop(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             @NonNull float[] recipe, int sampleSize) throws IOException {
-        return developRegion(channel, raw, recipe, new Rect(0, 0, raw.width, raw.height),
-                sampleSize);
+        return develop(channel, raw, recipe, null, sampleSize);
+    }
+
+    /**
+     * As {@link #develop(FileChannel, RawPreview.Found, float[], int)}, through the raw's
+     * LinearizationTable where it has one.
+     *
+     * @param linearization from {@link LinearRaws#linearization}, or null
+     */
+    @WorkerThread
+    @NonNull
+    static Bitmap develop(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            @NonNull float[] recipe, @Nullable float[] linearization, int sampleSize)
+            throws IOException {
+        return developRegion(channel, raw, recipe, linearization,
+                new Rect(0, 0, raw.width, raw.height), sampleSize);
     }
 
     /**
@@ -89,11 +110,15 @@ final class JxlTiles {
     @WorkerThread
     @NonNull
     static Bitmap developRegion(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
-            @NonNull float[] recipe, @NonNull Rect region, int sampleSize) throws IOException {
+            @NonNull float[] recipe, @Nullable float[] linearization, @NonNull Rect region,
+            int sampleSize) throws IOException {
         if (!raw.linearRaw || !JpegXl.canDevelopLinearRaws()) {
             throw new IOException("A JPEG XL linear raw needs an add-on that develops raws");
         }
-        return lay(channel, raw, recipe, region, sampleSize);
+        if (linearization != null && !JpegXl.canLinearizeLinearRaws()) {
+            throw new IOException("A linearization table needs an add-on that follows one");
+        }
+        return lay(channel, raw, recipe, linearization, region, sampleSize);
     }
 
     /**
@@ -108,8 +133,33 @@ final class JxlTiles {
     @NonNull
     static Bitmap developCfa(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             @NonNull CfaRaws.Recipe recipe, int sampleSize) throws IOException {
-        return developCfaRegion(channel, raw, recipe, new Rect(0, 0, raw.width, raw.height),
-                sampleSize);
+        if (recipe.corrections == null) {
+            return developCfaRegion(channel, raw, recipe, new Rect(0, 0, raw.width, raw.height),
+                    sampleSize);
+        }
+        // A piece at a time, each exactly that part of the whole.
+        int span = Math.max(1, CORRECTED_PIECE / sampleSize) * sampleSize;
+        Bitmap whole = Bitmap.createBitmap(Tiles.ceilDivide(raw.width, sampleSize),
+                Tiles.ceilDivide(raw.height, sampleSize), Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(whole);
+            for (int top = 0; top < raw.height; top += span) {
+                for (int left = 0; left < raw.width; left += span) {
+                    Bitmap piece = developCfaRegion(channel, raw, recipe, new Rect(left, top,
+                            Math.min(raw.width, left + span), Math.min(raw.height, top + span)),
+                            sampleSize);
+                    try {
+                        canvas.drawBitmap(piece, left / sampleSize, top / sampleSize, null);
+                    } finally {
+                        piece.recycle();
+                    }
+                }
+            }
+            return whole;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            whole.recycle();
+            throw e;
+        }
     }
 
     /**
@@ -128,6 +178,9 @@ final class JxlTiles {
             @NonNull Rect region, int sampleSize) throws IOException {
         if (!raw.cfaRaw || !JpegXl.canDevelopCfaRaws()) {
             throw new IOException("A JPEG XL CFA raw needs an add-on that demosaics");
+        }
+        if (recipe.corrections != null && !JpegXl.canCorrectCfaRaws()) {
+            throw new IOException("A corrected JPEG XL CFA raw needs an add-on that corrects");
         }
         List<byte[]> pieces = new AbstractList<byte[]>() {
             @Override
@@ -155,7 +208,10 @@ final class JxlTiles {
         layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + region.right;
         // A piece that can't be read fails the development, which the add-on's bridge logs and
         // reports as null.
-        Bitmap developed = JpegXl.developCfaRaw(pieces, layout, recipe.numbers, sampleSize);
+        Bitmap developed = recipe.corrections == null
+                ? JpegXl.developCfaRaw(pieces, layout, recipe.numbers, sampleSize)
+                : JpegXl.developCfaRaw(pieces, layout, recipe.numbers, recipe.corrections,
+                        sampleSize);
         if (developed == null) {
             throw new IOException("Unable to develop a JPEG XL CFA raw");
         }
@@ -171,7 +227,8 @@ final class JxlTiles {
     @WorkerThread
     @NonNull
     private static Bitmap lay(@NonNull FileChannel channel, @NonNull RawPreview.Found found,
-            @Nullable float[] recipe, @NonNull Rect region, int sampleSize) throws IOException {
+            @Nullable float[] recipe, @Nullable float[] linearization, @NonNull Rect region,
+            int sampleSize) throws IOException {
         if (region.left < 0 || region.top < 0 || region.right > found.width
                 || region.bottom > found.height || region.isEmpty()) {
             throw new IOException("A region outside the part shown");
@@ -192,7 +249,10 @@ final class JxlTiles {
                 }
                 byte[] bytes = read(channel, found.pieceOffsets[i], found.pieceLengths[i]);
                 Bitmap piece = recipe == null ? JpegXl.decode(bytes, 1, false)
-                        : JpegXl.developLinearRaw(bytes, recipe, sampleSize);
+                        : linearization == null
+                                ? JpegXl.developLinearRaw(bytes, recipe, sampleSize)
+                                : JpegXl.developLinearRaw(bytes, recipe, linearization,
+                                        sampleSize);
                 if (piece == null) {
                     throw new IOException("Unable to decode piece " + i + " of a JPEG XL image");
                 }

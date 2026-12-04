@@ -889,6 +889,128 @@ public class JxlDeviceTest {
     }
 
     /**
+     * Stage D's test files, where the run script has put them: the fixture's CFA raw with a lens's
+     * shading and Android's four GainMaps that undo it, with dead and hot pixels and the opcodes
+     * that fix them, with a WarpRectilinear, stored interleaved, and all of these at once; and its
+     * 2048x1365 linear raw stored through a LinearizationTable. Each develops with its
+     * corrections, kept losslessly for the host's reference with what an add-on that doesn't
+     * correct shows; a region develops exactly as that part of the whole; the interleaved one is
+     * the original exactly, and the shaded one the original but for rounding.
+     */
+    @Test
+    public void correctedRawsDevelopAsTheyShould() throws IOException {
+        File input = new File(mContext.getFilesDir(), "jxl-develop-input");
+        Assume.assumeTrue("No Stage D files", new File(input, "cfa-all.dng").isFile());
+        File folder = developFolder();
+        File original = copy(CFA_DNG);
+        Bitmap plain = LinearRawProbe.developCfa(original, 1);
+        Bitmap plainHalf = LinearRawProbe.developCfa(original, 2);
+        StringBuilder report = new StringBuilder();
+        int[][] anywhere = {{0, 0, 200, 200}, {200, 200, 300, 300}, {3, 5, 486, 487}};
+        int[][] onTheGrid = {{0, 0, 256, 256}, {244, 244, 488, 488}, {100, 0, 300, 488}};
+        for (String kind : new String[] {"gain", "bad", "warp", "interleave", "all"}) {
+            File dng = new File(input, "cfa-" + kind + ".dng");
+            assertTrue(kind, TiledRawProbe.isCorrected(dng));
+            long start = SystemClock.elapsedRealtime();
+            Bitmap corrected = LinearRawProbe.developCfa(dng, 1);
+            long millis = SystemClock.elapsedRealtime() - start;
+            Bitmap half = LinearRawProbe.developCfa(dng, 2);
+            writePng(corrected, new File(folder, "cfa-" + kind + ".png"));
+            writePng(half, new File(folder, "cfa-" + kind + "-s2.png"));
+            Bitmap uncorrected = TiledRawProbe.developCfaUncorrected(dng, 1);
+            if (uncorrected != null) {
+                writePng(uncorrected, new File(folder, "cfa-" + kind + "-uncorrected.png"));
+            }
+            for (int[] r : anywhere) {
+                assertSameAsWhole(kind, corrected, r, 1,
+                        TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3], 1));
+            }
+            for (int[] r : onTheGrid) {
+                assertSameAsWhole(kind + " at 1/2", half, r, 2,
+                        TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3], 2));
+            }
+            double[] difference = difference(corrected, plain);
+            double[] halfDifference = difference(half, plainHalf);
+            report.append(kind).append(": developed in ").append(millis).append(" ms; from the ")
+                    .append("original, mean ").append(String.format(Locale.US, "%.3f",
+                            difference[0])).append(" and largest ").append((int) difference[1])
+                    .append(" levels; at 1/2, ").append(String.format(Locale.US, "%.3f",
+                            halfDifference[0])).append(" and ").append((int) halfDifference[1]);
+            if (uncorrected != null) {
+                double[] skipped = difference(uncorrected, plain);
+                report.append("; uncorrected, ").append(String.format(Locale.US, "%.3f",
+                        skipped[0])).append(" and ").append((int) skipped[1]);
+            } else {
+                report.append("; refused uncorrected");
+            }
+            report.append('\n');
+            if (kind.equals("interleave")) {
+                assertEquals("interleaved, largest difference", 0, (int) difference[1]);
+                assertEquals("interleaved at 1/2", 0, (int) halfDifference[1]);
+            }
+            if (kind.equals("gain")) {
+                assertTrue("shaded, mean " + difference[0], difference[0] < 0.1);
+                assertTrue("shaded, largest " + difference[1], difference[1] <= 2);
+            }
+        }
+        File table = new File(input, "linear-table.dng");
+        if (table.isFile()) {
+            Bitmap linear = LinearRawProbe.develop(original, 1);
+            Bitmap tabled = LinearRawProbe.develop(table, 1);
+            writePng(tabled, new File(folder, "linear-table.png"));
+            double[] difference = difference(tabled, linear);
+            report.append("linear raw through its table: from the original, mean ")
+                    .append(String.format(Locale.US, "%.4f", difference[0]))
+                    .append(" and largest ").append((int) difference[1]).append(" levels\n");
+            assertTrue("table, largest " + difference[1], difference[1] <= 2);
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "corrected.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Stage D's 50 MP raw with a phone's corrections (Android's GainMaps over a lens's shading,
+     * bad pixels and a WarpRectilinear), where the run script has put it: as
+     * {@link #aFiftyMegapixelRawDevelopsATileAtATime}, every tile gathered with its corrections.
+     */
+    @Test
+    public void aCorrectedFiftyMegapixelRawDevelopsATileAtATime() throws Exception {
+        File dng = new File(mContext.getFilesDir(), "jxl-develop-input/big-phone.dng");
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        assertTrue(TiledRawProbe.isCorrected(dng));
+        tileByTile(dng, "phone", 7, 5);
+    }
+
+    /** As {@link #theViewerZoomsIntoAFiftyMegapixelRaw}, on the corrected 50 MP raw. */
+    @Test
+    public void theViewerZoomsIntoACorrectedFiftyMegapixelRaw() throws Exception {
+        File dng = new File(mContext.getFilesDir(), "jxl-develop-input/big-phone.dng");
+        Assume.assumeTrue("No " + dng, dng.isFile());
+        zoomIn(dng, "phone", 4080, 3060, false);
+    }
+
+    /** The mean and largest difference of two bitmaps of a size, over every channel. */
+    private static double[] difference(Bitmap a, Bitmap b) {
+        assertEquals(b.getWidth(), a.getWidth());
+        assertEquals(b.getHeight(), a.getHeight());
+        int[] pa = new int[a.getWidth() * a.getHeight()];
+        int[] pb = new int[pa.length];
+        a.getPixels(pa, 0, a.getWidth(), 0, 0, a.getWidth(), a.getHeight());
+        b.getPixels(pb, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+        long total = 0;
+        int largest = 0;
+        for (int i = 0; i < pa.length; i++) {
+            for (int shift = 0; shift < 24; shift += 8) {
+                int d = Math.abs(((pa[i] >> shift) & 0xFF) - ((pb[i] >> shift) & 0xFF));
+                total += d;
+                largest = Math.max(largest, d);
+            }
+        }
+        return new double[] {total / (3.0 * pa.length), largest};
+    }
+
+    /**
      * LargeImageView on the uncut raw, the old way and tile by tile: opened, then zoomed to the
      * drake's head at full detail, then dragged across; each timed until no tile on screen is
      * missing, screenshotted, and the native heap's peak kept.
@@ -897,7 +1019,7 @@ public class JxlDeviceTest {
     public void theViewerZoomsIntoAFullSizeRaw() throws Exception {
         File dng = new File(mContext.getFilesDir(), FULL_CFA);
         Assume.assumeTrue("No " + dng, dng.isFile());
-        zoomIn(dng, "full", FULL_REGION[0] + 512, FULL_REGION[1] + 512);
+        zoomIn(dng, "full", FULL_REGION[0] + 512, FULL_REGION[1] + 512, true);
     }
 
     /** As {@link #theViewerZoomsIntoAFullSizeRaw}, on the 50 MP raw. */
@@ -905,13 +1027,15 @@ public class JxlDeviceTest {
     public void theViewerZoomsIntoAFiftyMegapixelRaw() throws Exception {
         File dng = new File(mContext.getFilesDir(), BIG_CFA);
         Assume.assumeTrue("No " + dng, dng.isFile());
-        zoomIn(dng, "big", 4080, 3060);
+        zoomIn(dng, "big", 4080, 3060, true);
     }
 
-    private void zoomIn(File dng, String label, float x, float y) throws Exception {
+    /** As {@link #theViewerZoomsIntoAFullSizeRaw}: with copy, the old way first. */
+    private void zoomIn(File dng, String label, float x, float y, boolean copy)
+            throws Exception {
         File folder = developFolder();
         StringBuilder report = new StringBuilder();
-        for (boolean tiles : new boolean[] {false, true}) {
+        for (boolean tiles : copy ? new boolean[] {false, true} : new boolean[] {true}) {
             String mode = label + (tiles ? "-tiles" : "-copy");
             TiledRawProbe.clearCache(mContext);
             HeapPeak heap = new HeapPeak();

@@ -53,7 +53,8 @@ public final class LinearRawProbe {
         try (FileInputStream in = new FileInputStream(dng)) {
             FileChannel channel = in.getChannel();
             RawPreview.Found raw = find(channel);
-            return JxlTiles.develop(channel, raw, LinearRaws.recipe(channel, raw), sampleSize);
+            return JxlTiles.develop(channel, raw, LinearRaws.recipe(channel, raw),
+                    LinearRaws.linearization(channel, raw), sampleSize);
         }
     }
 
