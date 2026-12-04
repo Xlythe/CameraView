@@ -17,6 +17,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 
@@ -516,8 +517,8 @@ abstract class SessionImpl implements Camera2Module.Session {
         mCamera2Module.showImageConfirmation(file, files);
     }
 
-    void onImageFailed() {
-        mCamera2Module.onImageFailed();
+    void onImageFailed(@NonNull CameraError error) {
+        mCamera2Module.onImageFailed(error);
     }
 
     void onShutter() {
@@ -528,8 +529,8 @@ abstract class SessionImpl implements Camera2Module.Session {
         mCamera2Module.onBurstShutter();
     }
 
-    void onVideoFailed() {
-        mCamera2Module.onVideoFailed();
+    void onVideoFailed(@NonNull CameraError error) {
+        mCamera2Module.onVideoFailed(error);
     }
 
     static abstract class CameraSurface {
@@ -569,16 +570,16 @@ abstract class SessionImpl implements Camera2Module.Session {
             mCameraView.showImageConfirmation(file);
         }
 
-        void onImageFailed() {
-            mCameraView.onImageFailed();
+        void onImageFailed(@NonNull CameraError error) {
+            mCameraView.onImageFailed(error);
         }
 
         void showVideoConfirmation(File file) {
             mCameraView.showVideoConfirmation(file);
         }
 
-        void onVideoFailed() {
-            mCameraView.onVideoFailed();
+        void onVideoFailed(@NonNull CameraError error) {
+            mCameraView.onVideoFailed(error);
         }
 
         /** Whether this surface has been given a size, and so can be asked for one. */

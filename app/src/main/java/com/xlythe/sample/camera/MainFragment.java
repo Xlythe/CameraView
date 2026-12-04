@@ -48,6 +48,12 @@ public class MainFragment extends CameraFragment {
     /** How long the preview takes to come back after blinking for a picture. */
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
+    /**
+     * The time-lapse speeds the speed button steps through after a normal recording: a crowd at
+     * ten times, clouds at thirty, a sunset at a hundred and twenty.
+     */
+    private static final int[] TIME_LAPSE_SPEEDS = {10, 30, 120};
+
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
@@ -121,6 +127,13 @@ public class MainFragment extends CameraFragment {
         return inflater.inflate(R.layout.fragment_main, container, false);
     }
 
+    /** Labels the speed button once the camera has restored the speed it was left at. */
+    @Override
+    public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
+        super.onViewStateRestored(savedInstanceState);
+        showSpeed();
+    }
+
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
@@ -186,13 +199,16 @@ public class MainFragment extends CameraFragment {
                 mPalmTimer.setEnabled(checked);
             }
         });
-        // Holding capture records, so a slow-motion video is made by holding it below 1x.
+        // Holding capture records, so a time-lapse is made by holding it above 1x, and a
+        // slow-motion video by holding it below.
         mSpeed.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
-                cameraView.setSlowMotionFrameRate(nextSlowMotionFrameRate(
-                        cameraView.getSupportedSlowMotionFrameRates(),
-                        cameraView.getSlowMotionFrameRate()));
+                int[] next = nextSpeed(cameraView.getTimeLapseSpeed(),
+                        cameraView.getSlowMotionFrameRate(),
+                        cameraView.getSupportedSlowMotionFrameRates());
+                cameraView.setTimeLapseSpeed(next[0]);
+                cameraView.setSlowMotionFrameRate(next[1]);
                 showSpeed();
             }
         });
@@ -206,6 +222,7 @@ public class MainFragment extends CameraFragment {
             }
         });
         mNatural.setOnCheckedChangeListener((button, checked) -> applyProcessing());
+        showSpeed();
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -378,8 +395,8 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
-     * Offers slow motion where this lens records it, showing the speed the next recording plays
-     * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
+     * Offers slow motion where this lens records it, shows the speed the next recording plays at,
+     * and goes back to normal speed on a lens that cannot keep the slow-motion rate asked for.
      */
     @MainThread
     private void showSpeed() {
@@ -387,15 +404,13 @@ public class MainFragment extends CameraFragment {
         if (cameraView == null || mSpeed == null) {
             return;
         }
-        List<Integer> rates = cameraView.getSupportedSlowMotionFrameRates();
         int rate = cameraView.getSlowMotionFrameRate();
-        if (rate != 0 && !rates.contains(rate)) {
+        if (rate != 0 && !cameraView.getSupportedSlowMotionFrameRates().contains(rate)) {
             rate = 0;
             cameraView.setSlowMotionFrameRate(rate);
         }
-        mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
+        mSpeed.setText(rate == 0 ? getString(R.string.speed, cameraView.getTimeLapseSpeed())
                 : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
-        mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     /**
@@ -469,10 +484,23 @@ public class MainFragment extends CameraFragment {
                 ? CameraView.ProcessingLevel.OFF : CameraView.ProcessingLevel.AUTO);
     }
 
-    /** The slow-motion frame rate after this one, back to normal speed after the slowest. */
-    private static int nextSlowMotionFrameRate(List<Integer> rates, int rate) {
-        int next = rates.indexOf(rate) + 1;
-        return next < rates.size() ? rates.get(next) : 0;
+    /**
+     * The speed after this one, as a time-lapse speed and a slow-motion frame rate, one of which
+     * is normal: from a normal recording up through the time-lapse speeds, then through the
+     * slow-motion rates this lens records at, and back to normal.
+     */
+    @VisibleForTesting
+    static int[] nextSpeed(int timeLapseSpeed, int slowMotionFrameRate, List<Integer> rates) {
+        if (slowMotionFrameRate != 0) {
+            int next = rates.indexOf(slowMotionFrameRate) + 1;
+            return new int[] {1, next > 0 && next < rates.size() ? rates.get(next) : 0};
+        }
+        for (int speed : TIME_LAPSE_SPEEDS) {
+            if (speed > timeLapseSpeed) {
+                return new int[] {speed, 0};
+            }
+        }
+        return new int[] {1, rates.isEmpty() ? 0 : rates.get(0)};
     }
 
     /**

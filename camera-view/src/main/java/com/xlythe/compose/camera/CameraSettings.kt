@@ -133,6 +133,15 @@ class CameraSettings {
     var motionPhotoEnabled by mutableStateOf(false)
 
     /**
+     * How many times faster than real time a recording plays back, where 1 records normally. Above
+     * 1, a recording keeps one frame in that many and has no sound. A recording that is asked for a
+     * [slowMotionFrameRate] as well fails.
+     */
+    @get:IntRange(from = 1)
+    @setparam:IntRange(from = 1)
+    var timeLapseSpeed by mutableIntStateOf(1)
+
+    /**
      * How many frames a second a recording is taken at for slow motion, one of
      * [CameraState.supportedSlowMotionFrameRates], or 0 to record at normal speed.
      */
@@ -163,6 +172,12 @@ class CameraSettings {
     /** Whether a level shows over the preview, for the horizon and for pointing straight down. */
     var levelEnabled by mutableStateOf(false)
 
+    /**
+     * Whether the codes [CameraController.enterBarcodeScanner] finds are highlighted, and the
+     * chosen one lifted out of the scene until [CameraController.dismissBarcode] puts it back.
+     */
+    var barcodeHighlightEnabled by mutableStateOf(false)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -180,7 +195,11 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
-                    it.captureDelayMillis, it.stabilizationMode?.name, it.noiseReduction.name,
+                    it.captureDelayMillis,
+                    it.timeLapseSpeed,
+                    it.barcodeHighlightEnabled,
+                    it.stabilizationMode?.name,
+                    it.noiseReduction.name,
                     it.sharpening.name,
                 )
             },
@@ -215,9 +234,11 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
-                    stabilizationMode = (saved[28] as String?)?.let { StabilizationMode.valueOf(it) }
-                    noiseReduction = ProcessingLevel.valueOf(saved[29] as String)
-                    sharpening = ProcessingLevel.valueOf(saved[30] as String)
+                    timeLapseSpeed = saved[28] as Int
+                    barcodeHighlightEnabled = saved[29] as Boolean
+                    stabilizationMode = (saved[30] as String?)?.let { StabilizationMode.valueOf(it) }
+                    noiseReduction = ProcessingLevel.valueOf(saved[31] as String)
+                    sharpening = ProcessingLevel.valueOf(saved[32] as String)
                 }
             },
         )
