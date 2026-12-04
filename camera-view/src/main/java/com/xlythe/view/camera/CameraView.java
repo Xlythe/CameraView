@@ -1621,11 +1621,8 @@ public class CameraView extends FrameLayout {
         if (getAspectRatio() == AspectRatio.RATIO_1_1
                 && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
             // Cropped off the main thread, and handed over once it is square.
-            int quality = getPictureQuality();
-            SquareCrop.EXECUTOR.execute(() -> {
-                SquareCrop.crop(file, quality);
-                runOnMainThread(() -> showFinishedImage(file, files));
-            });
+            SquareCrop.cropThen(file, getPictureQuality(), mHandler,
+                    () -> showFinishedImage(file, files));
             return;
         }
         showFinishedImage(file, files);
@@ -2420,14 +2417,10 @@ public class CameraView extends FrameLayout {
                     && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
                 // Counted as filing, so the end waits for it, and handed over once square.
                 mFiling++;
-                int quality = getPictureQuality();
-                SquareCrop.EXECUTOR.execute(() -> {
-                    SquareCrop.crop(file, quality);
-                    runOnMainThread(() -> {
-                        mFiling--;
-                        deliverBurstPicture(file);
-                        reportIfDone();
-                    });
+                SquareCrop.cropThen(file, getPictureQuality(), mHandler, () -> {
+                    mFiling--;
+                    deliverBurstPicture(file);
+                    reportIfDone();
                 });
                 return;
             }

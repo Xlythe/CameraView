@@ -4,11 +4,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
 import android.graphics.Rect;
+import android.os.Handler;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -29,7 +31,7 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  */
 final class SquareCrop {
     /** One thread for every crop, so pictures reach the app in the order they were taken. */
-    static final Executor EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
+    private static final Executor EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "CameraView-SquareCrop");
         thread.setDaemon(true);
         return thread;
@@ -43,6 +45,19 @@ final class SquareCrop {
     static final long MAX_SQUARE_PIXELS = 24_000_000L;
 
     private SquareCrop() {}
+
+    /**
+     * Crops a picture on the crop thread, then runs {@code then} on a handler's thread, once the
+     * picture is square or has kept its shape.
+     */
+    @AnyThread
+    static void cropThen(@NonNull File file, int quality, @NonNull Handler handler,
+            @NonNull Runnable then) {
+        EXECUTOR.execute(() -> {
+            crop(file, quality);
+            handler.post(then);
+        });
+    }
 
     /**
      * Whether a picture is one this crops: a JPEG, other than one whose crop would lose what it
@@ -59,11 +74,11 @@ final class SquareCrop {
 
     /**
      * Crops a JPEG to its centre square in place, written at a quality, with its metadata kept.
-     * A picture already square is left as it is. Slow, so callers run it off the main thread.
+     * A picture already square is left as it is.
      *
      * @return whether the picture is now square
      */
-    @AnyThread
+    @WorkerThread
     static boolean crop(@NonNull File file, int quality) {
         // Named with the picture's own extension, which is how its metadata's format is told.
         File cropped = new File(file.getParentFile(), "square-" + file.getName());
