@@ -41,15 +41,12 @@ import java.util.List;
  */
 final class CfaRaws {
     /** Where a layout's image width is; its height follows. */
-    @VisibleForTesting
     static final int LAYOUT_WIDTH = 0;
 
     /** Where a layout's tile width is, or the width for strips; the tile height follows. */
-    @VisibleForTesting
     static final int LAYOUT_TILE_WIDTH = 2;
 
     /** Where a layout's ActiveArea starts: top, left, bottom and right, in the image. */
-    @VisibleForTesting
     static final int LAYOUT_ACTIVE = 4;
 
     /**
@@ -63,7 +60,6 @@ final class CfaRaws {
      * left, row by row: 0, 1 and 2 for the camera's first, second and third colours, of which
      * the second is the green on the pattern's diagonal.
      */
-    @VisibleForTesting
     static final int LAYOUT_PLANES = 12;
 
     /** Where a layout's LinearizationTable starts; it fills the rest, and may be empty. */
@@ -188,7 +184,6 @@ final class CfaRaws {
     private static final int OPCODE_PREVIEW_SKIPPABLE = 2;
 
     /** A correction's kind, as the add-on reads it: the row and column interleave factors. */
-    @VisibleForTesting
     static final int CORRECT_INTERLEAVE = 1;
 
     /** A correction's kind: FixBadPixelsConstant's list, constant and Bayer phase. */
@@ -200,7 +195,6 @@ final class CfaRaws {
     static final int CORRECT_BAD_LIST = 3;
 
     /** A correction's kind: an OpcodeList2 MapPolynomial of the one plane, in its place. */
-    @VisibleForTesting
     static final int CORRECT_POLYNOMIAL = 4;
 
     /** A correction's kind: a GainMap, its area, pitch, map and gains. */
