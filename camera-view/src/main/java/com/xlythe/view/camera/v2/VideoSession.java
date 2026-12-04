@@ -24,6 +24,8 @@ import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -289,7 +291,8 @@ class VideoSession extends PictureSession {
         mVideoSurface.initialize(map);
         if (!mVideoSurface.mIsInitialized) {
             stopRecordingRenderer();
-            onVideoFailed();
+            onVideoFailed(getModule().recordingError("Could not prepare the recorder",
+                    mVideoSurface.mFile, mVideoSurface.mInitError));
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
         }
         // After the recorder has a size, which is what the renderer has to be told.
@@ -307,7 +310,10 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        // A recording's frames are shown at 30 a second, so none is exposed for longer.
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -339,6 +345,7 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -697,8 +704,24 @@ class VideoSession extends PictureSession {
         return mVideoSurface.isRecording();
     }
 
-    /** Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder. */
-    @VisibleForTesting
+    /** Pauses the recorder. One that has not started yet starts paused. */
+    @RequiresApi(24)
+    @MainThread
+    void pauseRecording() {
+        mVideoSurface.pauseRecording();
+    }
+
+    /** Carries a paused recorder on into the same file. */
+    @RequiresApi(24)
+    @MainThread
+    void resumeRecording() {
+        mVideoSurface.resumeRecording();
+    }
+
+    /**
+     * Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder,
+     * which is known once the recorder is built.
+     */
     boolean recordsThroughHlgRecorder() {
         return mVideoSurface.mHlgRecorder != null;
     }
@@ -865,6 +888,10 @@ class VideoSession extends PictureSession {
         @Nullable
         private Surface mRecorderSurface;
 
+        /** Why the recorder could not be prepared, or null if it was, or has not been tried. */
+        @Nullable
+        private Exception mInitError;
+
         /** Whether the recording has been stopped, so a second stop does not report it again. */
         private boolean mStopped;
         /**
@@ -1019,8 +1046,10 @@ class VideoSession extends PictureSession {
 
                 mMediaRecorder.prepare();
                 mIsInitialized = true;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // A RuntimeException as well: setAudioSource throws one without the microphone.
                 Log.e(TAG, "Failed to initialize", e);
+                mInitError = e;
             }
         }
 
@@ -1167,13 +1196,46 @@ class VideoSession extends PictureSession {
                     mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
                             mSessionDurationLimitMillis * mTimeLapseSpeed);
                 }
+                // Paused before the first frame reached the recorder, or before this recorder
+                // was built again for the same file. An HlgRecorder has no pause, so the module
+                // refuses one for a recording it writes.
+                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()
+                        && mMediaRecorder != null) {
+                    mMediaRecorder.pause();
+                }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
             } catch (RuntimeException e) {
                 // MediaRecorder can crash with 'start failed.'
                 Log.e(TAG, "Let me guess. 'start failed.'?", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
+            }
+        }
+
+        /** Pauses the recorder once started; {@link #startRecording} pauses one that is not. */
+        @RequiresApi(24)
+        void pauseRecording() {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
+                return;
+            }
+            try {
+                mMediaRecorder.pause();
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to pause the recording", e);
+            }
+        }
+
+        /** Carries a paused recorder on into the same file. */
+        @RequiresApi(24)
+        void resumeRecording() {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
+                return;
+            }
+            try {
+                mMediaRecorder.resume();
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to resume the recording", e);
             }
         }
 
@@ -1231,7 +1293,8 @@ class VideoSession extends PictureSession {
             if (mAwaitingRecording) {
                 mAwaitingRecording = false;
                 if (DEBUG) Log.d(TAG, "Cancelled recording before it started");
-                onVideoFailed();
+                onVideoFailed(new CameraError.Cancelled(
+                        "The recording was stopped before it started"));
                 return;
             }
             if (mIsRecordingVideo) {
@@ -1257,10 +1320,11 @@ class VideoSession extends PictureSession {
                         // The recording has ended all the same, so its tone still plays.
                         mCameraView.onRecordingStopped();
                     }
-                    onVideoFailed();
+                    onVideoFailed(CameraErrors.writeFailed(
+                            "Could not finish the recording", mFile, e));
                 }
             } else {
-                onVideoFailed();
+                onVideoFailed(new CameraError.Unknown("The recording never started"));
             }
         }
 

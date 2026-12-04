@@ -37,6 +37,12 @@ abstract class ExifImageContainer extends MediaContainer {
     /** How an Exif date and time is written. */
     private static final String EXIF_DATE_TIME = "yyyy:MM:dd HH:mm:ss";
 
+    /** The GPSImgDirectionRef of a heading from true north. */
+    static final String TRUE_NORTH = "T";
+
+    /** The GPSImgDirectionRef of a heading from magnetic north. */
+    static final String MAGNETIC_NORTH = "M";
+
     /** The tags a capture time is written into, each with its sub-second and offset tags. */
     private static final String[][] CAPTURE_TIME_TAGS = {
             {ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
@@ -534,7 +540,13 @@ abstract class ExifImageContainer extends MediaContainer {
     }
 
     @Override
-    void setHeading(float degrees) throws IOException {
+    boolean headingMagnetic() {
+        return mExif != null && MAGNETIC_NORTH.equals(
+                mExif.getAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF));
+    }
+
+    @Override
+    void setHeading(float degrees, boolean magnetic) throws IOException {
         Exif exif = requireWritableExif();
         if (Float.isNaN(degrees)) {
             exif.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION, null);
@@ -542,7 +554,8 @@ abstract class ExifImageContainer extends MediaContainer {
             return;
         }
         double normalized = ((degrees % 360) + 360) % 360;
-        exif.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF, "T");
+        exif.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+                magnetic ? MAGNETIC_NORTH : TRUE_NORTH);
         exif.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION,
                 Math.round(normalized * 100) + "/100");
     }
