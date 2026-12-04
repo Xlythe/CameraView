@@ -35,6 +35,7 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.PendingPicture;
+import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -1127,6 +1128,15 @@ class PictureSession extends PreviewSession {
         boolean quarterTurned = (orientation / 90) % 2 != 0;
         int width = quarterTurned ? mPictureSurface.getHeight() : mPictureSurface.getWidth();
         int height = quarterTurned ? mPictureSurface.getWidth() : mPictureSurface.getHeight();
+        Size shape = mPictureSurface.pictureShape();
+        Rect shaped = shape == null ? null : PictureCrop.centerCrop(width, height,
+                0 /* drawn upright */, shape.getWidth(), shape.getHeight());
+        if (shaped != null) {
+            // Drawn at the view's shape: the renderer fills it from the middle of the frame,
+            // which crops the picture to what the view showed.
+            width = shaped.width();
+            height = shaped.height();
+        }
         SafeCloseImageReader reader =
                 new SafeCloseImageReader(width, height, PixelFormat.RGBA_8888, 2 /* maxImages */);
         boolean armed = effect.drawStillInto(reader.getSurface(), new Size(width, height),
@@ -1401,9 +1411,16 @@ class PictureSession extends PreviewSession {
         // How the picture was taken, for the tags the camera's JPEG leaves out
         private final ExifCaptureParameters mExifParameters;
 
+        // The upright shape the picture is cut to, the view's, or null to keep the whole frame
+        @Nullable
+        private final Size mShape;
+
+        // The quality a cut picture is encoded again at, which is the one the caller asked for
+        private final int mQuality;
+
         ImageSaver(Context context, @Nullable Location location,
                 SafeCloseImageReader.Frame frame, int orientation, boolean reversed, File file,
-                ExifCaptureParameters exifParameters) {
+                ExifCaptureParameters exifParameters, @Nullable Size shape, int quality) {
             mContext = context.getApplicationContext();
             mLocation = location;
             mFrame = frame;
@@ -1412,6 +1429,8 @@ class PictureSession extends PreviewSession {
             mIsReversed = reversed;
             mFile = file;
             mExifParameters = exifParameters;
+            mShape = shape;
+            mQuality = quality;
         }
 
         /**
@@ -1420,7 +1439,7 @@ class PictureSession extends PreviewSession {
          */
         ImageSaver(Context context, @Nullable Location location, @NonNull byte[] bytes,
                 int orientation, boolean reversed, File file,
-                ExifCaptureParameters exifParameters) {
+                ExifCaptureParameters exifParameters, @Nullable Size shape, int quality) {
             mContext = context.getApplicationContext();
             mLocation = location;
             mFrame = null;
@@ -1429,6 +1448,8 @@ class PictureSession extends PreviewSession {
             mIsReversed = reversed;
             mFile = file;
             mExifParameters = exifParameters;
+            mShape = shape;
+            mQuality = quality;
         }
 
         /** @return true only when the picture reached disk, so a failure is never reported as one. */
@@ -1449,6 +1470,7 @@ class PictureSession extends PreviewSession {
                 Log.e(TAG, "Failed to get bytes from image");
                 return false;
             }
+            bytes = cropToShape(bytes);
             try (FileOutputStream output = new FileOutputStream(mFile)) {
                 output.write(bytes);
             } catch (IOException | RuntimeException e) {
@@ -1482,6 +1504,26 @@ class PictureSession extends PreviewSession {
             }
 
             return true;
+        }
+
+        /**
+         * The picture cut down to {@link #mShape}, or the whole frame when it cannot be: a
+         * picture that is not cropped is better than no picture.
+         */
+        @WorkerThread
+        @NonNull
+        private byte[] cropToShape(@NonNull byte[] bytes) {
+            Size shape = mShape;
+            if (shape == null) {
+                return bytes;
+            }
+            try {
+                return PictureCrop.cropJpeg(bytes, mOrientation, shape.getWidth(),
+                        shape.getHeight(), mQuality);
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                Log.e(TAG, "Failed to crop the picture to the view's shape", e);
+                return bytes;
+            }
         }
 
         @Nullable
@@ -1654,7 +1696,9 @@ class PictureSession extends PreviewSession {
                                 mOrientation,
                                 mIsReversed,
                                 mFile,
-                                mExifParameters) {
+                                mExifParameters,
+                                mShape,
+                                mCameraView.getPictureQuality()) {
                             @UiThread
                             @Override
                             protected void onPostExecute(Boolean saved) {
@@ -1664,6 +1708,7 @@ class PictureSession extends PreviewSession {
                         mFile = null;
                         mPicture = null;
                         mLocation = null;
+                        mShape = null;
                     } else {
                         Log.w(TAG, "OnImageAvailable called but no file to write to");
                         onImageFailed(new CameraError.Unknown(
@@ -1701,6 +1746,10 @@ class PictureSession extends PreviewSession {
         /** Where the picture for {@link #mFile} was taken, or null to leave it untagged. */
         @Nullable
         private Location mLocation;
+
+        /** The shape the picture for {@link #mFile} is cut to, or null to keep the whole frame. */
+        @Nullable
+        private Size mShape;
 
         /** The burst whose frames this reader collects, or null when none is running. */
         @Nullable
@@ -1779,12 +1828,26 @@ class PictureSession extends PreviewSession {
             mOrientation = mCameraView.getRelativeCameraOrientation();
             mIsReversed = isUsingFrontFacingCamera();
             mLocation = getLocation();
+            mShape = pictureShape();
             if (mFile.exists()) {
                 Log.w(TAG, "File already exists. Deleting.");
                 if (!mFile.delete()) {
                     Log.w(TAG, "Failed to delete existing file.");
                 }
             }
+        }
+
+        /**
+         * The upright shape a picture taken now is cut to: the view's, where outputs match the
+         * preview, or null to keep the whole frame.
+         */
+        @MainThread
+        @Nullable
+        private Size pictureShape() {
+            int width = mCameraView.getWidth();
+            int height = mCameraView.getHeight();
+            return isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0
+                    ? new Size(width, height) : null;
         }
 
         /** Reports the outstanding picture lost, if there is one. */
@@ -1794,6 +1857,7 @@ class PictureSession extends PreviewSession {
             mFile = null;
             mPicture = null;
             mLocation = null;
+            mShape = null;
             if (file != null && picture != null) {
                 picture.onWritten(file, error);
             }
@@ -1885,7 +1949,9 @@ class PictureSession extends PreviewSession {
                     mCameraView.getRelativeCameraOrientation(),
                     isUsingFrontFacingCamera(),
                     file,
-                    owed.mExifParameters) {
+                    owed.mExifParameters,
+                    pictureShape(),
+                    mCameraView.getPictureQuality()) {
                 @UiThread
                 @Override
                 protected void onPostExecute(Boolean saved) {

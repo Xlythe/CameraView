@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.location.Location;
@@ -29,6 +30,7 @@ import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.MlKitForTests;
+import com.xlythe.view.camera.PictureCropTest;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -44,6 +46,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
@@ -599,6 +602,26 @@ public class LegacyCaptureTest {
     }
 
     /**
+     * Through a landscape view with the device upright, as on a TV, a picture is the middle of
+     * the frame in the view's shape, as CameraX's view port cuts it, not the whole portrait frame.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureIsCutToTheViewsShape() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+
+        File file = savePicture(PictureCropTest.bands(96, 54), 90);
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        assertEquals("the sensor's width is cut to the view's shape", 30, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+        assertEquals("and stands upright as landscape", 90,
+                new ExifInterface(file.getPath()).getRotationDegrees());
+    }
+
+    /**
      * Hands the picture listener a frame and lets it save.
      *
      * <p>The shadow camera hands its listener an empty frame, which leaves nothing to write EXIF
@@ -610,13 +633,18 @@ public class LegacyCaptureTest {
 
     /** Hands the picture listener the given frame and lets it save. */
     private File savePicture(byte[] frame) throws IOException {
+        return savePicture(frame, 0);
+    }
+
+    /** Hands the picture listener a frame turned from upright, and lets it save. */
+    private File savePicture(byte[] frame, int orientation) throws IOException {
         File file = File.createTempFile("legacy", ".jpg");
         file.deleteOnExit();
         ShadowPausedAsyncTask.overrideExecutor(Runnable::run);
         Camera camera = Camera.open(1);
         try {
-            new LegacyPictureListener(file, 0, false, new ExifCaptureParameters(), module)
-                    .onPictureTaken(frame, camera);
+            new LegacyPictureListener(file, orientation, false, new ExifCaptureParameters(),
+                    module).onPictureTaken(frame, camera);
             idle();
         } finally {
             camera.release();
