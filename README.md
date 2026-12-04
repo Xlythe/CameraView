@@ -23,6 +23,9 @@ A few features use a library only if you add it, and report that they're unsuppo
   Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
 - **The smile shutter:** `com.google.mlkit:face-detection`.
 - **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under JPEG XL below.
+- **HLS and DASH feeds through media3:** `androidx.media3:media3-exoplayer-hls` and
+  `androidx.media3:media3-exoplayer-dash`. Without them, feeds play on the platform's player,
+  which plays HLS but not DASH.
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
@@ -852,11 +855,13 @@ mVideoView.play();
 mVideoView.pause();
 mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
 ```
-A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
-rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
-Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
-security config, as it does for anything else an app fetches. A live feed shows nothing until it
-plays, and then plays from now.
+A uri can also be a feed over the network: an IP camera's rtsp:// stream, or a file or HLS
+playlist over http(s)://, which needs the INTERNET permission. Plain http:// also needs cleartext
+traffic allowed, with android:usesCleartextTraffic or a network security config, as it does for
+anything else an app fetches. A live feed plays from now once it plays. With media3's
+`media3-exoplayer-hls` or `media3-exoplayer-dash` in your dependencies, an HLS playlist (.m3u8) or
+a DASH manifest (.mpd) plays through media3; otherwise the platform's player plays HLS, and DASH
+doesn't play. MediaView plays the same feeds.
 ```java
 mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
 mVideoView.play();

@@ -454,7 +454,14 @@ public class MediaView extends FrameLayout {
         load(file == null ? null : ImageLocation.of(file));
     }
 
-    /** Shows a file behind a Uri, such as one in the gallery. */
+    /**
+     * Shows a file behind a Uri, such as one in the gallery.
+     *
+     * <p>A uri over the network, {@code rtsp}, {@code http} or {@code https}, is played as a video
+     * feed: an IP camera, an HLS playlist or a DASH manifest, as {@link VideoView#setUri} plays
+     * them. A feed can't be read ahead to tell what it is, so a picture over the network isn't
+     * shown.</p>
+     */
     @MainThread
     public void setUri(@Nullable Uri uri) {
         load(uri == null ? null : ImageLocation.of(uri));
@@ -508,6 +515,13 @@ public class MediaView extends FrameLayout {
             return;
         }
         final int generation = mGeneration;
+        if (!location.isFile() && VideoView.isNetworkUri(location.uri())) {
+            // A feed has nothing to read ahead of the player, and an RTSP camera nothing the
+            // detector could open at all, so it is a video, played as VideoView plays feeds.
+            onDetected(generation, new MediaDetector.Detection(VIDEO, false, null, null,
+                    new float[] {0, 0, 1, 1}, null));
+            return;
+        }
         final Context context = getContext().getApplicationContext();
         mExecutor.execute(() -> {
             MediaDetector.Detection detection;
@@ -651,9 +665,8 @@ public class MediaView extends FrameLayout {
             @Override
             public void onPrepared() {
                 if (generation == mGeneration) {
-                    MediaPlayer player = video.getMediaPlayer();
                     video.setVolume(mVolume);
-                    mDuration = safeDuration(player);
+                    mDuration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                     reportLoaded();
                     invalidate();
                 }
@@ -1369,10 +1382,10 @@ public class MediaView extends FrameLayout {
                 if (!video.isPrepared()) {
                     return;
                 }
-                MediaPlayer player = video.getMediaPlayer();
                 if (video.isPlaying() || duration > 0) {
-                    position = player.getCurrentPosition();
-                    duration = player.getDuration();
+                    // Whichever player plays it: the platform's, or media3's for a feed.
+                    position = (int) Math.min(Integer.MAX_VALUE, video.getPositionMillis());
+                    duration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                 }
             } else if (mPlayer != null && mPlayerPrepared) {
                 position = mPlayer.getCurrentPosition();
