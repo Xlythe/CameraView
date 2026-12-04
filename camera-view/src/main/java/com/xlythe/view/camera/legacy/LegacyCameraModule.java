@@ -50,6 +50,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.ChecksSdkIntAtLeast;
@@ -281,6 +282,7 @@ public class LegacyCameraModule extends ICameraModule {
             float zoomRatio = applyZoom(parameters, mZoomRatio);
             Integer exposureCompensation = applyExposureCompensation(parameters);
             applyExposureLock(parameters);
+            applyWhiteBalance(parameters);
             mCamera.setParameters(parameters);
             if (exposureCompensation != null) {
                 super.setExposureCompensation(exposureCompensation);
@@ -1287,25 +1289,35 @@ public class LegacyCameraModule extends ICameraModule {
             Log.d(TAG, String.format("Focus: focus=%s, metering=%s", focus, metering));
         }
         if (mCamera != null) {
-            mCamera.cancelAutoFocus();
-
             Camera.Parameters parameters = mCamera.getParameters();
-            if (!parameters.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
-                Log.w(TAG, "Focus not available on this camera");
+            // A fixed-focus camera, as many front cameras are, still meters where it is asked.
+            // Only the focus is left out, and with it the report, since no focus will answer it.
+            List<String> focusModes = parameters.getSupportedFocusModes();
+            boolean focusable = focusModes != null
+                    && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+            boolean meterable = parameters.getMaxNumMeteringAreas() > 0;
+            if (!focusable && !meterable) {
+                Log.w(TAG, "Neither focus nor metering is available on this camera");
                 return;
             }
 
-            parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
-
-            if (parameters.getMaxNumFocusAreas() > 0) {
-                parameters.setFocusAreas(Collections.singletonList(new Camera.Area(focus, 1000)));
+            if (focusable) {
+                mCamera.cancelAutoFocus();
+                parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                if (parameters.getMaxNumFocusAreas() > 0) {
+                    parameters.setFocusAreas(
+                            Collections.singletonList(new Camera.Area(focus, 1000)));
+                }
             }
 
-            if (parameters.getMaxNumMeteringAreas() > 0) {
+            if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
 
             mCamera.setParameters(parameters);
+            if (!focusable) {
+                return;
+            }
             mCamera.autoFocus((success, camera) -> {
                 if (DEBUG) {
                     Log.d(TAG, "AutoFocus: " + success);
@@ -1636,6 +1648,87 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /** Applies a new white balance preset to the open camera; colour temperatures it can't take. */
+    @MainThread
+    @Override
+    protected void onWhiteBalanceChanged() {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (applyWhiteBalance(parameters)) {
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not take the white balance", e);
+        }
+    }
+
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.WhiteBalance> getSupportedWhiteBalances() {
+        Set<CameraView.WhiteBalance> presets = super.getSupportedWhiteBalances();
+        if (mCamera == null) {
+            return presets;
+        }
+        try {
+            List<String> offered = mCamera.getParameters().getSupportedWhiteBalance();
+            if (offered != null) {
+                for (CameraView.WhiteBalance preset : CameraView.WhiteBalance.values()) {
+                    if (offered.contains(whiteBalanceName(preset))) {
+                        presets.add(preset);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell which white balances the camera offers", e);
+        }
+        return presets;
+    }
+
+    /**
+     * Writes the white balance preset into a camera's parameters, or auto for one it doesn't
+     * offer. This API balances for no colour temperature of the app's.
+     *
+     * @return whether the camera balances white by the parameters at all
+     */
+    private boolean applyWhiteBalance(@NonNull Camera.Parameters parameters) {
+        List<String> offered = parameters.getSupportedWhiteBalance();
+        if (offered == null) {
+            return false;
+        }
+        String name = whiteBalanceName(getWhiteBalance());
+        parameters.setWhiteBalance(offered.contains(name) ? name
+                : Camera.Parameters.WHITE_BALANCE_AUTO);
+        return true;
+    }
+
+    /** The old camera API's name for a preset. */
+    @NonNull
+    private static String whiteBalanceName(@NonNull CameraView.WhiteBalance preset) {
+        switch (preset) {
+            case DAYLIGHT:
+                return Camera.Parameters.WHITE_BALANCE_DAYLIGHT;
+            case CLOUDY:
+                return Camera.Parameters.WHITE_BALANCE_CLOUDY_DAYLIGHT;
+            case SHADE:
+                return Camera.Parameters.WHITE_BALANCE_SHADE;
+            case TWILIGHT:
+                return Camera.Parameters.WHITE_BALANCE_TWILIGHT;
+            case TUNGSTEN:
+                return Camera.Parameters.WHITE_BALANCE_INCANDESCENT;
+            case FLUORESCENT:
+                return Camera.Parameters.WHITE_BALANCE_FLUORESCENT;
+            case WARM_FLUORESCENT:
+                return Camera.Parameters.WHITE_BALANCE_WARM_FLUORESCENT;
+            case AUTO:
+            default:
+                return Camera.Parameters.WHITE_BALANCE_AUTO;
+        }
+    }
+
     /** Whether the open camera can hold its exposure, as its parameters say. */
     @MainThread
     @Override
@@ -1885,6 +1978,17 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     protected int getAreaOrientation() {
         return getRelativeCameraOrientation(false /* isPreview */);
+    }
+
+    /**
+     * The preview frame, which this API's areas span: they are relative to the field of view the
+     * preview shows, zoom included, in the sensor's orientation.
+     */
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Camera.Size size = mPreviewSize;
+        return size == null ? null : new RectF(0, 0, size.width, size.height);
     }
 
     /**
