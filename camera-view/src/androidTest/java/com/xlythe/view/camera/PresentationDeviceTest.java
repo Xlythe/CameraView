@@ -9,6 +9,7 @@ import android.Manifest;
 import android.app.Presentation;
 import android.app.UiAutomation;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
@@ -58,7 +59,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * taken from it is upright too: landscape when the device is held in landscape.
  *
  * <p>The display is made with the shell's {@code overlay_display_devices} setting and removed
- * afterwards, and the device's rotation is put back. Frames shown on the second display are
+ * afterwards. The device is turned by the activity's requested orientation, which turns the
+ * device's own screen as holding it another way does. Frames shown on the second display are
  * saved in the test app's external files, in presentation-proof, beside the screen of the second
  * display as the shell captures it.</p>
  */
@@ -115,34 +117,42 @@ public final class PresentationDeviceTest {
         }
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
         shell("settings delete global overlay_display_devices");
-        uiAutomation().setRotation(UiAutomation.ROTATION_UNFREEZE);
+        // Gone before the next test asks for one, so it never finds this one on its way out.
+        long deadline = SystemClock.elapsedRealtime() + OPEN_SECONDS * 1000;
+        while (presentationDisplays().length > 0 && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(200);
+        }
     }
 
     @Test
     public void heldUprightThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(UiAutomation.ROTATION_FREEZE_0, 0);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0);
     }
 
     @Test
     public void heldSidewaysThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(UiAutomation.ROTATION_FREEZE_90, 90);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90);
     }
 
     @Test
     public void heldTheOtherWayThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(UiAutomation.ROTATION_FREEZE_270, 270);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270);
     }
 
     /**
      * Holds the device at a rotation, shows the camera on the TV, and checks that it turns by the
      * device: the rotation it uses, frames on the TV, and the shape of a picture taken there.
      */
-    private void assertUprightOnTheTv(int freeze, int degrees) throws Exception {
-        assertTrue(uiAutomation().setRotation(freeze));
-        Display tv = awaitPresentationDisplay();
+    private void assertUprightOnTheTv(int orientation, int degrees) throws Exception {
+        awaitPresentationDisplay();
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
+            // Turning the activity may make it again; the scenario follows the new one.
+            scenario.onActivity(activity -> activity.setRequestedOrientation(orientation));
             awaitDeviceRotation(degrees);
+            SystemClock.sleep(1_000);
+            // Asked for again, as the display can be made again while the device turns.
+            Display tv = awaitPresentationDisplay();
             AtomicReference<CameraView> view = new AtomicReference<>();
             CountDownLatch opened = new CountDownLatch(1);
             scenario.onActivity(activity -> {
@@ -195,17 +205,22 @@ public final class PresentationDeviceTest {
     /** Waits for the simulated display to be offered as a presentation display. */
     @NonNull
     private static Display awaitPresentationDisplay() {
-        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        DisplayManager displays = context.getSystemService(DisplayManager.class);
         long deadline = SystemClock.elapsedRealtime() + OPEN_SECONDS * 1000;
         while (SystemClock.elapsedRealtime() < deadline) {
-            Display[] found = displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
-            if (found.length > 0) {
+            Display[] found = presentationDisplays();
+            if (found.length > 0 && found[0].isValid()) {
                 return found[0];
             }
             SystemClock.sleep(200);
         }
         throw new AssertionError("the simulated display never appeared");
+    }
+
+    @NonNull
+    private static Display[] presentationDisplays() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        return context.getSystemService(DisplayManager.class)
+                .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
     }
 
     /** Waits for the device's own screen to reach a rotation. */
