@@ -10,10 +10,15 @@ import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.animation.ValueAnimator;
+import android.app.PendingIntent;
+import android.app.RemoteAction;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.os.Looper;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -24,6 +29,9 @@ import androidx.annotation.NonNull;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.test.core.app.ApplicationProvider;
 
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.SystemTextActions;
+import com.xlythe.view.camera.text.TextEntity;
 import com.xlythe.view.camera.ui.ActionButtons;
 import com.xlythe.view.camera.ui.Haptics;
 import com.xlythe.view.camera.ui.Motion;
@@ -290,6 +298,56 @@ public class SuggestionHighlightTest {
         assertEquals(Collections.singletonList(0), ids);
         assertEquals("open", node.getContentDescription().toString());
         assertTrue((node.getActions() & AccessibilityNodeInfoCompat.ACTION_CLICK) != 0);
+    }
+
+    @Test
+    public void textOffersTheSystemsActionsOnWhatItHoldsAfterTheApps() {
+        offer = (suggestion, menu) -> {
+            if (suggestion.getKind() == Suggestion.TEXT) {
+                menu.add(Menu.NONE, 3, 0, "join").setIcon(icon());
+            }
+        };
+        Suggestion text = text(1, "Call +1 650 555 0100");
+        view.onSuggestionsChanged(Collections.singletonList(text));
+        assertTrue("nothing until the system has read it", view.getSubject().isEmpty());
+
+        PendingIntent call = PendingIntent.getActivity(ApplicationProvider.getApplicationContext(),
+                0, new Intent(Intent.ACTION_DIAL), PendingIntent.FLAG_IMMUTABLE);
+        view.onTextRead(1, Collections.singletonList(new SystemTextActions.Link(
+                TextEntity.TYPE_PHONE, 5, 20, Collections.singletonList(new RemoteAction(
+                        Icon.createWithBitmap(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)),
+                        "Call", "Call +1 650 555 0100", call)),
+                Collections.<Drawable>singletonList(icon()))));
+
+        assertEquals(Collections.singletonList(text), view.getSubject());
+        assertEquals("join", view.getActions().get(0).item.getTitle().toString());
+        MenuItem system = view.getActions().get(1).item;
+        assertEquals("Call", system.getTitle().toString());
+        assertEquals(android.R.id.textAssist, system.getItemId());
+        assertSame(call, view.systemIntentFor(system));
+        assertEquals(null, view.systemIntentFor(view.getActions().get(0).item));
+    }
+
+    @Test
+    public void textThatLeavesBeforeTheSystemHasReadItIsLetGo() {
+        view.onSuggestionsChanged(Collections.singletonList(text(1, "Call +1 650 555 0100")));
+        view.onSuggestionsChanged(Collections.<Suggestion>emptyList());
+
+        view.onTextRead(1, Collections.<SystemTextActions.Link>emptyList());
+
+        assertTrue(view.getSubject().isEmpty());
+    }
+
+    /** Text across the middle of the view, saying this. */
+    private static Suggestion text(long id, String said) {
+        float[] corners = {200, 900, 880, 900, 880, 1000, 200, 1000};
+        RecognizedText.Line line = new RecognizedText.Line(said, corners, 0.9f, "en",
+                Collections.<RecognizedText.Word>emptyList());
+        RecognizedText text = new RecognizedText(Collections.singletonList(
+                new RecognizedText.Block(said, corners, 0.9f, "en",
+                        Collections.singletonList(line))));
+        return new Suggestion(id, Suggestion.TEXT, null, Suggestion.DOCUMENT_NONE, text, null,
+                corners, 0.9f);
     }
 
     /** A code with its top left here, this wide, square. */
