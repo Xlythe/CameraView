@@ -24,6 +24,7 @@ import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.FakeImage;
 import android.media.ImageReader;
+import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Looper;
 import android.util.Range;
@@ -252,6 +253,34 @@ public class CameraXHarnessTest {
         }
         exerciseLateRecordingEnd(module, host);
         FakeCameraXHost.shutDownCameraX();
+    }
+
+    /**
+     * Where the device lists an AAC encoder, the recorders CameraX is given ask for AAC sound,
+     * and CameraX binds them: the camera opens, and the query whether a still can be taken beside
+     * a recording binds a recorder that asks for AAC too.
+     */
+    @Test
+    public void aRecorderThatAsksForAacBindsWhereTheDeviceEncodesIt() throws Exception {
+        FakeCameraXHost.shutDownCameraX();
+        FakeCameraXHost host = new FakeCameraXHost();
+        FakeCameraXHost.addAacEncoder();
+        CameraXModule module = new CameraXModule(host.getCameraView());
+        try {
+            assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+                    CameraXModule.newRecorderBuilder().build().getAudioMimeType());
+            module.open();
+            assertTrue("CameraX should bind against the shadowed camera service",
+                    FakeCameraXHost.awaitBind(module));
+            assertTrue("the fake camera can hold a preview, a recording and a still",
+                    module.isSnapshotWhileRecordingSupported());
+        } finally {
+            module.close();
+            FakeCameraXHost.idle();
+            host.release();
+            FakeCameraXHost.forgetEncoders();
+            FakeCameraXHost.shutDownCameraX();
+        }
     }
 
     /**
