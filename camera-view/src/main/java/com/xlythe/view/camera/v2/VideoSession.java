@@ -309,6 +309,7 @@ class VideoSession extends PictureSession {
         }
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();

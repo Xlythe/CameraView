@@ -69,6 +69,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -2682,7 +2683,9 @@ public class Camera2Module extends ICameraModule {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
         }
-        boolean changed = enabled != isStabilizationEnabled();
+        // Dropping a mode picked changes the requests too, even with the switch unchanged.
+        boolean changed = enabled != isStabilizationEnabled()
+                || getPickedStabilizationMode() != null;
         super.setStabilizationEnabled(enabled);
         if (changed) {
             restartActiveSession();
@@ -2703,6 +2706,133 @@ public class Camera2Module extends ICameraModule {
                 || offersVideoStabilization(characteristics);
     }
 
+    @Override
+    protected boolean hasActiveCamera() {
+        return mCameraDevice != null;
+    }
+
+    /** The stabilization mode picked, or null for the best available. For the sessions. */
+    @Nullable
+    CameraView.StabilizationMode getStabilizationModePicked() {
+        return getPickedStabilizationMode();
+    }
+
+    @Override
+    public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        CameraView.StabilizationMode before = getStabilizationMode();
+        super.setStabilizationMode(mode);
+        if (getStabilizationMode() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        Set<CameraView.StabilizationMode> modes = EnumSet.of(CameraView.StabilizationMode.OFF);
+        if (offersVideoStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.STANDARD);
+        }
+        if (offersPreviewStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.PREVIEW);
+        }
+        if (offersOpticalStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.OPTICAL);
+        }
+        return modes;
+    }
+
+    /** What turning stabilization on applies first: see {@link SessionImpl#applyStabilization}. */
+    @NonNull
+    @Override
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (offersPreviewStabilization(characteristics)) {
+            return CameraView.StabilizationMode.PREVIEW;
+        }
+        if (offersVideoStabilization(characteristics)) {
+            return CameraView.StabilizationMode.STANDARD;
+        }
+        if (offersOpticalStabilization(characteristics)) {
+            return CameraView.StabilizationMode.OPTICAL;
+        }
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    @Override
+    public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getNoiseReduction();
+        super.setNoiseReduction(level);
+        if (getNoiseReduction() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return processingLevels(characteristics == null ? null : characteristics.get(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES));
+    }
+
+    @Override
+    public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getSharpening();
+        super.setSharpening(level);
+        if (getSharpening() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return processingLevels(characteristics == null ? null : characteristics.get(
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES));
+    }
+
+    /**
+     * The levels a camera's noise reduction or edge modes give: AUTO always, and each of OFF,
+     * FAST and HIGH_QUALITY it lists. The two keys number those three alike.
+     *
+     * <p>Public for the CameraX backend, which reads the same keys through the camera under it.</p>
+     */
+    @NonNull
+    public static Set<CameraView.ProcessingLevel> processingLevels(@Nullable int[] modes) {
+        Set<CameraView.ProcessingLevel> levels = EnumSet.of(CameraView.ProcessingLevel.AUTO);
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_OFF)) {
+            levels.add(CameraView.ProcessingLevel.OFF);
+        }
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
+            levels.add(CameraView.ProcessingLevel.FAST);
+        }
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
+            levels.add(CameraView.ProcessingLevel.HIGH_QUALITY);
+        }
+        return levels;
+    }
+
+    /**
+     * The noise reduction or edge mode a level asks a camera for, or null for AUTO, which leaves
+     * the request's template to choose. The two keys number OFF, FAST and HIGH_QUALITY alike.
+     */
+    @Nullable
+    public static Integer processingMode(@NonNull CameraView.ProcessingLevel level) {
+        switch (level) {
+            case OFF:
+                return CameraMetadata.NOISE_REDUCTION_MODE_OFF;
+            case FAST:
+                return CameraMetadata.NOISE_REDUCTION_MODE_FAST;
+            case HIGH_QUALITY:
+                return CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+            default:
+                return null;
+        }
+    }
+
     /** Whether a camera can steady the preview, and with it every other stream it outputs. */
     static boolean offersPreviewStabilization(@Nullable CameraCharacteristics characteristics) {
         return Build.VERSION.SDK_INT >= 33 && characteristics != null && contains(
@@ -2719,8 +2849,9 @@ public class Camera2Module extends ICameraModule {
                 CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON);
     }
 
-    /** Whether a camera has a lens it can steady optically. */
-    static boolean offersOpticalStabilization(@Nullable CameraCharacteristics characteristics) {
+    /** Whether a camera has a lens it can steady optically. Public for the CameraX backend. */
+    public static boolean offersOpticalStabilization(
+            @Nullable CameraCharacteristics characteristics) {
         return characteristics != null && contains(
                 characteristics.get(
                         CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),

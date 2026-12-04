@@ -727,6 +727,7 @@ class PictureSession extends PreviewSession {
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
+        applyProcessing(builder);
         builder.set(CaptureRequest.JPEG_QUALITY, (byte) getPictureQuality());
         if (Build.VERSION.SDK_INT >= 26 && isZeroShutterLagSupported()) {
             // Set either way, since some still templates turn it on themselves. A RAW frame

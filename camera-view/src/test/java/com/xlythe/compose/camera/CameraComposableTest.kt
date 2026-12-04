@@ -615,6 +615,10 @@ class CameraComposableTest {
         assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
         assertTrue(published.isStabilizationSupported)
         assertFalse(published.isLowLightBoostSupported)
+        assertEquals(StabilizationMode.values().toSet(), published.supportedStabilizationModes)
+        assertEquals("a camera listing no levels offers AUTO alone",
+            setOf(ProcessingLevel.AUTO), published.supportedNoiseReductions)
+        assertEquals(setOf(ProcessingLevel.AUTO), published.supportedSharpenings)
     }
 
     /** A closed camera has nothing to report, which is not the same as reporting false. */

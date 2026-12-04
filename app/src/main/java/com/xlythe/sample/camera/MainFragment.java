@@ -24,7 +24,10 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
@@ -95,6 +98,14 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private Button mSpeed;
 
+    /** Names the stabilization mode in force, and steps through this lens's modes on a tap. */
+    @Nullable
+    private Button mStabilization;
+
+    /** Turns noise reduction and sharpening off, shown where the camera can turn either off. */
+    @Nullable
+    private CheckBox mNatural;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -129,6 +140,8 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
+        mStabilization = view.findViewById(R.id.stabilization);
+        mNatural = view.findViewById(R.id.natural);
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -183,6 +196,16 @@ public class MainFragment extends CameraFragment {
                 showSpeed();
             }
         });
+        mStabilization.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setStabilizationMode(nextStabilizationMode(
+                        cameraView.getSupportedStabilizationModes(),
+                        cameraView.getStabilizationMode()));
+                showStabilization();
+            }
+        });
+        mNatural.setOnCheckedChangeListener((button, checked) -> applyProcessing());
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -303,6 +326,8 @@ public class MainFragment extends CameraFragment {
         }
         mPalmTimerToggle = null;
         mSpeed = null;
+        mStabilization = null;
+        mNatural = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -319,6 +344,8 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showStabilization();
+        showNatural();
     }
 
     @Override
@@ -332,6 +359,8 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showMotionPhoto();
         showSpeed();
+        showStabilization();
+        showNatural();
     }
 
     /**
@@ -367,6 +396,77 @@ public class MainFragment extends CameraFragment {
         mSpeed.setText(rate == 0 ? getString(R.string.speed, 1)
                 : getString(R.string.speed_slow, rate / SLOW_MOTION_PLAYBACK_FRAME_RATE));
         mSpeed.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /**
+     * Names the stabilization mode in force, offering the button where this lens has a mode to
+     * pick. The mode picked carries to the other lens, which applies the best it has where it
+     * lacks it.
+     */
+    @MainThread
+    private void showStabilization() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mStabilization == null) {
+            return;
+        }
+        switch (cameraView.getStabilizationMode()) {
+            case STANDARD:
+                mStabilization.setText(R.string.stabilization_standard);
+                break;
+            case PREVIEW:
+                mStabilization.setText(R.string.stabilization_preview);
+                break;
+            case OPTICAL:
+                mStabilization.setText(R.string.stabilization_optical);
+                break;
+            default:
+                mStabilization.setText(R.string.stabilization_off);
+                break;
+        }
+        mStabilization.setVisibility(cameraView.getSupportedStabilizationModes().size() > 1
+                ? View.VISIBLE : View.GONE);
+    }
+
+    /** The stabilization mode after this one among a lens's, back to the first after the last. */
+    private static CameraView.StabilizationMode nextStabilizationMode(
+            Set<CameraView.StabilizationMode> modes, CameraView.StabilizationMode mode) {
+        List<CameraView.StabilizationMode> ordered = new ArrayList<>(modes);
+        Collections.sort(ordered);
+        int next = ordered.indexOf(mode) + 1;
+        return next < ordered.size() ? ordered.get(next) : ordered.get(0);
+    }
+
+    /** Offers the natural look where this lens can turn noise reduction or sharpening off. */
+    @MainThread
+    private void showNatural() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mNatural == null) {
+            return;
+        }
+        boolean supported = cameraView.getSupportedNoiseReductions()
+                .contains(CameraView.ProcessingLevel.OFF)
+                || cameraView.getSupportedSharpenings().contains(CameraView.ProcessingLevel.OFF);
+        mNatural.setVisibility(supported ? View.VISIBLE : View.GONE);
+        applyProcessing();
+    }
+
+    /**
+     * Turns off what this lens can of noise reduction and sharpening while the natural look is
+     * on, and leaves both to the camera otherwise.
+     */
+    @MainThread
+    private void applyProcessing() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        boolean natural = mNatural != null && mNatural.isChecked();
+        cameraView.setNoiseReduction(natural && cameraView.getSupportedNoiseReductions()
+                .contains(CameraView.ProcessingLevel.OFF)
+                ? CameraView.ProcessingLevel.OFF : CameraView.ProcessingLevel.AUTO);
+        cameraView.setSharpening(natural && cameraView.getSupportedSharpenings()
+                .contains(CameraView.ProcessingLevel.OFF)
+                ? CameraView.ProcessingLevel.OFF : CameraView.ProcessingLevel.AUTO);
     }
 
     /** The slow-motion frame rate after this one, back to normal speed after the slowest. */

@@ -54,6 +54,7 @@ import androidx.camera.camera2.interop.SessionConfigCamera2Configurator;
 import androidx.camera.core.CameraEffect;
 import androidx.camera.core.CameraInfo;
 import androidx.camera.core.ExperimentalLensFacing;
+import androidx.camera.core.ExtendableBuilder;
 import androidx.camera.core.ExperimentalZeroShutterLag;
 import androidx.camera.core.DynamicRange;
 import androidx.camera.core.ExposureState;
@@ -573,6 +574,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mSnapshotPreviewStabilizationSupported;
     /** Snapshot of video stabilization availability guarded by mSnapshotLock. */
     private boolean mSnapshotVideoStabilizationSupported;
+    /** Snapshot of optical stabilization availability guarded by mSnapshotLock. */
+    private boolean mSnapshotOpticalStabilizationSupported;
+    /** Snapshot of the noise reduction levels on offer guarded by mSnapshotLock. */
+    private Set<CameraView.ProcessingLevel> mSnapshotNoiseReductions =
+            EnumSet.of(CameraView.ProcessingLevel.AUTO);
+    /** Snapshot of the sharpening levels on offer guarded by mSnapshotLock. */
+    private Set<CameraView.ProcessingLevel> mSnapshotSharpenings =
+            EnumSet.of(CameraView.ProcessingLevel.AUTO);
     /** Snapshot of exposure-control availability guarded by mSnapshotLock. */
     private boolean mSnapshotExposureSupported;
     /** Snapshot of minimum exposure compensation guarded by mSnapshotLock. */
@@ -636,6 +645,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         boolean hdrSupported = false;
         boolean previewStabilizationSupported = false;
         boolean videoStabilizationSupported = false;
+        boolean opticalStabilizationSupported = false;
+        Set<CameraView.ProcessingLevel> noiseReductions = EnumSet.of(CameraView.ProcessingLevel.AUTO);
+        Set<CameraView.ProcessingLevel> sharpenings = EnumSet.of(CameraView.ProcessingLevel.AUTO);
         boolean exposureSupported = false;
         int minExposure = 0;
         int maxExposure = 0;
@@ -664,6 +676,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(), false);
             videoStabilizationSupported = query(cameraInfo, "video stabilization",
                     info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(), false);
+            CameraCharacteristics characteristics = cameraCharacteristics(cameraInfo);
+            if (characteristics != null) {
+                opticalStabilizationSupported =
+                        Camera2Module.offersOpticalStabilization(characteristics);
+                noiseReductions = Camera2Module.processingLevels(characteristics.get(
+                        CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES));
+                sharpenings = Camera2Module.processingLevels(
+                        characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES));
+            }
             exposureSupported = query(cameraInfo, "exposure",
                     info -> info.getExposureState().isExposureCompensationSupported(), false);
             // A camera that cannot compensate reports no range, whatever it publishes, so that a
@@ -698,6 +719,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotHdrSupported = hdrSupported;
             mSnapshotPreviewStabilizationSupported = previewStabilizationSupported;
             mSnapshotVideoStabilizationSupported = videoStabilizationSupported;
+            mSnapshotOpticalStabilizationSupported = opticalStabilizationSupported;
+            mSnapshotNoiseReductions = noiseReductions;
+            mSnapshotSharpenings = sharpenings;
             mSnapshotExposureSupported = exposureSupported;
             mSnapshotMinExposure = minExposure;
             mSnapshotMaxExposure = maxExposure;
@@ -1654,14 +1678,157 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setStabilizationEnabled(boolean enabled) {
-        // Unchanged, a rebind would only stall the preview.
-        if (enabled == isStabilizationEnabled()) return;
+        // Unchanged, a rebind would only stall the preview. Dropping a mode picked is a change.
+        if (enabled == isStabilizationEnabled() && getPickedStabilizationMode() == null) return;
         if (enabled && mActiveCamera != null && !isStabilizationSupported()) {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
         }
         super.setStabilizationEnabled(enabled);
         rebindConfiguration();
+    }
+
+    @Override protected boolean hasActiveCamera() {
+        return mActiveCamera != null;
+    }
+
+    @Override public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        CameraView.StabilizationMode before = getStabilizationMode();
+        super.setStabilizationMode(mode);
+        // Unchanged, a rebind would only stall the preview.
+        if (getStabilizationMode() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        Set<CameraView.StabilizationMode> modes = EnumSet.of(CameraView.StabilizationMode.OFF);
+        synchronized (mSnapshotLock) {
+            if (mSnapshotVideoStabilizationSupported) modes.add(CameraView.StabilizationMode.STANDARD);
+            if (mSnapshotPreviewStabilizationSupported) modes.add(CameraView.StabilizationMode.PREVIEW);
+            if (mSnapshotOpticalStabilizationSupported) modes.add(CameraView.StabilizationMode.OPTICAL);
+        }
+        return modes;
+    }
+
+    /** What turning stabilization on applies first, as {@link #createDisplayPreview} does. */
+    @NonNull @Override
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        synchronized (mSnapshotLock) {
+            if (mSnapshotPreviewStabilizationSupported) return CameraView.StabilizationMode.PREVIEW;
+            if (mSnapshotVideoStabilizationSupported) return CameraView.StabilizationMode.STANDARD;
+        }
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    @Override public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getNoiseReduction();
+        super.setNoiseReduction(level);
+        if (getNoiseReduction() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        synchronized (mSnapshotLock) {
+            return EnumSet.copyOf(mSnapshotNoiseReductions);
+        }
+    }
+
+    @Override public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getSharpening();
+        super.setSharpening(level);
+        if (getSharpening() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        synchronized (mSnapshotLock) {
+            return EnumSet.copyOf(mSnapshotSharpenings);
+        }
+    }
+
+    /**
+     * Sets the noise reduction, sharpening and a picked optical or OFF stabilization on a use
+     * case's requests, through the camera2 camera underneath CameraX, which has no API of its own
+     * for them. AUTO, or a level the camera does not list, leaves CameraX's own. Every use case
+     * carries the same values, which CameraX merges into one request.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyCaptureOptions(@NonNull ExtendableBuilder<?> builder,
+            @Nullable CameraInfo cameraInfo) {
+        CameraCharacteristics characteristics =
+                cameraInfo == null ? null : cameraCharacteristics(cameraInfo);
+        if (characteristics == null) {
+            return;
+        }
+        Camera2Interop.Extender<?> extender = new Camera2Interop.Extender<>(builder);
+        CameraView.ProcessingLevel noiseReduction = getNoiseReduction();
+        Integer noiseReductionMode = Camera2Module.processingMode(noiseReduction);
+        if (noiseReductionMode != null && Camera2Module.processingLevels(characteristics.get(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES))
+                .contains(noiseReduction)) {
+            extender.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE, noiseReductionMode);
+        }
+        CameraView.ProcessingLevel sharpening = getSharpening();
+        Integer edgeMode = Camera2Module.processingMode(sharpening);
+        if (edgeMode != null && Camera2Module.processingLevels(
+                characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES))
+                .contains(sharpening)) {
+            extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, edgeMode);
+        }
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        if (picked == CameraView.StabilizationMode.OPTICAL
+                || picked == CameraView.StabilizationMode.OFF) {
+            extender.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    picked == CameraView.StabilizationMode.OPTICAL
+                            ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                            : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        }
+    }
+
+    /**
+     * The mode picked, where this camera has it, or null for the best available, which a lens
+     * without the mode picked applies as stabilization turned on.
+     */
+    @Nullable
+    private CameraView.StabilizationMode usableStabilizationMode(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = getPickedStabilizationMode();
+        if (picked == null) {
+            return null;
+        }
+        boolean usable;
+        switch (picked) {
+            case PREVIEW:
+                usable = query(cameraInfo, "preview stabilization",
+                        info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(),
+                        false);
+                break;
+            case STANDARD:
+                usable = query(cameraInfo, "video stabilization",
+                        info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(),
+                        false);
+                break;
+            case OPTICAL:
+                usable = Camera2Module.offersOpticalStabilization(
+                        cameraCharacteristics(cameraInfo));
+                break;
+            default:
+                usable = true;
+                break;
+        }
+        return usable ? picked : null;
+    }
+
+    /** Whether a picked mode, or the switch turned on, asks for preview stabilization. */
+    private boolean wantsPreviewStabilization(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        return picked != null ? picked == CameraView.StabilizationMode.PREVIEW
+                : isStabilizationEnabled();
+    }
+
+    /** Whether a picked mode, or the switch turned on, asks for video stabilization. */
+    private boolean wantsVideoStabilization(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        return picked != null ? picked == CameraView.StabilizationMode.STANDARD
+                : isStabilizationEnabled();
     }
 
     /** True when the camera can steady either the preview or a recording. */
@@ -2748,11 +2915,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setTargetRotation(getTargetRotation());
             if (cameraInfo != null) {
                 videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
-                if (isStabilizationEnabled()
+                if (wantsVideoStabilization(cameraInfo)
                         && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
                     videoBuilder.setVideoStabilizationEnabled(true);
                 }
             }
+            applyCaptureOptions(videoBuilder, cameraInfo);
             applyFrameTimes(videoBuilder);
             mVideoCapture = videoBuilder.build();
         }
@@ -3871,10 +4039,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (hdrRange != null) {
             builder.setDynamicRange(hdrRange);
         }
-        if (allowStabilization && isStabilizationEnabled()
+        if (allowStabilization && wantsPreviewStabilization(cameraInfo)
                 && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
         }
+        applyCaptureOptions(builder, cameraInfo);
         applyFaceDetection(builder, cameraInfo);
         Preview preview = builder.build();
         preview.setSurfaceProvider(mMainExecutor, request -> provideDisplaySurface(generation, request));
@@ -4159,6 +4328,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(captureMode)
                 .setJpegQuality(getPictureQuality());
+        applyCaptureOptions(builder, cameraInfo);
         // Checked against this camera as well as on request, since the lens may have changed.
         if (format == CameraView.PictureFormat.ULTRA_HDR && writesUltraHdr(cameraInfo)) {
             builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR);

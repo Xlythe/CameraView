@@ -78,6 +78,22 @@ public abstract class ICameraModule {
     private CameraView.Extension mExtension = CameraView.Extension.NONE;
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
+
+    /** The stabilization mode picked, or null for the best available. Guarded by this. */
+    @Nullable
+    private CameraView.StabilizationMode mStabilizationMode;
+
+    /**
+     * How much the camera reduces noise. Volatile, as the sessions read it off the main thread.
+     * See {@link CameraView.ProcessingLevel}.
+     */
+    private volatile CameraView.ProcessingLevel mNoiseReduction = CameraView.ProcessingLevel.AUTO;
+
+    /**
+     * How much the camera sharpens edges. Volatile, as the sessions read it off the main thread.
+     * See {@link CameraView.ProcessingLevel}.
+     */
+    private volatile CameraView.ProcessingLevel mSharpening = CameraView.ProcessingLevel.AUTO;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /** Whether auto-exposure and auto white balance are held where they settled. */
@@ -1360,11 +1376,112 @@ public abstract class ICameraModule {
     }
 
     public synchronized void setStabilizationEnabled(boolean enabled) {
+        // Back to the best available.
+        mStabilizationMode = null;
         mStabilizationEnabled = enabled;
     }
 
     public synchronized boolean isStabilizationEnabled() {
         return mStabilizationEnabled;
+    }
+
+    /**
+     * Picks a stabilization mode: OFF turns stabilization off, any other turns it on in that
+     * mode. An open camera without the mode refuses it, as it refuses stabilization turned on.
+     * Picked while closed, it is kept, and a lens that lacks it applies the best it has. Backends
+     * that apply the mode to a session override this to reconfigure.
+     */
+    public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        if (hasActiveCamera() && !getSupportedStabilizationModes().contains(mode)) {
+            Log.w(TAG, "Ignoring " + mode + " stabilization, which the active camera lacks");
+            return;
+        }
+        synchronized (this) {
+            mStabilizationMode = mode;
+            mStabilizationEnabled = mode != CameraView.StabilizationMode.OFF;
+        }
+    }
+
+    /**
+     * Whether a camera is open, whose answers to the supported sets are its own. A setting it
+     * lacks is refused then, and kept while closed, for the camera that opens to apply as far as
+     * it can.
+     */
+    protected boolean hasActiveCamera() {
+        return false;
+    }
+
+    /** The mode picked, or null where stabilization follows its switch to the best available. */
+    @Nullable
+    protected final synchronized CameraView.StabilizationMode getPickedStabilizationMode() {
+        return mStabilizationMode;
+    }
+
+    @NonNull
+    public CameraView.StabilizationMode getStabilizationMode() {
+        CameraView.StabilizationMode picked = getPickedStabilizationMode();
+        if (picked != null) {
+            return picked;
+        }
+        return isStabilizationEnabled() ? bestStabilizationMode() : CameraView.StabilizationMode.OFF;
+    }
+
+    /** The mode stabilization turned on applies on this camera: OFF where it has none. */
+    @NonNull
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    /** The stabilization modes this camera has, always with OFF. */
+    @NonNull
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        return Collections.singleton(CameraView.StabilizationMode.OFF);
+    }
+
+    /**
+     * How much the camera reduces noise. An open camera without the level refuses it. Set while
+     * closed, it is kept, and a lens that lacks it leaves its own, as AUTO does.
+     */
+    public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        if (hasActiveCamera() && !getSupportedNoiseReductions().contains(level)) {
+            Log.w(TAG, "Ignoring " + level + " noise reduction, which the active camera lacks");
+            return;
+        }
+        mNoiseReduction = level;
+    }
+
+    @NonNull
+    public CameraView.ProcessingLevel getNoiseReduction() {
+        return mNoiseReduction;
+    }
+
+    /** The noise reduction levels this camera has, always with AUTO. */
+    @NonNull
+    public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        return Collections.singleton(CameraView.ProcessingLevel.AUTO);
+    }
+
+    /**
+     * How much the camera sharpens edges. An open camera without the level refuses it. Set while
+     * closed, it is kept, and a lens that lacks it leaves its own, as AUTO does.
+     */
+    public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        if (hasActiveCamera() && !getSupportedSharpenings().contains(level)) {
+            Log.w(TAG, "Ignoring " + level + " sharpening, which the active camera lacks");
+            return;
+        }
+        mSharpening = level;
+    }
+
+    @NonNull
+    public CameraView.ProcessingLevel getSharpening() {
+        return mSharpening;
+    }
+
+    /** The sharpening levels this camera has, always with AUTO. */
+    @NonNull
+    public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        return Collections.singleton(CameraView.ProcessingLevel.AUTO);
     }
 
     public synchronized boolean isStabilizationSupported() {

@@ -13,6 +13,7 @@ import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -58,10 +59,12 @@ import org.junit.Test;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -144,6 +147,18 @@ public class CameraXHarnessTest {
                     CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
                     displayP3ForJpeg());
         }
+        // Only the back camera lists processing levels and OIS, for exerciseProcessing.
+        int[] everyLevel = {CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+                CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+                CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY};
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, everyLevel);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, everyLevel);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                new int[] {CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON});
         CameraXModule module = new CameraXModule(host.getCameraView());
         try {
             // The scale is fixed, so it answers before anything is bound.
@@ -201,6 +216,7 @@ public class CameraXHarnessTest {
 
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
+            exerciseProcessing(module);
             exerciseExposureLock(module);
             exerciseSubjectArea(module);
             exerciseColorSpace(module);
@@ -916,6 +932,61 @@ public class CameraXHarnessTest {
                     .get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
         }
         assertEquals("the rebind lost the exposure index", Integer.valueOf(3), applied);
+    }
+
+    /**
+     * Noise reduction, sharpening and a picked optical stabilization reach the repeating request
+     * through Camera2 interop, on the back camera, which lists them. A level it lacks is refused
+     * while it is open, and AUTO asks for nothing again.
+     */
+    private static void exerciseProcessing(CameraXModule module) throws Exception {
+        assertFalse("exerciseExposureAcrossARebind leaves the back camera",
+                module.isUsingFrontFacingCamera());
+        assertTrue("the back camera lists every level", FakeCameraXHost.await(() ->
+                module.getSupportedNoiseReductions().size() == 4));
+        assertEquals(EnumSet.allOf(CameraView.ProcessingLevel.class),
+                module.getSupportedSharpenings());
+        assertTrue(module.getSupportedStabilizationModes()
+                .contains(CameraView.StabilizationMode.OPTICAL));
+
+        module.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        module.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+        module.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        CaptureRequest request = awaitRepeating(r -> Integer.valueOf(
+                CaptureRequest.NOISE_REDUCTION_MODE_OFF).equals(
+                r.get(CaptureRequest.NOISE_REDUCTION_MODE)));
+        assertNotNull("the noise reduction never reached the camera", request);
+        assertEquals(Integer.valueOf(CaptureRequest.EDGE_MODE_HIGH_QUALITY),
+                request.get(CaptureRequest.EDGE_MODE));
+        assertEquals(Integer.valueOf(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON),
+                request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE));
+        assertTrue(module.isStabilizationEnabled());
+
+        module.setNoiseReduction(CameraView.ProcessingLevel.AUTO);
+        module.setSharpening(CameraView.ProcessingLevel.AUTO);
+        module.setStabilizationEnabled(false);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        request = awaitRepeating(r -> r.get(CaptureRequest.NOISE_REDUCTION_MODE) == null);
+        assertNotNull("AUTO should leave CameraX's own noise reduction", request);
+        assertNull(request.get(CaptureRequest.EDGE_MODE));
+        assertNull(request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE));
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+    }
+
+    /** The latest repeating request once one matches, or null if none does within a while. */
+    @Nullable
+    private static CaptureRequest awaitRepeating(
+            Predicate<CaptureRequest> matches) throws InterruptedException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (!requests.isEmpty() && matches.test(requests.get(requests.size() - 1))) {
+                return requests.get(requests.size() - 1);
+            }
+        }
+        return null;
     }
 
     /**

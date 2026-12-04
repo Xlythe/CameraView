@@ -156,5 +156,12 @@
     <string name="speed_slow">1/%1$dx</string>
     <!-- What the speed button is, for accessibility services -->
     <string name="speed_description">Recording speed</string>
+    <!-- The stabilization mode button, naming the mode in force -->
+    <string name="stabilization_off">Steady: off</string>
+    <string name="stabilization_standard">Steady: standard</string>
+    <string name="stabilization_preview">Steady: preview</string>
+    <string name="stabilization_optical">Steady: optical</string>
+    <!-- Turns the camera's noise reduction and sharpening off, for a picture to edit later -->
+    <string name="natural">Natural</string>
 
 </resources>

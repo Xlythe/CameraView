@@ -107,6 +107,25 @@ class CameraSettings {
     /** Whether the preview and video are steadied, on a camera that can. */
     var stabilizationEnabled by mutableStateOf(false)
 
+    /**
+     * One kind of stabilization picked over the best available, or null to follow
+     * [stabilizationEnabled]. See [StabilizationMode] and
+     * [CameraState.supportedStabilizationModes].
+     */
+    var stabilizationMode by mutableStateOf<StabilizationMode?>(null)
+
+    /**
+     * How much the camera reduces noise. See [ProcessingLevel] and
+     * [CameraState.supportedNoiseReductions].
+     */
+    var noiseReduction by mutableStateOf(ProcessingLevel.AUTO)
+
+    /**
+     * How much the camera sharpens edges. See [ProcessingLevel] and
+     * [CameraState.supportedSharpenings].
+     */
+    var sharpening by mutableStateOf(ProcessingLevel.AUTO)
+
     /** Whether the preview and recordings are brightened in the dark, on a camera that can. */
     var lowLightBoostEnabled by mutableStateOf(false)
 
@@ -161,7 +180,8 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
-                    it.captureDelayMillis,
+                    it.captureDelayMillis, it.stabilizationMode?.name, it.noiseReduction.name,
+                    it.sharpening.name,
                 )
             },
             restore = { saved ->
@@ -195,6 +215,9 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
+                    stabilizationMode = (saved[28] as String?)?.let { StabilizationMode.valueOf(it) }
+                    noiseReduction = ProcessingLevel.valueOf(saved[29] as String)
+                    sharpening = ProcessingLevel.valueOf(saved[30] as String)
                 }
             },
         )

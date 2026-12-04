@@ -78,8 +78,9 @@ shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to
 [srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
-auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
+auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
+for the best available], noiseReduction and sharpening [auto, off, fast, highQuality],
+lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates], captureDelayMillis
 [milliseconds, counted down on screen before each picture and recording; cancelCapture() or a tap
 cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also takes frameRenderer
 [FrameRenderer, see Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not
@@ -108,7 +109,8 @@ minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supp
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+isReplacingBackground, isCapturingPanorama, supportedSlowMotionFrameRates,
+supportedStabilizationModes, supportedNoiseReductions and supportedSharpenings.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -309,6 +311,23 @@ Each attribute has a matching setter. The last eight describe things not every c
 each also has a companion that reports whether the camera now open supports it, for example
 isDynamicRangeSupported(DynamicRange) or isLowLightBoostSupported(). Ask before relying on one; an
 unsupported request is logged and dropped rather than applied.
+
+Stabilization turned on picks the best the camera has. setStabilizationMode(StabilizationMode)
+picks one instead: STANDARD steadies recordings, PREVIEW steadies the preview and every output
+with it, OPTICAL moves the lens rather than cropping, and OFF turns every kind off, the lens's
+too. setNoiseReduction(ProcessingLevel) and setSharpening(ProcessingLevel) take AUTO, the camera's
+own choice, or OFF, FAST or HIGH_QUALITY, for the preview, pictures and recordings alike. Turning
+both off keeps detail for editing later. getSupportedStabilizationModes(),
+getSupportedNoiseReductions() and getSupportedSharpenings() say what the camera now open has.
+Picked while the camera is closed, a mode or level is kept, and a lens without it uses its own.
+```java
+if (cameraView.getSupportedStabilizationModes().contains(CameraView.StabilizationMode.OPTICAL)) {
+    cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+}
+if (cameraView.getSupportedNoiseReductions().contains(CameraView.ProcessingLevel.OFF)) {
+    cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+}
+```
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth

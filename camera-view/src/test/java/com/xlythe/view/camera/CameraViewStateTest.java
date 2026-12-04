@@ -100,6 +100,35 @@ public class CameraViewStateTest {
         assertEquals(0x7f120001, restored.getShutterSound());
     }
 
+    /** A stabilization mode picked and the processing levels come back with the view. */
+    @Test
+    public void processingAndAPickedStabilizationModeSurviveSaveAndRestore() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        cameraView.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, restored.getStabilizationMode());
+        assertTrue(restored.isStabilizationEnabled());
+        assertEquals(CameraView.ProcessingLevel.OFF, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, restored.getSharpening());
+    }
+
+    /** With no mode picked, the switch alone comes back, and the levels as AUTO. */
+    @Test
+    public void noPickComesBackAsNoPick() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setStabilizationEnabled(false);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertFalse(restored.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, restored.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getSharpening());
+    }
+
     /** A capture waiting to be confirmed has to still be waiting on the other side. */
     @Test
     public void aPendingConfirmationSurvivesSaveAndRestore() throws IOException {
