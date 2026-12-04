@@ -107,9 +107,10 @@ public class TextSelectionView extends View {
          * {@link Menu#CATEGORY_SECONDARY}; remove any, or add your own, such as one with
          * {@link TextIntents#forEntity}'s intent where the system has none, which come before the
          * system's unless ordered after them. Each item, in order, is drawn beside the entity as
-         * a round button with its icon. Nothing is drawn as text: the item's content description, or else its title, is
-         * what accessibility services read out. Items with no icon, hidden items, and any that
-         * don't fit in a row across the view are left out; disabled ones show dimmed.
+         * a round button with its icon. Nothing is drawn as text: the item's content
+         * description, or else its title, is what accessibility services read out. Items with no
+         * icon, hidden items, and any that don't fit in a row across the view are left out;
+         * disabled ones show dimmed.
          */
         @MainThread
         void onCreateEntityActions(@NonNull TextEntity entity, @NonNull Menu menu);
