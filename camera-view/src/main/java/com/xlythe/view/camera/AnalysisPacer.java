@@ -7,9 +7,11 @@ import androidx.annotation.VisibleForTesting;
  * Says when the next frame is worth analyzing, so analysis while a shot is framed costs the
  * camera little.
  *
- * <p>Frames are analyzed between two and five times a second. Each analysis may take a fifth
- * of the time until the next, so a phone whose analysis slows down, because it is busy or
- * warm, analyzes less often rather than taking more of it. While the camera is capturing,
+ * <p>Frames are analyzed at most five times a second, and each analysis may take a fifth of the
+ * time until the next, so analysis never takes more than a fifth of the time: a phone whose
+ * analysis slows down, because it is busy or warm, analyzes less often rather than taking more
+ * of it. A phone that reads a frame in 40 to 100 ms analyzes two to five a second; a device
+ * slower than that, less often, down to one frame every two seconds. While the camera is capturing,
  * nothing is analyzed: a capture takes a hold as it starts and gives it back as it ends, and a
  * hold not given back runs out on its own. One more interval passes after the last hold before
  * the next analysis, while the camera saves what it captured.</p>
@@ -22,9 +24,9 @@ final class AnalysisPacer {
     @VisibleForTesting
     static final long MIN_INTERVAL_MILLIS = 200;
 
-    /** The longest wait between two analyses, for two a second. */
+    /** The longest wait between two analyses, however slow they are. */
     @VisibleForTesting
-    static final long MAX_INTERVAL_MILLIS = 500;
+    static final long MAX_INTERVAL_MILLIS = 2000;
 
     /** How many times its own length an analysis waits before the next. */
     @VisibleForTesting
