@@ -315,6 +315,15 @@ public class LegacyCameraModuleTest {
         }
     }
 
+    /** Taps are placed on the preview frame, which this API's areas span. */
+    @Test
+    public void tapsArePlacedOnThePreviewFrame() throws Exception {
+        module.open();
+        Camera.Size size = openCamera().getParameters().getPreviewSize();
+
+        assertEquals(new RectF(0, 0, size.width, size.height), module.getAreaFrame());
+    }
+
     /** The back camera, which isn't mirrored, maps taps by the same turn as its preview. */
     @Test
     public void aBackCameraTapIsMappedByThePreviewsTurn() {

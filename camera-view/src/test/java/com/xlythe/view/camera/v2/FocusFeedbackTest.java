@@ -119,6 +119,18 @@ public class FocusFeedbackTest {
         assertTrue("and nothing is reported before the camera answers", completed.isEmpty());
     }
 
+    /**
+     * Taps are placed on the region the preview shows, the same one faces are mapped from: the
+     * whole active array while zoom isn't cropping.
+     */
+    @Test
+    public void tapsArePlacedOnTheRegionThePreviewShows() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(new RectF(0, 0, 4000, 3000), module.getAreaFrame());
+    }
+
     /** A camera with no session has nothing to focus, so nothing is announced. */
     @Test
     public void aClosedCameraReportsNoRequest() {
