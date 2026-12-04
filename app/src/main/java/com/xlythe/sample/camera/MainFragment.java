@@ -211,9 +211,20 @@ public class MainFragment extends CameraFragment {
             }
         });
         mPalmTimerToggle.setVisibility(PalmTimer.isOffered() ? View.VISIBLE : View.GONE);
+        // The timer reads the camera's frames, which a photo mode hands out to nothing, so the two
+        // take turns: turning the timer on sets the mode aside, and picking a mode turns it off.
         mPalmTimerToggle.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (checked && cameraView != null) {
+                mPickedPhotoMode = CameraView.PhotoMode.NONE;
+                highlightPhotoMode(mPickedPhotoMode);
+                cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
+            }
             if (mPalmTimer != null) {
                 mPalmTimer.setEnabled(checked);
+            }
+            if (!checked && cameraView != null) {
+                cameraView.setPhotoMode(photoModeWanted(cameraView));
             }
         });
         // Holding capture records, so a time-lapse is made by holding it above 1x, and a
@@ -431,6 +442,10 @@ public class MainFragment extends CameraFragment {
             button.setOnClickListener(v -> {
                 mPickedPhotoMode = mPickedPhotoMode == photoMode
                         ? CameraView.PhotoMode.NONE : photoMode;
+                if (mPickedPhotoMode != CameraView.PhotoMode.NONE && isPalmTimerOn()) {
+                    // Its listener lets the frames go, so the mode is not refused.
+                    mPalmTimerToggle.setChecked(false);
+                }
                 cameraView.setPhotoMode(photoModeWanted(cameraView));
                 highlightPhotoMode(mPickedPhotoMode);
             });
@@ -443,16 +458,24 @@ public class MainFragment extends CameraFragment {
     /**
      * The photo mode to take pictures in: the one picked in the row, or, with none picked and
      * HDR on, HDR, which runs through the phone maker's HDR where it has one, writing Ultra HDR
-     * beside it where the camera can.
+     * beside it where the camera can. None while the palm timer reads the frames.
      */
     @CameraView.PhotoMode
     private int photoModeWanted(@NonNull CameraView cameraView) {
         if (mPickedPhotoMode != CameraView.PhotoMode.NONE) {
             return mPickedPhotoMode;
         }
+        if (isPalmTimerOn()) {
+            return CameraView.PhotoMode.NONE;
+        }
         boolean hdr = mHdr != null && mHdr.isChecked();
         return hdr && cameraView.isPhotoModeSupported(CameraView.PhotoMode.HDR)
                 ? CameraView.PhotoMode.HDR : CameraView.PhotoMode.NONE;
+    }
+
+    /** Whether the palm timer is turned on, and so reading the camera's frames. */
+    private boolean isPalmTimerOn() {
+        return mPalmTimerToggle != null && mPalmTimerToggle.isChecked();
     }
 
     /** Highlights the button for the mode that is on, if there is one. */
