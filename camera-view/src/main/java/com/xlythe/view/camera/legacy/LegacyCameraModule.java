@@ -337,6 +337,53 @@ public class LegacyCameraModule extends ICameraModule {
         return mCamera != null;
     }
 
+    /**
+     * The size to record at for a ratio asked for: the largest the camera lists of that shape
+     * within the quality's bound, as a picture's is chosen. Null where no ratio was asked for,
+     * or none fits, and the profile's size stands.
+     */
+    @Nullable
+    private Point shapedVideoSize() {
+        float ratio = outputRatio();
+        if (ratio <= 0 || mCamera == null) {
+            return null;
+        }
+        List<Camera.Size> listed;
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            listed = parameters.getSupportedVideoSizes();
+            if (listed == null) {
+                // The camera records at its preview sizes.
+                listed = parameters.getSupportedPreviewSizes();
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what sizes it records at", e);
+            return null;
+        }
+        if (listed == null) {
+            return null;
+        }
+        Point size = choosePictureSize(toPoints(listed), getQuality(),
+                new Point(Math.round(ratio * 1000), 1000), true /* matchPreview */,
+                true /* strict */);
+        return size != null && Math.abs((float) size.x / size.y - ratio) < 0.01f ? size : null;
+    }
+
+    @Override
+    public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        super.setAspectRatio(aspectRatio);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            applyPictureSize(parameters);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not change its picture size", e);
+        }
+    }
+
     @Override
     public void setQuality(CameraView.Quality quality) {
         super.setQuality(quality);
@@ -355,9 +402,13 @@ public class LegacyCameraModule extends ICameraModule {
     /** Asks for the picture size the quality allows. */
     private void applyPictureSize(Camera.Parameters parameters) {
         List<Point> sizes = toPoints(parameters.getSupportedPictureSizes());
-        Point size = choosePictureSize(sizes, getQuality(),
-                mPreviewSize == null ? null : new Point(mPreviewSize.width, mPreviewSize.height),
-                isMatchPreviewAspectRatioEnabled());
+        float ratio = outputRatio();
+        Point size = ratio > 0
+                ? choosePictureSize(sizes, getQuality(), new Point(Math.round(ratio * 1000), 1000),
+                        true /* matchPreview */, true /* strict */)
+                : choosePictureSize(sizes, getQuality(), mPreviewSize == null ? null
+                                : new Point(mPreviewSize.width, mPreviewSize.height),
+                        matchesViewShape());
         if (size != null) {
             parameters.setPictureSize(size.x, size.y);
         }
@@ -376,6 +427,17 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable
     static Point choosePictureSize(@NonNull List<Point> sizes, @NonNull CameraView.Quality quality,
             @Nullable Point preview, boolean matchPreview) {
+        return choosePictureSize(sizes, quality, preview, matchPreview, false /* strict */);
+    }
+
+    /**
+     * As {@link #choosePictureSize(List, CameraView.Quality, Point, boolean)}, keeping to the
+     * shape whatever it costs where {@code strict}, as a ratio asked for is.
+     */
+    @VisibleForTesting
+    @Nullable
+    static Point choosePictureSize(@NonNull List<Point> sizes, @NonNull CameraView.Quality quality,
+            @Nullable Point preview, boolean matchPreview, boolean strict) {
         if (sizes.isEmpty()) {
             return null;
         }
@@ -405,7 +467,7 @@ public class LegacyCameraModule extends ICameraModule {
                 return largest;
             }
             Point largestMatching = Collections.max(matching, BY_AREA);
-            return area(largestMatching) < area(largest) * MIN_MATCHED_PIXEL_FRACTION
+            return !strict && area(largestMatching) < area(largest) * MIN_MATCHED_PIXEL_FRACTION
                     ? largest : largestMatching;
         }
         return Collections.max(sizes, BY_AREA);
@@ -1036,6 +1098,9 @@ public class LegacyCameraModule extends ICameraModule {
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
 
+        // Read while the camera is still the app's: from unlock() until the recorder starts, the
+        // camera service refuses its parameters.
+        Point shapedVideoSize = shapedVideoSize();
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1078,6 +1143,9 @@ public class LegacyCameraModule extends ICameraModule {
             default:
                 mVideoRecorder.setProfile(CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW));
                 break;
+        }
+        if (shapedVideoSize != null) {
+            mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());

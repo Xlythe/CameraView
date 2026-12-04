@@ -95,6 +95,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private Button mSpeed;
 
+    /** Shows the shape pictures and recordings are taken in, and steps it on a tap. */
+    @Nullable
+    private Button mAspectRatio;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -129,6 +133,18 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
+        mAspectRatio = view.findViewById(R.id.aspect_ratio);
+        if (mAspectRatio != null) {
+            mAspectRatio.setOnClickListener(button -> {
+                CameraView cameraView = mCameraView;
+                if (cameraView != null) {
+                    CameraView.AspectRatio[] ratios = CameraView.AspectRatio.values();
+                    cameraView.setAspectRatio(
+                            ratios[(cameraView.getAspectRatio().ordinal() + 1) % ratios.length]);
+                    showAspectRatio();
+                }
+            });
+        }
         mViewLast = view.findViewById(R.id.view_last);
         // HDR and RAW are each a picture format, so turning one on turns the other off.
         if (mHdr != null) {
@@ -303,6 +319,7 @@ public class MainFragment extends CameraFragment {
         }
         mPalmTimerToggle = null;
         mSpeed = null;
+        mAspectRatio = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -317,6 +334,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showAspectRatio();
         showMotionPhoto();
         showSpeed();
     }
@@ -330,6 +348,7 @@ public class MainFragment extends CameraFragment {
         showExposureControl();
         showRaw();
         showHdr();
+        showAspectRatio();
         showMotionPhoto();
         showSpeed();
     }
@@ -353,6 +372,29 @@ public class MainFragment extends CameraFragment {
      * at, and goes back to normal speed on a lens that cannot keep the rate asked for.
      */
     @MainThread
+    /** Names the shape pictures and recordings are taken in on its button. */
+    @MainThread
+    private void showAspectRatio() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mAspectRatio == null) {
+            return;
+        }
+        switch (cameraView.getAspectRatio()) {
+            case VIEW:
+                mAspectRatio.setText(R.string.aspect_ratio_view);
+                break;
+            case RATIO_4_3:
+                mAspectRatio.setText(R.string.aspect_ratio_4_3);
+                break;
+            case RATIO_16_9:
+                mAspectRatio.setText(R.string.aspect_ratio_16_9);
+                break;
+            default:
+                mAspectRatio.setText(R.string.aspect_ratio_auto);
+                break;
+        }
+    }
+
     private void showSpeed() {
         CameraView cameraView = mCameraView;
         if (cameraView == null || mSpeed == null) {

@@ -43,6 +43,7 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.camera.core.AspectRatio;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraControl;
 import androidx.camera.camera2.interop.Camera2CameraControl;
@@ -1901,6 +1902,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    @Override public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        // Unchanged, a rebind would only stall the preview.
+        if (aspectRatio == getAspectRatio()) return;
+        super.setAspectRatio(aspectRatio);
+        runOnMainThread(() -> {
+            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
+        });
+    }
+
     @Override public void setMatchPreviewAspectRatio(boolean enabled) {
         // Unchanged, a rebind would only stall the preview.
         if (enabled == isMatchPreviewAspectRatioEnabled()) return;
@@ -2742,7 +2752,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
                     ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector()).build();
+                    : createQualitySelector()).setAspectRatio(recorderAspectRatio()).build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
@@ -3577,7 +3587,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         int width = getWidth();
         int height = getHeight();
-        boolean hasViewPort = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0;
+        boolean hasViewPort = matchesViewShape() && width > 0 && height > 0;
         UseCaseGroup.Builder group = new UseCaseGroup.Builder();
         if (hasViewPort) group.setViewPort(createViewPort(width, height));
         for (UseCase useCase : useCases) group.addUseCase(useCase);
@@ -3606,7 +3616,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
         int height = getHeight();
-        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+        if (matchesViewShape() && width > 0 && height > 0) {
             builder.setViewPort(createViewPort(width, height));
         }
         if (effect != null) builder.addEffect(effect);
@@ -3807,7 +3817,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
         int height = getHeight();
-        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+        if (matchesViewShape() && width > 0 && height > 0) {
             builder.setViewPort(createViewPort(width, height));
         }
         return builder.build();
@@ -4213,7 +4223,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @NonNull private ImageCapture createConcurrentImageCapture() {
         return new ImageCapture.Builder()
                 .setResolutionSelector(new ResolutionSelector.Builder()
-                        .setAspectRatioStrategy(getAspectRatioStrategy())
+                        .setAspectRatioStrategy(getOutputAspectRatioStrategy())
                         .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build())
@@ -4645,7 +4655,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** @param heldTo the only sizes the still may take, or none to leave it to its quality */
     @NonNull private ResolutionSelector createImageResolutionSelector(@NonNull List<Size> heldTo) {
-        return imageResolutionSelector(getQuality(), getAspectRatioStrategy(), heldTo);
+        return imageResolutionSelector(getQuality(), getOutputAspectRatioStrategy(), heldTo);
     }
 
     /**
@@ -4868,6 +4878,39 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             case MEDIUM: return new Size(1280, 720);
             case LOW:
             default: return new Size(720, 480);
+        }
+    }
+
+    /**
+     * The shape a still or a recording is chosen in: the ratio asked for, or else the view's, as
+     * the preview's is.
+     */
+    @NonNull private AspectRatioStrategy getOutputAspectRatioStrategy() {
+        int ratio = recorderAspectRatio();
+        if (ratio == AspectRatio.RATIO_4_3) {
+            return AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY;
+        }
+        if (ratio == AspectRatio.RATIO_16_9) {
+            return AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY;
+        }
+        return getAspectRatioStrategy();
+    }
+
+    /** CameraX's name for the ratio asked for, or its default where none was. */
+    private int recorderAspectRatio() {
+        return recorderAspectRatio(getAspectRatio());
+    }
+
+    /** CameraX's name for a ratio, or its default for AUTO and VIEW. */
+    @VisibleForTesting
+    static int recorderAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        switch (aspectRatio) {
+            case RATIO_4_3:
+                return AspectRatio.RATIO_4_3;
+            case RATIO_16_9:
+                return AspectRatio.RATIO_16_9;
+            default:
+                return AspectRatio.RATIO_DEFAULT;
         }
     }
 

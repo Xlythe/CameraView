@@ -253,6 +253,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_PENDING_IMAGE_FILE_PATHS = "pending_image_file_paths";
     private static final String EXTRA_PENDING_VIDEO_FILE_PATH = "pending_video_file_path";
     private static final String EXTRA_MATCH_PREVIEW_ASPECT_RATIO = "match_preview_aspect_ratio";
+    /** Saved-state key for the shape pictures and recordings are taken in. */
+    private static final String EXTRA_ASPECT_RATIO = "aspect_ratio";
     /** Saved-state key for dynamic range. */
     private static final String EXTRA_DYNAMIC_RANGE = "dynamic_range";
     /** Saved-state key for the CameraX photo extension. */
@@ -460,6 +462,21 @@ public class CameraView extends FrameLayout {
             }
             throw new IllegalArgumentException();
         }
+    }
+
+    /**
+     * The shape of pictures and recordings, apart from the preview, which keeps filling the view.
+     *
+     * <p>{@link #AUTO}, the default, leaves it to {@link #setMatchPreviewAspectRatio}, as before.
+     * {@link #VIEW} takes the view's shape, as matching the preview's aspect ratio does, whatever
+     * that is set to. {@link #RATIO_4_3} and {@link #RATIO_16_9} take the largest size of that
+     * shape the quality allows, on every backend.</p>
+     */
+    public enum AspectRatio {
+        AUTO,
+        VIEW,
+        RATIO_4_3,
+        RATIO_16_9
     }
 
     /**
@@ -1040,6 +1057,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_CONFIRM_IMAGE, isImageConfirmationEnabled());
         state.putBoolean(EXTRA_CONFIRM_VIDEO, isVideoConfirmationEnabled());
         state.putBoolean(EXTRA_MATCH_PREVIEW_ASPECT_RATIO, isMatchPreviewAspectRatioEnabled());
+        state.putString(EXTRA_ASPECT_RATIO, getAspectRatio().name());
         state.putInt(EXTRA_DYNAMIC_RANGE, getDynamicRange().id);
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
@@ -1089,6 +1107,7 @@ public class CameraView extends FrameLayout {
             setImageConfirmationEnabled(state.getBoolean(EXTRA_CONFIRM_IMAGE));
             setVideoConfirmationEnabled(state.getBoolean(EXTRA_CONFIRM_VIDEO));
             setMatchPreviewAspectRatio(state.getBoolean(EXTRA_MATCH_PREVIEW_ASPECT_RATIO));
+            setAspectRatio(aspectRatioNamed(state.getString(EXTRA_ASPECT_RATIO)));
             setDynamicRange(DynamicRange.fromId(state.getInt(EXTRA_DYNAMIC_RANGE, DynamicRange.SDR.id)));
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
@@ -1777,6 +1796,38 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isMatchPreviewAspectRatioEnabled() {
         return mCameraModule.isMatchPreviewAspectRatioEnabled();
+    }
+
+    /**
+     * The shape pictures and recordings are taken in, {@link AspectRatio#AUTO} by default. Set
+     * while the camera is open, the camera reconfigures, which briefly interrupts the preview.
+     * A ratio overrides {@link #setMatchPreviewAspectRatio}, which keeps its own setting.
+     */
+    @MainThread
+    public void setAspectRatio(@NonNull AspectRatio aspectRatio) {
+        if (postedToMainThread("setAspectRatio", () -> setAspectRatio(aspectRatio))) {
+            return;
+        }
+        mCameraModule.setAspectRatio(aspectRatio);
+    }
+
+    @MainThread
+    @NonNull
+    public AspectRatio getAspectRatio() {
+        return mCameraModule.getAspectRatio();
+    }
+
+    /** The aspect ratio a saved name stands for, or AUTO for none or one this version lacks. */
+    @NonNull
+    private static AspectRatio aspectRatioNamed(@Nullable String name) {
+        if (name != null) {
+            for (AspectRatio aspectRatio : AspectRatio.values()) {
+                if (aspectRatio.name().equals(name)) {
+                    return aspectRatio;
+                }
+            }
+        }
+        return AspectRatio.AUTO;
     }
 
     /**

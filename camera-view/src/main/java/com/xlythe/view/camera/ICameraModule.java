@@ -107,6 +107,9 @@ public abstract class ICameraModule {
     /** Whether pictures and videos should match the preview aspect ratio. */
     private boolean mMatchPreviewAspectRatio = true;
 
+    /** The shape pictures and recordings are taken in. See {@link CameraView.AspectRatio}. */
+    private CameraView.AspectRatio mAspectRatio = CameraView.AspectRatio.AUTO;
+
     /** Whether pictures are asked to carry a clip. See {@link #setMotionPhotoEnabled}. */
     private boolean mMotionPhotoEnabled;
 
@@ -1734,6 +1737,42 @@ public abstract class ICameraModule {
 
     public boolean isMatchPreviewAspectRatioEnabled() {
         return mMatchPreviewAspectRatio;
+    }
+
+    /** The shape pictures and recordings are taken in. See {@link CameraView.AspectRatio}. */
+    public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        mAspectRatio = aspectRatio;
+    }
+
+    @NonNull
+    public CameraView.AspectRatio getAspectRatio() {
+        return mAspectRatio;
+    }
+
+    /**
+     * The long side over the short of the shape asked for, such as 4/3, or 0 where none was and
+     * the shape follows the view's, or nothing.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public float outputRatio() {
+        switch (mAspectRatio) {
+            case RATIO_4_3:
+                return 4f / 3;
+            case RATIO_16_9:
+                return 16f / 9;
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Whether pictures and recordings take the view's shape: {@link CameraView.AspectRatio#VIEW},
+     * or {@link CameraView.AspectRatio#AUTO} with the preview's aspect ratio matched.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public boolean matchesViewShape() {
+        return mAspectRatio == CameraView.AspectRatio.VIEW
+                || (mAspectRatio == CameraView.AspectRatio.AUTO && mMatchPreviewAspectRatio);
     }
 
     public void pause() {}

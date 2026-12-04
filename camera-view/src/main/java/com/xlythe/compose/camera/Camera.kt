@@ -93,6 +93,14 @@ enum class ColorSpace {
     DISPLAY_P3
 }
 
+/** The shape pictures and recordings are taken in. See [CameraView.AspectRatio]. */
+enum class AspectRatio {
+    AUTO,
+    VIEW,
+    RATIO_4_3,
+    RATIO_16_9
+}
+
 /** The file a picture is written as. See [CameraState.supportedPictureFormats]. */
 enum class PictureFormat {
     JPEG,
@@ -988,6 +996,13 @@ private fun ColorSpace.toCameraView() = when (this) {
     ColorSpace.DISPLAY_P3 -> CameraView.ColorSpace.DISPLAY_P3
 }
 
+private fun AspectRatio.toCameraView() = when (this) {
+    AspectRatio.AUTO -> CameraView.AspectRatio.AUTO
+    AspectRatio.VIEW -> CameraView.AspectRatio.VIEW
+    AspectRatio.RATIO_4_3 -> CameraView.AspectRatio.RATIO_4_3
+    AspectRatio.RATIO_16_9 -> CameraView.AspectRatio.RATIO_16_9
+}
+
 private fun PictureFormat.toCameraView() = when (this) {
     PictureFormat.JPEG -> CameraView.PictureFormat.JPEG
     PictureFormat.ULTRA_HDR -> CameraView.PictureFormat.ULTRA_HDR
@@ -1136,6 +1151,7 @@ fun Camera(
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
         captureDelayMillis = settings.captureDelayMillis,
+        aspectRatio = settings.aspectRatio,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
@@ -1763,6 +1779,7 @@ private fun CameraImpl(
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     captureDelayMillis: Long,
+    aspectRatio: AspectRatio = AspectRatio.AUTO,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
@@ -2045,6 +2062,9 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        if (view.aspectRatio != aspectRatio.toCameraView()) {
+            view.aspectRatio = aspectRatio.toCameraView()
+        }
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         frameEffects.update(view, frameRenderer, cameraTextureProvider)

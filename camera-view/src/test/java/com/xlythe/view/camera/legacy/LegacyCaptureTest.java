@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.location.Location;
@@ -49,11 +50,14 @@ import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaActionSound;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -595,6 +599,41 @@ public class LegacyCaptureTest {
      * <p>The shadow camera hands its listener an empty frame, which leaves nothing to write EXIF
      * into, so this hands it a real one as the driver would.</p>
      */
+    /** A ratio asked for keeps its shape whatever it costs; matching the preview gives way. */
+    @Test
+    public void aRatioKeepsItsShapeWhateverItCosts() {
+        List<Point> sizes = Arrays.asList(
+                new Point(1920, 1080), new Point(640, 480));
+        Point fourByThree = new Point(4000, 3000);
+
+        assertEquals(new Point(640, 480), LegacyCameraModule.choosePictureSize(
+                sizes, CameraView.Quality.HIGH, fourByThree, true, true /* strict */));
+        assertEquals("matching the preview gives way when it costs over half the pixels",
+                new Point(1920, 1080), LegacyCameraModule.choosePictureSize(
+                        sizes, CameraView.Quality.HIGH, fourByThree, true));
+    }
+
+    /** The picture and the recording take the ratio asked for, from what the camera lists. */
+    @Test
+    public void aRatioReachesThePictureAndTheRecording() throws IOException {
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        Camera.Size picture = camera.getParameters().getPictureSize();
+        assertEquals(4f / 3, (float) picture.width / picture.height, 0.01f);
+
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        module.startRecording(file);
+        idle();
+        ShadowMediaRecorder recorder = Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(4f / 3, (float) recorder.getVideoWidth() / recorder.getVideoHeight(), 0.01f);
+        module.stopRecording();
+        idle();
+    }
+
     private File savePicture() throws IOException {
         return savePicture(EMPTY_JPEG);
     }

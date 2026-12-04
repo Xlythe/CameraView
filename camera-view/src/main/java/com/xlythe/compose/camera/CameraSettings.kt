@@ -71,6 +71,12 @@ class CameraSettings {
     var matchPreviewAspectRatioEnabled by mutableStateOf(true)
 
     /**
+     * The shape pictures and recordings are taken in, apart from the preview's. [AspectRatio.AUTO]
+     * leaves it to [matchPreviewAspectRatioEnabled]. See [CameraView.AspectRatio].
+     */
+    var aspectRatio by mutableStateOf(AspectRatio.AUTO)
+
+    /**
      * The zoom in the camera's own terms, where 1 is the main lens, from
      * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
      * A pinch writes the ratio it reaches here.
@@ -161,7 +167,7 @@ class CameraSettings {
                     it.motionPhotoEnabled, it.shutterSoundEnabled, it.shutterSound,
                     it.slowMotionFrameRate, it.gridEnabled, it.levelEnabled,
                     ArrayList(it.gestures.map { gesture -> gesture.name }),
-                    it.captureDelayMillis,
+                    it.captureDelayMillis, it.aspectRatio.name,
                 )
             },
             restore = { saved ->
@@ -195,6 +201,7 @@ class CameraSettings {
                     gestures = (saved[26] as List<*>)
                         .mapTo(mutableSetOf()) { name -> Gesture.valueOf(name as String) }
                     captureDelayMillis = saved[27] as Long
+                    aspectRatio = AspectRatio.valueOf(saved[28] as String)
                 }
             },
         )
