@@ -2640,8 +2640,11 @@ public class CameraView extends FrameLayout {
      * Every camera can from API 30. Before then some cannot, and one that cannot carries on
      * recording when asked to pause.
      *
-     * <p>While a recording runs this answers for it, and while nothing records, for a recording
-     * started with the settings as they stand.</p>
+     * <p>A time-lapse, which has no sound, pauses from API 24 where {@link
+     * #isFrameEffectSupported()} is true, since its frames are drawn through GL there. Elsewhere
+     * the camera writes it straight to the recorder, and it pauses from API 30, as any recording
+     * does. While a recording runs this answers for it, and while nothing records, for a
+     * recording started with the settings as they stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {

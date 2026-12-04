@@ -233,7 +233,8 @@ data class CameraState(
     val isRecordingPaused: Boolean = false,
     /**
      * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
-     * running, or else one started with the settings as they stand. Every camera can from API 30.
+     * running, or else one started with the settings as they stand. Every camera can from API 30,
+     * and pause a time-lapse drawn through GL from API 24.
      */
     val isRecordingPauseSupported: Boolean = false
 )
