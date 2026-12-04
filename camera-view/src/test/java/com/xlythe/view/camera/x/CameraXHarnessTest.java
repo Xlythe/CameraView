@@ -13,6 +13,8 @@ import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -39,6 +41,7 @@ import androidx.annotation.NonNull;
 import androidx.camera.core.ImageCapture;
 
 import com.xlythe.view.camera.Burst;
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
@@ -58,7 +61,9 @@ import org.junit.Test;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
@@ -143,6 +148,20 @@ public class CameraXHarnessTest {
                     CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
                     displayP3ForJpeg());
         }
+        // The back camera exposes by hand, for exerciseLongExposure.
+        int[] capabilities = application.getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.BACK_ID)
+                .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        int[] manual = capabilities == null ? new int[1]
+                : Arrays.copyOf(capabilities, capabilities.length + 1);
+        manual[manual.length - 1] = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, manual);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE, new Range<>(50, 3200));
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE,
+                new Range<>(100_000L, TimeUnit.SECONDS.toNanos(30)));
         CameraXModule module = new CameraXModule(host.getCameraView());
         try {
             // The scale is fixed, so it answers before anything is bound.
@@ -152,6 +171,7 @@ public class CameraXHarnessTest {
             assertTrue("CameraX should bind against the shadowed camera service",
                     FakeCameraXHost.awaitBind(module));
             assertNotNull(module.getLifecycle());
+            exerciseNoRebindForNothing(module);
             exercisePreviewBufferAcrossAResize(host);
 
             // Capabilities come from the camera that was actually bound. The fake back camera
@@ -200,6 +220,8 @@ public class CameraXHarnessTest {
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
             exerciseExposureLock(module);
+            exerciseLongExposure(module);
+            exerciseSubjectArea(module);
             exerciseColorSpace(module);
             exerciseCloseDuringAPicture(module, host);
 
@@ -222,6 +244,27 @@ public class CameraXHarnessTest {
      * fails one before its shutter at once. No frame comes out of this camera, so the picture's
      * state is set as the capture's callbacks set it, and its end is reported as theirs do.
      */
+    /**
+     * Once bound, the camera isn't bound again by the extensions becoming known when none is
+     * wanted, nor by a layout settling at the size it was bound for. Each bind hands the camera,
+     * for a moment, back to a view beside this one that it took the camera from.
+     */
+    private static void exerciseNoRebindForNothing(CameraXModule module) {
+        long generation = ReflectionHelpers.getField(module, "mGeneration");
+
+        assertTrue("the extensions should become known", FakeCameraXHost.await(() -> {
+            Future<?> extensions = ReflectionHelpers.getField(module, "mExtensionsManagerFuture");
+            return extensions != null && extensions.isDone();
+        }));
+        FakeCameraXHost.idle();
+        module.onLayoutSettled();
+        FakeCameraXHost.idle();
+
+        assertEquals("bound again for nothing", generation,
+                (long) ReflectionHelpers.getField(module, "mGeneration"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseCloseDuringAPicture(CameraXModule module, FakeCameraXHost host)
             throws Exception {
         AtomicInteger failures = new AtomicInteger();
@@ -354,7 +397,7 @@ public class CameraXHarnessTest {
         File video = File.createTempFile("harness", ".mp4");
         video.deleteOnExit();
 
-        module.onRecordingFinalized(video, false /* success */);
+        module.onRecordingFinalized(video, new CameraError.Unknown("test"));
         FakeCameraXHost.idle();
 
         assertTrue("the caller hears how the recording ended", heard.get());
@@ -898,6 +941,37 @@ public class CameraXHarnessTest {
      * Holding exposure and white balance reaches every repeating request, through Camera2
      * interop, survives a rebind, and lets go again.
      */
+    /**
+     * A followed subject's area is a focus and metering action the camera keeps until told
+     * otherwise. Each is a focus search, so one that arrives while the last is still running waits
+     * for it, newest only; letting the subject go cancels what is held.
+     */
+    private static void exerciseSubjectArea(CameraXModule module) {
+        boolean supported = module.isSubjectTrackingSupported();
+        assertTrue("asking must not cost the bind", module.isCameraBoundForTesting());
+
+        Rect first = new Rect(-300, -300, -100, -100);
+        Rect second = new Rect(100, 100, 300, 300);
+        Rect third = new Rect(200, 200, 400, 400);
+        module.setSubjectArea(first);
+        module.setSubjectArea(second);
+        module.setSubjectArea(third);
+        if (supported) {
+            assertTrue(ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+            if (ReflectionHelpers.<Boolean>getField(module, "mSubjectActionRunning")) {
+                assertEquals("only the newest area waits", third,
+                        ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+            }
+        }
+
+        module.setSubjectArea(null);
+        FakeCameraXHost.idle();
+        assertFalse("nothing is held once the subject goes",
+                ReflectionHelpers.<Boolean>getField(module, "mSubjectAreaActive"));
+        assertNull(ReflectionHelpers.getField(module, "mPendingSubjectArea"));
+        assertTrue(module.isCameraBoundForTesting());
+    }
+
     private static void exerciseExposureLock(CameraXModule module) throws Exception {
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
@@ -1032,6 +1106,47 @@ public class CameraXHarnessTest {
             }
         }
         return seen;
+    }
+
+    /**
+     * A manual exposure longer than a preview frame: the camera's whole range is offered, the
+     * preview is held to a fifteenth of a second with the ISO making up the light, and a picture
+     * would take the whole exposure through options of its own.
+     */
+    private static void exerciseLongExposure(CameraXModule module) throws Exception {
+        assertFalse("starts on the back camera", module.isUsingFrontFacingCamera());
+        assertTrue(module.isManualExposureSupported());
+        assertEquals("a picture may take the camera's longest", TimeUnit.SECONDS.toNanos(30),
+                module.getMaxExposureTimeNanos());
+
+        long fifth = TimeUnit.MILLISECONDS.toNanos(200);
+        module.setIso(100);
+        module.setExposureTimeNanos(fifth);
+        Long previewTime = null;
+        Integer previewIso = null;
+        for (int attempt = 0; attempt < 100 && !Long.valueOf(66_666_667L).equals(previewTime);
+                attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (!requests.isEmpty()) {
+                CaptureRequest last = requests.get(requests.size() - 1);
+                previewTime = last.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                previewIso = last.get(CaptureRequest.SENSOR_SENSITIVITY);
+            }
+        }
+        assertEquals("the preview is held to a fifteenth", Long.valueOf(66_666_667L), previewTime);
+        assertEquals("and makes up the light with ISO", Integer.valueOf(300), previewIso);
+        assertNotNull("a picture takes options of its own", module.longStillExposure());
+        assertEquals(fifth, module.longStillExposure().exposureTimeNanos);
+        assertEquals(100, module.longStillExposure().iso);
+
+        module.setExposureTimeNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        assertNull("a picture within a preview frame takes the preview's",
+                module.longStillExposure());
+        module.setIso(0);
+        module.setExposureTimeNanos(0);
+        settle();
     }
 
     /** Lets CameraX's own threads catch up, since idling the main looper alone does not. */

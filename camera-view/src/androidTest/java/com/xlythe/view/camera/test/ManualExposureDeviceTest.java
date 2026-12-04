@@ -154,9 +154,11 @@ public final class ManualExposureDeviceTest {
             CameraView camera = open(scenario);
             Assume.assumeTrue(backend + " does not expose as told",
                     onMain(camera::isManualExposureSupported));
-            // A fifth of a second, or the longest a picture may take, if that is shorter.
-            asked = Math.min(TimeUnit.MILLISECONDS.toNanos(200),
-                    onMain(() -> camera.getMaxExposureTime(TimeUnit.NANOSECONDS)));
+            // A fifth of a second, three times a preview frame's longest, where the camera
+            // allows it; the longest it allows otherwise.
+            long longest = onMain(() -> camera.getMaxExposureTime(TimeUnit.NANOSECONDS));
+            Log.i(TAG, backend + ": a picture may take up to " + longest + " ns");
+            asked = Math.min(TimeUnit.MILLISECONDS.toNanos(200), longest);
             onMain(() -> {
                 camera.setIso(onMain(camera::getMinIso) * 2);
                 camera.setExposureTime(asked, TimeUnit.NANOSECONDS);

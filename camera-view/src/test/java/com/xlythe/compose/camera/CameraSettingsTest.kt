@@ -15,8 +15,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.Bracket
+import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -24,6 +26,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.v2.Camera2Module
 import com.xlythe.view.camera.v2.FakeCamera2
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -108,6 +111,8 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            timeLapseSpeed = 30
+            barcodeHighlightEnabled = true
             focusDistance = 2.5f
             focusPeakingEnabled = true
             focusPeakingColor = Color(0xFFFF00FF)
@@ -148,6 +153,8 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(30, after.timeLapseSpeed)
+        assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(2.5f, after.focusDistance)
         assertEquals(true, after.focusPeakingEnabled)
         assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
@@ -388,10 +395,14 @@ class CameraSettingsTest {
 
         settings.flash = Flash.OFF
         settings.lensFacing = LensFacing.FRONT
+        settings.timeLapseSpeed = 30
+        settings.barcodeHighlightEnabled = true
         compose.waitForIdle()
 
         assertEquals(CameraView.Flash.OFF, requireCameraView().flash)
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+        assertEquals(30, requireCameraView().timeLapseSpeed)
+        assertTrue(requireCameraView().isBarcodeHighlightEnabled)
     }
 
     /**
@@ -499,9 +510,12 @@ class CameraSettingsTest {
         controller.takePicture(File("unused.jpg"))
         var finished = -1
         controller.startBurst(3, onFinished = { finished = it })
+        val picture = runBlocking { controller.capturePicture() }
 
         assertNull(controller.state)
         assertEquals("a burst that cannot start finishes with none", 0, finished)
+        assertTrue("a picture that cannot start is called off, not left waiting",
+            (picture as CaptureResult.Failure).error is CameraError.Cancelled)
 
         var bracketed = -1
         controller.takeBracket(Bracket.exposure(-1f, 1f), onFinished = { bracketed = it })

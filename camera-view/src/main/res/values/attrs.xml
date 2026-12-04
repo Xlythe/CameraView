@@ -73,6 +73,7 @@
         <!-- The colour of the pitch ladder's dash nearest the camera's pitch, while it isn't
              level; green when unset. -->
         <attr name="levelGuideColor" format="color" />
+        <attr name="barcodeHighlightEnabled" format="boolean" />
         <!-- The colour focus peaking marks edges in; the theme's colorAccent when unset. -->
         <attr name="focusPeakingColor" format="color" />
     </declare-styleable>
