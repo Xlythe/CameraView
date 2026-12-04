@@ -399,6 +399,10 @@ public final class TapMeteringDeviceTest {
      * frame's brightness follows the cells as tapped.
      */
     private void measure(int orientation, @NonNull String name) throws Exception {
+        // No emulator's exposure follows a tap, so its sixteen taps only ever end in the
+        // assumption below; the region tests prove where a tap meters there instead.
+        Assume.assumeFalse("an emulator's exposure doesn't follow a tap",
+                DeviceState.isEmulator());
         String lens = (front ? "front" : "back") + " " + name;
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
