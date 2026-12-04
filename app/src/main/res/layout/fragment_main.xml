@@ -40,6 +40,12 @@
             camera:quality="high"
             camera:zebraThreshold="90%" />
 
+        <!-- Around the subject a tap on the preview follows -->
+        <com.xlythe.sample.camera.SubjectBox
+            android:id="@+id/subject_box"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
         <!-- RAW, shown by MainFragment where the camera can write a DNG beside the JPEG -->
         <CheckBox
             android:id="@+id/raw"
