@@ -103,6 +103,24 @@ public class ExifCaptureParametersTest {
         assertEquals("27", mExif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM));
     }
 
+    /**
+     * Zero is how DigitalZoomRatio says "not used", which a camera writes for some captures and 1
+     * for others, so what the library knows of the zoom stands in for it. Any other value the
+     * camera wrote stands.
+     */
+    @Test
+    public void aZeroDigitalZoomRatioIsFilledIn() {
+        mExif.setAttribute(ExifInterface.TAG_DIGITAL_ZOOM_RATIO, "0/1");
+
+        new ExifCaptureParameters().setZoomRatio(1).applyTo(mExif);
+
+        assertEquals(1, number(ExifInterface.TAG_DIGITAL_ZOOM_RATIO), 0.001);
+
+        mExif.setAttribute(ExifInterface.TAG_DIGITAL_ZOOM_RATIO, "150/100");
+        new ExifCaptureParameters().setZoomRatio(1).applyTo(mExif);
+        assertEquals(1.5, number(ExifInterface.TAG_DIGITAL_ZOOM_RATIO), 0.001);
+    }
+
     /** A logical camera's lens is the one whose focal length the file names. */
     @Test
     public void aLogicalCameraFindsTheLensFromTheFocalLength() {
