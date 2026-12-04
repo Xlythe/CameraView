@@ -16,6 +16,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -186,5 +187,11 @@ class ComposeControllersTest {
         assertArrayEquals(intArrayOf(Barcode.Format.AZTEC), scanned[1])
         // A controller written before the query existed promises no second camera.
         assertFalse(controller.canStreamWith(LensFacing.FRONT))
+
+        // Nor did one written before subject tracking follow anything, so it calls neither.
+        val heard = mutableListOf<String>()
+        controller.setSubjectTrackingListener({ heard.add("tracked") }, { heard.add("lost") })
+        controller.setSubjectTrackingListener(null)
+        assertTrue(heard.isEmpty())
     }
 }

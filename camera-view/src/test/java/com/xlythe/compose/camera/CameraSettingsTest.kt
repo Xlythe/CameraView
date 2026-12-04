@@ -103,6 +103,7 @@ class CameraSettingsTest {
             levelEnabled = true
             gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
             captureDelayMillis = 10_000L
+            timeLapseSpeed = 30
             barcodeHighlightEnabled = true
         }
 
@@ -139,6 +140,7 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
     }
 
@@ -262,11 +264,13 @@ class CameraSettingsTest {
 
         settings.flash = Flash.OFF
         settings.lensFacing = LensFacing.FRONT
+        settings.timeLapseSpeed = 30
         settings.barcodeHighlightEnabled = true
         compose.waitForIdle()
 
         assertEquals(CameraView.Flash.OFF, requireCameraView().flash)
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+        assertEquals(30, requireCameraView().timeLapseSpeed)
         assertTrue(requireCameraView().isBarcodeHighlightEnabled)
     }
 
