@@ -8,8 +8,10 @@ import android.util.Log;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
@@ -36,9 +38,9 @@ class LegacyPictureListener implements Camera.PictureCallback {
         @MainThread
         void onPictureSaved(@NonNull File file);
 
-        /** The picture could not be written. */
+        /** The picture could not be written, for {@code cause} if the writer had one. */
         @MainThread
-        void onPictureFailed(@NonNull File file);
+        void onPictureFailed(@NonNull File file, @Nullable Throwable cause);
     }
 
     // The file we're saving the picture to.
@@ -76,8 +78,9 @@ class LegacyPictureListener implements Camera.PictureCallback {
                     }
 
                     @Override
-                    public void onPictureFailed(@NonNull File failed) {
-                        module.onImageFailed();
+                    public void onPictureFailed(@NonNull File failed, @Nullable Throwable cause) {
+                        module.onImageFailed(CameraErrors.writeFailed(
+                                "Could not write the picture", failed, cause));
                     }
                 });
     }
@@ -97,6 +100,10 @@ class LegacyPictureListener implements Camera.PictureCallback {
     @Override
     public void onPictureTaken(final byte[] data, final Camera camera) {
         new AsyncTask<Void, Void, Boolean>() {
+            /** Why the picture could not be written, read on the main thread once it is done. */
+            @Nullable
+            private IOException mError;
+
             @WorkerThread
             @Override
             protected Boolean doInBackground(Void... params) {
@@ -104,6 +111,7 @@ class LegacyPictureListener implements Camera.PictureCallback {
                     output.write(data);
                 } catch (IOException e) {
                     Log.e(TAG, "Failed to write the file", e);
+                    mError = e;
                     return false;
                 }
                 try {
@@ -127,6 +135,7 @@ class LegacyPictureListener implements Camera.PictureCallback {
                     Log.w(TAG, "Saved the picture without some of its Exif tags", e);
                 } catch (IOException e) {
                     Log.e(TAG, "Failed to write the file", e);
+                    mError = e;
                     return false;
                 }
                 return true;
@@ -138,7 +147,7 @@ class LegacyPictureListener implements Camera.PictureCallback {
                 if (Boolean.TRUE.equals(saved)) {
                     mCallback.onPictureSaved(mFile);
                 } else {
-                    mCallback.onPictureFailed(mFile);
+                    mCallback.onPictureFailed(mFile, mError);
                 }
             }
         }.executeOnExecutor(mExecutor);

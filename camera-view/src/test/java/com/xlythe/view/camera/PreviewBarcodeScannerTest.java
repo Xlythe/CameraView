@@ -1,6 +1,8 @@
 package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -9,7 +11,15 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Point;
+import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+
+import androidx.annotation.NonNull;
+import androidx.test.core.app.ApplicationProvider;
 
 import com.google.android.gms.tasks.TaskCompletionSource;
 import com.google.mlkit.vision.common.InputImage;
@@ -22,8 +32,10 @@ import org.mockito.ArgumentCaptor;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -33,10 +45,15 @@ import java.util.List;
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class PreviewBarcodeScannerTest {
     /** A preview frame's size. */
     private static final int WIDTH = 640;
     private static final int HEIGHT = 480;
+    /** Where a code sits in a frame, and its size. Even, as NV21's chroma is per two pixels. */
+    private static final int CODE_LEFT = 200;
+    private static final int CODE_TOP = 120;
+    private static final int CODE_SIZE = 160;
 
     /** The scan of the frame in flight, replaced for each frame. */
     private TaskCompletionSource<List<com.google.mlkit.vision.barcode.common.Barcode>> task;
@@ -138,6 +155,147 @@ public class PreviewBarcodeScannerTest {
         verify(mlKit, never()).process(any(InputImage.class));
         scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
         verify(mlKit, times(1)).process(any(InputImage.class));
+    }
+
+    /**
+     * With the highlight on, a scanned frame's code reaches it, placed where the camera saw it
+     * and with its pixels cut from the frame's NV21 bytes: dark above light, as the code is,
+     * and red on its left and blue on its right, which only reading V before U gives.
+     */
+    @Test
+    public void aScannedFrameLiftsItsCodesPixelsIntoTheHighlight() {
+        BarcodeHighlight highlight = highlight();
+        scanner.close();
+        BarcodeHighlight.Feed feed = new BarcodeHighlight.Feed(new Handler(Looper.getMainLooper()));
+        feed.attach(highlight);
+        scanner = new PreviewBarcodeScanner(new BarcodeHighlight.Scanning(heard::add, feed), mlKit);
+
+        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false);
+        task.setResult(Collections.singletonList(code("https://example.com", CODE_LEFT,
+                CODE_TOP, CODE_SIZE)));
+        idle();
+        awaitCodes(highlight);
+
+        assertEquals("the app hears the code as before", 1, heard.size());
+        BarcodeHighlight.Code seen = highlight.getCodes().get(0);
+        assertEquals("https://example.com", seen.barcode.getRawValue());
+        // The frame is upright and covers the 640 by 480 view exactly, so it lands as seen,
+        // padded by its quiet zone.
+        float pad = CODE_SIZE * BarcodeGeometry.PAD;
+        assertEquals(CODE_LEFT - pad, seen.target[0], 0.5f);
+        assertEquals(CODE_TOP - pad, seen.target[1], 0.5f);
+        assertEquals(CODE_LEFT + CODE_SIZE + pad, seen.target[4], 0.5f);
+        assertEquals(CODE_TOP + CODE_SIZE + pad, seen.target[5], 0.5f);
+
+        Bitmap pixels = seen.pixels;
+        assertNotNull("the code's pixels are cut from the frame", pixels);
+        int topLeft = pixels.getPixel(pixels.getWidth() / 4, pixels.getHeight() / 4);
+        int topRight = pixels.getPixel(pixels.getWidth() * 3 / 4, pixels.getHeight() / 4);
+        int bottomLeft = pixels.getPixel(pixels.getWidth() / 4, pixels.getHeight() * 3 / 4);
+        assertTrue("dark above: " + Integer.toHexString(topLeft),
+                luma(topLeft) + 100 < luma(bottomLeft));
+        assertTrue("red on the left: " + Integer.toHexString(topLeft),
+                Color.red(topLeft) > Color.blue(topLeft) + 40);
+        assertTrue("blue on the right: " + Integer.toHexString(topRight),
+                Color.blue(topRight) > Color.red(topRight) + 40);
+    }
+
+    /** Without the highlight, the scanner cuts nothing and hears as before. */
+    @Test
+    public void withoutTheHighlightNothingIsCut() {
+        BarcodeHighlight highlight = highlight();
+        scanner.close();
+        BarcodeHighlight.Feed feed = new BarcodeHighlight.Feed(new Handler(Looper.getMainLooper()));
+        scanner = new PreviewBarcodeScanner(new BarcodeHighlight.Scanning(heard::add, feed), mlKit);
+
+        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false);
+        task.setResult(Collections.singletonList(code("off", CODE_LEFT, CODE_TOP, CODE_SIZE)));
+        idle();
+        pause(200);
+        idle();
+
+        assertEquals(1, heard.size());
+        assertTrue(highlight.getCodes().isEmpty());
+    }
+
+    /** A highlight laid out over a preview exactly the frame's size, held upright. */
+    private static BarcodeHighlight highlight() {
+        BarcodeHighlight highlight =
+                new BarcodeHighlight(ApplicationProvider.getApplicationContext());
+        highlight.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY));
+        highlight.layout(0, 0, WIDTH, HEIGHT);
+        highlight.setHost(new BarcodeHighlight.Host() {
+            @Override
+            public int getDisplayRotation() {
+                return 0;
+            }
+
+            @Override
+            public void onBarcodeChosen(@NonNull Barcode barcode) {}
+
+            @Override
+            public void onBarcodeDismissed(@NonNull Barcode barcode) {}
+        });
+        highlight.setHighlighting(true);
+        return highlight;
+    }
+
+    /**
+     * Waits for the highlight's thread to cut a frame and the main thread to place it, on the
+     * real clock, since Robolectric's stands still while that thread works.
+     */
+    private static void awaitCodes(BarcodeHighlight highlight) {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (highlight.getCodes().isEmpty()) {
+            assertFalse("no code reached the highlight", System.nanoTime() > deadline);
+            pause(10);
+            idle();
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * An NV21 frame, mid grey, with a code at {@link #CODE_LEFT}, {@link #CODE_TOP}: its top
+     * half dark and its bottom half light, its left half red and its right half blue.
+     */
+    private static byte[] codeFrame() {
+        byte[] nv21 = new byte[WIDTH * HEIGHT * 3 / 2];
+        Arrays.fill(nv21, 0, WIDTH * HEIGHT, (byte) 128);
+        Arrays.fill(nv21, WIDTH * HEIGHT, nv21.length, (byte) 128);
+        for (int y = CODE_TOP; y < CODE_TOP + CODE_SIZE; y++) {
+            boolean top = y < CODE_TOP + CODE_SIZE / 2;
+            for (int x = CODE_LEFT; x < CODE_LEFT + CODE_SIZE; x++) {
+                nv21[y * WIDTH + x] = (byte) (top ? 40 : 220);
+                int chroma = WIDTH * HEIGHT + (y / 2) * WIDTH + (x / 2) * 2;
+                boolean left = x < CODE_LEFT + CODE_SIZE / 2;
+                // V, then U.
+                nv21[chroma] = (byte) (left ? 128 + 90 : 128);
+                nv21[chroma + 1] = (byte) (left ? 128 : 128 + 90);
+            }
+        }
+        return nv21;
+    }
+
+    private static int luma(int argb) {
+        return (Color.red(argb) * 299 + Color.green(argb) * 587 + Color.blue(argb) * 114) / 1000;
+    }
+
+    /** A QR code saying {@code value}, square, its corners from its top left clockwise. */
+    private static com.google.mlkit.vision.barcode.common.Barcode code(String value, int left,
+            int top, int size) {
+        com.google.mlkit.vision.barcode.common.Barcode barcode = code(value);
+        when(barcode.getCornerPoints()).thenReturn(new Point[] {
+                new Point(left, top), new Point(left + size, top),
+                new Point(left + size, top + size), new Point(left, top + size)});
+        return barcode;
     }
 
     private static byte[] frame() {
