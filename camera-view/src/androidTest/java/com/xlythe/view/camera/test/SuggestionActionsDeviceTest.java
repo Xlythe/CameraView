@@ -260,6 +260,11 @@ public final class SuggestionActionsDeviceTest {
         CountDownLatch opened = new CountDownLatch(1);
         AtomicReference<CameraView> held = new AtomicReference<>();
         scenario.onActivity(activity -> {
+            // The test activity's title bar lies over the top of the camera, where actions for
+            // something near the top go, and would take the tap meant for them.
+            if (activity.getActionBar() != null) {
+                activity.getActionBar().hide();
+            }
             CameraView camera = activity.getCameraView();
             held.set(camera);
             DeviceState.turnTheFlashOff(camera);
