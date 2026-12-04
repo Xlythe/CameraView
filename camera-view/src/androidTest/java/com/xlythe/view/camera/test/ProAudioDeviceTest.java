@@ -72,7 +72,8 @@ public final class ProAudioDeviceTest {
 
     /**
      * The least sound a level is measured over, in milliseconds, so that a level read from
-     * nothing, which is -Infinity, can't pass for silence or a cut rumble.
+     * nothing, which is -Infinity, can't pass for silence or a cut rumble. A movie of half the
+     * recording leaves this much, half a second at each end aside.
      */
     private static final long MIN_MEASURED_MILLIS = 500;
 
@@ -171,14 +172,15 @@ public final class ProAudioDeviceTest {
                 + " %d ms, sound track %d ms of a %d ms movie, its frames %d ms",
                 recorded.rmsDbfs, recorded.decodedMillis, recorded.audioMillis,
                 recorded.videoMillis, recorded.framesMillis));
-        assertTrue("measured over " + recorded.decodedMillis + " ms",
-                recorded.decodedMillis >= MIN_MEASURED_MILLIS);
-        assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
         assertTrue("a sound track as long as the movie: " + recorded.audioMillis + " against "
                 + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
         assertTrue("the sound's frames last the movie: " + recorded.framesMillis + " against "
                 + recorded.videoMillis,
                 Math.abs(recorded.framesMillis - recorded.videoMillis) < 250);
+        assumeAFullMovie(recorded);
+        assertTrue("measured over " + recorded.decodedMillis + " ms",
+                recorded.decodedMillis >= MIN_MEASURED_MILLIS);
+        assertTrue("silent: " + recorded.rmsDbfs, recorded.rmsDbfs < -80);
     }
 
     /** Wind reduction takes a 40 Hz rumble down by 25 dB or more. */
@@ -189,9 +191,22 @@ public final class ProAudioDeviceTest {
         Log.i(TAG, backend + String.format(Locale.US,
                 " 40 Hz at -9 dBFS RMS with wind reduction: %.2f dBFS RMS over %d ms",
                 rumble.rmsDbfs, rumble.decodedMillis));
+        assumeAFullMovie(rumble);
         assertTrue("measured over " + rumble.decodedMillis + " ms",
                 rumble.decodedMillis >= MIN_MEASURED_MILLIS);
         assertTrue("the rumble is cut: " + rumble.rmsDbfs, rumble.rmsDbfs < -9 - 25);
+    }
+
+    /**
+     * Skips a recording whose camera stopped giving frames partway, as the API 28 emulator's
+     * does: a movie under half the recording is too short to measure a level over. The sound is
+     * recorded apart from the picture, so that is the camera's doing; sound short of a full
+     * movie still fails.
+     */
+    private static void assumeAFullMovie(@NonNull Recorded recorded) {
+        Assume.assumeTrue("the camera stopped giving frames: a " + recorded.videoMillis
+                + " ms movie from " + RECORD_MILLIS + " ms of recording",
+                recorded.videoMillis >= RECORD_MILLIS / 2);
     }
 
     /** With nothing asked of the sound, the recording still has its sound track. */
