@@ -309,14 +309,33 @@ final class FrameEffect extends CameraEffect {
         return rotationDegrees % 180 == 0 ? frame : new Size(frame.getHeight(), frame.getWidth());
     }
 
-    /** Stops drawing, closes every output and gives the GL context back. */
+    /**
+     * Stops drawing while CameraX still has this effect bound, for one a new effect replaces at
+     * the next bind, ahead of {@link #release} after the unbind. Nothing more is drawn into the
+     * outputs, and the renderer stops now, before the new effect starts the same renderer on its
+     * own thread.
+     */
+    @MainThread
+    void stopDrawing() {
+        mProcessor.stopDrawing();
+        // Blocks until the renderer has stopped, and the outputs above have gone with it.
+        mProcessor.mRenderThread.stopFrameRenderer();
+    }
+
+    /**
+     * Stops drawing and closes every output at once, and gives the GL context and the camera's
+     * texture back once CameraX has given back every surface it was handed over that texture.
+     */
     @MainThread
     void release() {
         stopTimeLapse();
         mProcessor.release();
-        // Last, because it blocks until the render thread has stopped, and the outputs above
-        // are surfaces it was drawing into.
-        mProcessor.mRenderThread.stop();
+        // Blocks until the renderer has stopped, so a new effect can start the same renderer, and
+        // until the outputs above, surfaces the next bind may hand a new effect, are let go.
+        mProcessor.mRenderThread.stopFrameRenderer();
+        // CameraX lets a session go on its own threads after an unbind, and one still being
+        // configured fails on an abandoned surface, which errors the camera that binds next.
+        mProcessor.whenInputsReturned(mProcessor.mRenderThread::stop);
     }
 
     /** Another set of targets for a processor this effect already has. */
@@ -354,6 +373,14 @@ final class FrameEffect extends CameraEffect {
         /** Whether outputs are drawn in HLG, as the bind they come from asked. Main thread only. */
         private boolean mHlgOutput;
 
+        /** Input surfaces CameraX has been handed and not yet given back. Main thread only. */
+        private int mInputsHeld;
+
+        /**
+         * What runs once CameraX has given every input surface back, or null. Main thread only.
+         */
+        @Nullable private Runnable mOnInputsReturned;
+
         private Processor(@NonNull FrameRenderThread renderThread, @NonNull Executor executor,
                 @Nullable TimeLapse timeLapse) {
             mRenderThread = renderThread;
@@ -380,12 +407,29 @@ final class FrameEffect extends CameraEffect {
             // consumer rather than here, because that only runs once CameraX has stopped writing
             // to it.
             Surface surface = new Surface(texture);
+            mInputsHeld++;
             request.provideSurface(surface, mExecutor, result -> {
                 surface.release();
                 if (DEBUG) {
                     Log.d(TAG, "Frame input surface released with result " + result.getResultCode());
                 }
+                mInputsHeld--;
+                Runnable onReturned = mOnInputsReturned;
+                if (mInputsHeld == 0 && onReturned != null) {
+                    mOnInputsReturned = null;
+                    onReturned.run();
+                }
             });
+        }
+
+        /** Runs the given work once CameraX holds no input surface, which may be now. */
+        @MainThread
+        private void whenInputsReturned(@NonNull Runnable work) {
+            if (mInputsHeld == 0) {
+                work.run();
+            } else {
+                mOnInputsReturned = work;
+            }
         }
 
         @Override
@@ -416,6 +460,14 @@ final class FrameEffect extends CameraEffect {
             // which is the intent: where the frame sits is CameraX's answer, not ours.
             mRenderThread.addOutput(output, surface, size, size, GlMath.ScaleType.FILL_CENTER,
                     transform, mHlgOutput ? HdrEglSurface.HLG : HdrEglSurface.NONE);
+        }
+
+        /** Stops drawing into every output, which stay open until {@link #release}. */
+        @MainThread
+        private void stopDrawing() {
+            for (SurfaceOutput output : mOutputs) {
+                mRenderThread.removeOutput(output);
+            }
         }
 
         /** Closes every output, and lets a time-lapse's stream go. The thread is the effect's. */

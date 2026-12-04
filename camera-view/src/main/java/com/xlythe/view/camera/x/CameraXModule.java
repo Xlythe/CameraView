@@ -3948,7 +3948,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * Sets the effect aside for a new one where it was made for another HDR setting: whether its
-     * context can draw HLG is fixed as it starts. The old one is let go after the unbind.
+     * context can draw HLG is fixed as it starts. The old one stops drawing now, since the new one
+     * starts the same renderer, and is let go after the unbind.
      */
     @MainThread
     private void retireFrameEffectForHdr() {
@@ -3957,6 +3958,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 || effect.isHdrInputAllowed() == effectCouldDrawHdr()) {
             return;
         }
+        effect.stopDrawing();
         mRetiredFrameEffect = effect;
         mFrameEffect = null;
     }
