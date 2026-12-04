@@ -1693,10 +1693,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
-        CameraView.StabilizationMode before = getStabilizationMode();
+        // The pick, not the mode reported: OFF picked asks for more than the switch turned off.
+        CameraView.StabilizationMode before = getPickedStabilizationMode();
         super.setStabilizationMode(mode);
         // Unchanged, a rebind would only stall the preview.
-        if (getStabilizationMode() != before) rebindConfiguration();
+        if (getPickedStabilizationMode() != before) rebindConfiguration();
     }
 
     @NonNull @Override

@@ -2719,9 +2719,10 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
-        CameraView.StabilizationMode before = getStabilizationMode();
+        // The pick, not the mode reported: OFF picked asks for more than the switch turned off.
+        CameraView.StabilizationMode before = getPickedStabilizationMode();
         super.setStabilizationMode(mode);
-        if (getStabilizationMode() != before) {
+        if (getPickedStabilizationMode() != before) {
             restartActiveSession();
         }
     }
