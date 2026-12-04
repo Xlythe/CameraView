@@ -114,6 +114,9 @@ public class LegacyCameraModuleTest {
         assertEquals("the back camera, mounted at 90, held at 90",
                 0, Shadows.shadowOf(camera).getDisplayOrientation());
 
+        // Robolectric's camera writes each display orientation into the camera's own info, as if
+        // it were the sensor's; put the sensor back as a real camera never changes it.
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         cameraView.displayRotation = 270;
         module.onDeviceTurned();
 

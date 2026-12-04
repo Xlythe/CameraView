@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.app.Activity;
 import android.app.UiAutomation;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.hardware.display.DisplayManager;
@@ -48,10 +49,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * in a View and in Compose: a turn that changes neither the view's size nor the activity, so the
  * view has to notice it itself. The camera stays open, and the preview turns half way round.
  *
- * <p>The emulator's camera doesn't move as its screen turns, so the frame the camera sends is the
- * same before and after; turned correctly, the preview then shows it half a turn round, and left
- * alone it shows it as it was. Each frame is compared with the one before, as it was and turned
- * half way round. The frames are kept in the test app's external files, in rotation-proof.</p>
+ * <p>The device is turned by the activity's requested orientation, landscape and then the other
+ * landscape, which turns the device's own screen as holding it the other way does. The emulator's
+ * camera doesn't move as its screen turns, so the frame the camera sends is the same before and
+ * after; turned correctly, the preview then shows it half a turn round, and left alone it shows
+ * it as it was. Each frame is compared with the one before, as it was and turned half way round.
+ * The frames are kept in the test app's external files, in rotation-proof.</p>
  */
 @RunWith(Parameterized.class)
 public final class RotationDeviceTest {
@@ -88,20 +91,18 @@ public final class RotationDeviceTest {
     public void setUp() {
         DeviceState.assumeATestableCamera();
         CameraView.setDefaultBackend(mBackend);
-        assertTrue(uiAutomation().setRotation(UiAutomation.ROTATION_FREEZE_90));
-        awaitDeviceRotation(90);
     }
 
     @After
     public void tearDown() {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
-        uiAutomation().setRotation(UiAutomation.ROTATION_UNFREEZE);
     }
 
     @Test
     public void aViewTurnsItsPreviewWithoutClosingTheCamera() throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
+            holdInLandscape(scenario);
             AtomicInteger closes = new AtomicInteger();
             AtomicReference<CameraView> view = new AtomicReference<>();
             scenario.onActivity(activity -> {
@@ -125,6 +126,7 @@ public final class RotationDeviceTest {
     public void composeTurnsItsPreviewWithoutClosingTheCamera() throws Exception {
         try (ActivityScenario<ComposeCameraTestActivity> scenario =
                      ActivityScenario.launch(ComposeCameraTestActivity.class)) {
+            holdInLandscape(scenario);
             AtomicReference<CameraView> view = new AtomicReference<>();
             long deadline = SystemClock.elapsedRealtime() + OPEN_SECONDS * 1000;
             while (view.get() == null && SystemClock.elapsedRealtime() < deadline) {
@@ -171,8 +173,10 @@ public final class RotationDeviceTest {
         Bitmap first = awaitFrame(camera);
         int closesBefore = closes.get();
 
-        assertTrue(uiAutomation().setRotation(UiAutomation.ROTATION_FREEZE_270));
-        awaitDeviceRotation(270);
+        int held = deviceRotation();
+        scenario.onActivity(activity -> activity.setRequestedOrientation(
+                ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE));
+        awaitDeviceRotation((held + 180) % 360);
         SystemClock.sleep(SETTLE_MILLIS);
 
         AtomicReference<A> after = new AtomicReference<>();
@@ -190,6 +194,29 @@ public final class RotationDeviceTest {
         assertTrue(camera.isOpen());
         assertTrue(String.format(Locale.US, "the preview turned half way round (as it was %.1f,"
                 + " turned %.1f)", asItWas, turned), turned * 2 < asItWas);
+    }
+
+    /**
+     * Turns the device to landscape before the camera opens. From portrait that makes the
+     * activity again, which the scenario follows.
+     */
+    private static <A extends Activity> void holdInLandscape(
+            @NonNull ActivityScenario<A> scenario) {
+        scenario.onActivity(activity -> activity.setRequestedOrientation(
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+        long deadline = SystemClock.elapsedRealtime() + OPEN_SECONDS * 1000;
+        while (deviceRotation() % 180 == 0 && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(100);
+        }
+        assertTrue("the device turned to landscape", deviceRotation() % 180 != 0);
+        SystemClock.sleep(SETTLE_MILLIS);
+    }
+
+    /** The device screen's rotation, in degrees. */
+    private static int deviceRotation() {
+        return InstrumentationRegistry.getInstrumentation().getTargetContext()
+                .getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY)
+                .getRotation() * 90;
     }
 
     private static void awaitOpen(@NonNull CameraView camera) {

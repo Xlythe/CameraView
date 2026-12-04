@@ -65,7 +65,7 @@ public class RotationWatcherTest {
 
     @Test
     public void aChangeThatIsNoTurnIsNot() {
-        ShadowDisplayManager.changeDisplay(Display.DEFAULT_DISPLAY, "w400dp-h700dp");
+        Shadows.shadowOf(device).setRefreshRate(30f);
         idle();
         Shadows.shadowOf(device).setRotation(Surface.ROTATION_90);
         idle();
