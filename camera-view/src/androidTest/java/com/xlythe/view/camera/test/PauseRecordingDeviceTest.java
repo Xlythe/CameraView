@@ -357,7 +357,8 @@ public final class PauseRecordingDeviceTest {
      * frames against the captures, gives how far the motion sits from the frames before the
      * pause and after it. A pause the track kept would put them two seconds apart. Where the
      * motion starts against the frames, the same on both sides, is the track's matching of its
-     * first frame, which a pause leaves as it was; that is logged, not asserted.</p>
+     * first frame, which a pause leaves as it was; that is logged, not asserted. Frames that come
+     * too evenly to place leave only the samples to check.</p>
      *
      * <p>Frames come unevenly enough that their times alone match. An emulator's gyroscope
      * events come exactly evenly, so a sample is matched by what it read as well: how fast the
@@ -471,9 +472,12 @@ public final class PauseRecordingDeviceTest {
                 samplesBefore.of >= MIN_TELLING && samplesAfter.of >= MIN_TELLING);
         samplesBefore.assertClear(backend + "'s first gyroscope samples");
         samplesAfter.assertClear(backend + "'s last gyroscope samples");
-        framesBefore.assertClear(backend + "'s first frames");
-        framesAfter.assertClear(backend + "'s last frames");
         assertEquals(backend + " kept motion read while paused", 0, duringPause);
+        // A camera that holds its frame time captures so evenly that its frames fit every offset
+        // alike, and then where the movie's frames came from cannot be told.
+        Assume.assumeTrue(backend + " kept no motion from the pause, but its frames come too"
+                        + " evenly to place: " + framesBefore + " / " + framesAfter,
+                framesBefore.isClear() && framesAfter.isClear());
         assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
                         + " pause", backend, (after - before) / 1e6),
                 Math.abs(after - before) <= frameIntervalNs);
