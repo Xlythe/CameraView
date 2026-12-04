@@ -376,6 +376,68 @@ public class TransformMathTest {
     }
 
     /**
+     * A tap meters the part of the frame the preview shows under it.
+     *
+     * <p>A 4:3 frame held sideways fills a 1:2 view only by being cropped: the view shows the
+     * middle two thirds of it across. So a tap a quarter of the way across the view is a third of
+     * the way across the frame as shown. Spread over the whole frame instead, as if the view
+     * showed all of it, the same tap metered a quarter of the way across the frame, well left of
+     * the finger.</p>
+     */
+    @Test
+    public void aTapMetersThePartOfTheFrameThePreviewShows() {
+        RectF frame = new RectF(0, 0, 4000, 3000);
+
+        Rect area = TransformMath.meteringArea(250f, 1000f, 1000, 2000, 90, frame, 1f);
+
+        // A quarter turn puts the view's across on the frame's down, and the frame's middle
+        // across is the view's middle down.
+        assertEquals(0, area.centerX(), 2);
+        assertEquals(-333, area.centerY(), 2);
+        Rect spread = TransformMath.meteringArea(250f, 1000f, 1000, 2000, 90, 1f);
+        assertEquals("as if the view showed the whole frame", -500, spread.centerY(), 2);
+    }
+
+    /** A frame the view's own shape, once turned, is shown whole, so nothing changes. */
+    @Test
+    public void aFrameTheViewsShapeIsShownWhole() {
+        for (int rotation : new int[] {0, 90, 180, 270}) {
+            RectF frame = rotation % 180 == 0
+                    ? new RectF(0, 0, 1000, 2000) : new RectF(0, 0, 2000, 1000);
+            for (float[] point : new float[][] {{250f, 400f}, {900f, 1800f}}) {
+                assertEquals("at " + rotation,
+                        TransformMath.meteringArea(point[0], point[1], 1000, 2000, rotation, 1f),
+                        TransformMath.meteringArea(
+                                point[0], point[1], 1000, 2000, rotation, frame, 1f));
+            }
+        }
+    }
+
+    /**
+     * An area placed on a cropped frame maps back onto the point it came from, at every turn and
+     * whichever way the frame overflows the view.
+     */
+    @Test
+    public void aMeteringAreaOnACroppedFrameMapsBackOntoThePointItCameFrom() {
+        for (RectF frame : new RectF[] {new RectF(0, 0, 4000, 3000), new RectF(0, 0, 1920, 1080),
+                new RectF(100, 50, 1700, 1250)}) {
+            for (int rotation : new int[] {0, 90, 180, 270}) {
+                for (float[] point : new float[][] {{500f, 1000f}, {300f, 700f}, {700f, 1300f}}) {
+                    Rect area = TransformMath.meteringArea(
+                            point[0], point[1], 1000, 2000, rotation, frame, 0.5f);
+
+                    RectF onView = TransformMath.viewArea(area, 1000, 2000, rotation, frame);
+
+                    String where = "(" + point[0] + ", " + point[1] + ") at " + rotation
+                            + " on " + frame;
+                    assertEquals("x of " + where, point[0], onView.centerX(), 2f);
+                    assertEquals("y of " + where, point[1], onView.centerY(), 2f);
+                }
+            }
+        }
+    }
+
+    /**
      * An area clamped into the camera's range maps back to where the camera is really looking.
      *
      * <p>A touch in the corner cannot be the middle of a metering area, because half of that area

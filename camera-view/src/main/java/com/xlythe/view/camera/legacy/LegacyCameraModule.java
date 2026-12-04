@@ -1778,6 +1778,17 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The preview frame, which this API's areas span: they are relative to the field of view the
+     * preview shows, zoom included, in the sensor's orientation.
+     */
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Camera.Size size = mPreviewSize;
+        return size == null ? null : new RectF(0, 0, size.width, size.height);
+    }
+
+    /**
      * The angle of view, which this API reports itself.
      *
      * <p>Camera.Parameters gives the angle for the lens wide open, with no account of zoom, so

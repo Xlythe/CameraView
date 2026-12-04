@@ -1264,6 +1264,16 @@ public abstract class ICameraModule {
         return getRelativeCameraOrientation();
     }
 
+    /**
+     * The frame focus and metering areas span, in the camera's own orientation and coordinates,
+     * which the preview shows turned and center-cropped to fill the view. A tap is placed on the
+     * part of it the view shows. Null for a backend whose areas already span what the view shows.
+     */
+    @Nullable
+    protected RectF getAreaFrame() {
+        return null;
+    }
+
     public void setQuality(CameraView.Quality quality) {
         mQuality = quality;
     }
@@ -1696,7 +1706,7 @@ public abstract class ICameraModule {
         // Translated here rather than in the view, because the orientation that relates the two
         // coordinate spaces is the backend's to answer and can change with the lens.
         RectF onView = TransformMath.viewArea(
-                focusArea, getWidth(), getHeight(), getAreaOrientation());
+                focusArea, getWidth(), getHeight(), getAreaOrientation(), getAreaFrame());
         onMainThread(() -> getView().onFocusRequested(onView));
     }
 
