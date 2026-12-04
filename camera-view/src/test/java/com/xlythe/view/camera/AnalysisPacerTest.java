@@ -138,4 +138,17 @@ public class AnalysisPacerTest {
         }
         return count;
     }
+
+    @Test
+    public void aHoldIsHeldUntilGivenBackOrRunOut() {
+        AnalysisPacer pacer = new AnalysisPacer();
+        assertFalse(pacer.isHeld(0));
+
+        pacer.hold(100, AnalysisPacer.MAX_HOLD_MILLIS);
+        assertTrue(pacer.isHeld(150));
+        assertFalse("run out", pacer.isHeld(100 + AnalysisPacer.MAX_HOLD_MILLIS));
+
+        pacer.release(200);
+        assertFalse(pacer.isHeld(250));
+    }
 }

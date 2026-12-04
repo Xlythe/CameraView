@@ -513,7 +513,9 @@ final class FramingAnalysis {
             @Suggestion.DocumentType int pageType, int width, int height, int rotation,
             @NonNull Matrix toView) {
         long start = SystemClock.uptimeMillis();
-        if ((anywhere || page != null) && start >= mNextTextMillis) {
+        // A capture that began while codes and pages were being looked at holds the read off
+        // too: it is the slowest part, a tenth of a second or more on a phone.
+        if ((anywhere || page != null) && start >= mNextTextMillis && !mPacer.isHeld(start)) {
             RecognizedText upright = texts.read();
             long took = SystemClock.uptimeMillis() - start;
             mNextTextMillis = start

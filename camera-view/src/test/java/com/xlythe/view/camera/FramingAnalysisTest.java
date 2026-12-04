@@ -218,6 +218,24 @@ public class FramingAnalysisTest {
     }
 
     @Test
+    public void aCaptureBegunWhileAFrameIsLookedAtHoldsItsTextReadOff() {
+        FramingAnalysis analysis = analysis(Suggestion.TEXT, 0);
+        int[] reads = {0};
+        FramingAnalysis.Texts texts = () -> {
+            reads[0]++;
+            return text(new float[] {10, 10, 200, 10, 200, 40, 10, 40}, "A sign");
+        };
+
+        analysis.hold(AnalysisPacer.MAX_HOLD_MILLIS);
+        analysis.analyze(blank(), FRAME_WIDTH, FRAME_HEIGHT, FRAME_WIDTH, 0, false, null, texts);
+        assertEquals("held off while the picture is taken", 0, reads[0]);
+
+        analysis.release();
+        analysis.analyze(blank(), FRAME_WIDTH, FRAME_HEIGHT, FRAME_WIDTH, 0, false, null, texts);
+        assertEquals("read once the picture is saved", 1, reads[0]);
+    }
+
+    @Test
     public void aSlowReadWaitsTenTimesItsLengthBeforeTheNext() {
         FramingAnalysis analysis = analysis(Suggestion.TEXT, 0);
         int[] reads = {0};
