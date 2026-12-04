@@ -328,7 +328,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // The sample's face mask, where MediaPipe runs and the camera can draw on its frames.
     val faceMaskSupported = FaceMasks.isAvailable() && cameraState?.isFrameEffectSupported == true
     var faceMaskOn by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
