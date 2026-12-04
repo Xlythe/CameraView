@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.text;
 
+import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +12,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -24,6 +26,9 @@ import java.util.Locale;
  * in a language downloads that language's model, a few megabytes. Until it has, an extraction
  * without a network, or one whose model takes more than a minute to arrive, fails, and the next
  * one tries again.</p>
+ *
+ * <p>Without it, {@link #extract(Context, String, Callback)} asks the system's own text
+ * classifier instead, from API 28, which needs nothing added and downloads nothing.</p>
  */
 public final class TextEntities {
     /** The tag this logs under. */
@@ -74,6 +79,35 @@ public final class TextEntities {
     @AnyThread
     public static void extract(@NonNull String text, @NonNull Callback callback) {
         extract(text, Locale.getDefault(), callback);
+    }
+
+    /**
+     * Finds the entities in text written in the device's language: with ML Kit's entity
+     * extraction where the app includes it, as {@link #extract(String, Callback)} does, and
+     * otherwise, from API 28, with the system's own text classifier. The system finds phone
+     * numbers, email and postal addresses and web addresses; dates and times, whose time it
+     * doesn't give, are left out.
+     */
+    @AnyThread
+    public static void extract(@NonNull Context context, @NonNull String text,
+            @NonNull Callback callback) {
+        if (sEngine != null || isAvailable()) {
+            extract(text, callback);
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 28) {
+            extract(text, callback);
+            return;
+        }
+        SystemTextActions.findAsync(context, text, false /* withActions */, links -> {
+            List<TextEntity> entities = new ArrayList<>(links.size());
+            for (SystemTextActions.Link link : links) {
+                if (link.type != TextEntity.TYPE_DATE_TIME) {
+                    entities.add(link.toEntity(text));
+                }
+            }
+            callback.onEntitiesFound(entities);
+        });
     }
 
     /**

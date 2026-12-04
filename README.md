@@ -510,6 +510,20 @@ TextEntities.extract(text.getText(), new TextEntities.Callback() {
   @Override public void onFailure() {}
 });
 ```
+Without entity-extraction, `TextEntities.extract(context, text, callback)` asks the system's own
+text classifier instead, from API 28, which downloads nothing.
+
+In a TextSelectionView, a tap on a phone number, address, email address, link or date the system
+finds selects all of it, and the system's actions on it, such as calling the number, grow out beside
+it as round buttons with the system's icons. Add your own, or take any away:
+```java
+textSelectionView.setEntityActionCallback((entity, menu) -> {
+  if (menu.size() == 0) {
+    menu.add(Menu.NONE, R.id.open, 0, R.string.open).setIcon(R.drawable.ic_open)
+        .setIntent(TextIntents.forEntity(entity));
+  }
+});
+```
 To show a picture's text in another language, Google Lens style, translate each block yourself,
 with ML Kit's on-device translator or any service, and build a TranslatedText from the picture the
 text was read from. Each block is filled with the colour around it, and your text is drawn in the
