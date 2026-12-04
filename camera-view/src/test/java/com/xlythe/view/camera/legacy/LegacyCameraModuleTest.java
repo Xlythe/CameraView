@@ -3,6 +3,7 @@ package com.xlythe.view.camera.legacy;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -28,6 +29,7 @@ import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
@@ -500,6 +502,56 @@ public class LegacyCameraModuleTest {
         assertEquals(1, requested.size());
         assertTrue("somewhere on the view: " + requested.get(0),
                 requested.get(0).centerX() > 0 && requested.get(0).centerX() < 1080);
+    }
+
+    /**
+     * A camera that can't focus, as a fixed-focus front camera can't, still meters where it is
+     * asked. No autofocus runs, and no focus request is reported, since nothing will answer it.
+     */
+    @Test
+    public void aCameraThatCannotFocusStillMetersWhereItIsAsked() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(1);
+        camera.setParameters(parameters);
+        assertFalse(module.isFocusSupported());
+        List<RectF> requested = new ArrayList<>();
+        cameraView.setFocusListener(new CameraView.FocusListener() {
+            @Override public void onFocusRequested(RectF area) { requested.add(area); }
+            @Override public void onFocusCompleted(RectF area, boolean locked) {}
+        });
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        List<Camera.Area> metered = camera.getParameters().getMeteringAreas();
+        assertNotNull("the area reaches the camera", metered);
+        assertEquals(new Rect(-600, 200, -200, 600), metered.get(0).rect);
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse("nothing to focus", shadowCamera.hasRequestedAutoFocus());
+        assertTrue("no focus is announced that nothing will answer", requested.isEmpty());
+    }
+
+    /** A camera that can neither focus nor meter an area is asked for neither. */
+    @Test
+    public void aCameraThatCanNeitherFocusNorMeterIsAskedNothing() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(0);
+        camera.setParameters(parameters);
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        assertNull(camera.getParameters().getMeteringAreas());
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse(shadowCamera.hasRequestedAutoFocus());
     }
 
     /** A camera that was never opened cannot focus, and says so rather than guessing. */
