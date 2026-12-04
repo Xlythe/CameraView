@@ -42,6 +42,21 @@ public final class HdrToneMap {
      */
     static final float SDR_WHITE = 0.75f;
 
+    /**
+     * Where an SDR output's toe ends, in SDR's linear light: about 10/255 in sRGB. Where a
+     * pixel's brightest channel is below it, the HLG stream's noise, which a camera's own SDR
+     * stream smooths away just above black, is squeezed towards black, and the colour of what is
+     * left there is taken out. By the brightest channel rather than luminance, so that a dark but
+     * saturated colour, a deep blue, is left alone. Measured on a
+     * Galaxy S25 Ultra's back camera in the dark: with it, the tone-mapped frame's noise is 1.3
+     * times the camera's SDR frame's and its JPEG 1.1 times the size, where without it they are
+     * 1.7 times, and a recording thirty times the size. Nothing at 25/255 or above moves.
+     */
+    static final float TOE = 0.003f;
+
+    /** BT.709 luma weights, for the grey the toe takes colour out towards. */
+    private static final float[] BT709_LUMA = {0.2126f, 0.7152f, 0.0722f};
+
     /** BT.2020 to BT.709 primaries, in linear light, row by row. */
     static final float[] BT2020_TO_BT709 = {
             1.6605f, -0.5876f, -0.0728f,
@@ -95,12 +110,21 @@ public final class HdrToneMap {
 
     /**
      * GLSL that shows an HLG colour on an SDR output: {@code vec3 hlgToSdr(vec3 hlg)}, which is
-     * extended sRGB clipped to SDR's range. Includes {@link #EXTENDED_SRGB}, so a shader includes
-     * one or the other.
+     * extended sRGB clipped to SDR's range, with a toe ({@link #TOE}) just above black. Includes
+     * {@link #EXTENDED_SRGB}, so a shader includes one or the other.
      */
     public static final String TO_SDR = EXTENDED_SRGB
             + "vec3 hlgToSdr(vec3 hlg) {\n"
-            + "  return clamp(hlgToExtendedSrgb(hlg), 0.0, 1.0);\n"
+            + "  vec3 scene = vec3(hlgToScene(hlg.r), hlgToScene(hlg.g), hlgToScene(hlg.b));\n"
+            + "  vec3 linear = clamp(" + glslMatrix(BT2020_TO_BT709) + " * scene / "
+            + SDR_WHITE + ", 0.0, 1.0);\n"
+            + "  float peak = max(max(linear.r, linear.g), linear.b);\n"
+            + "  float squeezed = peak / " + TOE + ";\n"
+            + "  vec3 coloured = linear * (1.0 - exp(-squeezed * squeezed));\n"
+            + "  vec3 grey = vec3(dot(coloured, vec3(" + BT709_LUMA[0] + ", " + BT709_LUMA[1]
+            + ", " + BT709_LUMA[2] + ")));\n"
+            + "  vec3 sdr = mix(grey, coloured, smoothstep(0.0, 2.0, squeezed));\n"
+            + "  return vec3(encodeSrgb(sdr.r), encodeSrgb(sdr.g), encodeSrgb(sdr.b));\n"
             + "}\n";
 
     private HdrToneMap() {}
@@ -109,11 +133,26 @@ public final class HdrToneMap {
     @AnyThread
     @NonNull
     public static float[] toSdr(@NonNull float[] hlg) {
-        float[] srgb = toExtendedSrgb(hlg);
+        float[] linear = multiply(BT2020_TO_BT709,
+                new float[] {hlgToScene(hlg[0]), hlgToScene(hlg[1]), hlgToScene(hlg[2])});
         for (int i = 0; i < 3; i++) {
-            srgb[i] = Math.max(0, Math.min(1, srgb[i]));
+            linear[i] = Math.max(0, Math.min(1, linear[i] / SDR_WHITE));
         }
-        return srgb;
+        float peak = Math.max(linear[0], Math.max(linear[1], linear[2]));
+        float squeezed = peak / TOE;
+        float scale = 1 - (float) Math.exp(-squeezed * squeezed);
+        float grey = 0;
+        for (int i = 0; i < 3; i++) {
+            linear[i] *= scale;
+            grey += BT709_LUMA[i] * linear[i];
+        }
+        float t = Math.max(0, Math.min(1, squeezed / 2));
+        float keep = t * t * (3 - 2 * t);
+        float[] out = new float[3];
+        for (int i = 0; i < 3; i++) {
+            out[i] = encodeSrgb(grey + (linear[i] - grey) * keep);
+        }
+        return out;
     }
 
     /** {@code hlgToExtendedSrgb} from {@link #EXTENDED_SRGB} in Java. */

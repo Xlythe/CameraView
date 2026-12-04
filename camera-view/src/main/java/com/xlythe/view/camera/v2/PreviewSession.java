@@ -112,7 +112,9 @@ class PreviewSession extends SessionImpl {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyAeMode(builder, true /* withFlashStrategy */);
+        applyManualExposure(builder, PREVIEW_FRAME_NANOS);
         applyExposureCompensation(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
@@ -243,12 +245,14 @@ class PreviewSession extends SessionImpl {
 
             FrameRenderThread effect = mCameraView.getEffect();
             if (effect != null) {
-                // HLG into the effect where it can draw it and show it on the view, which is
-                // then an HLG window, held in HDR like the camera's own HDR preview. Every other
-                // output is tone-mapped by the effect.
+                // HLG into the effect where it can draw it for an HDR output: the view, which is
+                // then an HLG window held in HDR like the camera's own HDR preview, or the
+                // recording. Every other output is tone-mapped by the effect.
                 long profile = Build.VERSION.SDK_INT >= 33 && hlgIntoEffect
-                        ? mCameraView.effectInputProfile() : Camera2Module.STANDARD_PROFILE;
-                boolean hlgWindow = profile != Camera2Module.STANDARD_PROFILE;
+                        ? mCameraView.effectInputProfile(recordsHdr)
+                        : Camera2Module.STANDARD_PROFILE;
+                boolean hlgWindow = profile != Camera2Module.STANDARD_PROFILE
+                        && mCameraView.showsHdrPreview();
                 mThroughGl = initializeThroughGl(effect, texture, hlgWindow);
                 if (mThroughGl) {
                     mProfile = profile;

@@ -54,6 +54,16 @@
             android:text="@string/viewer_gyroscope"
             android:visibility="gone" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewer_captions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="@string/viewer_captions"
+            android:textColor="#FFFFFF"
+            android:visibility="gone"
+            app:cornerRadius="20dp" />
+
     </LinearLayout>
 
 </FrameLayout>

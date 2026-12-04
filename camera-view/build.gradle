@@ -50,15 +50,18 @@ android {
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect.java'
         sourceSets.main.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXFrameAnalyzer.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXTextAnalyzer.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/x/**'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzerTest.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
+        sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.androidTest.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
     }
@@ -216,6 +219,11 @@ def rangedModules = [
         'com.google.mlkit:barcode-scanning',
         'com.google.mlkit:face-detection',
         'com.google.mediapipe:tasks-vision',
+        'com.google.mlkit:text-recognition',
+        'com.google.mlkit:text-recognition-chinese',
+        'com.google.mlkit:text-recognition-devanagari',
+        'com.google.mlkit:text-recognition-japanese',
+        'com.google.mlkit:text-recognition-korean',
         'com.google.guava:guava',
         'androidx.camera:camera-core',
         'androidx.camera:camera-camera2',
@@ -304,6 +312,15 @@ dependencies {
         // here. Not in the core build, whose test app's minSdk MediaPipe's is above.
         androidTestImplementation 'com.google.mediapipe:tasks-vision:[1.2.3,)'
     }
+    // Text recognition is optional in every build: each script is a model of several megabytes,
+    // so the app adds the ones it reads, and TextRecognizer#isAvailable says which it has. Both
+    // the bundled artifacts and Play services' thin ones provide these classes.
+    compileOnly 'com.google.mlkit:text-recognition:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-chinese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-devanagari:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-japanese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-korean:[16.0.1,)'
+    testImplementation 'com.google.mlkit:text-recognition:16.0.1'
     // The test dependencies stay exact. They reach no consumer, and a suite that silently
     // changed runner underneath a failure is a worse trade than one that needs bumping.
     testImplementation 'org.robolectric:robolectric:4.18.1'
@@ -317,6 +334,8 @@ dependencies {
     androidTestImplementation 'androidx.test:rules:1.7.0'
     androidTestImplementation 'androidx.test:runner:1.7.0'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    // The Latin model, bundled, so the device tests read text with no download.
+    androidTestImplementation 'com.google.mlkit:text-recognition:16.0.1'
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.21") {
             because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib")
