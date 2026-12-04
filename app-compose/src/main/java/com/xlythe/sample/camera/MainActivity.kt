@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -89,6 +90,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
@@ -551,8 +553,16 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         }
                     }
                     if (naturalSupported) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = natural, onCheckedChange = { natural = it })
+                        // The label toggles it too, as one control.
+                        Row(
+                            modifier = Modifier.toggleable(
+                                value = natural,
+                                onValueChange = { natural = it },
+                                role = Role.Checkbox
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = natural, onCheckedChange = null)
                             Text("Natural", color = Color.White)
                         }
                     }
