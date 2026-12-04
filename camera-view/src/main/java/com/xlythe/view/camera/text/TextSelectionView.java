@@ -362,17 +362,8 @@ public class TextSelectionView extends View {
         int generation = ++mTextGeneration;
         if (text != null && Build.VERSION.SDK_INT >= 28) {
             String full = text.getText();
-            SystemTextActions.findAsync(getContext(), full, true /* withActions */, links -> {
-                TextSelection selection = mSelection;
-                if (generation != mTextGeneration || selection == null) {
-                    return;
-                }
-                mEntities.clear();
-                mEntities.addAll(entitiesOf(selection, full, links));
-                // What's selected may be one of them, now that they're known.
-                updateActions();
-                startActionModeIfNeeded();
-            });
+            SystemTextActions.findAsync(getContext(), full, true /* withActions */,
+                    links -> onEntitiesRead(generation, full, links));
         }
         mAccessibility.invalidateRoot();
         notifySelectionChanged();
@@ -866,20 +857,41 @@ public class TextSelectionView extends View {
         mButtons.getLayout(centres, growth);
     }
 
-    /** Takes the entities the system found for this view, as its classifier would. */
+    /**
+     * Takes the entities the system found for this view's text, as its classifier would, in
+     * place of whatever the classifier answers for it.
+     */
     @VisibleForTesting
     @RequiresApi(28)
     void onEntitiesFound(@NonNull List<SystemTextActions.Link> links) {
-        TextSelection selection = mSelection;
         RecognizedText text = mText;
-        if (selection == null || text == null) {
+        if (text != null) {
+            onEntitiesRead(++mTextGeneration, text.getText(), links);
+        }
+    }
+
+    /** Takes what the system found in a text, unless newer text has taken its place. */
+    @RequiresApi(28)
+    private void onEntitiesRead(int generation, @NonNull String full,
+            @NonNull List<SystemTextActions.Link> links) {
+        TextSelection selection = mSelection;
+        if (generation != mTextGeneration || selection == null) {
             return;
         }
-        // In place of whatever the classifier would answer for this text.
-        mTextGeneration++;
         mEntities.clear();
-        mEntities.addAll(entitiesOf(selection, text.getText(), links));
+        mEntities.addAll(entitiesOf(selection, full, links));
+        // What's selected may be one of them, now that they're known, and its toolbar floats
+        // clear of their actions. With nothing selected there is no toolbar to bring out.
         updateActions();
+        if (selection.hasSelection()) {
+            startActionModeIfNeeded();
+        }
+    }
+
+    /** Whether the platform's toolbar is out. */
+    @VisibleForTesting
+    boolean isToolbarShowing() {
+        return mActionMode != null;
     }
 
     /**
