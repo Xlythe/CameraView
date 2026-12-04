@@ -22,6 +22,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
+import android.media.MediaFormat;
 import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Bundle;
@@ -82,6 +83,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.video.ExperimentalMimeTypeApi;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
 import androidx.camera.video.PendingRecording;
@@ -3109,7 +3111,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Bare but for its rotation and the frame times: the session refuses a recording that
             // names a mirror mode or a frame rate of its own, and has no room for stabilization
             // or HDR.
-            recorder = new Recorder.Builder()
+            recorder = newRecorderBuilder()
                     .setQualitySelector(QualitySelector.from(slowMotion.mQuality)).build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setTargetRotation(getTargetRotation());
@@ -3119,7 +3121,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
             // combinations promise.
-            recorder = new Recorder.Builder().setQualitySelector(mBesideOthers
+            recorder = newRecorderBuilder().setQualitySelector(mBesideOthers
                     ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
                     : createQualitySelector()).build();
@@ -4337,7 +4339,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         List<UseCase> recording = new ArrayList<>();
         recording.add(preview);
         recording.add(VideoCapture.withOutput(
-                new Recorder.Builder().setQualitySelector(createQualitySelector()).build()));
+                newRecorderBuilder().setQualitySelector(createQualitySelector()).build()));
         recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
                 true /* beside a recording */));
         recording.addAll(streamPreviews);
@@ -4347,6 +4349,32 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (DEBUG) Log.d(TAG, "CameraX could not say whether it records with a still", error);
             return false;
         }
+    }
+
+    /**
+     * A recorder that writes its sound as AAC where the device can. Left to itself, CameraX takes
+     * the codec the camera's recording profile names, which on some devices and emulator images
+     * is AMR-NB, and it drops a little AMR sound at every resume of a paused recording, so the
+     * sound ends ahead of the picture. With AAC the two stay together.
+     *
+     * <p>AAC is asked for only where CameraX lists an encoder for it. CameraX checks the type a
+     * recorder asks for against that list as it binds, and refuses to bind one that asks for a
+     * type it has no encoder for: the recording, and the query whether a still can be taken
+     * beside one. Elsewhere the codec stays CameraX's choice.</p>
+     */
+    @OptIn(markerClass = ExperimentalMimeTypeApi.class)
+    @NonNull
+    static Recorder.Builder newRecorderBuilder() {
+        Recorder.Builder builder = new Recorder.Builder();
+        try {
+            if (Recorder.getSupportedAudioMimeTypes().contains(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+                builder.setAudioMimeType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            }
+        } catch (RuntimeException error) {
+            // The codec list would not be read, which leaves the codec to CameraX.
+            Log.w(TAG, "Unable to read which sound CameraX can encode", error);
+        }
+        return builder;
     }
 
     @NonNull private SessionConfig createSessionConfig(@NonNull List<UseCase> useCases) {
