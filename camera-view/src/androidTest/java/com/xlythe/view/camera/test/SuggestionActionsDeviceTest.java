@@ -194,6 +194,66 @@ public final class SuggestionActionsDeviceTest {
         }
     }
 
+    /**
+     * A business card's text offers the system's actions on its number and its email address,
+     * after the app's own Add contact, beside the card. Run with {@code -e cardNumber <digits in
+     * its number>} and the scene's camera on the card.
+     */
+    @Test
+    public void aCardsTextOffersTheSystemsActionsAfterTheApps() throws Exception {
+        String digits = InstrumentationRegistry.getArguments().getString("cardNumber");
+        Assume.assumeTrue("no card in front of the camera; run with -e cardNumber <digits>",
+                digits != null);
+        Assume.assumeTrue("the system reads text from API 28",
+                android.os.Build.VERSION.SDK_INT >= 28);
+        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        List<String> offered = new CopyOnWriteArrayList<>();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario);
+            int supported = onMain(() -> camera.setDetections(
+                    Suggestion.BARCODE | Suggestion.DOCUMENT | Suggestion.TEXT));
+            Assume.assumeTrue("text cannot be read here", (supported & Suggestion.TEXT) != 0);
+            onMain(() -> camera.setSuggestionActionCallback((suggestion, menu) -> {
+                StringBuilder held = new StringBuilder(suggestion.getKind() + ":");
+                for (int i = 0; i < menu.size(); i++) {
+                    held.append(' ').append(menu.getItem(i).getTitle());
+                }
+                offered.add(held.toString());
+                if (suggestion.getKind() == Suggestion.TEXT
+                        && suggestion.getDocumentType() == Suggestion.DOCUMENT_CARD) {
+                    menu.add(Menu.NONE, 4, 0, "Add contact")
+                            .setIcon(new ColorDrawable(Color.WHITE));
+                }
+            }));
+            long deadline = SystemClock.uptimeMillis() + FIND_SECONDS * 1000;
+            List<String> titles = new ArrayList<>();
+            while (SystemClock.uptimeMillis() < deadline && !titles.contains("Add contact")) {
+                SystemClock.sleep(1000);
+                titles.clear();
+                for (AccessibilityNodeInfo button : buttons(automation)) {
+                    titles.add(String.valueOf(button.getContentDescription()));
+                }
+            }
+            SystemClock.sleep(OUT_MILLIS);
+            titles.clear();
+            for (AccessibilityNodeInfo button : buttons(automation)) {
+                titles.add(String.valueOf(button.getContentDescription()));
+            }
+            Log.i(TAG, backend + " card's buttons: " + titles + "; menus as the app saw them: "
+                    + offered + "; in view: " + onMain(camera::getSuggestions));
+            keep(automation, "card-actions-" + backend);
+            assertTrue(backend + " never offered Add contact: " + titles + ", " + offered,
+                    titles.contains("Add contact"));
+            assertTrue(backend + " offered no system action beside Add contact: " + titles,
+                    titles.size() >= 2);
+            assertEquals("the app's own come first", "Add contact", titles.get(0));
+            onMain(() -> camera.setSuggestionActionCallback(null));
+            onMain(() -> camera.setDetections(0));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+    }
+
     @NonNull
     private CameraView open(@NonNull ActivityScenario<CameraTestActivity> scenario)
             throws InterruptedException {
