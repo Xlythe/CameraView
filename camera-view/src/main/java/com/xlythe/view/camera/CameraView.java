@@ -3348,10 +3348,11 @@ public class CameraView extends FrameLayout {
      * @param mask the mask to paint, or null to clear the one shown
      * @return whether the mask is now as asked: true once null clears it. Returns false,
      *     changing nothing, while {@link #startFrameAnalysis frame analysis}, the barcode scanner,
-     *     a sweep or a background replacement is running, since they read the same frames. False
-     *     also where frames cannot be drawn, which {@link #isFrameEffectSupported()} says in
-     *     advance; below API 24; when the app does not include MediaPipe's
-     *     {@code com.google.mediapipe:tasks-vision}; and when the mask's model is missing.
+     *     text recognition, a sweep or a background replacement is running, since they read the
+     *     same frames. False also where frames cannot be drawn, which
+     *     {@link #isFrameEffectSupported()} says in advance; below API 24; when the app does not
+     *     include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when the mask's model
+     *     is missing.
      * @throws IllegalStateException if a mask is given while the camera is not open
      */
     @MainThread
