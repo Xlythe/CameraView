@@ -90,10 +90,25 @@ public final class JpegXl {
         @Nullable
         final Method developCorrectedLinearRaw;
 
+        /**
+         * JxlCodec.developCfaRaw(List, int[], float[], float[], float[], int), or null for an
+         * add-on from before it rendered a profile's look, which then renders as before.
+         */
+        @Nullable
+        final Method developLookCfaRaw;
+
+        /**
+         * JxlCodec.developLinearRaw(List, int[], float[], float[], float[], float[], int), or
+         * null for an add-on from before it rendered a profile's look.
+         */
+        @Nullable
+        final Method developLookLinearRaw;
+
         Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress,
                 @Nullable Method developLinearRaw, @Nullable Method developLinearRawWithTable,
                 @Nullable Method developCfaRaw, @Nullable Method developCorrectedCfaRaw,
-                @Nullable Method developCorrectedLinearRaw) {
+                @Nullable Method developCorrectedLinearRaw, @Nullable Method developLookCfaRaw,
+                @Nullable Method developLookLinearRaw) {
             this.getInfo = getInfo;
             this.decode = decode;
             this.decompress = decompress;
@@ -102,6 +117,8 @@ public final class JpegXl {
             this.developCfaRaw = developCfaRaw;
             this.developCorrectedCfaRaw = developCorrectedCfaRaw;
             this.developCorrectedLinearRaw = developCorrectedLinearRaw;
+            this.developLookCfaRaw = developLookCfaRaw;
+            this.developLookLinearRaw = developLookLinearRaw;
         }
     }
 
@@ -145,7 +162,12 @@ public final class JpegXl {
                             optionalMethod(codec, "developCfaRaw", List.class, int[].class,
                                     float[].class, float[].class, int.class),
                             optionalMethod(codec, "developLinearRaw", List.class, int[].class,
-                                    float[].class, float[].class, float[].class, int.class));
+                                    float[].class, float[].class, float[].class, int.class),
+                            optionalMethod(codec, "developCfaRaw", List.class, int[].class,
+                                    float[].class, float[].class, float[].class, int.class),
+                            optionalMethod(codec, "developLinearRaw", List.class, int[].class,
+                                    float[].class, float[].class, float[].class, float[].class,
+                                    int.class));
                 }
             } catch (Exception | LinkageError missing) {
                 // Not ReflectiveOperationException, which is API 19: a handler for a class the
@@ -283,6 +305,57 @@ public final class JpegXl {
         return codec == null || codec.developCorrectedLinearRaw == null ? null
                 : (Bitmap) call(codec.developCorrectedLinearRaw, tiles, layout, recipe,
                         linearization, corrections, sampleSize);
+    }
+
+    /**
+     * Whether the add-on is here and renders a DNG's JPEG XL raws, CFA and linear, with the
+     * camera profile's look.
+     */
+    @AnyThread
+    public static boolean canRenderLooks() {
+        Codec codec = codec();
+        return codec != null && codec.developLookCfaRaw != null
+                && codec.developLookLinearRaw != null;
+    }
+
+    /**
+     * Develops a DNG's JPEG XL CFA raw as {@link #developCfaRaw(List, int[], float[], float[],
+     * int)} does, rendered with the camera profile's look.
+     *
+     * @param corrections as that method has them, or none
+     * @param look the look, as the add-on lays it out
+     * @return the developed picture, or null if it cannot be developed or the add-on does not
+     *     render looks
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developCfaRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @NonNull float[] corrections, @NonNull float[] look,
+            int sampleSize) {
+        Codec codec = codec();
+        return codec == null || codec.developLookCfaRaw == null ? null
+                : (Bitmap) call(codec.developLookCfaRaw, tiles, layout, recipe, corrections, look,
+                        sampleSize);
+    }
+
+    /**
+     * Develops a DNG's JPEG XL linear raw as {@link #developLinearRaw(List, int[], float[],
+     * float[], float[], int)} does, rendered with the camera profile's look.
+     *
+     * @param corrections as that method has them, or none
+     * @param look the look, as the add-on lays it out
+     * @return the developed picture, or null if it cannot be developed or the add-on does not
+     *     render looks
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @Nullable float[] linearization,
+            @NonNull float[] corrections, @NonNull float[] look, int sampleSize) {
+        Codec codec = codec();
+        return codec == null || codec.developLookLinearRaw == null ? null
+                : (Bitmap) call(codec.developLookLinearRaw, tiles, layout, recipe, linearization,
+                        corrections, look, sampleSize);
     }
 
     /** Whether the add-on is here and develops a DNG's JPEG XL CFA raws. */

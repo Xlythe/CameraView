@@ -23,6 +23,10 @@
 // a CFA raw's stored samples, fixed, linearized, through OpcodeList2, demosaiced or averaged; or
 // a linear raw's, linearized, through OpcodeList2, averaged; then either through OpcodeList3's
 // vignettes and warp, the matrix and the tone table.
+//
+// Where JxlCodec passes a camera profile's look, each pixel is rendered as the DNG SDK's
+// dng_render renders it instead of by the matrix and tone table: to linear ProPhoto RGB, the
+// hue and saturation map, the exposure ramp, the look table, the tone curve, then sRGB.
 
 #include <android/bitmap.h>
 #include <android/log.h>
@@ -340,6 +344,241 @@ void Render(const float* m, const float* tone, size_t toneSize, const float* lin
   pixel[3] = 255;
 }
 
+// Where each part of a camera profile's look is, as JxlCodec lays it out: the camera white each
+// value is held at; the matrix to linear ProPhoto RGB and the one from it to linear sRGB, by rows;
+// the exposure ramp's black, slope, rounding radius and quadratic scale; the hue and saturation
+// map's and the look table's hue, saturation and value steps and whether their values are
+// sRGB-encoded; the tone table, sRGB's encoding and its decoding, each of kLookTableEntries; and
+// the two maps' entries.
+constexpr size_t kLookWhite = 0;
+constexpr size_t kLookToProPhoto = 3;
+constexpr size_t kLookToSrgb = 12;
+constexpr size_t kLookRamp = 21;
+constexpr size_t kLookHueSatMap = 25;
+constexpr size_t kLookTable = 29;
+constexpr size_t kLookTone = 33;
+constexpr size_t kLookTableSteps = 4096;
+constexpr size_t kLookTableEntries = kLookTableSteps + 1;
+constexpr size_t kLookGamma = kLookTone + kLookTableEntries;
+constexpr size_t kLookDecode = kLookGamma + kLookTableEntries;
+constexpr size_t kLookMaps = kLookDecode + kLookTableEntries;
+
+// The most steps a map may have on any side, against a look that lies.
+constexpr int kMaxMapSteps = 4096;
+
+// A ProfileHueSatMap or ProfileLookTable: its hue, saturation and value steps (no hues for none),
+// whether its values are sRGB-encoded, and its entries, value step by hue step by saturation
+// step, each a hue shift in degrees, a saturation scale and a value scale.
+struct HueSatMap {
+  int hues = 0;
+  int saturations = 0;
+  int values = 0;
+  bool encoded = false;
+  const float* entries = nullptr;
+};
+
+// A camera profile's look, pointing into the numbers JxlCodec passed.
+struct Look {
+  const float* white = nullptr;
+  const float* toProPhoto = nullptr;
+  const float* toSrgb = nullptr;
+  float black = 0;
+  float slope = 1;
+  float radius = 0;
+  float scale = 0;
+  HueSatMap hueSat;
+  HueSatMap table;
+  const float* tone = nullptr;
+  const float* gamma = nullptr;
+  const float* decode = nullptr;
+};
+
+// Reads a look, or says it can't be read.
+bool ParseLook(const std::vector<float>& v, Look* look) {
+  if (v.size() < kLookMaps) return false;
+  look->white = v.data() + kLookWhite;
+  look->toProPhoto = v.data() + kLookToProPhoto;
+  look->toSrgb = v.data() + kLookToSrgb;
+  look->black = v[kLookRamp];
+  look->slope = v[kLookRamp + 1];
+  look->radius = v[kLookRamp + 2];
+  look->scale = v[kLookRamp + 3];
+  look->tone = v.data() + kLookTone;
+  look->gamma = v.data() + kLookGamma;
+  look->decode = v.data() + kLookDecode;
+  size_t next = kLookMaps;
+  auto map = [&v, &next](size_t at, HueSatMap* m) {
+    m->hues = static_cast<int>(v[at]);
+    m->saturations = static_cast<int>(v[at + 1]);
+    m->values = static_cast<int>(v[at + 2]);
+    m->encoded = v[at + 3] != 0;
+    if (m->hues == 0) return true;
+    if (m->hues < 1 || m->saturations < 2 || m->values < 1 || m->hues > kMaxMapSteps ||
+        m->saturations > kMaxMapSteps || m->values > kMaxMapSteps) {
+      return false;
+    }
+    size_t count = 3 * static_cast<size_t>(m->hues) * static_cast<size_t>(m->saturations) *
+                   static_cast<size_t>(m->values);
+    if (count > v.size() - next) return false;
+    m->entries = v.data() + next;
+    next += count;
+    return true;
+  };
+  if (!map(kLookHueSatMap, &look->hueSat) || !map(kLookTable, &look->table)) return false;
+  return next == v.size() && look->slope > 0;
+}
+
+// A look's table at x, as the DNG SDK's dng_1d_table: x held to 0..1, then linear between the
+// table's entries.
+float LookUp(const float* table, float x) {
+  float y = Clamp01(x) * static_cast<float>(kLookTableSteps);
+  size_t i = static_cast<size_t>(y);
+  if (i > kLookTableSteps - 1) i = kLookTableSteps - 1;
+  float f = y - static_cast<float>(i);
+  return table[i] * (1.f - f) + table[i + 1] * f;
+}
+
+// A hue and saturation map on a linear ProPhoto RGB pixel, as the DNG SDK's
+// RefBaselineHueSatMap: to hue, saturation and value; the map's shift and scales looked up
+// bilinearly in hue and saturation, or with value steps trilinearly, the value sRGB-encoded where
+// the map's are; the shift and scales applied; and back to RGB. As the SDK, an encoded map's value
+// is decoded even where it has one value step.
+void ApplyHueSatMap(const HueSatMap& m, const Look& look, float* rgb) {
+  float r = rgb[0], g = rgb[1], b = rgb[2];
+  float v = std::max(r, std::max(g, b));
+  float gap = v - std::min(r, std::min(g, b));
+  float h = 0, s = 0;
+  if (gap > 0) {
+    if (r == v) {
+      h = (g - b) / gap;
+      if (h < 0) h += 6;
+    } else if (g == v) {
+      h = 2 + (b - r) / gap;
+    } else {
+      h = 4 + (r - g) / gap;
+    }
+    s = gap / v;
+  }
+  const float hScale = m.hues < 2 ? 0.f : static_cast<float>(m.hues) * (1.f / 6.f);
+  const float sScale = static_cast<float>(m.saturations - 1);
+  const int hueStep = m.saturations;
+  const int valueStep = m.hues * hueStep;
+  float hScaled = h * hScale;
+  float sScaled = s * sScale;
+  int h0 = static_cast<int>(hScaled);
+  int s0 = std::min(static_cast<int>(sScaled), m.saturations - 2);
+  int h1 = h0 + 1;
+  if (h0 >= m.hues - 1) {
+    h0 = m.hues - 1;
+    h1 = 0;
+  }
+  float hf1 = hScaled - static_cast<float>(h0), hf0 = 1.f - hf1;
+  float sf1 = sScaled - static_cast<float>(s0), sf0 = 1.f - sf1;
+  float vEncoded = v;
+  float delta[3];
+  if (m.values < 2) {
+    const float* e00 = m.entries + 3 * (h0 * hueStep + s0);
+    const float* e01 = e00 + 3 * (h1 - h0) * hueStep;
+    for (int k = 0; k < 3; k++) {
+      float near = hf0 * e00[k] + hf1 * e01[k];
+      float far = hf0 * e00[k + 3] + hf1 * e01[k + 3];
+      delta[k] = sf0 * near + sf1 * far;
+    }
+  } else {
+    if (m.encoded) vEncoded = LookUp(look.gamma, v);
+    float vScaled = vEncoded * static_cast<float>(m.values - 1);
+    int v0 = std::min(static_cast<int>(vScaled), m.values - 2);
+    float vf1 = vScaled - static_cast<float>(v0), vf0 = 1.f - vf1;
+    const float* e00 = m.entries + 3 * (v0 * valueStep + h0 * hueStep + s0);
+    const float* e01 = e00 + 3 * (h1 - h0) * hueStep;
+    const float* e10 = e00 + 3 * valueStep;
+    const float* e11 = e01 + 3 * valueStep;
+    for (int k = 0; k < 3; k++) {
+      float near = vf0 * (hf0 * e00[k] + hf1 * e01[k]) + vf1 * (hf0 * e10[k] + hf1 * e11[k]);
+      float far = vf0 * (hf0 * e00[k + 3] + hf1 * e01[k + 3]) +
+                  vf1 * (hf0 * e10[k + 3] + hf1 * e11[k + 3]);
+      delta[k] = sf0 * near + sf1 * far;
+    }
+  }
+  h += delta[0] * (6.f / 360.f);
+  s = std::min(s * delta[1], 1.f);
+  vEncoded = Clamp01(vEncoded * delta[2]);
+  v = m.encoded ? LookUp(look.decode, vEncoded) : vEncoded;
+  // Back to RGB, as the SDK's DNG_HSVtoRGB.
+  if (s > 0 && std::isfinite(h)) {
+    h = std::fmod(h, 6.f);
+    if (h < 0) h += 6;
+    int i = static_cast<int>(h);
+    float f = h - static_cast<float>(i);
+    float p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    switch (i) {
+      case 0: r = v; g = t; b = p; break;
+      case 1: r = q; g = v; b = p; break;
+      case 2: r = p; g = v; b = t; break;
+      case 3: r = p; g = q; b = v; break;
+      case 4: r = t; g = p; b = v; break;
+      default: r = v; g = p; b = q; break;
+    }
+  } else {
+    r = g = b = v;
+  }
+  rgb[0] = r;
+  rgb[1] = g;
+  rgb[2] = b;
+}
+
+// The tone curve on a pixel, as the DNG SDK's RefBaselineRGBTone: the largest and smallest
+// values through the table, and the middle one where it lay between them.
+void ApplyRgbTone(const float* tone, float* rgb) {
+  float in[3] = {Clamp01(rgb[0]), Clamp01(rgb[1]), Clamp01(rgb[2])};
+  int hi = 0, lo = 0;
+  for (int c = 1; c < 3; c++) {
+    if (in[c] > in[hi]) hi = c;
+    if (in[c] < in[lo]) lo = c;
+  }
+  if (in[hi] == in[lo]) {
+    for (int c = 0; c < 3; c++) rgb[c] = LookUp(tone, in[c]);
+    return;
+  }
+  int mid = 3 - hi - lo;
+  float top = LookUp(tone, in[hi]);
+  float bottom = LookUp(tone, in[lo]);
+  rgb[hi] = top;
+  rgb[lo] = bottom;
+  rgb[mid] = bottom + (top - bottom) * (in[mid] - in[lo]) / (in[hi] - in[lo]);
+}
+
+// Renders one pixel from its three linear camera values by a look, into ARGB_8888.
+void RenderLook(const Look& look, const float* camera, uint8_t* pixel) {
+  float a[3];
+  for (int c = 0; c < 3; c++) a[c] = std::min(camera[c], look.white[c]);
+  float rgb[3];
+  const float* m = look.toProPhoto;
+  for (int c = 0; c < 3; c++) {
+    rgb[c] = Clamp01(m[c * 3] * a[0] + m[c * 3 + 1] * a[1] + m[c * 3 + 2] * a[2]);
+  }
+  if (look.hueSat.hues > 0) ApplyHueSatMap(look.hueSat, look, rgb);
+  // The exposure ramp, as the SDK's dng_function_exposure_ramp.
+  for (float& x : rgb) {
+    if (x <= look.black - look.radius) {
+      x = 0;
+    } else if (x >= look.black + look.radius) {
+      x = std::min((x - look.black) * look.slope, 1.f);
+    } else {
+      float y = x - (look.black - look.radius);
+      x = look.scale * y * y;
+    }
+  }
+  if (look.table.hues > 0) ApplyHueSatMap(look.table, look, rgb);
+  ApplyRgbTone(look.tone, rgb);
+  const float* n = look.toSrgb;
+  for (int c = 0; c < 3; c++) {
+    float x = Clamp01(n[c * 3] * rgb[0] + n[c * 3 + 1] * rgb[1] + n[c * 3 + 2] * rgb[2]);
+    pixel[c] = static_cast<uint8_t>(Clamp01(LookUp(look.gamma, x)) * 255.f + 0.5f);
+  }
+  pixel[3] = 255;
+}
+
 // One pixel of linear raw samples as linear camera values: each plane through its black and
 // white levels and its MapPolynomial.
 void Linearize(const Development& d, const float* in, float* linear) {
@@ -555,11 +794,23 @@ struct CfaDevelopment {
   const float* matrix;
   const float* tone;
   size_t toneSize;
+  // The profile's look, which renders each pixel in place of the matrix and tone table, or none.
+  const Look* look;
   uint8_t* pixels;
   size_t stride;
   size_t outWidth;
   size_t outHeight;
 };
+
+// Finishes one pixel of a development from its linear camera values: by the look, or the matrix
+// and tone table.
+void Finish(const CfaDevelopment& d, const float* linear, uint8_t* pixel) {
+  if (d.look != nullptr) {
+    RenderLook(*d.look, linear, pixel);
+  } else {
+    Render(d.matrix, d.tone, d.toneSize, linear, pixel);
+  }
+}
 
 // The rows of white-balanced samples demosaicing still needs, of the band's columns, each with
 // two samples either side reflected from inside the active area where the band meets its edge,
@@ -727,7 +978,7 @@ void DevelopCfaRow(const CfaDevelopment& d, const Band& band, size_t i) {
     const uint16_t* around[5] = {rows[0] + at, rows[1] + at, rows[2] + at, rows[3] + at,
                                  rows[4] + at};
     Demosaic(around, sites[x & 1], sites[(x + 1) & 1], linear);
-    Render(d.matrix, d.tone, d.toneSize, linear, out + j * 4);
+    Finish(d, linear, out + j * 4);
   }
 }
 
@@ -757,7 +1008,7 @@ void AverageCfaRow(const CfaDevelopment& d, const Band& band, size_t i) {
       linear[p] = static_cast<float>(static_cast<double>(sums[p]) /
                                      static_cast<double>(counts[p]) / 65535.0);
     }
-    Render(d.matrix, d.tone, d.toneSize, linear, out + j * 4);
+    Finish(d, linear, out + j * 4);
   }
 }
 
@@ -1828,7 +2079,7 @@ bool DevelopCfaGathered(JNIEnv* env, jobject tiles, jmethodID get, jclass bytesC
     }
   };
   RenderStage3(d, fix, plan, cell, rows, [&d](const float* rgb, uint8_t* pixel) {
-    Render(d.matrix, d.tone, d.toneSize, rgb, pixel);
+    Finish(d, rgb, pixel);
   });
   __android_log_print(ANDROID_LOG_DEBUG, kTag,
                       "Developed a %zux%zu CFA raw at 1/%zu with corrections from %zu tiles: "
@@ -2097,11 +2348,11 @@ bool DevelopLinearGathered(JNIEnv* env, jobject tiles, jmethodID get, jclass byt
     double count = static_cast<double>(d.blockRows * d.blockColumns);
     for (int p = 0; p < 3; p++) rgb[p] = static_cast<float>(sums[p] / count);
   };
-  const float* matrix = linear.recipe + kRecipeMatrix;
-  const float* tone = linear.recipe + kRecipeTone;
-  const size_t toneSize = linear.toneSize;
-  RenderStage3(d, fix, plan, cell, rows, [=](const float* rgb, uint8_t* pixel) {
-    Render(matrix, tone, toneSize, rgb, pixel);
+  d.matrix = linear.recipe + kRecipeMatrix;
+  d.tone = linear.recipe + kRecipeTone;
+  d.toneSize = linear.toneSize;
+  RenderStage3(d, fix, plan, cell, rows, [&d](const float* rgb, uint8_t* pixel) {
+    Finish(d, rgb, pixel);
   });
   __android_log_print(ANDROID_LOG_DEBUG, kTag,
                       "Developed a %zux%zu linear raw at 1/%zu with corrections from %zu tiles: "
@@ -2121,7 +2372,8 @@ constexpr size_t kLinearLayoutSize = kLayoutPlanes;
 // JxlCodec.developLinearRaw.
 bool DevelopLinearCorrected(JNIEnv* env, jobject tiles, jintArray layoutArray,
                             jfloatArray recipeArray, jfloatArray linearizationArray,
-                            jfloatArray correctionsArray, jobject bitmap, jint sampleSize) {
+                            jfloatArray correctionsArray, jfloatArray lookArray, jobject bitmap,
+                            jint sampleSize) {
   auto started = std::chrono::steady_clock::now();
   jsize layoutSize = env->GetArrayLength(layoutArray);
   jsize recipeSize = env->GetArrayLength(recipeArray);
@@ -2158,7 +2410,19 @@ bool DevelopLinearCorrected(JNIEnv* env, jobject tiles, jintArray layoutArray,
     __android_log_print(ANDROID_LOG_WARN, kTag, "The corrections do not suit a linear raw");
     return false;
   }
+  std::vector<float> lookNumbers;
+  Look look;
+  if (lookArray != nullptr) {
+    lookNumbers.resize(static_cast<size_t>(env->GetArrayLength(lookArray)));
+    env->GetFloatArrayRegion(lookArray, 0, static_cast<jsize>(lookNumbers.size()),
+                             lookNumbers.data());
+    if (!ParseLook(lookNumbers, &look)) {
+      __android_log_print(ANDROID_LOG_WARN, kTag, "The look can't be read");
+      return false;
+    }
+  }
   CfaDevelopment d{};
+  d.look = lookArray != nullptr ? &look : nullptr;
   d.width = static_cast<size_t>(layout[kLayoutWidth]);
   d.height = static_cast<size_t>(layout[kLayoutHeight]);
   d.tileWidth = static_cast<size_t>(layout[kLayoutTileWidth]);
@@ -2221,7 +2485,8 @@ bool DevelopLinearCorrected(JNIEnv* env, jobject tiles, jintArray layoutArray,
 // Develops the part of a CFA raw its layout shows into the bitmap, with corrections if there
 // are any: see JxlCodec.developCfaRaw.
 bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray recipeArray,
-                jfloatArray correctionsArray, jobject bitmap, jint sampleSize) {
+                jfloatArray correctionsArray, jfloatArray lookArray, jobject bitmap,
+                jint sampleSize) {
   auto started = std::chrono::steady_clock::now();
   jsize layoutSize = env->GetArrayLength(layoutArray);
   jsize recipeSize = env->GetArrayLength(recipeArray);
@@ -2250,7 +2515,19 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
     }
     corrected = !numbers.empty();
   }
+  std::vector<float> lookNumbers;
+  Look look;
+  if (lookArray != nullptr) {
+    lookNumbers.resize(static_cast<size_t>(env->GetArrayLength(lookArray)));
+    env->GetFloatArrayRegion(lookArray, 0, static_cast<jsize>(lookNumbers.size()),
+                             lookNumbers.data());
+    if (!ParseLook(lookNumbers, &look)) {
+      __android_log_print(ANDROID_LOG_WARN, kTag, "The look can't be read");
+      return false;
+    }
+  }
   CfaDevelopment d{};
+  d.look = lookArray != nullptr ? &look : nullptr;
   d.width = static_cast<size_t>(layout[kLayoutWidth]);
   d.height = static_cast<size_t>(layout[kLayoutHeight]);
   d.tileWidth = static_cast<size_t>(layout[kLayoutTileWidth]);
@@ -2659,8 +2936,9 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
     JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe, jobject bitmap,
     jint sampleSize) {
   try {
-    return DevelopCfa(env, tiles, layout, recipe, nullptr, bitmap, sampleSize) ? JNI_TRUE
-                                                                                : JNI_FALSE;
+    return DevelopCfa(env, tiles, layout, recipe, nullptr, nullptr, bitmap, sampleSize)
+               ? JNI_TRUE
+               : JNI_FALSE;
   } catch (const std::bad_alloc&) {
     // As Java's own, so the library tries again at a smaller size.
     if (!env->ExceptionCheck()) {
@@ -2675,8 +2953,9 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
     JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe,
     jfloatArray corrections, jobject bitmap, jint sampleSize) {
   try {
-    return DevelopCfa(env, tiles, layout, recipe, corrections, bitmap, sampleSize) ? JNI_TRUE
-                                                                                    : JNI_FALSE;
+    return DevelopCfa(env, tiles, layout, recipe, corrections, nullptr, bitmap, sampleSize)
+               ? JNI_TRUE
+               : JNI_FALSE;
   } catch (const std::bad_alloc&) {
     if (!env->ExceptionCheck()) {
       jclass error = env->FindClass("java/lang/OutOfMemoryError");
@@ -2690,14 +2969,48 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
     JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe,
     jfloatArray linearization, jfloatArray corrections, jobject bitmap, jint sampleSize) {
   try {
-    return DevelopLinearCorrected(env, tiles, layout, recipe, linearization, corrections, bitmap,
-                                  sampleSize)
+    return DevelopLinearCorrected(env, tiles, layout, recipe, linearization, corrections,
+                                  nullptr, bitmap, sampleSize)
                ? JNI_TRUE
                : JNI_FALSE;
   } catch (const std::bad_alloc&) {
     if (!env->ExceptionCheck()) {
       jclass error = env->FindClass("java/lang/OutOfMemoryError");
       if (error != nullptr) env->ThrowNew(error, "Out of memory developing a linear raw");
+    }
+    return JNI_FALSE;
+  }
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelopLookLinear(
+    JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe,
+    jfloatArray linearization, jfloatArray corrections, jfloatArray look, jobject bitmap,
+    jint sampleSize) {
+  try {
+    return DevelopLinearCorrected(env, tiles, layout, recipe, linearization, corrections, look,
+                                  bitmap, sampleSize)
+               ? JNI_TRUE
+               : JNI_FALSE;
+  } catch (const std::bad_alloc&) {
+    if (!env->ExceptionCheck()) {
+      jclass error = env->FindClass("java/lang/OutOfMemoryError");
+      if (error != nullptr) env->ThrowNew(error, "Out of memory developing a linear raw");
+    }
+    return JNI_FALSE;
+  }
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelopLookCfa(
+    JNIEnv* env, jclass, jobject tiles, jintArray layout, jfloatArray recipe,
+    jfloatArray corrections, jfloatArray look, jobject bitmap, jint sampleSize) {
+  try {
+    return DevelopCfa(env, tiles, layout, recipe, corrections, look, bitmap, sampleSize)
+               ? JNI_TRUE
+               : JNI_FALSE;
+  } catch (const std::bad_alloc&) {
+    if (!env->ExceptionCheck()) {
+      jclass error = env->FindClass("java/lang/OutOfMemoryError");
+      if (error != nullptr) env->ThrowNew(error, "Out of memory developing a CFA raw");
     }
     return JNI_FALSE;
   }
