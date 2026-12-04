@@ -101,6 +101,12 @@ public class Barcode {
 
     private static final String TAG = "Barcode";
 
+    /** The shortest WPA passphrase a network can have. */
+    private static final int MIN_PASSPHRASE = 8;
+
+    /** The longest WPA passphrase a network can have. */
+    private static final int MAX_PASSPHRASE = 63;
+
     private final com.google.mlkit.vision.barcode.common.Barcode.WiFi mWifi;
 
     private WiFi(com.google.mlkit.vision.barcode.common.Barcode.WiFi wifi) {
@@ -162,7 +168,10 @@ public class Barcode {
       WifiNetworkSuggestion.Builder builder = new WifiNetworkSuggestion.Builder().setSsid(ssid);
       try {
         if (encryption == EncryptionType.WPA) {
-          if (password == null) {
+          // A WPA passphrase is 8 to 63 characters. Some releases' builders don't check, and
+          // the panel would then offer a network that can't be joined.
+          if (password == null || password.length() < MIN_PASSPHRASE
+              || password.length() > MAX_PASSPHRASE) {
             return null;
           }
           builder.setWpa2Passphrase(password);
