@@ -31,6 +31,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.video.Quality;
+import androidx.camera.video.Recorder;
 import androidx.exifinterface.media.ExifInterface;
 
 import androidx.annotation.NonNull;
@@ -853,12 +854,30 @@ public final class CameraXModuleTest {
     }
 
     /**
-     * A recording's sound is AAC wherever the device encodes it, as Robolectric's does, rather
-     * than whatever the camera's recording profile names, which CameraX would otherwise take.
+     * A recording's sound is AAC wherever CameraX lists an AAC encoder, rather than whatever the
+     * camera's recording profile names, which CameraX would otherwise take.
      */
     @Test
-    public void recordingsAskForAacSound() {
-        assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+    public void recordingsAskForAacSoundWhereTheDeviceEncodesIt() {
+        FakeCameraXHost.forgetEncoders();
+        FakeCameraXHost.addAacEncoder();
+        try {
+            assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+                    CameraXModule.newRecorderBuilder().build().getAudioMimeType());
+        } finally {
+            FakeCameraXHost.forgetEncoders();
+        }
+    }
+
+    /**
+     * Where CameraX lists no AAC encoder, the sound stays CameraX's choice, as a plain recorder's
+     * is: CameraX refuses to bind a recorder that asks for a type it cannot encode.
+     */
+    @Test
+    public void withoutAnAacEncoderTheSoundIsCameraXsChoice() {
+        FakeCameraXHost.forgetEncoders();
+
+        assertEquals(new Recorder.Builder().build().getAudioMimeType(),
                 CameraXModule.newRecorderBuilder().build().getAudioMimeType());
     }
 }

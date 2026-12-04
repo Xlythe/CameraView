@@ -81,6 +81,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.video.ExperimentalMimeTypeApi;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
 import androidx.camera.video.PendingRecording;
@@ -4067,14 +4068,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * the codec the camera's recording profile names, which on some devices and emulator images
      * is AMR-NB, and it drops a little AMR sound at every resume of a paused recording, so the
      * sound ends ahead of the picture. With AAC the two stay together.
+     *
+     * <p>AAC is asked for only where CameraX lists an encoder for it. CameraX checks the type a
+     * recorder asks for against that list as it binds, and refuses to bind one that asks for a
+     * type it has no encoder for: the recording, and the query whether a still can be taken
+     * beside one. Elsewhere the codec stays CameraX's choice.</p>
      */
+    @OptIn(markerClass = ExperimentalMimeTypeApi.class)
     @NonNull
     static Recorder.Builder newRecorderBuilder() {
         Recorder.Builder builder = new Recorder.Builder();
         try {
-            builder.setAudioMimeType(MediaFormat.MIMETYPE_AUDIO_AAC);
-        } catch (IllegalArgumentException noAacEncoder) {
-            // The device has no AAC encoder, so the codec stays CameraX's choice.
+            if (Recorder.getSupportedAudioMimeTypes().contains(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+                builder.setAudioMimeType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            }
+        } catch (RuntimeException error) {
+            // The codec list would not be read, which leaves the codec to CameraX.
+            Log.w(TAG, "Unable to read which sound CameraX can encode", error);
         }
         return builder;
     }
