@@ -366,6 +366,80 @@ public class StreamSessionTest {
         assertTrue(carriesTheStream());
     }
 
+    /**
+     * A picture asked for as a stream comes, while the session is rebuilt to carry it, waits for
+     * that session rather than being refused, as one does after a format change. Detections
+     * coming on rebuild the session this way.
+     */
+    @Test
+    public void aPictureAskedForAsAStreamComesWaitsForItsSession() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.attachSurface(stream);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        offerThePicture();
+
+        assertFalse("the picture should not have been refused", failed.get());
+        assertEquals(output, captured.get());
+        assertTrue("it was taken beside the stream", carriesTheStream());
+    }
+
+    /** The same as a stream goes, as detections turning off rebuild the session without it. */
+    @Test
+    public void aPictureAskedForAsAStreamGoesWaitsForItsSession() {
+        openWithStream();
+
+        module.detachSurface(stream);
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        offerThePicture();
+
+        assertFalse("the picture should not have been refused", failed.get());
+        assertEquals(output, captured.get());
+        assertFalse(activeSession() instanceof StreamSession);
+    }
+
+    /**
+     * A recording started as a stream goes starts: the session the stream's going asked for
+     * gives way to the recording's, rather than replacing it once the outgoing session closes.
+     */
+    @Test
+    public void aRecordingStartedAsAStreamGoesStarts() {
+        openWithStream();
+
+        module.detachSurface(stream);
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+
+        Camera2Module.Session recording = activeSession();
+        assertTrue("the recording's session should be the one built, found " + recording,
+                recording instanceof VideoSession);
+        assertFalse("without the stream", recording.getSurfaces().contains(stream.surface));
+        assertTrue(module.isRecording());
+        assertEquals(0, videoFailures.get());
+    }
+
+    /** The same as a stream comes: the recording starts, and carries the stream. */
+    @Test
+    public void aRecordingStartedAsAStreamComesStartsAndCarriesIt() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.attachSurface(stream);
+        module.startRecording(video);
+        FakeCamera2.idleMainLooper();
+
+        Camera2Module.Session recording = activeSession();
+        assertTrue("the recording's session should be the one built, found " + recording,
+                recording instanceof VideoSession);
+        assertTrue("and it carries the stream",
+                recording.getSurfaces().contains(stream.surface));
+        assertTrue(module.isRecording());
+        assertEquals(0, videoFailures.get());
+    }
+
     /** A stream the camera will not carry at all is let go, and the camera goes on without it. */
     @Test
     public void aStreamTheCameraRefusesIsLetGo() {
@@ -377,6 +451,15 @@ public class StreamSessionTest {
                 2, ShadowRefusingCameraDevice.getRefusals());
         assertFalse(activeSession() instanceof StreamSession);
         assertTrue(activeSession() instanceof PictureSession);
+    }
+
+    /** Writes the picture the still's reader is waiting for. */
+    private void offerThePicture() {
+        ImageReader jpeg = ShadowInjectableImageReader.latestReader(ImageFormat.JPEG);
+        assertNotNull("the still is written by a reader of its own", jpeg);
+        ShadowInjectableImageReader.offerImage(jpeg, FakeImage.jpeg(1920, 1080, JPEG_BYTES));
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
     }
 
     private void openWithStream() {

@@ -854,6 +854,13 @@ public class Camera2Module extends ICameraModule {
     private Session mRegisteringSession;
 
     /**
+     * The session {@link #setSession} builds once the one before it has closed, or null. Any
+     * session asked for meanwhile takes its place.
+     */
+    @Nullable
+    private Session mNextSession;
+
+    /**
      * The currently active session. See {@link PictureSession} and {@link VideoSession}.
      */
     @Nullable
@@ -1174,6 +1181,10 @@ public class Camera2Module extends ICameraModule {
     }
 
     private void setSession(Session requested) {
+        // A session asked for now is newer than one still waiting for the session before it to
+        // close: a recording started as a stream comes or goes, say, outranks the session the
+        // stream asked for.
+        mNextSession = null;
         if (!mIsOpen || mCameraDevice == null) {
             if (DEBUG) Log.w(TAG, "Cannot start a session without an open CameraDevice");
             closeSession(requested);
@@ -1224,7 +1235,14 @@ public class Camera2Module extends ICameraModule {
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                mHandler.post(() -> setSession(session));
+                mNextSession = session;
+                mHandler.post(() -> {
+                    if (mNextSession != session) {
+                        closeSession(session);
+                        return;
+                    }
+                    setSession(session);
+                });
                 return;
             }
 
@@ -3031,6 +3049,15 @@ public class Camera2Module extends ICameraModule {
         mHandler.postDelayed(mPendingPictureTimeout, PENDING_PICTURE_TIMEOUT_MILLIS);
     }
 
+    /**
+     * Whether a session is on its way and none is configured: the camera is configuring it, or it
+     * waits for the one before it to close. Nothing can be captured until it is configured.
+     */
+    private boolean isSessionComing() {
+        return mIsOpen && mCameraDevice != null && mCaptureSession == null
+                && (mRegisteringSession != null || mNextSession != null);
+    }
+
     /** Takes the picture that was waiting for this session, if there was one. */
     private void capturePendingPicture() {
         File file = mPendingPictureFile;
@@ -3588,8 +3615,9 @@ public class Camera2Module extends ICameraModule {
         // A format change rebuilds the session, as a renderer coming or going does, and the camera
         // configures the new one on its own schedule, so a caller who sets a format and takes a
         // picture on the next line arrives before the session that can honour it exists. It waits
-        // rather than failing for a reason the caller cannot see.
-        if (mAwaitingStillSession) {
+        // rather than failing for a reason the caller cannot see, as it does for any session on
+        // its way, such as one rebuilt for a stream coming or going.
+        if (mAwaitingStillSession || isSessionComing()) {
             awaitSessionThenCapture(file);
             return;
         }
@@ -3612,7 +3640,8 @@ public class Camera2Module extends ICameraModule {
     @Override
     protected void startBurst(@NonNull Burst burst) {
         // A burst waits for the session a new format needs, as takePicture does.
-        if (mAwaitingStillSession && mPendingBurst == null && mPendingPictureFile == null) {
+        if ((mAwaitingStillSession || isSessionComing())
+                && mPendingBurst == null && mPendingPictureFile == null) {
             awaitSessionThenBurst(burst);
             return;
         }

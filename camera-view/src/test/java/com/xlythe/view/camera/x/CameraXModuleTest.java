@@ -154,6 +154,111 @@ public final class CameraXModuleTest {
                 Arrays.asList(preview, still), refused);
     }
 
+    /**
+     * A recording beside frame analysis, on a camera that holds everything, asks the camera once:
+     * each answer takes CameraX tens of milliseconds, and the recording waits for the bind.
+     */
+    @Test
+    public void aRecordingACameraHoldsWholeAsksItOnce() {
+        UseCase preview = new Preview.Builder().build();
+        // Stands in for the recording, which only has to be one of the use cases.
+        UseCase recording = new ImageAnalysis.Builder().build();
+        UseCase still = new ImageCapture.Builder().build();
+        UseCase analysis = new ImageAnalysis.Builder().build();
+        List<List<UseCase>> asked = new ArrayList<>();
+        List<UseCase> useCases = new ArrayList<>(Arrays.asList(preview, recording, still));
+
+        CameraXModule.RecordingFit fit = CameraXModule.fitBesideRecording(useCases, still,
+                analysis, null, new CameraXModule.AskedOnce(set -> {
+                    asked.add(new ArrayList<>(set));
+                    return true;
+                }));
+
+        assertTrue(fit.still);
+        assertTrue(fit.streamAnalysis);
+        assertEquals(Arrays.asList(preview, recording, still, analysis), useCases);
+        assertEquals("asked once, about everything",
+                Collections.singletonList(Arrays.asList(preview, recording, still, analysis)),
+                asked);
+    }
+
+    /** A camera that can't hold the analysis beside the recording keeps the still, as before. */
+    @Test
+    public void aRecordingKeepsItsStillOverTheAnalysis() {
+        UseCase preview = new Preview.Builder().build();
+        // Stands in for the recording, which only has to be one of the use cases.
+        UseCase recording = new ImageAnalysis.Builder().build();
+        UseCase still = new ImageCapture.Builder().build();
+        UseCase analysis = new ImageAnalysis.Builder().build();
+        List<List<UseCase>> asked = new ArrayList<>();
+        List<UseCase> useCases = new ArrayList<>(Arrays.asList(preview, recording, still));
+
+        CameraXModule.RecordingFit fit = CameraXModule.fitBesideRecording(useCases, still,
+                analysis, null, new CameraXModule.AskedOnce(set -> {
+                    asked.add(new ArrayList<>(set));
+                    return set.size() <= 3;
+                }));
+
+        assertTrue(fit.still);
+        assertFalse("the frames pause for the recording", fit.streamAnalysis);
+        assertEquals(Arrays.asList(preview, recording, still), useCases);
+        assertEquals("each set asked about once", 2, asked.size());
+    }
+
+    /**
+     * A camera that can't hold a still beside the recording records without it, and the
+     * analysis joins where it fits there.
+     */
+    @Test
+    public void aRecordingWithoutRoomForAStillKeepsTheAnalysis() {
+        UseCase preview = new Preview.Builder().build();
+        // Stands in for the recording, which only has to be one of the use cases.
+        UseCase recording = new ImageAnalysis.Builder().build();
+        UseCase still = new ImageCapture.Builder().build();
+        UseCase analysis = new ImageAnalysis.Builder().build();
+        List<UseCase> useCases = new ArrayList<>(Arrays.asList(preview, recording, still));
+
+        CameraXModule.RecordingFit fit = CameraXModule.fitBesideRecording(useCases, still,
+                analysis, null, new CameraXModule.AskedOnce(set -> !set.contains(still)));
+
+        assertFalse(fit.still);
+        assertTrue(fit.streamAnalysis);
+        assertEquals(Arrays.asList(preview, recording, analysis), useCases);
+    }
+
+    /**
+     * The module's own analysis, the barcode scanner's, is asked about with the still once, not
+     * again on its own, and gives way last.
+     */
+    @Test
+    public void theScannersAnalysisIsAskedAboutOnceBesideARecording() {
+        UseCase preview = new Preview.Builder().build();
+        // Stands in for the recording, which only has to be one of the use cases.
+        UseCase recording = new ImageAnalysis.Builder().build();
+        UseCase still = new ImageCapture.Builder().build();
+        UseCase scanner = new ImageAnalysis.Builder().build();
+        List<List<UseCase>> asked = new ArrayList<>();
+        List<UseCase> held = new ArrayList<>(Arrays.asList(preview, recording, still, scanner));
+
+        CameraXModule.RecordingFit fit = CameraXModule.fitBesideRecording(held, still, null,
+                scanner, new CameraXModule.AskedOnce(set -> {
+                    asked.add(new ArrayList<>(set));
+                    return true;
+                }));
+
+        assertTrue(fit.still);
+        assertTrue(fit.imageAnalysis);
+        assertEquals(1, asked.size());
+
+        List<UseCase> tight = new ArrayList<>(Arrays.asList(preview, recording, still, scanner));
+        fit = CameraXModule.fitBesideRecording(tight, still, null, scanner,
+                new CameraXModule.AskedOnce(set -> set.size() <= 2));
+        assertFalse(fit.still);
+        assertFalse(fit.imageAnalysis);
+        assertEquals("the recording keeps its preview", Arrays.asList(preview, recording),
+                tight);
+    }
+
     /** A frame stream as a backend sees it, reading frames in one format. */
     private static final class FakeFrames implements FrameStream.FrameSurfaceProvider {
         /** The format its frames are read in. */

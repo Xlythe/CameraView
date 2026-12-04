@@ -144,6 +144,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -3325,11 +3326,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 streamPreviews.clear();
             }
 
+            // Each set of use cases is asked about once: an answer takes CameraX tens of
+            // milliseconds, about 45 on a Pixel 6 Pro, and a recording starts only once its bind
+            // is done.
+            Combinations camera = new AskedOnce(useCases -> cameraInfo.isSessionConfigSupported(
+                    createSessionConfig(useCases)));
+
             // An HDR viewfinder is worth less than any of the outputs, so where the camera cannot
             // stream one beside them it is the part that gives way: the preview is left
             // unspecified, which matches whatever the outputs settle on.
-            if (hdrPreviewRange != null
-                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+            if (hdrPreviewRange != null && !camera.holds(requested)) {
                 Log.d(TAG, "This camera cannot stream an HDR preview beside its other outputs");
                 hdrPreviewRange = null;
                 requested.removeAll(streamPreviews.values());
@@ -3343,40 +3349,29 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // as well. Asked for more than it can hold, the bind fails and takes the analysis
             // with it, so the still is the part that gives way, as it does to a recording.
             if ((imageAnalysis != null || streamAnalyzing) && !streamPreviews.isEmpty()
-                    && !mBesideOthers
-                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
+                    && !mBesideOthers && !camera.holds(requested)) {
                 Log.d(TAG, "This camera cannot take a picture while it analyzes a stream");
                 requested.remove(imageCapture);
                 imageCapture = null;
             }
 
-            // Not every camera can hold a preview, a recording and a still at once. Asked for one
-            // that cannot, the bind fails and the recording is lost with it, so the still is the
-            // part that gives way.
-            if (mVideoCapture != null && imageCapture != null && !mBesideOthers
-                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
-                Log.d(TAG, "This camera cannot take a picture while recording");
-                requested.remove(imageCapture);
-                imageCapture = null;
-            }
-            // Frame analysis joins a recording only where the camera holds it beside everything
-            // the recording has without it, so it never costs the recording its still. Where it
-            // does not fit, frames pause until the recording ends.
-            if (streamAnalysis != null && mVideoCapture != null
-                    && !joinsRecording(requested, streamAnalysis.useCase,
-                            useCases -> cameraInfo.isSessionConfigSupported(
-                                    createSessionConfig(useCases)))) {
-                Log.d(TAG, "This camera cannot analyze frames while recording");
-                streamAnalysis.stop();
-                streamAnalysis = null;
-            }
-            // Without the still, a camera that still cannot hold a recording beside the analysis
-            // records without it, as recordings did before the analysis could stay.
-            if (mVideoCapture != null && imageAnalysis != null
-                    && !cameraInfo.isSessionConfigSupported(createSessionConfig(requested))) {
-                Log.d(TAG, "This camera cannot analyze frames while recording");
-                requested.remove(imageAnalysis);
-                imageAnalysis = null;
+            if (mVideoCapture != null) {
+                RecordingFit fit = fitBesideRecording(requested, imageCapture,
+                        streamAnalysis == null ? null : streamAnalysis.useCase, imageAnalysis,
+                        camera);
+                if (imageCapture != null && !fit.still) {
+                    Log.d(TAG, "This camera cannot take a picture while recording");
+                    imageCapture = null;
+                }
+                if (streamAnalysis != null && !fit.streamAnalysis) {
+                    Log.d(TAG, "This camera cannot analyze frames while recording");
+                    streamAnalysis.stop();
+                    streamAnalysis = null;
+                }
+                if (imageAnalysis != null && !fit.imageAnalysis) {
+                    Log.d(TAG, "This camera cannot analyze frames while recording");
+                    imageAnalysis = null;
+                }
             }
             mSnapshotWhileRecording = mVideoCapture != null
                     ? imageCapture != null
@@ -4649,6 +4644,87 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     interface Combinations {
         /** Whether the camera holds these use cases together. */
         boolean holds(@NonNull List<UseCase> useCases);
+    }
+
+    /** Asks a camera about each set of use cases once, and answers again from what it said. */
+    @VisibleForTesting
+    static final class AskedOnce implements Combinations {
+        /** The camera asked. */
+        @NonNull private final Combinations mCamera;
+        /** What it said of each set asked about. */
+        @NonNull private final Map<Set<UseCase>, Boolean> mAnswers = new HashMap<>();
+
+        AskedOnce(@NonNull Combinations camera) {
+            mCamera = camera;
+        }
+
+        @Override
+        public boolean holds(@NonNull List<UseCase> useCases) {
+            Set<UseCase> set = new HashSet<>(useCases);
+            Boolean answer = mAnswers.get(set);
+            if (answer == null) {
+                answer = mCamera.holds(useCases);
+                mAnswers.put(set, answer);
+            }
+            return answer;
+        }
+    }
+
+    /** What a recording's bind keeps beside the preview and the recording. */
+    @VisibleForTesting
+    static final class RecordingFit {
+        /** Whether the still is kept. */
+        final boolean still;
+        /** Whether frame analysis joins the recording. */
+        final boolean streamAnalysis;
+        /** Whether the module's own analysis is kept. */
+        final boolean imageAnalysis;
+
+        RecordingFit(boolean still, boolean streamAnalysis, boolean imageAnalysis) {
+            this.still = still;
+            this.streamAnalysis = streamAnalysis;
+            this.imageAnalysis = imageAnalysis;
+        }
+    }
+
+    /**
+     * Fits the outputs a recording binds beside it to what the camera holds, taking out of
+     * {@code useCases} any it doesn't.
+     *
+     * <p>Not every camera holds a preview, a recording and a still at once, and asked for more
+     * than it holds, the bind fails and the recording with it, so the still gives way. Frame
+     * analysis joins only where the camera holds it beside everything the recording has without
+     * it, so it never costs the recording its still; where it doesn't fit, frames pause until the
+     * recording ends. The module's own analysis gives way last, as recordings were before it
+     * could stay. Everything at once is asked about first, so that a camera holding it all, as
+     * most do, is asked once.</p>
+     *
+     * @param useCases what the recording binds, the recording and the still among them
+     * @param still the still, or null for none
+     * @param streamAnalysis frame analysis's use case, not yet in {@code useCases}, or null
+     * @param imageAnalysis the module's own analysis, in {@code useCases}, or null
+     */
+    @VisibleForTesting
+    @NonNull
+    static RecordingFit fitBesideRecording(@NonNull List<UseCase> useCases,
+            @Nullable UseCase still, @Nullable UseCase streamAnalysis,
+            @Nullable UseCase imageAnalysis, @NonNull Combinations camera) {
+        boolean joined = streamAnalysis != null
+                && joinsRecording(useCases, streamAnalysis, camera);
+        boolean keepsStill = still != null;
+        if (keepsStill && !camera.holds(useCases)) {
+            useCases.remove(still);
+            keepsStill = false;
+        }
+        if (streamAnalysis != null && !joined) {
+            joined = joinsRecording(useCases, streamAnalysis, camera);
+        }
+        boolean keepsAnalysis = imageAnalysis != null;
+        if (keepsAnalysis && !camera.holds(useCases)) {
+            useCases.remove(imageAnalysis);
+            keepsAnalysis = false;
+        }
+        return new RecordingFit(keepsStill, joined, keepsAnalysis);
     }
 
     /**
