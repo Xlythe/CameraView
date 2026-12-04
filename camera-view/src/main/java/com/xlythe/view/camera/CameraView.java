@@ -2232,7 +2232,7 @@ public class CameraView extends FrameLayout {
                 mCameraModule.pause();
             }
 
-            mCameraModule.takePicture(file);
+            mCameraModule.requestPicture(file);
         } finally {
             mPictureRequests.end(request);
         }
