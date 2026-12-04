@@ -367,6 +367,8 @@ public final class TextRecognitionDeviceTest {
         float down;
         /** How high, on average, each matched word is on the screen. */
         float height;
+        /** Each matched word, with how far its left and right edges are from the screen's. */
+        final StringBuilder edges = new StringBuilder();
         /** What was read live, and from the screen. */
         String read = "";
 
@@ -374,8 +376,8 @@ public final class TextRecognitionDeviceTest {
         public String toString() {
             return matched + " of " + live + " live words read from the preview too, edges off by "
                     + Math.round(left) + " and " + Math.round(right) + " across, "
-                    + Math.round(down) + " down, words " + Math.round(height) + " high; misplaced: "
-                    + misplaced + "; " + read;
+                    + Math.round(down) + " down, words " + Math.round(height) + " high ("
+                    + edges + "); misplaced: " + misplaced + "; " + read;
         }
     }
 
@@ -476,6 +478,9 @@ public final class TextRecognitionDeviceTest {
             placement.right += (now.right - was.right - placement.right) / placement.matched;
             placement.down += (now.centerY() - was.centerY() - placement.down) / placement.matched;
             placement.height += (height(twin) - placement.height) / placement.matched;
+            placement.edges.append(placement.edges.length() == 0 ? "" : ", ")
+                    .append(word.getText()).append(' ').append(Math.round(now.left - was.left))
+                    .append('/').append(Math.round(now.right - was.right));
             // On its line, and over its word: ML Kit puts a word's ends a little differently in
             // a camera frame than in a sharper screenshot, so across each word only has to
             // overlap, and their ends have to agree on average.
