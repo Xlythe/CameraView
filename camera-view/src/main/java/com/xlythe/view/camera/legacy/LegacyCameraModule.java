@@ -696,6 +696,25 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /**
+     * Turns the preview with the device by the camera's display orientation, which was set as it
+     * opened, then re-aims it as a layout pass does. The old API takes a new display orientation
+     * while it previews, so the camera stays open.
+     */
+    @MainThread
+    @Override
+    public void onDeviceTurned() {
+        Camera camera = mCamera;
+        if (camera != null) {
+            try {
+                camera.setDisplayOrientation(getRelativeCameraOrientation());
+            } catch (RuntimeException e) {
+                Log.w(TAG, "The camera would not turn its preview with the device", e);
+            }
+        }
+        onLayoutChanged();
+    }
+
     @Override
     public void onLayoutChanged() {
         if (mPreviewSize == null) {

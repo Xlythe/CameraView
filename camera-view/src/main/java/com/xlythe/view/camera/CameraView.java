@@ -689,6 +689,13 @@ public class CameraView extends FrameLayout {
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
 
+    /**
+     * Hears the device's screen turn while the view is attached, from API 17, so the preview
+     * turns with it where no layout pass says so; null below API 17. Typed loosely so that older
+     * releases never load a class that names the API 17 listener.
+     */
+    @Nullable private Object mRotationWatcher;
+
     @Nullable
     private OnCameraStateChangedListener mOnCameraStateChangedListener;
 
@@ -4386,8 +4393,36 @@ public class CameraView extends FrameLayout {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (Build.VERSION.SDK_INT >= 17) {
+            if (mRotationWatcher == null) {
+                mRotationWatcher = new RotationWatcher(getContext(), this::onDeviceTurned);
+            }
+            ((RotationWatcher) mRotationWatcher).start(mHandler);
+        }
+    }
+
+    /**
+     * Turns the preview with the device's screen, without closing the camera: the same re-aim a
+     * layout pass makes, plus whatever the backend fixed when it opened, such as the old camera
+     * API's display orientation. A quarter turn also changes the view's size, and the layout pass
+     * that follows settles that as any resize.
+     */
+    @MainThread
+    private void onDeviceTurned() {
+        if (!isOpen()) {
+            return;
+        }
+        mCameraModule.onDeviceTurned();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        if (Build.VERSION.SDK_INT >= 17 && mRotationWatcher != null) {
+            ((RotationWatcher) mRotationWatcher).stop();
+        }
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);

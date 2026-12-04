@@ -2,16 +2,10 @@ package com.xlythe.compose.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.graphics.Matrix
-import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
-import android.hardware.display.DisplayManager
-import android.hardware.display.DisplayManager.DisplayListener
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
@@ -1937,48 +1931,11 @@ private fun CameraImpl(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
-        // Listen to Display changes
-        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        val displayListener = object : DisplayListener {
-            var lastKnownWidth: Int = -1
-            var lastKnownHeight: Int = -1
-            var lastKnownRotation: Int = -1
-
-            override fun onDisplayAdded(displayId: Int) {}
-
-            override fun onDisplayRemoved(displayId: Int) {}
-
-            @SuppressLint("WrongConstant", "MissingPermission")
-            override fun onDisplayChanged(displayId: Int) {
-                if (cameraView.display?.displayId != displayId) {
-                    return
-                }
-
-                val display = cameraView.display ?: return
-                val displaySize = Point()
-                @Suppress("DEPRECATION")
-                display.getRealSize(displaySize)
-                val width = displaySize.x
-                val height = displaySize.y
-                if (lastKnownWidth == width && lastKnownHeight == height && lastKnownRotation == display.rotation) {
-                    return
-                }
-
-                lastKnownWidth = width
-                lastKnownHeight = height
-                lastKnownRotation = display.rotation
-
-                if (cameraView.isOpen) {
-                    cameraView.close()
-                    cameraView.open()
-                }
-            }
-        }
-        displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        // A rotation is the view's own to follow: it turns the preview without closing the camera,
+        // and a recreated activity brings a new view with the same settings.
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            displayManager.unregisterDisplayListener(displayListener)
 
             val sparseArray = SparseArray<Parcelable>()
             cameraView.saveHierarchyState(sparseArray)
