@@ -184,22 +184,36 @@ public class LinearCorrectionsTest {
                 list(opcode(5, 0, listed)))), true));
     }
 
+    /** Asserts the records start with the fixture's three MapPolynomials, one a plane. */
+    private static void assertFixturesPolynomials(List<float[]> records) {
+        double[] cubes = {0.21276654427988909, 0.489477237824575, 0.3488960918606908};
+        for (int plane = 0; plane < 3; plane++) {
+            float[] record = records.get(plane);
+            assertEquals(CfaRaws.CORRECT_POLYNOMIAL, (int) record[0]);
+            assertEquals(plane, record[1], 0);
+            assertEquals(1, record[2], 0);
+            assertEquals(cubes[plane], record[6], 1e-7);
+        }
+    }
+
     @Test
     public void opcodeList3IsKeptInOrder() throws IOException {
+        // The fixture's own OpcodeList2 comes first, its polynomials carried by the corrections.
         List<float[]> records = records(recipe(JxlDngFiles.linearWith(entry(LIST_3, list(
                 vignette(0, 0.3, 0.5, 0.5), warp(3), vignette(1, 0.2, 0.4, 0.6)))), true)
                 .corrections);
-        assertEquals(3, records.size());
-        assertEquals(CfaRaws.CORRECT_VIGNETTE, (int) records.get(0)[0]);
-        assertEquals(0.3f, records.get(0)[1], 1e-7);
-        assertEquals(CfaRaws.CORRECT_WARP, (int) records.get(1)[0]);
-        assertEquals(1.002f, records.get(1)[13], 1e-6);
-        assertEquals(CfaRaws.CORRECT_VIGNETTE, (int) records.get(2)[0]);
+        assertEquals(6, records.size());
+        assertFixturesPolynomials(records);
+        assertEquals(CfaRaws.CORRECT_VIGNETTE, (int) records.get(3)[0]);
+        assertEquals(0.3f, records.get(3)[1], 1e-7);
+        assertEquals(CfaRaws.CORRECT_WARP, (int) records.get(4)[0]);
+        assertEquals(1.002f, records.get(4)[13], 1e-6);
+        assertEquals(CfaRaws.CORRECT_VIGNETTE, (int) records.get(5)[0]);
         records = records(recipe(JxlDngFiles.linearWith(entry(LIST_3, list(
                 warp2(1, 0, 0.9, false)))), true).corrections);
-        assertEquals(1, records.size());
-        assertEquals(CfaRaws.CORRECT_WARP_2, (int) records.get(0)[0]);
-        assertEquals(0.9f, records.get(0)[19], 1e-7);
+        assertEquals(4, records.size());
+        assertEquals(CfaRaws.CORRECT_WARP_2, (int) records.get(3)[0]);
+        assertEquals(0.9f, records.get(3)[19], 1e-7);
         // A second warp may not be followed, and may not be skipped here.
         assertThrows(IOException.class, () -> recipe(JxlDngFiles.linearWith(entry(LIST_3,
                 list(warp(1), warp2(1, 0, 1, false)))), true));
@@ -209,8 +223,9 @@ public class LinearCorrectionsTest {
     public void interleavingIsCorrectedOrRefused() throws IOException {
         byte[] bytes = JxlDngFiles.linearWith(shortEntry(50975, 2), shortEntry(52547, 3));
         List<float[]> records = records(recipe(bytes, true).corrections);
-        assertEquals(1, records.size());
+        assertEquals(4, records.size());
         assertArrayEquals(new float[] {CfaRaws.CORRECT_INTERLEAVE, 2, 3}, records.get(0), 0);
+        assertFixturesPolynomials(records.subList(1, 4));
         // Without an add-on that corrects, interleaved samples would be laid out scrambled.
         assertThrows(IOException.class, () -> recipe(bytes, false));
     }
