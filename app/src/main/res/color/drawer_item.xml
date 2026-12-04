@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A drawer item: the accent where it's the screen shown, the theme's text colour elsewhere. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/app_accent" android:state_checked="true" />
+    <item android:color="?android:attr/textColorPrimary" />
+</selector>
