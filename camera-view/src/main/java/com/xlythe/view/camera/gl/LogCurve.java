@@ -18,7 +18,7 @@ import java.util.Locale;
  * <p>A camera's HLG stream is taken back to scene light with BT.2100's inverse OETF and scaled
  * so that SDR's white is 1, as {@link HdrToneMap} scales it, which puts an 18% grey card at
  * 0.18. That is the reflectance the curve encodes: 18% grey at about 0.488, SDR's white at
- * about 0.693, and HLG's peak at about 0.73, with a quadratic toe below 1% so the shadows keep
+ * about 0.694, and HLG's peak at about 0.73, with a quadratic toe below 1% so the shadows keep
  * their noise rather than crushing it. The primaries stay BT.2020's, the camera's own, so no
  * colour is moved.</p>
  *
@@ -85,6 +85,10 @@ public final class LogCurve {
             + "  return vec3(reflectanceToLog(r.r), reflectanceToLog(r.g),"
             + " reflectanceToLog(r.b));\n"
             + "}\n";
+
+    /** The look {@link #look} builds once; it never changes. */
+    @VisibleForTesting
+    static Look sLook;
 
     private LogCurve() {}
 
@@ -189,8 +193,4 @@ public final class LogCurve {
         }
         return sLook;
     }
-
-    /** The look, once built; it never changes. */
-    @VisibleForTesting
-    static Look sLook;
 }
