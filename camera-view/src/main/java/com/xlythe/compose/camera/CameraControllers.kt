@@ -13,6 +13,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.VideoStream
@@ -84,6 +85,17 @@ internal class HoistedCameraController : CameraController {
 
     override fun stopBurst() {
         target("stopBurst")?.stopBurst()
+    }
+
+    override fun takeBracket(bracket: Bracket, onImageSaved: (uri: Uri, step: Float) -> Unit,
+            onFinished: (count: Int) -> Unit) {
+        target("takeBracket")?.takeBracket(bracket, onImageSaved, onFinished) ?: onFinished(0)
+    }
+
+    override fun takeBracket(directory: File, bracket: Bracket,
+            onImageCaptured: (file: File, step: Float) -> Unit, onFinished: (count: Int) -> Unit) {
+        target("takeBracket")?.takeBracket(directory, bracket, onImageCaptured, onFinished)
+            ?: onFinished(0)
     }
 
     override fun cancelCapture() {

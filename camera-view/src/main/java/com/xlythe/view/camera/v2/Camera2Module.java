@@ -2810,6 +2810,16 @@ public class Camera2Module extends ICameraModule {
                 : exposure.withinFrame(maxFrameNanos, isos.getUpper());
     }
 
+    @Override
+    public int getMeteredIso() {
+        return mMeteredIso;
+    }
+
+    @Override
+    public long getMeteredExposureTimeNanos() {
+        return mMeteredTimeNanos;
+    }
+
     /**
      * Reads a frame's result: what the camera's own metering chose, while it chooses, for working
      * out an exposure with one half fixed, and the readings for the view.
