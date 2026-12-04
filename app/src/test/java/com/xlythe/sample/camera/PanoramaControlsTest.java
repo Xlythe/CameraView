@@ -67,6 +67,11 @@ public class PanoramaControlsTest {
         photosphere.setChecked(true);
         assertReads("Panorama, not chosen", panorama, behind);
         assertReads("Photosphere, chosen", photosphere, behind);
+
+        // A sweep holds the modes, as the screen does while one runs; the one running still reads.
+        panorama.setEnabled(false);
+        photosphere.setEnabled(false);
+        assertReads("Photosphere, chosen, during a sweep", photosphere, behind);
     }
 
     /** Asserts a button's text reads against its own fill, laid over what's behind it. */
