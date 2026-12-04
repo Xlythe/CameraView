@@ -67,6 +67,21 @@ public class LightLineTest {
     }
 
     @Test
+    public void severalRunsAreDrawnAsOneLightWithNothingBetweenThem() {
+        LightLine line = new LightLine(context, new Palette(context));
+        Bitmap drawn = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        // Two short lines on one row, with a gap between them.
+        fill(line, new float[] {10, 50, 20, 50, 30, 50, 70, 50, 80, 50, 90, 50}, 1f);
+
+        line.drawRuns(new Canvas(drawn), new int[] {3, 6}, 2, 4f, 12f, 1f);
+
+        assertEquals("the first is drawn", 255, Color.alpha(drawn.getPixel(20, 50)));
+        assertEquals("and the second", 255, Color.alpha(drawn.getPixel(80, 50)));
+        assertTrue("but not joined: " + Integer.toHexString(drawn.getPixel(50, 50)),
+                Color.alpha(drawn.getPixel(50, 50)) < 128);
+    }
+
+    @Test
     public void roomGrowsForALongerLine() {
         LightLine line = new LightLine(context, new Palette(context));
         float[] before = line.points();
