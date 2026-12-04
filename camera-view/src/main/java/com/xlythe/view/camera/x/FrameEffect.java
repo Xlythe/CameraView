@@ -23,6 +23,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -77,9 +78,27 @@ final class FrameEffect extends CameraEffect {
             @Nullable FrameRenderer renderer,
             @Nullable CameraTextureProvider textureProvider,
             @NonNull Consumer<Throwable> errorListener) {
+        return create(targets, executor, renderer, textureProvider, false /* hdrInputAllowed */,
+                errorListener);
+    }
+
+    /**
+     * {@link #create}, with the context made able to draw an HLG camera stream where it can: for
+     * one of the library's own renderers, on Android 14 and up, asked for only while HDR is.
+     */
+    @Nullable
+    @MainThread
+    static FrameEffect create(
+            int targets,
+            @NonNull Executor executor,
+            @Nullable FrameRenderer renderer,
+            @Nullable CameraTextureProvider textureProvider,
+            boolean hdrInputAllowed,
+            @NonNull Consumer<Throwable> errorListener) {
         FrameRenderThread renderThread = new FrameRenderThread("CameraViewFrameRenderer");
         renderThread.setCameraTextureProvider(textureProvider);
         renderThread.setFrameRenderer(renderer);
+        renderThread.setHdrInputAllowed(hdrInputAllowed);
         if (!renderThread.start()) {
             return null;
         }
@@ -134,6 +153,32 @@ final class FrameEffect extends CameraEffect {
      */
     boolean usesTextureFrom(@Nullable CameraTextureProvider provider) {
         return mTextureProvider == provider;
+    }
+
+    /** Whether the context was made to draw an HLG stream, which is fixed once it is made. */
+    @MainThread
+    boolean isHdrInputAllowed() {
+        return mProcessor.mRenderThread.isHdrInputAllowed();
+    }
+
+    /**
+     * Whether this effect draws an HLG camera stream into an HLG output: its context came up with
+     * OpenGL ES 3.0, a GPU that samples raw Y'CbCr, and EGL's 10-bit HLG windows.
+     */
+    @MainThread
+    boolean drawsHlg() {
+        FrameRenderThread renderThread = mProcessor.mRenderThread;
+        return renderThread.isHdrInputReady() && renderThread.canDrawHlgOutput();
+    }
+
+    /**
+     * Whether the output CameraX asks for next is HLG: the camera streams HLG into the effect for
+     * an HLG preview or recording, and the one output shared by both is drawn in HLG to match. Set
+     * before each bind, since the output is asked for as the use cases bind.
+     */
+    @MainThread
+    void setHlgOutput(boolean hlg) {
+        mProcessor.mHlgOutput = hlg;
     }
 
     /**
@@ -234,6 +279,9 @@ final class FrameEffect extends CameraEffect {
         /** Whether the effect has been released, after which new surfaces are refused. */
         private boolean mReleased;
 
+        /** Whether outputs are drawn in HLG, as the bind they come from asked. Main thread only. */
+        private boolean mHlgOutput;
+
         private Processor(@NonNull FrameRenderThread renderThread, @NonNull Executor executor) {
             mRenderThread = renderThread;
             mExecutor = executor;
@@ -283,7 +331,8 @@ final class FrameEffect extends CameraEffect {
             // which is the intent: where the frame sits is CameraX's answer, not ours.
             mRenderThread.addOutput(output, surface, size, size, GlMath.ScaleType.FILL_CENTER,
                     (surfaceTextureMatrix, into) ->
-                            output.updateTransformMatrix(into, surfaceTextureMatrix));
+                            output.updateTransformMatrix(into, surfaceTextureMatrix),
+                    mHlgOutput ? HdrEglSurface.HLG : HdrEglSurface.NONE);
         }
 
         @MainThread

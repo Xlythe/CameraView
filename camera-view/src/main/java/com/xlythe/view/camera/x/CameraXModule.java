@@ -119,6 +119,8 @@ import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.OpenCameras;
@@ -392,6 +394,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** The GL effect every frame passes through, while a caller has asked for one. */
     @Nullable private FrameEffect mFrameEffect;
+    /**
+     * An effect replaced by one made for another HDR setting, whose context could or couldn't
+     * draw HLG; let go after the next unbind, once CameraX has stopped drawing into it.
+     */
+    @Nullable private FrameEffect mRetiredFrameEffect;
     /**
      * The lenses, front or back, that would not bind a motion photo's preview beside the others,
      * so they are not asked again while this module lives.
@@ -2747,7 +2754,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
             if (cameraInfo != null) {
-                videoBuilder.setDynamicRange(selectedDynamicRange(cameraInfo));
+                videoBuilder.setDynamicRange(recordingRange(cameraInfo));
                 if (isStabilizationEnabled()
                         && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
                     videoBuilder.setVideoStabilizationEnabled(true);
@@ -3247,8 +3254,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Log.w(TAG, "CameraX could not preflight the requested streaming combination");
                 }
             }
+            // The range the recording was built with, which through an effect can be SDR where
+            // the camera's own would be HDR.
             boolean tenBit = hdrPreviewRange != null || (mVideoCapture != null
-                    && selectedDynamicRange(cameraInfo).getEncoding() != DynamicRange.ENCODING_SDR);
+                    && mVideoCapture.getDynamicRange().getEncoding()
+                            != DynamicRange.ENCODING_SDR);
             CameraView.ColorSpace colorSpace = sessionColorSpace(cameraInfo, tenBit);
             unbindCurrentUseCases();
             CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
@@ -3259,6 +3269,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
             // still drawing into, and before binding, because the group carries the effect.
             CameraEffect effect = reconcileFrameEffect(drawing);
+            if (mFrameEffect != null) {
+                // The camera streams HLG into the effect for an HLG preview or recording, and the
+                // one output the two share is drawn in HLG to match.
+                mFrameEffect.setHlgOutput(effect != null && ((hdrPreviewRange != null
+                        && hdrPreviewRange.getEncoding() == DynamicRange.ENCODING_HLG)
+                        || (mVideoCapture != null && mVideoCapture.getDynamicRange().getEncoding()
+                                == DynamicRange.ENCODING_HLG)));
+            }
             Camera camera;
             try {
                 camera = bindAtomically(selector, requested, effect, colorSpace);
@@ -3673,7 +3691,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraTextureProvider textureProvider = getCameraTextureProvider();
         if (renderer == null && textureProvider == null) return;
         mFrameEffect = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, renderer,
-                textureProvider, this::onFrameEffectFailed);
+                textureProvider, effectCouldDrawHdr(), this::onFrameEffectFailed);
         if (mFrameEffect == null) {
             // The renderer logged why. The camera goes on being bound without an effect, which is
             // a camera that works and an effect that does not, rather than no camera at all.
@@ -3727,15 +3745,96 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             return false;
         }
+        retireFrameEffectForHdr();
         ensureFrameEffect();
         return mFrameEffect != null;
     }
 
     /**
+     * Sets the effect aside for a new one where it was made for another HDR setting: whether its
+     * context can draw HLG is fixed as it starts. The old one is let go after the unbind.
+     */
+    @MainThread
+    private void retireFrameEffectForHdr() {
+        FrameEffect effect = mFrameEffect;
+        if (effect == null || mRetiredFrameEffect != null
+                || effect.isHdrInputAllowed() == effectCouldDrawHdr()) {
+            return;
+        }
+        mRetiredFrameEffect = effect;
+        mFrameEffect = null;
+    }
+
+    /**
+     * Whether an effect made now could draw the camera's HLG stream: HDR is wanted, on Android 14
+     * or later where EGL makes HLG windows, and the frames are drawn by one of the library's own
+     * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
+     * caller's, is drawn from SDR frames as it always has been. As on Camera2.
+     */
+    @MainThread
+    private boolean effectCouldDrawHdr() {
+        return Build.VERSION.SDK_INT >= 34
+                && getDynamicRange() == CameraView.DynamicRange.HDR
+                && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * Whether frames drawn through the effect are HLG: HDR is wanted, the effect came up able to
+     * draw HLG into an HLG output, and this camera streams HLG10. Otherwise they're SDR, the
+     * preview and the recording alike, as they always were.
+     */
+    @MainThread
+    private boolean drawsHlgThroughEffect(@NonNull CameraInfo cameraInfo) {
+        FrameEffect effect = mFrameEffect;
+        return effect != null && drawnRange(getDynamicRange() == CameraView.DynamicRange.HDR,
+                effect.drawsHlg(), streamsHlg(cameraInfo)) == DynamicRange.HLG_10_BIT;
+    }
+
+    /**
+     * The range frames drawn through an effect are streamed and drawn in: HLG10 where HDR is
+     * wanted, the effect draws HLG and the camera streams it; SDR otherwise. An effect draws HLG
+     * only, so a camera whose HDR is PQ alone draws SDR through it.
+     */
+    @NonNull
+    static DynamicRange drawnRange(boolean hdrWanted, boolean effectDrawsHlg,
+            boolean cameraStreamsHlg) {
+        return hdrWanted && effectDrawsHlg && cameraStreamsHlg
+                ? DynamicRange.HLG_10_BIT : DynamicRange.SDR;
+    }
+
+    /** Whether this camera streams HLG10. */
+    private static boolean streamsHlg(@NonNull CameraInfo cameraInfo) {
+        return cameraInfo.querySupportedDynamicRanges(
+                Collections.singleton(DynamicRange.HLG_10_BIT)).contains(DynamicRange.HLG_10_BIT);
+    }
+
+    /**
+     * The range a recording is made in: through an effect, the range frames are drawn in, so a
+     * recording is HDR through one of the library's renderers only where it can be drawn HLG and
+     * SDR otherwise; without one, the HDR range this camera and the recorder share, as before.
+     */
+    @MainThread
+    @NonNull
+    private DynamicRange recordingRange(@NonNull CameraInfo cameraInfo) {
+        if (!isDrawingFrames()) {
+            return selectedDynamicRange(cameraInfo);
+        }
+        return drawsHlgThroughEffect(cameraInfo) ? DynamicRange.HLG_10_BIT : DynamicRange.SDR;
+    }
+
+    /**
      * The effect to bind with, letting it go when the bind does not draw frames, so that the bind
-     * is the one that would have happened had nobody asked for an effect.
+     * is the one that would have happened had nobody asked for an effect. An effect set aside for
+     * another HDR setting is let go here too, after the unbind.
      */
     @Nullable private CameraEffect reconcileFrameEffect(boolean drawing) {
+        FrameEffect retired = mRetiredFrameEffect;
+        mRetiredFrameEffect = null;
+        if (retired != null) {
+            retired.release();
+        }
         if (drawing) {
             return mFrameEffect;
         }
@@ -3756,6 +3855,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void releaseFrameEffect() {
+        FrameEffect retired = mRetiredFrameEffect;
+        mRetiredFrameEffect = null;
+        if (retired != null) {
+            retired.release();
+        }
         FrameEffect effect = mFrameEffect;
         if (effect == null) return;
         mFrameEffect = null;
@@ -3827,9 +3931,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
-        // Frames drawn through GL are 8-bit by the time they reach the view.
-        if (!getHdrStreams().isAvailable()
-                || getFrameRenderer() != null || getCameraTextureProvider() != null) {
+        if (getFrameRenderer() != null || getCameraTextureProvider() != null) {
+            return drawnPreviewRange(cameraInfo);
+        }
+        if (!getHdrStreams().isAvailable()) {
             return null;
         }
         if (getDynamicRange() == CameraView.DynamicRange.HDR) {
@@ -3846,11 +3951,33 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return null;
     }
 
+    /**
+     * The range of a preview drawn through the effect: HLG10 where the effect draws HLG and the
+     * HLG is worth having, on a display that shows HDR or beside an HLG recording, which shares
+     * the effect's one output with the preview; otherwise left unspecified, which is SDR as
+     * frames drawn through GL always were. Brings the effect up to ask it.
+     */
+    @MainThread
+    @Nullable private DynamicRange drawnPreviewRange(@NonNull CameraInfo cameraInfo) {
+        if (!canBindFrameEffect(!mSurfaceProviders.isEmpty())) {
+            return null;
+        }
+        retireFrameEffectForHdr();
+        ensureFrameEffect();
+        if (!drawsHlgThroughEffect(cameraInfo)) {
+            return null;
+        }
+        return getHdrStreams().isAvailable() || mVideoCapture != null
+                ? DynamicRange.HLG_10_BIT : null;
+    }
+
     @Override public boolean isHdrPreviewSupported() {
         Camera camera = mActiveCamera;
-        if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
-                || !getHdrStreams().isAvailable()) {
+        if (Build.VERSION.SDK_INT < 33 || camera == null || !getHdrStreams().isAvailable()) {
             return false;
+        }
+        if (isDrawingFrames()) {
+            return drawsHlgThroughEffect(camera.getCameraInfo());
         }
         for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(
                 Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT))) {
