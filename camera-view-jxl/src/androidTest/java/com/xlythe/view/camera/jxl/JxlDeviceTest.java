@@ -976,8 +976,10 @@ public class JxlDeviceTest {
      * stored interleaved, and all at once; and the CFA fixture with a vignette and with a
      * WarpRectilinear2. Each develops with its corrections at 1/1 and 1/2, kept losslessly for
      * the host's reference with what an add-on that doesn't correct shows; regions develop exactly
-     * as that part of the whole; the interleaved raw is the original exactly, and the shaded ones
-     * the original but for rounding.
+     * as that part of the whole. The interleaved raw is exactly the same samples stored plainly
+     * (the warped file's, its warp skipped), and the shaded ones the original but for rounding:
+     * the original's tiles are lossy, decoded as floats, and the test files hold them as 16-bit
+     * integers.
      */
     @Test
     public void correctedLinearRawsDevelopAsTheyShould() throws IOException {
@@ -989,6 +991,8 @@ public class JxlDeviceTest {
         Bitmap plain = LinearRawProbe.develop(original, 1);
         int[][] anywhere = {{0, 0, 300, 300}, {340, 340, 720, 700}, {1001, 603, 2048, 1365}};
         int[][] onTheGrid = {{0, 0, 512, 512}, {1024, 512, 2048, 1365}, {512, 256, 1536, 1024}};
+        Bitmap sameSamples = TiledRawProbe.developLinearUncorrected(
+                new File(input, "linear-warp.dng"), 1);
         for (String kind : new String[] {"gain", "vignette", "warp", "warp2", "interleave",
                 "all"}) {
             File dng = new File(input, "linear-" + kind + ".dng");
@@ -1025,9 +1029,12 @@ public class JxlDeviceTest {
             }
             report.append('\n');
             if (kind.equals("interleave")) {
-                assertEquals("interleaved, largest difference", 0, (int) difference[1]);
+                double[] same = difference(corrected, sameSamples);
+                report.append("  from the same samples stored plainly, largest ")
+                        .append((int) same[1]).append('\n');
+                assertEquals("interleaved, largest difference", 0, (int) same[1]);
             }
-            if (kind.equals("gain") || kind.equals("vignette")) {
+            if (kind.equals("gain") || kind.equals("vignette") || kind.equals("interleave")) {
                 assertTrue(kind + ", largest " + difference[1], difference[1] <= 2);
             }
         }
