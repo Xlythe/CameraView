@@ -641,6 +641,9 @@ public class LegacyCameraModule extends ICameraModule {
         }
         // A close while a picture finishes takes back the open that was waiting for it.
         mOpenAfterPicture = false;
+        // The next camera starts with none of the subject's areas.
+        mFocusModeBeforeSubject = null;
+        mSubjectFocusRunning = false;
         if (mCamera != null) {
             // Frames already queued for the preview callback are still handled after release(),
             // and for a callback set without buffers the camera re-arms it on each one, which
@@ -1153,6 +1156,16 @@ public class LegacyCameraModule extends ICameraModule {
         return mVideoRecorder != null;
     }
 
+    /**
+     * The focus mode the camera had before a subject was followed, put back once it is let go,
+     * or null while no subject holds the camera's areas.
+     */
+    @Nullable
+    private String mFocusModeBeforeSubject;
+
+    /** Whether the subject's autofocus pass is running, on a camera without continuous focus. */
+    private boolean mSubjectFocusRunning;
+
     @Override
     public void focus(Rect focus, Rect metering) {
         if (DEBUG) {
@@ -1197,6 +1210,95 @@ public class LegacyCameraModule extends ICameraModule {
         }
         List<String> modes = mCamera.getParameters().getSupportedFocusModes();
         return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+    }
+
+    /** Frames come from the preview callback, and the subject needs an area to focus or meter. */
+    @Override
+    public boolean isSubjectTrackingSupported() {
+        if (mCamera == null) {
+            return false;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            return parameters.getMaxNumFocusAreas() > 0 || parameters.getMaxNumMeteringAreas() > 0;
+        } catch (RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Unable to ask whether this camera can follow a subject", e);
+            return false;
+        }
+    }
+
+    /**
+     * Focuses and meters on the subject's area. Continuous focus follows an area by itself, so it
+     * is used where the camera has it; otherwise each new area gets an autofocus pass, one at a
+     * time, so that a moving subject does not keep cancelling the last before it lands.
+     */
+    @MainThread
+    @Override
+    protected void setSubjectArea(@Nullable Rect area) {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (area == null) {
+                if (mFocusModeBeforeSubject == null) {
+                    return;
+                }
+                mCamera.cancelAutoFocus();
+                mSubjectFocusRunning = false;
+                parameters.setFocusMode(mFocusModeBeforeSubject);
+                mFocusModeBeforeSubject = null;
+                if (parameters.getMaxNumFocusAreas() > 0) {
+                    parameters.setFocusAreas(null);
+                }
+                if (parameters.getMaxNumMeteringAreas() > 0) {
+                    parameters.setMeteringAreas(null);
+                }
+                mCamera.setParameters(parameters);
+                return;
+            }
+
+            if (mFocusModeBeforeSubject == null) {
+                mFocusModeBeforeSubject = parameters.getFocusMode();
+                String mode = subjectFocusMode(parameters.getSupportedFocusModes());
+                if (mode != null) {
+                    parameters.setFocusMode(mode);
+                }
+            }
+            List<Camera.Area> areas = Collections.singletonList(new Camera.Area(area, 1000));
+            if (parameters.getMaxNumFocusAreas() > 0) {
+                parameters.setFocusAreas(areas);
+            }
+            if (parameters.getMaxNumMeteringAreas() > 0) {
+                parameters.setMeteringAreas(areas);
+            }
+            mCamera.setParameters(parameters);
+            if (Camera.Parameters.FOCUS_MODE_AUTO.equals(parameters.getFocusMode())
+                    && !mSubjectFocusRunning) {
+                mSubjectFocusRunning = true;
+                mCamera.autoFocus((success, camera) -> mSubjectFocusRunning = false);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to move the subject's area", e);
+        }
+    }
+
+    /** The focus mode that follows a subject best: continuous where the camera has it. */
+    @Nullable
+    static String subjectFocusMode(@Nullable List<String> supported) {
+        if (supported == null) {
+            return null;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+            return Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+            return Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO;
+        }
+        if (supported.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+            return Camera.Parameters.FOCUS_MODE_AUTO;
+        }
+        return null;
     }
 
     @Override
