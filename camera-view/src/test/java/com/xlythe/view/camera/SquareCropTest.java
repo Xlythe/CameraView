@@ -22,8 +22,10 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLog;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 
 /** The centre-square crop a 1:1 picture is made with. */
@@ -85,6 +87,22 @@ public class SquareCropTest {
         assertTrue("the centre is what is left", Color.green(edge) > Color.red(edge));
         assertFalse("nothing is left beside it",
                 new File(file.getParentFile(), "square-" + file.getName()).exists());
+    }
+
+    /** A picture another reader still has open is cropped all the same. */
+    @Test
+    public void aPictureOpenElsewhereIsStillCropped() throws IOException {
+        File file = jpeg(400, 300);
+
+        try (InputStream reader = new FileInputStream(file)) {
+            assertTrue(SquareCrop.crop(file, 90));
+        }
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        assertEquals(300, bounds.outWidth);
+        assertEquals(300, bounds.outHeight);
     }
 
     @Test

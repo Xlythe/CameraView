@@ -191,9 +191,18 @@ final class SquareCrop {
         if (cropped.renameTo(file)) {
             return;
         }
-        // Where a rename cannot replace a file, as on some filesystems, it is made room for.
-        if (!file.delete() || !cropped.renameTo(file)) {
-            throw new IOException("Could not replace " + file + " with its square");
+        // Where a rename cannot replace a file, as on some filesystems, the square is written over
+        // it. Deleting it first could fail to free its name while another process has it open.
+        try (InputStream in = new FileInputStream(cropped);
+                OutputStream out = new FileOutputStream(file)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+        }
+        if (!cropped.delete()) {
+            cropped.deleteOnExit();
         }
     }
 }
