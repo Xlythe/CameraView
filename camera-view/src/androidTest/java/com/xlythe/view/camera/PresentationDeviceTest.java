@@ -6,13 +6,16 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import android.Manifest;
+import android.app.ActivityOptions;
 import android.app.Presentation;
 import android.app.UiAutomation;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
+import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Log;
@@ -21,6 +24,7 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -145,8 +149,14 @@ public final class PresentationDeviceTest {
      */
     private void assertUprightOnTheTv(int orientation, int degrees) throws Exception {
         awaitPresentationDisplay();
+        // On the device's own screen: a second display that can host tasks would otherwise be
+        // offered the activity, and the device's rotation would never be asked of it.
+        Intent intent = new Intent(InstrumentationRegistry.getInstrumentation().getTargetContext(),
+                CameraTestActivity.class);
+        Bundle options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+                .toBundle();
         try (ActivityScenario<CameraTestActivity> scenario =
-                     ActivityScenario.launch(CameraTestActivity.class)) {
+                     ActivityScenario.launch(intent, options)) {
             // Turning the activity may make it again; the scenario follows the new one.
             scenario.onActivity(activity -> activity.setRequestedOrientation(orientation));
             awaitDeviceRotation(degrees);
@@ -169,7 +179,7 @@ public final class PresentationDeviceTest {
                 });
                 mPresentation.setContentView(camera, new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mPresentation.show();
+                showOnTheTv(mPresentation);
                 view.set(camera);
             });
             CameraView camera = view.get();
@@ -199,6 +209,25 @@ public final class PresentationDeviceTest {
                 assertTrue("held sideways, the picture is landscape", upright[0] > upright[1]);
             }
             DeviceState.onMain(camera::close);
+        }
+    }
+
+    /**
+     * Shows the presentation, trying again for a few seconds where the window manager hasn't yet
+     * made room for a display the display manager already lists.
+     */
+    private static void showOnTheTv(@NonNull Presentation presentation) {
+        long deadline = SystemClock.elapsedRealtime() + 5_000;
+        while (true) {
+            try {
+                presentation.show();
+                return;
+            } catch (WindowManager.InvalidDisplayException notYet) {
+                if (SystemClock.elapsedRealtime() > deadline) {
+                    throw notYet;
+                }
+                SystemClock.sleep(250);
+            }
         }
     }
 
