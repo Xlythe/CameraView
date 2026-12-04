@@ -188,8 +188,8 @@ public final class TimeLapse {
         if (slot <= mLastSlot) {
             return SKIP;
         }
-        if (mLimitNanos > 0 && slot * mFrameNanos >= mLimitNanos) {
-            // Kept, it would play past the maximum duration.
+        if (mLimitNanos > 0 && (slot + 1) * mFrameNanos > mLimitNanos) {
+            // Kept, it would still be showing when the maximum duration is up.
             return SKIP;
         }
         mLastSlot = slot;
