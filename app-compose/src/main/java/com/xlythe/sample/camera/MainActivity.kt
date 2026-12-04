@@ -297,8 +297,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
-        // Codes and documents are noticed while framing, and offered as a chip.
-        detections = Suggestion.BARCODE or Suggestion.DOCUMENT
+        // Codes, documents and the text on them are noticed while framing, and offered as chips.
+        detections = Suggestion.BARCODE or Suggestion.DOCUMENT or Suggestion.TEXT
     }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state

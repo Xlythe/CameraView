@@ -17,7 +17,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Receipt
@@ -48,11 +51,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.Suggestion
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextEntities
+import com.xlythe.view.camera.text.TextEntity
+import com.xlythe.view.camera.text.TextIntents
 
 /**
  * What the camera noticed while framing, shown as phone cameras show it: an outline on each
- * code or page, and a chip offering the first code's action, or the first page's. [onScan]
- * takes a picture for a document, which the viewer can then crop square.
+ * code, page or text, and chips offering the two most useful actions: a code's, then joining
+ * the Wi-Fi network a sticker names or adding a business card as a contact, then scanning a page,
+ * then copying text. [onScan] takes a picture for a document, which the viewer can then crop
+ * square.
  */
 @Composable
 fun SuggestionOverlay(suggestions: List<Suggestion>, onScan: () -> Unit,
@@ -71,35 +80,34 @@ fun SuggestionOverlay(suggestions: List<Suggestion>, onScan: () -> Unit,
                 drawPath(path, outline, style = Stroke(width = 3.dp.toPx()))
             }
         }
-        // The chip offers the first code, whose action is the most specific, or else the first
-        // page; it changes without flicker, since the stream only says something new when
+        // The chips change without flicker, since the stream only says something new when
         // something comes, goes or moves.
-        val first = suggestions.firstOrNull { it.kind == Suggestion.BARCODE }
-            ?: suggestions.firstOrNull()
         AnimatedContent(
-            targetState = first?.let { actionFor(context, it, onScan) },
+            targetState = actionsFor(context, suggestions, onScan).take(2),
             transitionSpec = {
                 (fadeIn() + slideInVertically { it / 2 }) togetherWith
                     (fadeOut() + slideOutVertically { it / 2 })
             },
-            contentKey = { it?.label },
+            contentKey = { actions -> actions.map { it.label } },
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
             label = "suggestion"
-        ) { action ->
-            if (action != null) {
-                AssistChip(
-                    onClick = action.run,
-                    label = {
-                        Text(action.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 260.dp))
-                    },
-                    leadingIcon = { Icon(action.icon, contentDescription = null) },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        labelColor = MaterialTheme.colorScheme.onSurface,
-                        leadingIconContentColor = MaterialTheme.colorScheme.primary
+        ) { actions ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (action in actions) {
+                    AssistChip(
+                        onClick = action.run,
+                        label = {
+                            Text(action.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp))
+                        },
+                        leadingIcon = { Icon(action.icon, contentDescription = null) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            leadingIconContentColor = MaterialTheme.colorScheme.primary
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -108,8 +116,45 @@ fun SuggestionOverlay(suggestions: List<Suggestion>, onScan: () -> Unit,
 /** What the chip says and does for one suggestion. */
 data class SuggestedAction(val label: String, val icon: ImageVector, val run: () -> Unit)
 
-/** The action a suggestion offers: open what a code holds, or scan a document. */
+/**
+ * The actions what's in view offers, the most useful first: a code's, whose is the most
+ * specific; a Wi-Fi network's or a business card's; a page's; then text to copy. Two that say the
+ * same are one.
+ */
+fun actionsFor(context: Context, suggestions: List<Suggestion>,
+        onScan: () -> Unit): List<SuggestedAction> =
+    suggestions.sortedBy { rank(it) }.map { actionFor(context, it, onScan) }.distinctBy { it.label }
+
+/** Where a suggestion's action goes among the chips, lowest first. */
+private fun rank(suggestion: Suggestion): Int = when (suggestion.kind) {
+    Suggestion.BARCODE -> 0
+    Suggestion.TEXT -> if (suggestion.wifiNetwork != null ||
+        suggestion.documentType == Suggestion.DOCUMENT_CARD) 1 else 3
+    else -> 2
+}
+
+/**
+ * The action a suggestion offers: open what a code holds, scan a document, or join the network
+ * text names, add the card it's on as a contact, or copy it.
+ */
 fun actionFor(context: Context, suggestion: Suggestion, onScan: () -> Unit): SuggestedAction {
+    if (suggestion.kind == Suggestion.TEXT) {
+        val text = suggestion.text ?: return copyAction(context, "")
+        val wifi = suggestion.wifiNetwork
+        return when {
+            wifi != null -> SuggestedAction("Join ${wifi.ssid}", Icons.Default.Wifi) {
+                start(context, wifi.createJoinIntent())
+            }
+            suggestion.documentType == Suggestion.DOCUMENT_CARD ->
+                SuggestedAction("Add contact", Icons.Default.PersonAdd) {
+                    addContact(context, text)
+                }
+            else -> SuggestedAction("Copy text", Icons.Default.ContentCopy) {
+                copy(context, text.text)
+                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     if (suggestion.kind == Suggestion.DOCUMENT) {
         return when (suggestion.documentType) {
             Suggestion.DOCUMENT_RECEIPT ->
@@ -169,6 +214,23 @@ private fun copyAction(context: Context, text: String) =
         copy(context, text)
         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
     }
+
+/**
+ * Opens a new contact filled in from a business card. Where the app adds ML Kit's entity
+ * extraction, it finds the card's numbers and addresses, the first time downloading its model
+ * for the language. Without it, the card's lines still give the name and the notes.
+ */
+private fun addContact(context: Context, card: RecognizedText) {
+    TextEntities.extract(card.text, object : TextEntities.Callback {
+        override fun onEntitiesFound(entities: List<TextEntity>) {
+            start(context, TextIntents.newContact(card, entities, null))
+        }
+
+        override fun onFailure() {
+            start(context, TextIntents.newContact(card, emptyList(), null))
+        }
+    })
+}
 
 private fun copy(context: Context, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
