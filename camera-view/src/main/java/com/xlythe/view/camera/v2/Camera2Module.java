@@ -53,6 +53,7 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
@@ -869,6 +870,12 @@ public class Camera2Module extends ICameraModule {
 
     /** Whether a focus request is still waiting on the camera to report what came of it. */
     private boolean mIsFocusPending;
+
+    /** The ISO the camera's own metering last chose, or 0 before it has. Main thread. */
+    private int mMeteredIso;
+
+    /** The exposure time it last chose, in nanoseconds, or 0 before it has. Main thread. */
+    private long mMeteredTimeNanos;
 
     /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
@@ -2749,6 +2756,134 @@ public class Camera2Module extends ICameraModule {
     Integer getRequestedExposureCompensation() {
         Range<Integer> range = exposureCompensationRange(getCameraCharacteristics());
         return range == null ? null : range.clamp(getExposureCompensation());
+    }
+
+    /** MANUAL_SENSOR is what takes an ISO, an exposure time and a frame duration of the app's. */
+    @MainThread
+    @Override
+    public boolean isManualExposureSupported() {
+        if (mCameraDevice == null) {
+            return false;
+        }
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        int[] capabilities = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (capabilities != null) {
+            for (int capability : capabilities) {
+                if (capability
+                        == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @MainThread
+    @Override
+    public int getMinIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public int getMaxIso() {
+        Range<Integer> range = isoRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    @MainThread
+    @Override
+    public long getMinExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        return range == null ? 0 : range.getLower();
+    }
+
+    @MainThread
+    @Override
+    public long getMaxExposureTimeNanos() {
+        Range<Long> range = exposureTimeRange();
+        return range == null ? 0 : range.getUpper();
+    }
+
+    /** The ISOs the active camera takes, or null where it takes none of the app's. */
+    @Nullable
+    private Range<Integer> isoRange() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return characteristics == null || !isManualExposureSupported() ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+    }
+
+    /** The exposure times the active camera takes, or null where it takes none of the app's. */
+    @Nullable
+    private Range<Long> exposureTimeRange() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return characteristics == null || !isManualExposureSupported() ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+    }
+
+    @MainThread
+    @Override
+    protected void onManualExposureChanged() {
+        if (mCameraDevice != null) {
+            reissueRepeatingRequest("the manual exposure");
+        }
+    }
+
+    /**
+     * The ISO and exposure time to ask for, or null to leave exposure to the camera.
+     *
+     * @param maxFrameNanos the longest a frame of the request may be exposed, or 0 for a
+     *     picture, which takes as long as the app asked
+     */
+    @Nullable
+    ManualExposure manualExposure(long maxFrameNanos) {
+        Range<Integer> isos = isoRange();
+        Range<Long> times = exposureTimeRange();
+        if (!isExposureManual() || isos == null || times == null) {
+            return null;
+        }
+        Integer index = getRequestedExposureCompensation();
+        float compensation = index == null ? 0f : index * getExposureCompensationStep();
+        ManualExposure exposure = ManualExposure.of(getIso(), getExposureTimeNanos(),
+                mMeteredIso, mMeteredTimeNanos, compensation, isos.getLower(), isos.getUpper(),
+                times.getLower(), times.getUpper());
+        return exposure == null || maxFrameNanos <= 0 ? exposure
+                : exposure.withinFrame(maxFrameNanos, isos.getUpper());
+    }
+
+    /**
+     * Reads a frame's result: what the camera's own metering chose, while it chooses, for working
+     * out an exposure with one half fixed, and the readings for the view.
+     */
+    @MainThread
+    void onFrameResult(@NonNull CaptureResult result) {
+        Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (!isExposureManual() && iso != null && time != null) {
+            mMeteredIso = iso;
+            mMeteredTimeNanos = time;
+        }
+        if (!wantsReadings()) {
+            return;
+        }
+        Float focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
+        Integer temperature = Build.VERSION.SDK_INT >= 36
+                ? result.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE) : null;
+        onCaptureReadings(iso == null ? 0 : iso, time == null ? 0 : time,
+                focus == null ? Float.NaN : focus, temperature == null ? 0 : temperature);
+    }
+
+    @MainThread
+    @Override
+    public void onReadingsWanted() {
+        reissueRepeatingRequest("readings");
+    }
+
+    /** Whether the repeating request needs each frame's result for metering or readings. */
+    boolean wantsFrameResults() {
+        return wantsReadings() || (mCameraDevice != null && isManualExposureSupported());
     }
 
     /** Holds the index to the range of the camera now configured, for one set before it was. */
