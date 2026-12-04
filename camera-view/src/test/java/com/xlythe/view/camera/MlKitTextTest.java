@@ -1,4 +1,4 @@
-package com.xlythe.view.camera.text;
+package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -11,6 +11,8 @@ import android.graphics.Point;
 import android.graphics.Rect;
 
 import com.google.mlkit.vision.text.Text;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.RecognizedTextAccess;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -74,7 +76,7 @@ public class MlKitTextTest {
         assertArrayEquals(new float[] {120, 0, 220, 0, 220, 40, 120, 40},
                 mappedWorld.getCornerPoints(), TOLERANCE);
         assertEquals("each word knows where it sits in its line", "Hello world",
-                mappedLine.textBetween(0, 1));
+                RecognizedTextAccess.textBetween(mappedLine, 0, 1));
     }
 
     /** The same word twice on a line is found twice, each after the last. */
@@ -95,8 +97,8 @@ public class MlKitTextTest {
         RecognizedText.Line mapped =
                 MlKitText.map(text, new Matrix()).getBlocks().get(0).getLines().get(0);
 
-        assertEquals("no", mapped.textBetween(1, 1));
-        assertEquals("no no", mapped.textBetween(0, 1));
+        assertEquals("no", RecognizedTextAccess.textBetween(mapped, 1, 1));
+        assertEquals("no no", RecognizedTextAccess.textBetween(mapped, 0, 1));
     }
 
     @Test
