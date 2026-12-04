@@ -395,6 +395,7 @@ public final class FacePropDeviceTest {
             CameraView camera = held.get();
             assertNotNull(camera);
             DeviceState.turnTheFlashOff(camera);
+            DeviceState.onMain(() -> camera.setShutterSoundEnabled(false));
             try {
                 action.run(scenario, camera);
             } finally {

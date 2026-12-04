@@ -16,6 +16,7 @@ import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
@@ -135,7 +136,8 @@ final class FaceMaskPainter {
             }
         }
         FaceProp prop = mask.getProp();
-        if (prop != null && !prop.getTexture().isRecycled()) {
+        // Faces are only found from API 21, so a prop is never asked for below it.
+        if (Build.VERSION.SDK_INT >= 21 && prop != null && !prop.getTexture().isRecycled()) {
             paintProp(canvas, prop, faces, uprightWidth, uprightHeight, filter);
         }
     }
@@ -149,6 +151,7 @@ final class FaceMaskPainter {
      * face's clear whatever of it they cover. The layer then goes over the picture.</p>
      */
     @VisibleForTesting
+    @RequiresApi(21)
     static void paintProp(@NonNull Canvas canvas, @NonNull FaceProp prop,
             @NonNull TrackedFaces faces, int uprightWidth, int uprightHeight,
             @Nullable ColorFilter filter) {
