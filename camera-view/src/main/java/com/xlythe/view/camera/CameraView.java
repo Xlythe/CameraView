@@ -67,6 +67,8 @@ import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.viewer.MediaListener;
@@ -825,6 +827,11 @@ public class CameraView extends FrameLayout {
     private BarcodeScanner mBarcodeScanner;
     /** Whether the active backend owns a native barcode analysis use case. */
     private boolean mUsingModuleBarcodeScanner;
+    /** The text recogniser reading frames from a stream, or null. */
+    @Nullable
+    private TextScanner mTextScanner;
+    /** Whether the active backend recognises text in an analysis use case of its own. */
+    private boolean mUsingModuleTextRecognizer;
     /** The listener the barcode scanner was entered with, told when a code is chosen. */
     @Nullable
     private BarcodeDetectorListener mBarcodeListener;
@@ -2130,6 +2137,7 @@ public class CameraView extends FrameLayout {
         stopPanorama();
         stopBurst();
         exitBarcodeScanner();
+        exitTextRecognizer();
         stopFrameAnalysis();
         mSubjectTracking.release();
         mLocationTracker.stop();
@@ -2895,6 +2903,10 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Barcodes cannot be scanned while the background is being replaced");
             return false;
         }
+        if (isRecognizingText()) {
+            Log.w(TAG, "Barcodes cannot be scanned while text is being recognised");
+            return false;
+        }
         if (mFaceMask != null) {
             Log.w(TAG, "Barcodes cannot be scanned while a face mask is shown");
             return false;
@@ -2942,6 +2954,107 @@ public class CameraView extends FrameLayout {
         return true;
     }
 
+    /** Told what text the camera can see, as often as the model keeps up. */
+    public interface TextRecognitionListener {
+        /**
+         * The text in the newest frame read, with its corners in this view's coordinates, so it
+         * can be drawn over the preview or handed to a {@link
+         * com.xlythe.view.camera.text.TextSelectionView} laid over it. Empty when there is none.
+         * Called on the main thread.
+         */
+        @MainThread
+        void onTextRecognized(@NonNull RecognizedText text);
+    }
+
+    /**
+     * Starts recognising the text the camera can see, on the device, until
+     * {@link #exitTextRecognizer()}.
+     *
+     * @param script which model to read with. Each is an optional dependency the app includes:
+     *     see {@link TextRecognizer}.
+     * @return whether recognition started. False below API 21, while the background is being
+     *     replaced, barcodes are being scanned or a face mask is shown, when the app does not
+     *     include the script's model, or when the model is not available on this device.
+     * @throws IllegalStateException if the camera is not open, text is already being recognised,
+     *     or the camera's frames are going to a panorama
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.CAMERA)
+    public boolean enterTextRecognizer(@NonNull TextRecognitionListener listener,
+            @TextRecognizer.Script int script) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before recognising text");
+        }
+        if (isRecognizingText()) {
+            throw new IllegalStateException("Text recognition cannot be started twice");
+        }
+        if (mPanoramaSession != null) {
+            throw new IllegalStateException("The camera's frames are going to a panorama");
+        }
+        if (mReplacingBackground || mBarcodeScanner != null || mUsingModuleBarcodeScanner) {
+            Log.w(TAG, "Text cannot be recognised while the frames are being segmented or"
+                    + " scanned for barcodes");
+            return false;
+        }
+        if (mFaceMask != null) {
+            Log.w(TAG, "Text cannot be recognised while a face mask is shown");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 21 || !TextRecognizer.isAvailable(script)) {
+            Log.w(TAG, "Text recognition needs API 21 and the script's ML Kit model");
+            return false;
+        }
+        if (postedToMainThread("enterTextRecognizer",
+                () -> enterTextRecognizer(listener, script))) {
+            return true;
+        }
+        mUsingModuleTextRecognizer = mCameraModule.startTextRecognizer(listener, script);
+        if (mUsingModuleTextRecognizer) {
+            return true;
+        }
+        TextScanner scanner;
+        try {
+            scanner = new TextScanner(this, listener, script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model, and it throws rather than
+            // returning anything when ML Kit was never initialised.
+            Log.w(TAG, "Text recognition is unavailable on this device", error);
+            return false;
+        }
+        if (mCameraModule.isFrameAnalysisSupported()) {
+            scanner.startFrames(mCameraModule.getCanvas());
+        } else if (!scanner.startPreviewFrames(mCameraModule)) {
+            // The original camera API hands its frames over directly, as a sweep reads them.
+            Log.w(TAG, "The " + getBackend() + " backend cannot hand frames to a recogniser");
+            scanner.stop();
+            return false;
+        }
+        mTextScanner = scanner;
+        return true;
+    }
+
+    /** Stops recognising text. */
+    @MainThread
+    public void exitTextRecognizer() {
+        if (postedToMainThread("exitTextRecognizer", () -> exitTextRecognizer())) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 21 && mTextScanner != null) {
+            mTextScanner.stop();
+            mTextScanner = null;
+        }
+        if (mUsingModuleTextRecognizer) {
+            mCameraModule.stopTextRecognizer();
+            mUsingModuleTextRecognizer = false;
+        }
+    }
+
+    /** Whether text is being recognised. */
+    @MainThread
+    public boolean isRecognizingText() {
+        return mTextScanner != null || mUsingModuleTextRecognizer;
+    }
+
     /** Receives which parts of each frame are the subject, as often as the segmenter manages. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public interface SegmentationListener {
@@ -2959,8 +3072,8 @@ public class CameraView extends FrameLayout {
      * instead.</p>
      *
      * @return whether it started. Returns false, changing nothing, while
-     *     {@link #startFrameAnalysis frame analysis} or the barcode scanner is running, since it
-     *     reads the same frames. False also where frames cannot be drawn, which
+     *     {@link #startFrameAnalysis frame analysis}, the barcode scanner or text recognition is
+     *     running, since it reads the same frames. False also where frames cannot be drawn, which
      *     {@link #isFrameEffectSupported()} says in advance, when the app does not include ML
      *     Kit's {@code com.google.mlkit:segmentation-selfie}, or when its model is not available
      *     on this device.
@@ -3068,10 +3181,11 @@ public class CameraView extends FrameLayout {
      * @param mask the mask to paint, or null to clear the one shown
      * @return whether the mask is now as asked: true once null clears it. Returns false,
      *     changing nothing, while {@link #startFrameAnalysis frame analysis}, the barcode scanner,
-     *     a sweep or a background replacement is running, since they read the same frames. False
-     *     also where frames cannot be drawn, which {@link #isFrameEffectSupported()} says in
-     *     advance; below API 24; when the app does not include MediaPipe's
-     *     {@code com.google.mediapipe:tasks-vision}; and when the mask's model is missing.
+     *     text recognition, a sweep or a background replacement is running, since they read the
+     *     same frames. False also where frames cannot be drawn, which
+     *     {@link #isFrameEffectSupported()} says in advance; below API 24; when the app does not
+     *     include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when the mask's model
+     *     is missing.
      * @throws IllegalStateException if a mask is given while the camera is not open
      */
     @MainThread
@@ -3221,10 +3335,10 @@ public class CameraView extends FrameLayout {
         }
     }
 
-    /** Whether frame analysis, the barcode scanner or a sweep is reading frames. */
+    /** Whether frame analysis, the barcode scanner, text recognition or a sweep reads frames. */
     boolean isReadingFrames() {
         return mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
-                || mPanoramaSession != null;
+                || isRecognizingText() || mPanoramaSession != null;
     }
 
     @MainThread
@@ -3532,7 +3646,8 @@ public class CameraView extends FrameLayout {
      *     camera that does not publish its angle of view, before API 19, and while the background
      *     is being replaced.
      * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
-     *     camera's frames are already going to a barcode scanner, a frame analyzer or a recording
+     *     camera's frames are already going to a barcode scanner, text recognition, a frame
+     *     analyzer or a recording
      */
     @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -3555,7 +3670,7 @@ public class CameraView extends FrameLayout {
             throw new IllegalStateException("A panorama cannot be started twice");
         }
         if (mFrameStream != null || mBarcodeScanner != null || mUsingModuleBarcodeScanner
-                || isRecording()) {
+                || isRecognizingText() || isRecording()) {
             throw new IllegalStateException("The camera's frames are already in use");
         }
         if (mReplacingBackground) {

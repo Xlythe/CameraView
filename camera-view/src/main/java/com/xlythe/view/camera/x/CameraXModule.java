@@ -119,6 +119,7 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
+import com.xlythe.view.camera.CameraXTextAnalyzer;
 import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
@@ -140,6 +141,7 @@ import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
 import com.xlythe.view.camera.stream.RenderedMotionInput;
 import com.xlythe.view.camera.stream.VideoRecorder;
+import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
@@ -2262,6 +2264,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     private void startBarcodeScannerOnMainThread(@NonNull CameraXBarcodeAnalyzer analyzer) {
         startFrameAnalyzerOnMainThread(analyzer, "Barcode");
+    }
+
+    @Override protected boolean startTextRecognizer(
+            CameraView.TextRecognitionListener listener, @TextRecognizer.Script int script) {
+        if (listener == null) throw new NullPointerException("listener cannot be null");
+        CameraXTextAnalyzer analyzer;
+        try {
+            analyzer = new CameraXTextAnalyzer(listener, mMainExecutor, getView(), script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client reaches for the model, as the barcode client's does, so a
+            // device without it is reported here rather than in the posted task.
+            Log.w(TAG, "CameraX cannot recognise text on this device", error);
+            return false;
+        }
+        runOnMainThread(() -> startFrameAnalyzerOnMainThread(analyzer, "Text"));
+        return true;
+    }
+
+    @Override protected void stopTextRecognizer() {
+        runOnMainThread(this::stopBarcodeScannerOnMainThread);
     }
 
     /**
