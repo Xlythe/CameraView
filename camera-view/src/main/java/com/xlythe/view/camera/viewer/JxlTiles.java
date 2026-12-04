@@ -3,6 +3,7 @@ package com.xlythe.view.camera.viewer;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 
 import androidx.annotation.NonNull;
@@ -24,6 +25,10 @@ import java.util.List;
  * together, each read as it asks for it, since demosaicing reads across their edges. A tile at
  * the right or bottom edge is padded past the picture, as TIFF's tiles are, and the padding falls
  * outside.
+ *
+ * <p>A raw can be developed a region at a time, for {@link RawRegionSource}: only the pieces under
+ * the region are read and decoded, and the region comes out as it does in the whole development.
+ * At a sample size above 1 the add-on averages each block a pixel stands for.</p>
  */
 final class JxlTiles {
     /** The longest a single strip or tile may be, against a file that lies. */
@@ -53,7 +58,8 @@ final class JxlTiles {
         if (!preview.jpegXl || preview.isRaw() || !JpegXl.isAvailable()) {
             throw new IOException("A JPEG XL preview needs the JPEG XL add-on");
         }
-        return lay(channel, preview, null, sampleSize);
+        return lay(channel, preview, null, new Rect(0, 0, preview.width, preview.height),
+                sampleSize);
     }
 
     /**
@@ -70,15 +76,29 @@ final class JxlTiles {
     @NonNull
     static Bitmap develop(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             @NonNull float[] recipe, int sampleSize) throws IOException {
+        return developRegion(channel, raw, recipe, new Rect(0, 0, raw.width, raw.height),
+                sampleSize);
+    }
+
+    /**
+     * Develops part of a JPEG XL linear raw's part shown, as {@link #develop} develops the whole:
+     * only the pieces under the region are read.
+     *
+     * @param region the part, in the shown part's pixels, inside it
+     */
+    @WorkerThread
+    @NonNull
+    static Bitmap developRegion(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            @NonNull float[] recipe, @NonNull Rect region, int sampleSize) throws IOException {
         if (!raw.linearRaw || !JpegXl.canDevelopLinearRaws()) {
             throw new IOException("A JPEG XL linear raw needs an add-on that develops raws");
         }
-        return lay(channel, raw, recipe, sampleSize);
+        return lay(channel, raw, recipe, region, sampleSize);
     }
 
     /**
      * Develops a JPEG XL CFA raw's part shown into an sRGB bitmap at a fraction of its size,
-     * keeping every sampleSize-th pixel from that part's top left.
+     * each pixel the mean of its block, the blocks counted from that part's top left.
      *
      * @param recipe how to develop it, from {@link CfaRaws#recipe}
      * @throws IOException if a piece cannot be read, or the raw developed, which includes the
@@ -86,9 +106,26 @@ final class JxlTiles {
      */
     @WorkerThread
     @NonNull
-    static Bitmap developCfa(@NonNull final FileChannel channel,
-            @NonNull final RawPreview.Found raw, @NonNull CfaRaws.Recipe recipe, int sampleSize)
-            throws IOException {
+    static Bitmap developCfa(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            @NonNull CfaRaws.Recipe recipe, int sampleSize) throws IOException {
+        return developCfaRegion(channel, raw, recipe, new Rect(0, 0, raw.width, raw.height),
+                sampleSize);
+    }
+
+    /**
+     * Develops part of a JPEG XL CFA raw's part shown, exactly as that part of
+     * {@link #developCfa}'s whole development: demosaicing reads past the region's edges, and at
+     * a sample size above 1 its blocks fall where the whole's do. The add-on asks only for the
+     * tiles under the region and the two pixels around it.
+     *
+     * @param region the part, in the shown part's pixels, inside it. Its left and top are
+     *     multiples of the sample size, as a viewer's tiles are, for its pixels to be the whole's
+     */
+    @WorkerThread
+    @NonNull
+    static Bitmap developCfaRegion(@NonNull final FileChannel channel,
+            @NonNull final RawPreview.Found raw, @NonNull CfaRaws.Recipe recipe,
+            @NonNull Rect region, int sampleSize) throws IOException {
         if (!raw.cfaRaw || !JpegXl.canDevelopCfaRaws()) {
             throw new IOException("A JPEG XL CFA raw needs an add-on that demosaics");
         }
@@ -107,10 +144,18 @@ final class JxlTiles {
                 return raw.pieceOffsets.length;
             }
         };
+        if (region.left < 0 || region.top < 0 || region.right > raw.width
+                || region.bottom > raw.height || region.isEmpty()) {
+            throw new IOException("A region outside the raw's part shown");
+        }
+        int[] layout = recipe.layout.clone();
+        layout[CfaRaws.LAYOUT_CROP] = raw.top + region.top;
+        layout[CfaRaws.LAYOUT_CROP + 1] = raw.left + region.left;
+        layout[CfaRaws.LAYOUT_CROP + 2] = raw.top + region.bottom;
+        layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + region.right;
         // A piece that can't be read fails the development, which the add-on's bridge logs and
         // reports as null.
-        Bitmap developed = JpegXl.developCfaRaw(pieces, recipe.layout, recipe.numbers,
-                sampleSize);
+        Bitmap developed = JpegXl.developCfaRaw(pieces, layout, recipe.numbers, sampleSize);
         if (developed == null) {
             throw new IOException("Unable to develop a JPEG XL CFA raw");
         }
@@ -118,23 +163,29 @@ final class JxlTiles {
     }
 
     /**
-     * Decodes, or with a recipe develops, each piece and lays it in one bitmap of the part shown.
-     * A piece outside that part isn't read.
+     * Decodes, or with a recipe develops, each piece and lays it in one bitmap of a region of the
+     * part shown. A piece outside the region isn't read.
+     *
+     * @param region the region, in the part shown's pixels
      */
     @WorkerThread
     @NonNull
     private static Bitmap lay(@NonNull FileChannel channel, @NonNull RawPreview.Found found,
-            @Nullable float[] recipe, int sampleSize) throws IOException {
-        Bitmap whole = Bitmap.createBitmap(Tiles.ceilDivide(found.width, sampleSize),
-                Tiles.ceilDivide(found.height, sampleSize), Bitmap.Config.ARGB_8888);
+            @Nullable float[] recipe, @NonNull Rect region, int sampleSize) throws IOException {
+        if (region.left < 0 || region.top < 0 || region.right > found.width
+                || region.bottom > found.height || region.isEmpty()) {
+            throw new IOException("A region outside the part shown");
+        }
+        Bitmap whole = Bitmap.createBitmap(Tiles.ceilDivide(region.width(), sampleSize),
+                Tiles.ceilDivide(region.height(), sampleSize), Bitmap.Config.ARGB_8888);
         try {
             Canvas canvas = new Canvas(whole);
             Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
             int across = Tiles.ceilDivide(found.imageWidth, found.pieceWidth);
             for (int i = 0; i < found.pieceOffsets.length; i++) {
-                int pieceLeft = (i % across) * found.pieceWidth - found.left;
-                int pieceTop = (i / across) * found.pieceHeight - found.top;
-                if (pieceLeft >= found.width || pieceTop >= found.height
+                int pieceLeft = (i % across) * found.pieceWidth - found.left - region.left;
+                int pieceTop = (i / across) * found.pieceHeight - found.top - region.top;
+                if (pieceLeft >= region.width() || pieceTop >= region.height()
                         || pieceLeft + found.pieceWidth <= 0
                         || pieceTop + found.pieceHeight <= 0) {
                     continue;

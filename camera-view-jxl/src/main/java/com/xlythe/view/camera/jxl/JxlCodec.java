@@ -197,7 +197,8 @@ public final class JxlCodec {
      * @param tile one strip or tile: a JPEG XL codestream of three colour channels
      * @param recipe the numbers to develop it with: per-plane scales and offsets, three
      *     polynomials, a matrix and a tone table, in that order
-     * @param sampleSize how many pixels across and down each developed one stands for
+     * @param sampleSize how many pixels across and down each developed one stands for: above 1,
+     *     each is the mean of its block's linear values
      * @return the developed picture in ARGB_8888, or null if it cannot be developed
      */
     @WorkerThread
@@ -223,23 +224,26 @@ public final class JxlCodec {
 
     /**
      * Develops a DNG's JPEG XL CFA raw, a Bayer mosaic, into an sRGB picture of the part its
-     * layout shows.
+     * layout shows: the raw's crop, or any region of it.
      *
      * <p>Each tile is decoded as the integers it stores. Each sample goes through its CFA site's
      * linearization table, black and white levels, polynomial and white balance gain; then
-     * Malvar-He-Cutler demosaicing, which reads across tile edges; then the matrix and the tone
-     * table. A row of tiles is decoded at a time, and only the rows demosaicing still needs are
-     * held.</p>
+     * Malvar-He-Cutler demosaicing, which reads across tile edges and past the part shown; then
+     * the matrix and the tone table. A row of tiles is decoded at a time, only the tiles under
+     * the part shown and the two pixels around it, and only the rows demosaicing still needs are
+     * held. So a region develops exactly as it does in the whole.</p>
      *
      * @param tiles each strip or tile, left to right and then top to bottom: a JPEG XL
-     *     codestream of one channel. Each is asked for once, when its row is reached
+     *     codestream of one channel. Only those under the part shown are asked for, each once,
+     *     when its row is reached
      * @param layout the image's width and height, its tiles' width and height, the ActiveArea,
      *     the part shown, the colour plane at each site of the 2x2 pattern, and the linearization
      *     table, in that order
      * @param recipe the black level at each site, a scale, the white balance gain at each site,
      *     a polynomial, a matrix and a tone table, in that order
      * @param sampleSize how many pixels across and down each developed one stands for, counted
-     *     from the shown part's top left
+     *     from the shown part's top left. Above 1, each is the mean of each colour's samples in
+     *     its block, not demosaiced
      * @return the developed picture in ARGB_8888, or null if it cannot be developed
      * @throws OutOfMemoryError if there is not the memory to develop it
      */

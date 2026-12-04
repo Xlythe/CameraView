@@ -36,8 +36,10 @@ final class CfaRaws {
     @VisibleForTesting
     static final int LAYOUT_ACTIVE = 4;
 
-    /** Where the part shown starts: top, left, bottom and right, in the image. */
-    @VisibleForTesting
+    /**
+     * Where the part shown starts: top, left, bottom and right, in the image. {@link JxlTiles}
+     * moves it to develop a region.
+     */
     static final int LAYOUT_CROP = 8;
 
     /**

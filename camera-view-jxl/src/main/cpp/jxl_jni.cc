@@ -7,13 +7,16 @@
 //
 // A tile of a DNG's linear raw is developed the same way: decoded as floats in the codestream's
 // own colour encoding, which for raw data is only a label, and developed pixel by pixel into an
-// sRGB bitmap by the recipe JxlCodec passes in.
+// sRGB bitmap by the recipe JxlCodec passes in. At a sample size above 1 each developed pixel is
+// the mean of the block it stands for.
 //
-// A DNG's CFA raw is developed whole, a row of tiles at a time: each tile's stored integers go
-// through a table per CFA site (linearization, black and white levels, MapPolynomial, white
-// balance) into a band of 16-bit samples, Malvar-He-Cutler demosaicing reads that band across
-// tile edges, and the colour matrix and tone table finish each pixel. Only the rows that
-// demosaicing still needs are held.
+// A DNG's CFA raw, or any part of it, is developed a row of tiles at a time: each tile's stored
+// integers go through a table per CFA site (linearization, black and white levels,
+// MapPolynomial, white balance) into a band of 16-bit samples, Malvar-He-Cutler demosaicing
+// reads that band across tile edges, and the colour matrix and tone table finish each pixel.
+// Only the tiles under the part developed are decoded, and only the rows that demosaicing still
+// needs are held. At a sample size above 1 each pixel averages each colour's samples in its
+// block instead of demosaicing.
 
 #include <android/bitmap.h>
 #include <android/log.h>
@@ -31,6 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <thread>
 #include <utility>
@@ -279,6 +283,9 @@ float Clamp01(float value) {
   return value < 0.f ? 0.f : value > 1.f ? 1.f : value;
 }
 
+// How many locks guard a linear development's sums, each over every kSumLocks-th row of them.
+constexpr size_t kSumLocks = 64;
+
 // Where developed rows go, and the recipe's numbers, for the callback libjxl calls from its
 // threads.
 struct Development {
@@ -289,6 +296,13 @@ struct Development {
   size_t sample;
   const float* recipe;
   size_t toneSize;
+  // The codestream's width and height.
+  size_t sourceWidth;
+  size_t sourceHeight;
+  // At a sample size above 1, the sum of each developed pixel's linear values, three a pixel.
+  // libjxl's threads may deliver one block's rows apart, so each row of sums has a lock.
+  std::vector<double> sums;
+  std::mutex locks[kSumLocks];
 };
 
 // A MapPolynomial of kPolynomialTerms coefficients, the constant first, at x.
@@ -314,28 +328,63 @@ void Render(const float* m, const float* tone, size_t toneSize, const float* lin
   pixel[3] = 255;
 }
 
-// Develops one pixel of linear raw samples: each plane through its black and white levels and
-// its MapPolynomial, then the colour matrix and the tone table.
-void DevelopPixel(const Development& d, const float* in, uint8_t* pixel) {
+// One pixel of linear raw samples as linear camera values: each plane through its black and
+// white levels and its MapPolynomial.
+void Linearize(const Development& d, const float* in, float* linear) {
   const float* r = d.recipe;
-  float linear[3];
   for (int plane = 0; plane < 3; plane++) {
     float x = Clamp01(in[plane] * r[kRecipeScale + plane] + r[kRecipeOffset + plane]);
     linear[plane] = Clamp01(Polynomial(r + kRecipePolynomials + plane * kPolynomialTerms, x));
   }
-  Render(r + kRecipeMatrix, r + kRecipeTone, d.toneSize, linear, pixel);
+}
+
+// Develops one pixel of linear raw samples: linearized, then the colour matrix and the tone
+// table.
+void DevelopPixel(const Development& d, const float* in, uint8_t* pixel) {
+  float linear[3];
+  Linearize(d, in, linear);
+  Render(d.recipe + kRecipeMatrix, d.recipe + kRecipeTone, d.toneSize, linear, pixel);
 }
 
 void OnLinearPixels(void* opaque, size_t x, size_t y, size_t count, const void* pixels) {
-  const Development& d = *static_cast<const Development*>(opaque);
-  if (y % d.sample != 0) return;
+  Development& d = *static_cast<Development*>(opaque);
+  const float* in = static_cast<const float*>(pixels);
   size_t row = y / d.sample;
   if (row >= d.height) return;
+  if (d.sample > 1) {
+    std::lock_guard<std::mutex> lock(d.locks[row % kSumLocks]);
+    double* sums = d.sums.data() + row * d.width * 3;
+    float linear[3];
+    for (size_t i = 0; i < count && (x + i) / d.sample < d.width; i++) {
+      Linearize(d, in + i * 3, linear);
+      double* sum = sums + (x + i) / d.sample * 3;
+      sum[0] += linear[0];
+      sum[1] += linear[1];
+      sum[2] += linear[2];
+    }
+    return;
+  }
   uint8_t* destination = d.pixels + row * d.stride;
-  for (size_t column = (x + d.sample - 1) / d.sample;
-       column < d.width && column * d.sample < x + count; column++) {
-    size_t i = column * d.sample - x;
-    DevelopPixel(d, static_cast<const float*>(pixels) + i * 3, destination + column * 4);
+  for (size_t i = 0; i < count && x + i < d.width; i++) {
+    DevelopPixel(d, in + i * 3, destination + (x + i) * 4);
+  }
+}
+
+// Finishes a development at a sample size above 1: each pixel's sums, over the samples its
+// block holds, through the colour matrix and the tone table.
+void FinishAveraged(const Development& d) {
+  float linear[3];
+  for (size_t row = 0; row < d.height; row++) {
+    size_t rows = std::min(d.sample, d.sourceHeight - row * d.sample);
+    for (size_t column = 0; column < d.width; column++) {
+      size_t count = rows * std::min(d.sample, d.sourceWidth - column * d.sample);
+      const double* sum = d.sums.data() + (row * d.width + column) * 3;
+      for (int plane = 0; plane < 3; plane++) {
+        linear[plane] = static_cast<float>(sum[plane] / static_cast<double>(count));
+      }
+      Render(d.recipe + kRecipeMatrix, d.recipe + kRecipeTone, d.toneSize, linear,
+             d.pixels + row * d.stride + column * 4);
+    }
   }
 }
 
@@ -472,6 +521,14 @@ struct CfaDevelopment {
   size_t cropRow;
   size_t cropColumn;
   size_t sample;
+  // How many active rows and columns each developed pixel averages: 1 at a sample size of 1,
+  // which demosaics; otherwise the sample size, or the active area where that is smaller.
+  size_t blockRows;
+  size_t blockColumns;
+  // The active columns the band holds, from bandLeft up to bandRight: every one a developed
+  // pixel reads.
+  size_t bandLeft;
+  size_t bandRight;
   // The plane at each site of the 2x2 pattern.
   int planes[4];
   // Each site's table, from a stored integer to a white-balanced 16-bit sample.
@@ -485,8 +542,9 @@ struct CfaDevelopment {
   size_t outHeight;
 };
 
-// The rows of white-balanced samples demosaicing still needs, each with two samples either side
-// reflected from inside the active area, so a 5x5 neighbourhood never leaves its row.
+// The rows of white-balanced samples demosaicing still needs, of the band's columns, each with
+// two samples either side reflected from inside the active area where the band meets its edge,
+// so a 5x5 neighbourhood never leaves its row.
 struct Band {
   std::vector<uint16_t> samples;
   size_t stride;
@@ -512,14 +570,14 @@ void OnCfaSamples(void* opaque, size_t x, size_t y, size_t count, const void* pi
   const CfaDevelopment& d = *tile.development;
   size_t imageRow = tile.top + y;
   if (imageRow < d.activeTop + tile.firstRow || imageRow >= d.activeTop + tile.endRow) return;
-  size_t begin = std::max(tile.left + x, d.activeLeft);
-  size_t end = std::min(tile.left + x + count, d.activeRight);
+  size_t begin = std::max(tile.left + x, d.activeLeft + d.bandLeft);
+  size_t end = std::min(tile.left + x + count, d.activeLeft + d.bandRight);
   if (begin >= end) return;
   size_t row = imageRow - d.activeTop;
   size_t column = begin - d.activeLeft;
   const uint16_t* in = static_cast<const uint16_t*>(pixels) + (begin - tile.left - x);
   uint16_t* out = tile.band->samples.data() + (row - tile.band->top) * tile.band->stride + 2 +
-                  column;
+                  (column - d.bandLeft);
   const uint16_t* tables = d.tables.data() + ((row & 1) << 1) * kSampleValues;
   for (size_t i = 0; i < end - begin; i++) {
     out[i] = tables[((column + i) & 1) * kSampleValues + in[i]];
@@ -606,8 +664,28 @@ void Demosaic(const uint16_t* const* rows, int plane, int beside, float* out) {
   for (int i = 0; i < 3; i++) out[i] = Clamp01(static_cast<float>(rgb[i]) * kScale);
 }
 
-// The active row of developed row i.
-size_t RowOf(const CfaDevelopment& d, size_t i) { return d.cropRow + i * d.sample; }
+// The active row of developed row i: the pixel demosaiced, or the first row of the block
+// averaged, moved up where the block would run past the active area's last row.
+size_t RowOf(const CfaDevelopment& d, size_t i) {
+  return std::min(d.cropRow + i * d.sample, d.activeHeight - d.blockRows);
+}
+
+// The active column of developed column j, as RowOf.
+size_t ColumnOf(const CfaDevelopment& d, size_t j) {
+  return std::min(d.cropColumn + j * d.sample, d.activeWidth - d.blockColumns);
+}
+
+// The first active row developed row i reads: two above the pixel demosaiced, or the block's.
+size_t FirstRowRead(const CfaDevelopment& d, size_t i) {
+  size_t y = RowOf(d, i);
+  return d.sample > 1 ? y : y >= 2 ? y - 2 : 0;
+}
+
+// The last active row developed row i reads.
+size_t LastRowRead(const CfaDevelopment& d, size_t i) {
+  size_t y = RowOf(d, i);
+  return d.sample > 1 ? y + d.blockRows - 1 : std::min(y + 2, d.activeHeight - 1);
+}
 
 // Develops one row of pixels from the band, which holds every row it reads. Above the active
 // area's first row and below its last, rows are reflected about it, which keeps the CFA phase.
@@ -625,9 +703,41 @@ void DevelopCfaRow(const CfaDevelopment& d, const Band& band, size_t i) {
   uint8_t* out = d.pixels + i * d.stride;
   float linear[3];
   for (size_t j = 0; j < d.outWidth; j++) {
-    size_t x = d.cropColumn + j * d.sample;
-    const uint16_t* at[5] = {rows[0] + x, rows[1] + x, rows[2] + x, rows[3] + x, rows[4] + x};
-    Demosaic(at, sites[x & 1], sites[(x + 1) & 1], linear);
+    size_t x = ColumnOf(d, j);
+    size_t at = x - d.bandLeft;
+    const uint16_t* around[5] = {rows[0] + at, rows[1] + at, rows[2] + at, rows[3] + at,
+                                 rows[4] + at};
+    Demosaic(around, sites[x & 1], sites[(x + 1) & 1], linear);
+    Render(d.matrix, d.tone, d.toneSize, linear, out + j * 4);
+  }
+}
+
+// Develops one row of pixels at a sample size above 1: each is the mean of each colour's
+// white-balanced samples in its block. That needs no demosaicing, and unlike keeping every nth
+// pixel it leaves no aliasing and averages the noise away, as a smaller picture should.
+void AverageCfaRow(const CfaDevelopment& d, const Band& band, size_t i) {
+  size_t y = RowOf(d, i);
+  uint8_t* out = d.pixels + i * d.stride;
+  float linear[3];
+  for (size_t j = 0; j < d.outWidth; j++) {
+    size_t x = ColumnOf(d, j);
+    uint64_t sums[3] = {0, 0, 0};
+    uint64_t counts[3] = {0, 0, 0};
+    for (size_t r = y; r < y + d.blockRows; r++) {
+      const uint16_t* row =
+          band.samples.data() + (r - band.top) * band.stride + 2 + (x - d.bandLeft);
+      const int* sites = d.planes + ((r & 1) << 1);
+      for (size_t c = 0; c < d.blockColumns; c++) {
+        int plane = sites[(x + c) & 1];
+        sums[plane] += row[c];
+        counts[plane]++;
+      }
+    }
+    // A block of at least 2x2 holds every colour of a Bayer pattern.
+    for (int p = 0; p < 3; p++) {
+      linear[p] = static_cast<float>(static_cast<double>(sums[p]) /
+                                     static_cast<double>(counts[p]) / 65535.0);
+    }
     Render(d.matrix, d.tone, d.toneSize, linear, out + j * 4);
   }
 }
@@ -662,7 +772,7 @@ long long MillisSince(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
-// Develops a whole CFA raw into the bitmap: see JxlCodec.developCfaRaw.
+// Develops the part of a CFA raw its layout shows into the bitmap: see JxlCodec.developCfaRaw.
 bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray recipeArray,
                 jobject bitmap, jint sampleSize) {
   auto started = std::chrono::steady_clock::now();
@@ -712,8 +822,16 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
   d.cropRow = cropTop - d.activeTop;
   d.cropColumn = cropLeft - d.activeLeft;
   d.sample = static_cast<size_t>(sampleSize);
+  d.blockRows = d.sample > 1 ? std::min(d.sample, d.activeHeight) : 1;
+  d.blockColumns = d.sample > 1 ? std::min(d.sample, d.activeWidth) : 1;
   d.outWidth = (cropRight - cropLeft + d.sample - 1) / d.sample;
   d.outHeight = (cropBottom - cropTop + d.sample - 1) / d.sample;
+  // The active columns any developed pixel reads, as rows are read; a column reflected past
+  // the active area's edge is one of these.
+  size_t lastColumn = ColumnOf(d, d.outWidth - 1);
+  d.bandLeft = d.sample > 1 ? ColumnOf(d, 0) : d.cropColumn >= 2 ? d.cropColumn - 2 : 0;
+  d.bandRight = d.sample > 1 ? lastColumn + d.blockColumns
+                             : std::min(lastColumn + 3, d.activeWidth);
 
   jclass listClass = env->FindClass("java/util/List");
   jclass bytesClass = env->FindClass("[B");
@@ -765,18 +883,18 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
 
   // The active rows any developed pixel reads, and the rows of tiles and tiles across that hold
   // them.
-  size_t lastRow = RowOf(d, d.outHeight - 1);
-  size_t firstNeeded = d.cropRow >= 2 ? d.cropRow - 2 : 0;
-  size_t endNeeded = std::min(d.activeHeight, lastRow + 3);
+  size_t firstNeeded = FirstRowRead(d, 0);
+  size_t endNeeded = LastRowRead(d, d.outHeight - 1) + 1;
   size_t firstBand = (d.activeTop + firstNeeded) / d.tileHeight;
   size_t lastBand = (d.activeTop + endNeeded - 1) / d.tileHeight;
-  size_t firstTile = d.activeLeft / d.tileWidth;
-  size_t lastTile = (d.activeRight - 1) / d.tileWidth;
+  size_t firstTile = (d.activeLeft + d.bandLeft) / d.tileWidth;
+  size_t lastTile = (d.activeLeft + d.bandRight - 1) / d.tileWidth;
 
   Band band{};
-  band.stride = d.activeWidth + 4;
+  band.stride = d.bandRight - d.bandLeft + 4;
   band.top = firstNeeded;
   size_t next = 0;
+  size_t decodedTiles = 0;
   long long decodeMillis = 0;
   long long developMillis = 0;
   std::vector<std::vector<uint8_t>> bytes;
@@ -787,7 +905,7 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
     size_t bandEnd = std::min((b + 1) * d.tileHeight, d.activeTop + endNeeded) - d.activeTop;
     // The rows no pixel still to develop reads go.
     if (next < d.outHeight && band.rows > 0) {
-      size_t keep = RowOf(d, next) >= 2 ? RowOf(d, next) - 2 : 0;
+      size_t keep = FirstRowRead(d, next);
       if (keep > band.top) {
         size_t drop = std::min(keep - band.top, band.rows);
         std::memmove(band.samples.data(), band.samples.data() + drop * band.stride,
@@ -816,6 +934,7 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
       env->DeleteLocalRef(element);
       targets.push_back(CfaTile{&d, &band, t * d.tileWidth, b * d.tileHeight, bandFirst, bandEnd});
     }
+    decodedTiles += targets.size();
     // Tiles side by side decode at once, each on one thread; a band of one tile decodes on
     // libjxl's threads.
     std::atomic<bool> failed(false);
@@ -829,13 +948,20 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
     }
     if (failed) return false;
     band.rows = bandEnd - band.top;
-    size_t w = d.activeWidth;
-    for (size_t r = bandFirst; r < bandEnd; r++) {
-      uint16_t* row = band.samples.data() + (r - band.top) * band.stride + 2;
-      row[-2] = row[2];
-      row[-1] = row[1];
-      row[w] = row[w - 2];
-      row[w + 1] = row[w - 3];
+    if (d.sample == 1) {
+      // Two columns reflected past each edge of the active area the band reaches.
+      size_t w = d.bandRight - d.bandLeft;
+      for (size_t r = bandFirst; r < bandEnd; r++) {
+        uint16_t* row = band.samples.data() + (r - band.top) * band.stride + 2;
+        if (d.bandLeft == 0) {
+          row[-2] = row[2];
+          row[-1] = row[1];
+        }
+        if (d.bandRight == d.activeWidth) {
+          row[w] = row[w - 2];
+          row[w + 1] = row[w - 3];
+        }
+      }
     }
     auto decoded = std::chrono::steady_clock::now();
     decodeMillis += std::chrono::duration_cast<std::chrono::milliseconds>(decoded - bandStarted)
@@ -843,15 +969,20 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
 
     // Every row whose neighbourhood is now held develops.
     size_t ready = next;
-    while (ready < d.outHeight &&
-           std::min(RowOf(d, ready) + 2, d.activeHeight - 1) < band.top + band.rows) {
+    while (ready < d.outHeight && LastRowRead(d, ready) < band.top + band.rows) {
       ready++;
     }
     size_t first = next;
     auto develop = [&](uint32_t task) {
       size_t from = first + task * kRowsPerTask;
       size_t to = std::min(ready, from + kRowsPerTask);
-      for (size_t i = from; i < to; i++) DevelopCfaRow(d, band, i);
+      for (size_t i = from; i < to; i++) {
+        if (d.sample > 1) {
+          AverageCfaRow(d, band, i);
+        } else {
+          DevelopCfaRow(d, band, i);
+        }
+      }
     };
     RunInParallel(runner.get(),
                   static_cast<uint32_t>((ready - first + kRowsPerTask - 1) / kRowsPerTask),
@@ -861,10 +992,10 @@ bool DevelopCfa(JNIEnv* env, jobject tiles, jintArray layoutArray, jfloatArray r
   }
   if (next != d.outHeight) return false;
   __android_log_print(ANDROID_LOG_DEBUG, kTag,
-                      "Developed a %zux%zu CFA raw at 1/%zu on %u threads: %lld ms decoding, "
-                      "%lld ms demosaicing, %lld ms in all",
-                      d.outWidth, d.outHeight, d.sample, threads, decodeMillis, developMillis,
-                      MillisSince(started));
+                      "Developed a %zux%zu CFA raw at 1/%zu from %zu tiles on %u threads: "
+                      "%lld ms decoding, %lld ms demosaicing, %lld ms in all",
+                      d.outWidth, d.outHeight, d.sample, decodedTiles, threads, decodeMillis,
+                      developMillis, MillisSince(started));
   return true;
 }
 
@@ -1008,9 +1139,21 @@ JNIEXPORT jboolean JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDevelo
       __android_log_print(ANDROID_LOG_WARN, kTag, "The bitmap is the wrong size");
       return false;
     }
+    development.sourceWidth = width;
+    development.sourceHeight = height;
+    if (development.sample > 1) {
+      development.sums.assign(development.width * development.height * 3, 0.0);
+    }
     return true;
   };
-  return DecodeLinear(bytes, fits, OnLinearPixels, &development) ? JNI_TRUE : JNI_FALSE;
+  try {
+    if (!DecodeLinear(bytes, fits, OnLinearPixels, &development)) return JNI_FALSE;
+  } catch (const std::bad_alloc&) {
+    __android_log_print(ANDROID_LOG_WARN, kTag, "Out of memory developing a linear raw");
+    return JNI_FALSE;
+  }
+  if (development.sample > 1) FinishAveraged(development);
+  return JNI_TRUE;
 }
 
 JNIEXPORT jfloatArray JNICALL Java_com_xlythe_view_camera_jxl_JxlCodec_nativeDecodeLinear(
