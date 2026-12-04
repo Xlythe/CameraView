@@ -14,10 +14,13 @@ import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaRecorder;
 
 /**
- * Remembers where a recording was told it was made.
+ * Remembers what a recording was told that Robolectric's shadow does not: where it was made,
+ * whether it was given a microphone, the rate a time-lapse captures at, and whether it is paused.
  *
- * <p>MediaRecorder hands the location straight to the native recorder, and Robolectric's shadow
- * keeps no record of it, so without this a recording's location cannot be seen at all.</p>
+ * <p>MediaRecorder hands the location and the capture rate straight to the native recorder, and
+ * Robolectric's shadow keeps no record of either, so without this neither can be seen at all. The
+ * audio source is kept per recorder by Robolectric, which a test that never sees the recorder
+ * cannot read. Pausing and resuming are native calls the shadow has no record of either.</p>
  *
  * <p>Its input surface is a new Surface object on every call, as the platform's is, so code that
  * tells surfaces apart by the object it was given is tested against that.</p>
@@ -30,11 +33,53 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
     /** The latitude and longitude of the last call, or null when there has been none. */
     @Nullable private static float[] sLocation;
 
+    /** The last audio source any recorder was given, or null when none has been. */
+    @Nullable private static Integer sAudioSource;
+
+    /** The last capture rate any recorder was given, or null when none has been. */
+    @Nullable private static Double sCaptureRate;
+
     /** The last recorder given a video source, or null when there has been none. */
     @Nullable private static MediaRecorder sLastRecorder;
 
     /** The recorder this shadows. */
     @RealObject private MediaRecorder mRecorder;
+
+    /** Whether this recorder is paused. */
+    private boolean mPaused;
+
+    /** How many times this recorder has been paused. */
+    private int mPauses;
+
+    /** How many times this recorder has been resumed. */
+    private int mResumes;
+
+    @Implementation(minSdk = 24)
+    protected void pause() {
+        mPaused = true;
+        mPauses++;
+    }
+
+    @Implementation(minSdk = 24)
+    protected void resume() {
+        mPaused = false;
+        mResumes++;
+    }
+
+    /** Whether this recorder is paused. */
+    public boolean isPaused() {
+        return mPaused;
+    }
+
+    /** How many times this recorder has been paused. */
+    public int getPauseCount() {
+        return mPauses;
+    }
+
+    /** How many times this recorder has been resumed. */
+    public int getResumeCount() {
+        return mResumes;
+    }
 
     @Implementation
     @Override
@@ -71,10 +116,34 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
         sLocation = new float[] {latitude, longitude};
     }
 
+    @Override
+    @Implementation
+    protected void setAudioSource(int audioSource) {
+        super.setAudioSource(audioSource);
+        sAudioSource = audioSource;
+    }
+
+    @Implementation
+    protected void setCaptureRate(double fps) {
+        sCaptureRate = fps;
+    }
+
     /** The latitude and longitude the last recording was given, or null for none. */
     @Nullable
     public static float[] getLocation() {
         return sLocation;
+    }
+
+    /** The audio source the last recording was given, or null if none was. */
+    @Nullable
+    public static Integer getLastAudioSource() {
+        return sAudioSource;
+    }
+
+    /** The capture rate the last recording was given, or null if none was. */
+    @Nullable
+    public static Double getLastCaptureRate() {
+        return sCaptureRate;
     }
 
     /**
@@ -83,6 +152,14 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
      */
     public static void forgetLocation() {
         sLocation = null;
+        sLastRecorder = null;
+    }
+
+    /** Forgets everything, for the same reason as {@link #forgetLocation}: call it in a setUp. */
+    public static void forgetEverything() {
+        sLocation = null;
+        sAudioSource = null;
+        sCaptureRate = null;
         sLastRecorder = null;
     }
 }
