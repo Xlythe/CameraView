@@ -534,6 +534,34 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         )
                     }
                 }
+                if (motionPhotoSupported) {
+                    IconToggleButton(
+                        checked = settings.motionPhotoEnabled,
+                        onCheckedChange = { settings.motionPhotoEnabled = it }) {
+                        Icon(
+                            if (settings.motionPhotoEnabled) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
+                            contentDescription = "Motion photo",
+                            tint = Color.White
+                        )
+                    }
+                }
+                Button(
+                    onClick = { lastSaved?.let(onView) },
+                    enabled = lastSaved != null,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("View", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // The recording's sound: mute, wind reduction, gain and the input.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconToggleButton(
                     checked = settings.audioMuted,
                     onCheckedChange = { settings.audioMuted = it }) {
@@ -562,26 +590,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Text(settings.audioInput?.productName?.toString() ?: "Camera mic",
                             fontWeight = FontWeight.SemiBold)
                     }
-                }
-                if (motionPhotoSupported) {
-                    IconToggleButton(
-                        checked = settings.motionPhotoEnabled,
-                        onCheckedChange = { settings.motionPhotoEnabled = it }) {
-                        Icon(
-                            if (settings.motionPhotoEnabled) Icons.Default.MotionPhotosOn else Icons.Default.MotionPhotosOff,
-                            contentDescription = "Motion photo",
-                            tint = Color.White
-                        )
-                    }
-                }
-                Button(
-                    onClick = { lastSaved?.let(onView) },
-                    enabled = lastSaved != null,
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("View", fontWeight = FontWeight.SemiBold)
                 }
             }
         } else {
