@@ -5,6 +5,7 @@ import static com.xlythe.sample.camera.MainActivity.TAG;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -42,6 +43,12 @@ import java.util.concurrent.Executors;
  */
 @MainThread
 final class PalmTimer {
+    /**
+     * The lowest API this sample offers the timer on. The sample takes the newest MediaPipe,
+     * whose tasks need API 28 from 1.3.0, and its manifest lets the rest of it run below that.
+     */
+    static final int MEDIAPIPE_MIN_SDK = Build.VERSION_CODES.P;
+
     /** Where Google publishes the gesture recognizer model PalmDetector runs. */
     static final String MODEL_URL = "https://storage.googleapis.com/mediapipe-models/"
             + "gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
@@ -122,7 +129,7 @@ final class PalmTimer {
 
     /** Whether this device can run the timer at all, so it is worth offering. */
     static boolean isOffered() {
-        return PalmDetector.isAvailable();
+        return Build.VERSION.SDK_INT >= MEDIAPIPE_MIN_SDK && PalmDetector.isAvailable();
     }
 
     /** Whether the timer is on. */
