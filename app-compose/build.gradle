@@ -62,6 +62,9 @@ dependencies {
     // MediaPipe finds the faces the sample's mask is drawn on, as the Java sample's palm timer
     // finds hands.
     implementation 'com.google.mediapipe:tasks-vision:+'
+    // The camera reads text while framing with ML Kit's Latin model, bundled in the app, at the
+    // version the library tests against.
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
     testImplementation 'junit:junit:+'
     testImplementation 'org.robolectric:robolectric:+'
     androidTestImplementation 'androidx.test.ext:junit:+'
