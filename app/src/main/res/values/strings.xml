@@ -29,7 +29,7 @@
     <!-- The viewer before a file is picked -->
     <string name="viewer_empty">Take a picture, or open any picture, video or recording</string>
     <!-- Picks a file to view -->
-    <string name="viewer_open">Open</string>
+    <string name="viewer_open">Open a file</string>
     <string name="viewer_edit">Edit</string>
     <!-- What the viewer shows, for accessibility services -->
     <string name="viewer_media_description">The file being viewed</string>
@@ -44,11 +44,11 @@
     <!-- The file says nothing about itself -->
     <string name="viewer_no_metadata">No metadata</string>
     <!-- Looks around the sphere by turning the phone -->
-    <string name="viewer_gyroscope">Gyro</string>
+    <string name="viewer_gyroscope">Look around by turning the phone</string>
     <!-- The picture could not be shown -->
     <string name="viewer_failed">This device cannot show this file</string>
     <!-- Writes captions for a video or recording from what was said in it -->
-    <string name="viewer_captions">Captions</string>
+    <string name="viewer_captions">Write captions</string>
     <!-- The captions were written, to this file -->
     <string name="viewer_captions_written">%1$s\n\nSaved to %2$s</string>
     <!-- No captions could be written -->
@@ -183,4 +183,20 @@
     <string name="call_captions_off">Turn captions off</string>
     <string name="call_captions_failed">Captions stopped</string>
     <string name="call_hang_up">Hang up</string>
+
+    <!-- The chat, and its camera in place of the keyboard -->
+    <string name="home_chat">Chat</string>
+    <string name="home_chat_summary">Send a photo or a short video</string>
+    <string name="chat_contact">Alex</string>
+    <string name="chat_received_1">Are you at the market yet?</string>
+    <string name="chat_sent_1">Just got here</string>
+    <string name="chat_received_2">Send me a picture of the flowers!</string>
+    <string name="chat_hint">Message</string>
+    <string name="chat_send">Send message</string>
+    <string name="chat_camera">Camera</string>
+    <string name="chat_picture">A photo you sent</string>
+    <string name="chat_video">A video you sent</string>
+    <string name="chat_camera_capture">Take a photo, or hold to record a video</string>
+    <string name="chat_camera_send">Send</string>
+    <string name="chat_camera_cancel">Throw away</string>
 </resources>
