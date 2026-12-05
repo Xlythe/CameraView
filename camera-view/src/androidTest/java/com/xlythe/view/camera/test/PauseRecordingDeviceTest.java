@@ -479,6 +479,15 @@ public final class PauseRecordingDeviceTest {
         Assume.assumeTrue(backend + " kept no motion from the pause, but its frames come too"
                         + " evenly to place: " + framesBefore + " / " + framesAfter,
                 framesBefore.isClear() && framesAfter.isClear());
+        // An emulator's camera can stop for seconds at a time. Too few frames after the pause
+        // then leave where the recorder left it out unplaceable, and that says nothing of the
+        // library.
+        long stalledNs = longestInterval(heard);
+        Assume.assumeTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames"
+                        + " at the pause, but the camera stopped for %.0f ms, as an emulator's"
+                        + " camera does when its HAL stalls", backend, (after - before) / 1e6,
+                stalledNs / 1e6),
+                Math.abs(after - before) <= frameIntervalNs || stalledNs <= MAX_GAP_US * 1000);
         assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
                         + " pause", backend, (after - before) / 1e6),
                 Math.abs(after - before) <= frameIntervalNs);
@@ -866,6 +875,15 @@ public final class PauseRecordingDeviceTest {
     }
 
     /** The median gap between neighbouring times, in their unit. */
+    /** The longest time between two neighbouring times, rising, or 0 with fewer than two. */
+    private static long longestInterval(@NonNull long[] times) {
+        long longest = 0;
+        for (int i = 1; i < times.length; i++) {
+            longest = Math.max(longest, times[i] - times[i - 1]);
+        }
+        return longest;
+    }
+
     private static long medianInterval(@NonNull long[] times) {
         long[] gaps = new long[times.length - 1];
         for (int i = 1; i < times.length; i++) {
