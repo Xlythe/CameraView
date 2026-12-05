@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -11,10 +12,13 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.location.LocationManager;
 import android.media.MediaActionSound;
+import android.os.SystemClock;
 
 import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.MotionRecorderAccess;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -26,9 +30,12 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaActionSound;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -230,6 +237,160 @@ public class VideoRecordingTest {
 
         assertFalse(module.isRecording());
         assertNotNull("the module should survive closing mid-recording", module);
+    }
+
+    /** A running recorder pauses and resumes, and stays the one recorder throughout. */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingPausesAndResumesIntoTheSameRecorder() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertTrue(module.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder = lastRecorder();
+
+        module.pauseRecording();
+        assertTrue(module.isRecordingPaused());
+        assertTrue(recorder.isPaused());
+
+        module.resumeRecording();
+        assertFalse(module.isRecordingPaused());
+        assertFalse(recorder.isPaused());
+        assertEquals(1, recorder.getPauseCount());
+        assertEquals(1, recorder.getResumeCount());
+        assertTrue(activeSession() instanceof VideoSession);
+    }
+
+    /**
+     * A recording paused before its first frame reached the recorder starts paused, rather than
+     * recording what came between the pause and the first frame.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingPausedBeforeItsFirstFrameStartsPaused() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(module.isRecordingPaused());
+        assertTrue("the recorder starts paused", lastRecorder().isPaused());
+    }
+
+    /**
+     * The camera's motion leaves a pause out as MediaRecorder leaves out its frames: nothing read
+     * while paused is kept, and what is read after it is moved back by the pause, less the part
+     * MediaRecorder keeps.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theMotionLeavesThePauseOutAsTheRecorderDoes() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        MotionRecorderAccess.startRecordingMotion(module);
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        long before = SystemClock.elapsedRealtimeNanos();
+        MotionRecorderAccess.read(module, before);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100));
+
+        long paused = SystemClock.elapsedRealtimeNanos();
+        module.pauseRecording();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+        MotionRecorderAccess.read(module, paused + 1_000_000_000L);
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        module.resumeRecording();
+        MotionRecorderAccess.read(module, resumed + 500_000_000L);
+
+        long leftOut = resumed - paused - ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertArrayEquals(new long[] {before, resumed + 500_000_000L - leftOut},
+                MotionRecorderAccess.takeReadingTimes(module));
+    }
+
+    /**
+     * A recorder that starts paused leaves the camera's motion out from its start until it
+     * resumes, as it does its frames.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aRecorderThatStartsPausedLeavesTheMotionOutUntilItResumes() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        MotionRecorderAccess.startRecordingMotion(module);
+        module.startRecording(output);
+        module.pauseRecording();
+        long starting = SystemClock.elapsedRealtimeNanos();
+        FakeCamera2.idleMainLooper();
+        long started = SystemClock.elapsedRealtimeNanos();
+        assertTrue(lastRecorder().isPaused());
+        MotionRecorderAccess.read(module, started);
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
+
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        module.resumeRecording();
+        MotionRecorderAccess.read(module, resumed + 100_000_000L);
+
+        long[] times = MotionRecorderAccess.takeReadingTimes(module);
+        assertEquals("what was read while paused is left out", 1, times.length);
+        // Moved back to where the pause began, which was as the recorder started.
+        long kept = ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertTrue(times[0] >= starting + kept + 100_000_000L);
+        assertTrue(times[0] <= started + kept + 100_000_000L);
+    }
+
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        assertFalse(module.isRecordingPauseSupported());
+
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertFalse(module.isRecordingPaused());
+        assertEquals(0, lastRecorder().getPauseCount());
+    }
+
+    /** Stopping a paused recording finishes it, and the next recording starts unpaused. */
+    @Test
+    @Config(sdk = 37)
+    public void stoppingAPausedRecordingLeavesTheNextUnpaused() {
+        AtomicReference<File> captured = new AtomicReference<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+            @Override public void onVideoCaptured(File file) { captured.set(file); }
+            @Override public void onFailure() {}
+        });
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        module.pauseRecording();
+
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(output, captured.get());
+        assertFalse(module.isRecordingPaused());
+        module.startRecording(new File(context.getCacheDir(), "next.mp4"));
+        FakeCamera2.idleMainLooper();
+        assertFalse(module.isRecordingPaused());
+        assertFalse(lastRecorder().isPaused());
+    }
+
+    /** The shadow of the recorder made last. */
+    private static ShadowGeotaggingMediaRecorder lastRecorder() {
+        return Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
     }
 
     private Camera2Module.Session activeSession() {
