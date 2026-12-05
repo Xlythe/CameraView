@@ -132,6 +132,19 @@
                 android:contentDescription="@string/palm_timer"
                 android:visibility="gone" />
 
+            <!-- Full resolution, shown by MainFragment where MAX can read the sensor out in full -->
+            <CheckBox
+                android:id="@+id/full_resolution"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="144dp"
+                android:layout_marginEnd="16dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/full_resolution"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
             <LinearLayout
                 android:id="@+id/exposure_control"
