@@ -194,6 +194,33 @@ public class FramingSuggestionsTest {
         assertNotNull("and detections carry on after", framingAnalysis());
     }
 
+    /**
+     * A photo mode is never refused because detections run: they let the frames go while it is
+     * on, as its camera hands out none, wait if asked for meanwhile, and carry on once it is off.
+     */
+    @Test
+    public void detectionsGiveWayToAPhotoModeAndCarryOnAfter() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        cameraView.open();
+        idle();
+        assertNotNull("detections start with the camera", framingAnalysis());
+
+        cameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        idle();
+        assertEquals("the mode is not refused", CameraView.PhotoMode.NIGHT,
+                cameraView.getPhotoMode());
+        assertNull("detections let the frames go", framingAnalysis());
+
+        cameraView.setDetections(Suggestion.DOCUMENT | Suggestion.BARCODE);
+        assertNull("and wait if asked for again meanwhile", framingAnalysis());
+
+        cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
+        idle();
+        assertNotNull("and carry on once it is off", framingAnalysis());
+    }
+
     @Test
     public void detectionsWaitForSubjectTrackingAndForAScannerThatCouldNotStart() throws Exception {
         Legacy legacy = openLegacy();

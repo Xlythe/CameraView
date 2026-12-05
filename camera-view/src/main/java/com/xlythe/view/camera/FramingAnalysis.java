@@ -309,7 +309,9 @@ final class FramingAnalysis {
     @RequiresApi(21)
     @MainThread
     private void startFrameStream() {
-        FrameStream stream = FrameStream.forLibrary(mModule.getCanvas(),
+        // The library's own frames, so a photo mode, which detections give way to, is never
+        // refused over them.
+        FrameStream stream = FrameStream.forLibrary(mModule.getLibraryCanvas(),
                 new FrameStream.Params().setMaxSize(new Size(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)),
                 this::onFrame);
         mFrameStream = stream;
