@@ -846,9 +846,7 @@ public class VideoRecorder {
     parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
     try {
       encoder.setParameters(parameters);
-      if (DEBUG) {
-        Log.d(TAG, "Requested a key frame for a camera that started afresh");
-      }
+      Log.d(TAG, "Asked for a key frame for a camera that started afresh");
     } catch (IllegalStateException error) {
       Log.w(TAG, "Unable to request a key frame", error);
     }
