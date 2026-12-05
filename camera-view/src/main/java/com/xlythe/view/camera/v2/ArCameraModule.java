@@ -13,6 +13,7 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -484,8 +485,9 @@ public class ArCameraModule extends Camera2Module {
         return Collections.emptyList();
     }
 
+    @AnyThread
     @Override
-    public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+    protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         return format == CameraView.PictureFormat.JPEG;
     }
 

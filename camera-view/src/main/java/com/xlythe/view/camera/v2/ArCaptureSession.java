@@ -20,6 +20,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.ar.ArTracker;
@@ -134,7 +135,7 @@ final class ArCaptureSession extends SessionImpl {
     void takePicture(@NonNull File file) {
         FrameRenderThread effect = mModule.getEffect();
         if (effect == null) {
-            onImageFailed();
+            onImageFailed(new CameraError.Unknown("AR has no renderer to draw the picture"));
             return;
         }
         DrawnFrame previous = mPicture;
@@ -149,8 +150,8 @@ final class ArCaptureSession extends SessionImpl {
             }
 
             @Override
-            public void onFailed() {
-                onImageFailed();
+            public void onFailed(@NonNull CameraError error) {
+                onImageFailed(error);
             }
         });
         int orientation = getRelativeCameraOrientation();
@@ -169,7 +170,7 @@ final class ArCaptureSession extends SessionImpl {
                 () -> getHandler().post(this::onShutter));
         if (!armed) {
             reader.close();
-            picture.fail();
+            picture.fail(new CameraError.Unknown("AR could not draw the picture"));
             return;
         }
         mPicture = drawn;

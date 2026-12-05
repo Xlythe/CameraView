@@ -4117,7 +4117,12 @@ public abstract class ICameraModule {
         mMaxVideoSize = other.mMaxVideoSize;
         mFlash = other.mFlash;
         mDynamicRange = other.mDynamicRange;
-        mExtension = other.mExtension;
+        synchronized (other) {
+            synchronized (this) {
+                mPhotoMode = other.mPhotoMode;
+                mPhotoModeOwnOnly = other.mPhotoModeOwnOnly;
+            }
+        }
         mStabilizationEnabled = other.mStabilizationEnabled;
         mExposureCompensation = other.mExposureCompensation;
         mTorchEnabled = other.mTorchEnabled;

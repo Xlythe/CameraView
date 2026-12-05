@@ -633,7 +633,8 @@ public class BackgroundReplacerTest {
         replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale())
                 .build());
         replacer.setMask(timedMask(4, 3, 1_000L));
-        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1000, 1000, 1_000L,
+                new int[] {0, 0, 1000, 1000});
 
         replacer.onDrawFrame(frame);
 

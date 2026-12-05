@@ -118,7 +118,8 @@ public class BackgroundLookDeviceTest {
             float[] matrix = new float[16];
             texture.getTransformMatrix(matrix);
             GlFrame frame = new GlFrame(new OesTextureProgram());
-            frame.set(name, matrix, SIZE, SIZE, TIMESTAMP_NANOS, new int[] {0, 0, SIZE, SIZE});
+            frame.set(name, matrix, GlMath.identity(), null, SIZE, SIZE, TIMESTAMP_NANOS,
+                    new int[] {0, 0, SIZE, SIZE});
 
             int[] plain = draw(frame);
             mReplacer.setBackgroundLook(
@@ -164,7 +165,7 @@ public class BackgroundLookDeviceTest {
             float[] identity = new float[16];
             Matrix.setIdentityM(identity, 0);
             GlFrame frame = new GlFrame(new OesTextureProgram());
-            frame.setHlg(name, identity, SIZE, SIZE, TIMESTAMP_NANOS,
+            frame.setHlg(name, identity, GlMath.identity(), null, SIZE, SIZE, TIMESTAMP_NANOS,
                     new int[] {0, 0, SIZE, SIZE});
 
             int[] plain = draw(frame);
