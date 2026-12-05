@@ -10,6 +10,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -87,6 +88,12 @@ public class FrameEffectTest {
     /** Every effect a test made, so none outlives it. */
     private final List<FrameEffect> effects = new ArrayList<>();
 
+    /**
+     * What CameraX is told through once it gives back an input surface it was handed, for every
+     * one it holds.
+     */
+    private final List<Consumer<SurfaceRequest.Result>> heldInputs = new ArrayList<>();
+
     @Before
     public void setUp() {
         ShadowFrameSurfaceTexture.reset();
@@ -99,6 +106,8 @@ public class FrameEffectTest {
         for (FrameEffect effect : effects) {
             effect.release();
         }
+        // As CameraX does once the session using them has gone, which lets each effect stop.
+        giveInputsBack();
     }
 
     /**
@@ -218,6 +227,66 @@ public class FrameEffectTest {
         SurfaceRequest request = request(LANDSCAPE);
         assertThrows(ProcessingException.class, () -> processor.onInputSurface(request));
         verify(request).willNotProvideSurface();
+    }
+
+    /**
+     * A released effect stops its renderer and closes its outputs at once, but keeps the camera's
+     * texture until CameraX gives back the surface it was handed over it. CameraX lets a session
+     * go on its own threads after an unbind, and on a Galaxy S25 Ultra one still being configured
+     * with a surface whose texture had gone failed, which put the next bind's camera in error.
+     */
+    @Test
+    public void theCamerasInputOutlivesTheEffectUntilCameraXGivesItBack()
+            throws ProcessingException {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameEffect effect = create(renderer, null);
+        FakeSurfaceOutput output = new FakeSurfaceOutput(PORTRAIT, MIRROR);
+        processor(effect).onInputSurface(request(LANDSCAPE));
+        processor(effect).onOutputSurface(output);
+        SurfaceTexture input = input();
+
+        effect.release();
+
+        assertTrue(output.closed);
+        assertEquals("the renderer stops at once", 1, renderer.stopped.get());
+        assertFalse("CameraX may still be configuring a session with it",
+                ShadowFrameSurfaceTexture.isReleased(input));
+
+        giveInputsBack();
+
+        assertTrue(ShadowFrameSurfaceTexture.isReleased(input));
+        assertEquals("stopped once", 1, renderer.stopped.get());
+    }
+
+    /**
+     * An effect replaced at the next bind stops drawing and stops its renderer before the new
+     * effect starts the same renderer, and its outputs stay open until it is released after the
+     * unbind. Stopped afterwards, the renderer would throw away what the new effect's thread made
+     * for it, and a filter would go on drawing frames unfiltered.
+     */
+    @Test
+    public void aReplacedEffectStopsItsRendererBeforeTheNewOneStartsIt()
+            throws ProcessingException {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameEffect replaced = create(renderer, null);
+        FakeSurfaceOutput output = new FakeSurfaceOutput(PORTRAIT, MIRROR);
+        processor(replaced).onInputSurface(request(LANDSCAPE));
+        processor(replaced).onOutputSurface(output);
+
+        replaced.stopDrawing();
+        ShadowFrameSurfaceTexture.deliverFrame(input());
+
+        assertEquals(1, renderer.stopped.get());
+        assertTrue("nothing more is drawn", renderer.frames().isEmpty());
+        assertFalse("CameraX still has the output until the unbind", output.closed);
+
+        create(renderer, null);
+        replaced.release();
+        giveInputsBack();
+
+        assertEquals("started again by the new effect", 2, renderer.started.get());
+        assertTrue(output.closed);
+        assertEquals("not stopped again by the effect it left", 1, renderer.stopped.get());
     }
 
     /**
@@ -361,11 +430,28 @@ public class FrameEffectTest {
         return listening.get(1);
     }
 
-    /** CameraX asking for somewhere to write frames of this size. */
-    private static SurfaceRequest request(Size resolution) {
+    /**
+     * CameraX asking for somewhere to write frames of this size, and holding what it is given
+     * until {@link #giveInputsBack}.
+     */
+    @SuppressWarnings("unchecked")
+    private SurfaceRequest request(Size resolution) {
         SurfaceRequest request = mock(SurfaceRequest.class);
         when(request.getResolution()).thenReturn(resolution);
+        doAnswer(invocation -> {
+            heldInputs.add((Consumer<SurfaceRequest.Result>) invocation.getArgument(2));
+            return null;
+        }).when(request).provideSurface(any(Surface.class), any(Executor.class), any());
         return request;
+    }
+
+    /** CameraX giving back every input surface it holds, as it does once its session has gone. */
+    private void giveInputsBack() {
+        List<Consumer<SurfaceRequest.Result>> held = new ArrayList<>(heldInputs);
+        heldInputs.clear();
+        for (Consumer<SurfaceRequest.Result> result : held) {
+            result.accept(mock(SurfaceRequest.Result.class));
+        }
     }
 
     /** What a renderer was handed for one frame, copied, since the frame is reused. */
