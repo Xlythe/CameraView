@@ -532,7 +532,8 @@ private fun ModeTabs(
     }
     val pill = Modifier.clip(RoundedCornerShape(20.dp)).background(ControlFill).padding(4.dp)
     if (vertical) {
-        Column(pill.verticalScroll(rememberScrollState())) { tabs() }
+        Column(pill.verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally) { tabs() }
     } else {
         Row(Modifier.padding(horizontal = 8.dp).then(pill)
             .horizontalScroll(rememberScrollState())) { tabs() }

@@ -580,6 +580,8 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
             return;
         }
         mRecord.setActivated(sweeping);
+        mRecord.setContentDescription(getString(sweeping
+                ? R.string.camera_finish_sweep : R.string.camera_sweep));
         setChangesAllowed(!sweeping);
         // Aiming straight up lays the phone face down, which turns the screen off on a phone
         // that watches for it, and with it the camera.
@@ -595,6 +597,7 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
     protected void onRecordStart() {
         super.onRecordStart();
         mRecord.setActivated(true);
+        mRecord.setContentDescription(getString(R.string.camera_stop_recording));
         setChangesAllowed(false);
         mRecordedMillis = 0;
         mRecordingTime.setBase(SystemClock.elapsedRealtime());
@@ -611,6 +614,7 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
     protected void onRecordStop() {
         super.onRecordStop();
         mRecord.setActivated(false);
+        mRecord.setContentDescription(getString(R.string.camera_record));
         setChangesAllowed(true);
         mRecordingTime.stop();
         mRecordingTime.setVisibility(View.GONE);

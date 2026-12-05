@@ -145,7 +145,9 @@
     <string name="camera_pro">Pro controls</string>
     <string name="camera_take_picture">Take a picture</string>
     <string name="camera_record">Record</string>
+    <string name="camera_stop_recording">Stop recording</string>
     <string name="camera_sweep">Sweep a panorama</string>
+    <string name="camera_finish_sweep">Finish the panorama</string>
     <string name="camera_last_capture">Open the last capture</string>
     <string name="camera_pause">Pause</string>
     <string name="camera_resume">Resume</string>

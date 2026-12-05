@@ -114,6 +114,7 @@
                         android:layout_marginHorizontal="8dp"
                         android:layout_marginVertical="16dp"
                         android:background="@drawable/modes_background"
+                        android:gravity="center_horizontal"
                         android:orientation="vertical"
                         android:padding="4dp" />
 
