@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The use cases, one row each; HomeFragment opens the screen a row names. -->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context=".HomeFragment">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingVertical="8dp">
+
+        <LinearLayout
+            android:id="@+id/home_camera"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_camera" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_camera" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_camera_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/home_call"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_video_call" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_call" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_call_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/home_scan"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_scan" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_scan" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_scan_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/home_wear"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_watch" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_wear" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_wear_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+</androidx.core.widget.NestedScrollView>
