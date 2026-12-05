@@ -65,12 +65,14 @@ public class ChatFragmentTest {
     }
 
     @Test
-    public void tappingTheMessageBoxClosesTheCamera() {
+    public void theKeyboardTakesTheCamerasPlace() {
         view(R.id.open_camera).performClick();
         ShadowLooper.idleMainLooper();
-        view(R.id.message).performClick();
+        View chat = chat().requireView();
+        ViewCompat.dispatchApplyWindowInsets(chat, insets(900, 60));
         ShadowLooper.idleMainLooper();
         assertCameraOpen(false);
+        assertEquals(840, chat.getPaddingBottom());
     }
 
     @Test
@@ -78,12 +80,16 @@ public class ChatFragmentTest {
         View chat = chat().requireView();
         ViewCompat.dispatchApplyWindowInsets(chat, insets(900, 60));
         assertEquals(840, chat.getPaddingBottom());
-        ViewCompat.dispatchApplyWindowInsets(chat, insets(0, 60));
-        assertEquals(0, chat.getPaddingBottom());
 
+        // The camera takes the keyboard's room at once, and stays as the keyboard goes.
         view(R.id.open_camera).performClick();
         ShadowLooper.idleMainLooper();
         assertEquals(840, view(R.id.panel).getLayoutParams().height);
+        assertEquals(0, chat.getPaddingBottom());
+        ViewCompat.dispatchApplyWindowInsets(chat, insets(0, 60));
+        ShadowLooper.idleMainLooper();
+        assertCameraOpen(true);
+        assertEquals(0, chat.getPaddingBottom());
     }
 
     @Test

@@ -68,7 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -87,6 +86,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
@@ -139,12 +139,24 @@ fun ChatScreen(onView: (Uri) -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val keyboardHeight = rememberKeyboardHeight()
+    // A tap on the box brings the keyboard back, which takes the camera's place once it has slid
+    // all the way up over it, so the box stays where it is.
+    val keyboard = WindowInsets.ime.exclude(WindowInsets.navigationBars)
+        .getBottom(LocalDensity.current)
+    val keyboardUp = keyboard > 0 && keyboard >= with(LocalDensity.current) {
+        keyboardHeight.roundToPx()
+    }
+    LaunchedEffect(keyboardUp) {
+        if (keyboardUp) {
+            cameraOpen = false
+        }
+    }
     BackHandler(enabled = cameraOpen) { cameraOpen = false }
     val messages = SEED + sent.map {
         when {
-            it.startsWith(PHOTO) -> Message(capture = Uri.parse(it.removePrefix(PHOTO)), sent = true)
+            it.startsWith(PHOTO) -> Message(capture = it.removePrefix(PHOTO).toUri(), sent = true)
             it.startsWith(VIDEO) ->
-                Message(capture = Uri.parse(it.removePrefix(VIDEO)), video = true, sent = true)
+                Message(capture = it.removePrefix(VIDEO).toUri(), video = true, sent = true)
             else -> Message(it, sent = true)
         }
     }
@@ -178,9 +190,7 @@ fun ChatScreen(onView: (Uri) -> Unit) {
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent),
-                // Tapping the box brings the keyboard back in place of the camera.
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                    .onFocusChanged { if (it.isFocused) cameraOpen = false },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
             IconButton(onClick = {
                 if (draft.isNotBlank()) {

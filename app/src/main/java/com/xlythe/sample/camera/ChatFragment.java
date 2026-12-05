@@ -67,6 +67,9 @@ public class ChatFragment extends Fragment {
     /** The keyboard's height, as it last opened, or 0 until it has. */
     private int mKeyboardHeight;
 
+    /** Whether the keyboard was open at the last insets, so only its opening closes the camera. */
+    private boolean mKeyboardOpen;
+
     /** The conversation's bubbles. */
     private LinearLayout mMessages;
 
@@ -114,13 +117,6 @@ public class ChatFragment extends Fragment {
                 mMessage.setText(null);
             }
         });
-        // Tapping the box, focused or not, brings the keyboard back in place of the camera.
-        mMessage.setOnClickListener(v -> closeCamera());
-        mMessage.setOnFocusChangeListener((v, focused) -> {
-            if (focused) {
-                closeCamera();
-            }
-        });
         mOpenCamera.setVisibility(requireContext().getPackageManager()
                 .hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ? View.VISIBLE : View.GONE);
         mOpenCamera.setOnClickListener(v -> openCamera());
@@ -132,14 +128,19 @@ public class ChatFragment extends Fragment {
                         (result.getBoolean(ChatCameraFragment.EXTRA_VIDEO) ? VIDEO : PHOTO)
                                 + result.getString(ChatCameraFragment.EXTRA_URI)));
 
-        // The keyboard draws over the window, so the chat makes room for it, and learns its
-        // height for the camera. The activity has made room for the navigation bar already.
+        // The keyboard draws over the window, so the chat makes room for it and learns its
+        // height for the camera. The activity has made room for the navigation bar already. A
+        // tap on the box brings the keyboard back, which takes the camera's place.
         ViewCompat.setOnApplyWindowInsetsListener(view, (v, insets) -> {
             int keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
                     - insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
             if (keyboard > 0) {
                 mKeyboardHeight = keyboard;
+                if (!mKeyboardOpen) {
+                    closeCamera();
+                }
             }
+            mKeyboardOpen = keyboard > 0;
             v.setPadding(0, 0, 0, Math.max(keyboard, 0));
             return insets;
         });
@@ -163,6 +164,8 @@ public class ChatFragment extends Fragment {
         mMessage.clearFocus();
         WindowCompat.getInsetsController(requireActivity().getWindow(), mMessage)
                 .hide(WindowInsetsCompat.Type.ime());
+        // The camera takes the keyboard's room at once, rather than after the keyboard has gone.
+        requireView().setPadding(0, 0, 0, 0);
         if (mKeyboardHeight > 0) {
             mPanel.getLayoutParams().height = mKeyboardHeight;
         }
