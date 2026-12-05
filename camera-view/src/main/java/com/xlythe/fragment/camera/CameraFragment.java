@@ -672,19 +672,17 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
          * Starts a video, or the first time asks for the microphone instead: the camera shows
          * without it, and a video records sound. The hold after it is granted records.
          */
+        // Lint doesn't take the check at the top for the one the recording needs.
+        @SuppressWarnings("MissingPermission")
         void onHold() {
-            mHoldAskedForTheMicrophone = ContextCompat.checkSelfPermission(getContext(),
-                    Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
-            if (mHoldAskedForTheMicrophone) {
+            if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                mHoldAskedForTheMicrophone = true;
                 requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO},
                         REQUEST_CODE_MICROPHONE);
                 return;
             }
-            record();
-        }
-
-        @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-        private void record() {
+            mHoldAskedForTheMicrophone = false;
             // Through the view rather than the Vibrator, so the system's touch feedback setting
             // decides, as it does for every other tick in the library, and no permission is
             // needed.
