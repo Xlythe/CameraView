@@ -21,6 +21,7 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRefusingCameraDevice;
@@ -127,6 +128,33 @@ public class StreamSessionTest {
         assertEquals(output, captured.get());
         assertEquals(JPEG_BYTES.length, output.length());
         assertTrue("and the stream is still in the session", carriesTheStream());
+    }
+
+    /**
+     * Frames for analysis repeat as the preview does, and an encoder's stream as a recording does:
+     * beside the record template a camera may take its pictures as video snapshots, later.
+     */
+    @Test
+    public void framesForAnalysisRepeatAsThePreviewDoesAndAnEncodersStreamAsARecording() {
+        openWithStream();
+        assertEquals(Integer.valueOf(CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD),
+                ShadowCallbackCameraCaptureSession.getLastRepeatingRequest()
+                        .get(CaptureRequest.CONTROL_CAPTURE_INTENT));
+        assertTrue(streamSession().feedsAnEncoder());
+        module.detachSurface(stream);
+        FakeCamera2.idleMainLooper();
+
+        Frames frames = new Frames();
+        module.attachSurface(frames);
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(activeSession().getSurfaces().contains(frames.surface));
+        assertEquals(Integer.valueOf(CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW),
+                ShadowCallbackCameraCaptureSession.getLastRepeatingRequest()
+                        .get(CaptureRequest.CONTROL_CAPTURE_INTENT));
+        assertFalse("frames for analysis feed no encoder", streamSession().feedsAnEncoder());
+        frames.release();
     }
 
     /** A stream attached while recording joins the session after it, rather than ending it. */
@@ -519,6 +547,35 @@ public class StreamSessionTest {
     }
 
     /** A stream that hands the camera one surface, however often it is asked. */
+    /** Frames for analysis, as frame analysis asks for them. */
+    private static final class Frames implements FrameStream.FrameSurfaceProvider {
+        /** What the frames would be written into. */
+        private final SurfaceTexture texture = new SurfaceTexture(0);
+        /** The surface handed to the camera. */
+        final Surface surface = new Surface(texture);
+
+        @Override
+        public Surface getSurface(int width, int height, int orientation, boolean flipped) {
+            return surface;
+        }
+
+        @Override
+        public int getImageFormat() {
+            return ImageFormat.YUV_420_888;
+        }
+
+        @Override
+        public void offerFrame(@NonNull android.media.Image image, int orientation,
+                boolean flipped, @NonNull Runnable release) {
+            release.run();
+        }
+
+        void release() {
+            surface.release();
+            texture.release();
+        }
+    }
+
     private static final class Stream implements VideoRecorder.SurfaceProvider {
         /** What the stream's frames would be written into. */
         private final SurfaceTexture texture = new SurfaceTexture(0);

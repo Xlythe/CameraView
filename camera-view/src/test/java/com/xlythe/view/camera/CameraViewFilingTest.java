@@ -373,7 +373,10 @@ public class CameraViewFilingTest {
         assertFalse(capture.exists());
     }
 
-    /** Only RAW sits in the cache as a DNG. RAW_JPEG's JPEG is the file it is reported by. */
+    /**
+     * Only RAW sits in the cache as a DNG, and HEIF as a .heic. RAW_JPEG's JPEG is the file it is
+     * reported by.
+     */
     @Test
     public void theCacheFileFollowsThePictureFormat() {
         for (CameraView.PictureFormat format : CameraView.PictureFormat.values()) {
@@ -381,7 +384,8 @@ public class CameraViewFilingTest {
             cameraView.takePicture();
             File capture = cameraView.pictures.get(cameraView.pictures.size() - 1);
             assertEquals(format.name(),
-                    format == CameraView.PictureFormat.RAW ? ".dng" : ".jpg",
+                    format == CameraView.PictureFormat.RAW ? ".dng"
+                            : format == CameraView.PictureFormat.HEIF ? ".heic" : ".jpg",
                     capture.getName().substring(capture.getName().lastIndexOf('.')));
             assertEquals(CameraView.captureDirectory(context), capture.getParentFile());
         }
