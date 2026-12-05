@@ -35,7 +35,7 @@ internal data class UseCase(
 internal val USE_CASES = listOf(
     UseCase(Screen.CAMERA, "Camera", Icons.Default.CameraAlt, "Full-screen photo and video"),
     UseCase(Screen.CALL, "Video call", Icons.Default.VideoCall, "Stream the front camera"),
-    UseCase(Screen.CHAT, "Chat", Icons.AutoMirrored.Filled.Chat, "Send a quick photo"),
+    UseCase(Screen.CHAT, "Chat", Icons.AutoMirrored.Filled.Chat, "Send a photo or a short video"),
     UseCase(Screen.SCAN, "Scan", Icons.Default.QrCodeScanner, "Read QR codes and barcodes"),
 )
 
