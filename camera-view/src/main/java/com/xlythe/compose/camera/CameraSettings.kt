@@ -1,10 +1,16 @@
 package com.xlythe.compose.camera
 
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import androidx.annotation.FloatRange
 import androidx.annotation.IntRange
 import androidx.annotation.RawRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +116,25 @@ class CameraSettings {
     /** Whether the preview and video are steadied, on a camera that can. */
     var stabilizationEnabled by mutableStateOf(false)
 
+    /**
+     * One kind of stabilization picked over the best available, or null to follow
+     * [stabilizationEnabled]. See [StabilizationMode] and
+     * [CameraState.supportedStabilizationModes].
+     */
+    var stabilizationMode by mutableStateOf<StabilizationMode?>(null)
+
+    /**
+     * How much the camera reduces noise. See [ProcessingLevel] and
+     * [CameraState.supportedNoiseReductions].
+     */
+    var noiseReduction by mutableStateOf(ProcessingLevel.AUTO)
+
+    /**
+     * How much the camera sharpens edges. See [ProcessingLevel] and
+     * [CameraState.supportedSharpenings].
+     */
+    var sharpening by mutableStateOf(ProcessingLevel.AUTO)
+
     /** Whether the preview and recordings are brightened in the dark, on a camera that can. */
     var lowLightBoostEnabled by mutableStateOf(false)
 
@@ -200,6 +225,63 @@ class CameraSettings {
      */
     var exposureTime by mutableStateOf<Duration?>(null)
 
+    /**
+     * The sound input recordings are made from, one of [CameraState.audioInputs], or null for the
+     * microphone the camera chooses. Read as each recording starts. It is saved by its id, which
+     * finds it again after a rotation while it stays connected.
+     */
+    var audioInput by mutableStateOf<AudioDeviceInfo?>(null)
+
+    /**
+     * The level recordings are made at, in dB from -60 to 30; 0 records the sound as the
+     * microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
+     * callback each reach a recording already running if one of them was in use as it started.
+     */
+    @get:FloatRange(from = -60.0, to = 30.0)
+    @setparam:FloatRange(from = -60.0, to = 30.0)
+    var audioGain by mutableFloatStateOf(0f)
+
+    /** Whether recordings are silenced, keeping their sound track. */
+    var audioMuted by mutableStateOf(false)
+
+    /**
+     * Whether the rumble wind makes on the microphone is cut, on a camera with
+     * [CameraState.isWindNoiseReductionSupported].
+     */
+    var windNoiseReductionEnabled by mutableStateOf(false)
+
+    /** The id of the input saved with the settings, found again once a camera shows them. */
+    private var restoredAudioInputId: Int? = null
+
+    /** Finds the input the settings were saved with among those connected, once. */
+    internal fun restoreAudioInput(context: Context) {
+        val id = restoredAudioInputId ?: return
+        if (Build.VERSION.SDK_INT < 23) {
+            return
+        }
+        restoredAudioInputId = null
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        audioInput = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
+    }
+
+    /**
+     * Whether auto-exposure holds where it has settled, on a camera with
+     * [CameraState.isExposureLockSupported]. Exposure compensation still shifts a held exposure.
+     */
+    var exposureLocked by mutableStateOf(false)
+
+    /**
+     * Whether auto white balance holds where it has settled, on a camera with
+     * [CameraState.isWhiteBalanceLockSupported].
+     */
+    var whiteBalanceLocked by mutableStateOf(false)
+
+    /** Whether focus holds where it is, or on the last place focused on. */
+    var focusLocked by mutableStateOf(false)
+
+    /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
+    var metering by mutableStateOf(Metering.MATRIX)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -222,6 +304,12 @@ class CameraSettings {
                     it.barcodeHighlightEnabled,
                     it.whiteBalance.name, it.colorTemperature, it.colorTint,
                     it.iso, it.exposureTime?.inWholeNanoseconds,
+                    if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
+                    it.audioMuted, it.windNoiseReductionEnabled,
+                    it.stabilizationMode?.name,
+                    it.noiseReduction.name,
+                    it.sharpening.name,
+                    it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
                 )
             },
             restore = { saved ->
@@ -262,6 +350,17 @@ class CameraSettings {
                     colorTint = saved[32] as Int
                     iso = saved[33] as Int
                     exposureTime = (saved[34] as Long?)?.nanoseconds
+                    restoredAudioInputId = saved[35] as Int?
+                    audioGain = saved[36] as Float
+                    audioMuted = saved[37] as Boolean
+                    windNoiseReductionEnabled = saved[38] as Boolean
+                    stabilizationMode = (saved[39] as String?)?.let { StabilizationMode.valueOf(it) }
+                    noiseReduction = ProcessingLevel.valueOf(saved[40] as String)
+                    sharpening = ProcessingLevel.valueOf(saved[41] as String)
+                    exposureLocked = saved[42] as Boolean
+                    whiteBalanceLocked = saved[43] as Boolean
+                    focusLocked = saved[44] as Boolean
+                    metering = Metering.valueOf(saved[45] as String)
                 }
             },
         )
