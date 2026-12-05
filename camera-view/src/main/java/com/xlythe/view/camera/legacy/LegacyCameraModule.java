@@ -307,8 +307,9 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.Parameters parameters = mCamera.getParameters();
             int cameraOrientation = getRelativeCameraOrientation();
             mCamera.setDisplayOrientation(cameraOrientation);
-            mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(),
-                    getWidth(), getHeight(), cameraOrientation % 180 != 0);
+            mPreviewSize = chooseOptimalPreviewSize(parameters.getSupportedPreviewSizes(),
+                    parameters.getSupportedPictureSizes(), getWidth(), getHeight(),
+                    cameraOrientation % 180 != 0);
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
             parameters.setJpegQuality(stillJpegQuality());
@@ -2471,15 +2472,19 @@ public class LegacyCameraModule extends ICameraModule {
      * The preview size for a view of the given size: the smallest listed size that covers it.
      *
      * <p>The view is compared as it stands first, so wherever a size covers it that way, the
-     * choice is the one this always made. Where none does, it is compared in the sensor's
-     * orientation, which the camera lists its sizes in, and failing that the size closest to its
-     * shape is taken, the largest of those equally close. The first size listed can be a square
-     * stream whose metering areas don't line up with what it shows.</p>
+     * choice is the one this always made. Where none does, a size in the sensor's shape is taken:
+     * the smallest that covers the view in the sensor's orientation, which the camera lists its
+     * sizes in, or else the largest. Some cameras fill a stream of another shape with the whole
+     * sensor squeezed, or crop it otherwise than its metering areas assume, while one in the
+     * sensor's shape shows what the areas cover; centred in the view, it shows as much of the
+     * scene as any other. Only a camera with no size in the sensor's shape takes the size closest
+     * to the view's, the largest of those equally close.</p>
      *
+     * @param pictures the picture sizes, the largest of which has the sensor's shape
      * @param turned whether the preview is turned a quarter turn to reach the display
      */
-    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices, int width,
-            int height, boolean turned) {
+    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices,
+            @Nullable List<Camera.Size> pictures, int width, int height, boolean turned) {
         if (DEBUG) {
             Log.d(TAG, String.format("Initializing PreviewSurface with width=%s and height=%s", width, height));
         }
@@ -2489,14 +2494,34 @@ public class LegacyCameraModule extends ICameraModule {
         }
         int frameWidth = turned ? height : width;
         int frameHeight = turned ? width : height;
-        if (turned) {
-            covering = smallestCovering(choices, frameWidth, frameHeight);
-            if (covering != null) {
-                return covering;
+        List<Camera.Size> shaped = inSensorShape(choices, pictures);
+        if (!shaped.isEmpty()) {
+            covering = smallestCovering(shaped, frameWidth, frameHeight);
+            return covering != null ? covering : Collections.max(shaped, new CompareSizesByArea());
+        }
+        Log.w(TAG, "No preview size has the sensor's shape; taking the closest to the view's");
+        return closestInShape(choices, frameWidth, frameHeight);
+    }
+
+    /** The sizes in the shape of the largest picture size, which is the sensor's. */
+    private static List<Camera.Size> inSensorShape(List<Camera.Size> choices,
+            @Nullable List<Camera.Size> pictures) {
+        List<Camera.Size> shaped = new ArrayList<>();
+        if (pictures == null || pictures.isEmpty()) {
+            return shaped;
+        }
+        Camera.Size sensor = Collections.max(pictures, new CompareSizesByArea());
+        for (Camera.Size option : choices) {
+            // Within 1%, since a sensor's full size can be a few pixels off its shape: a Pixel 6
+            // Pro's 4080x3072 is 4:3 to 0.4%. This is |w / h - sensor.w / sensor.h| <= 0.01,
+            // multiplied through by 100 * h * sensor.h.
+            long distance = Math.abs(
+                    (long) option.width * sensor.height - (long) option.height * sensor.width);
+            if (100 * distance <= (long) option.height * sensor.height) {
+                shaped.add(option);
             }
         }
-        Log.w(TAG, "No preview size covers the view; taking the closest in shape");
-        return closestInShape(choices, frameWidth, frameHeight);
+        return shaped;
     }
 
     /** The smallest size at least as wide and as tall as given, or null when none is. */

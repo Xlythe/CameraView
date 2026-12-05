@@ -32,11 +32,28 @@ public class LegacyPreviewSizeTest {
     private static final int FRONT = 1;
 
     /** The preview sizes a Pixel 6 Pro lists for both lenses through the old API, in order. */
-    private static final int[][] PIXEL_6_PRO = {
+    private static final int[][] PIXEL_6_PRO_PREVIEWS = {
             {1920, 1920}, {2560, 1280}, {2048, 1536}, {1920, 1440}, {1920, 1080}, {1600, 1200},
             {1920, 960}, {1792, 1008}, {1440, 1080}, {1344, 1008}, {1280, 960}, {1080, 1080},
             {1280, 720}, {1024, 768}, {1024, 576}, {800, 600}, {720, 480}, {640, 480},
             {640, 360}, {352, 288}, {320, 240}, {176, 144}};
+
+    /** The picture sizes a Pixel 6 Pro's front lens lists through the old API, in order. */
+    private static final int[][] PIXEL_6_PRO_FRONT_PICTURES = {
+            {3264, 2448}, {3264, 1836}, {2560, 1920}, {2688, 1512}, {1920, 1920}, {2560, 1280},
+            {2048, 1536}, {1920, 1440}, {1920, 1080}};
+
+    /**
+     * The picture sizes a Pixel 6 Pro's back lens lists through the old API, in order. The
+     * largest, 4080x3072, is a few pixels off 4:3.
+     */
+    private static final int[][] PIXEL_6_PRO_BACK_PICTURES = {
+            {4032, 3024}, {4000, 3000}, {4032, 2268}, {3840, 2160}, {4000, 2000}, {3264, 2448},
+            {3264, 1836}, {2560, 1920}, {2688, 1512}, {1920, 1920}, {2560, 1280}, {2048, 1536},
+            {1920, 1440}, {1920, 1080}, {4080, 3072}};
+
+    /** Picture sizes from a 4:3 sensor. */
+    private static final int[][] FOUR_BY_THREE_PICTURES = {{4000, 3000}, {3840, 2160}};
 
     private TestCameraView cameraView;
     private LegacyCameraModule module;
@@ -83,17 +100,23 @@ public class LegacyPreviewSizeTest {
     }
 
     /**
-     * Lists the preview sizes a camera offers. Robolectric keeps one set of parameters for each
-     * camera id, so the module's camera opens with them.
+     * Lists the preview and picture sizes a camera offers. Robolectric keeps one set of
+     * parameters for each camera id, so the module's camera opens with them.
      */
-    private static Camera.Parameters listPreviewSizes(int cameraId, int[]... sizes) {
+    private static Camera.Parameters listSizes(int cameraId, int[][] previews, int[][] pictures) {
         Camera camera = Camera.open(cameraId);
         Camera.Parameters parameters = camera.getParameters();
         ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
         shadow.initSupportedPreviewSizes();
-        for (int[] size : sizes) {
+        for (int[] size : previews) {
             shadow.addSupportedPreviewSize(size[0], size[1]);
         }
+        StringBuilder listed = new StringBuilder();
+        for (int[] size : pictures) {
+            listed.append(listed.length() == 0 ? "" : ",").append(size[0]).append('x')
+                    .append(size[1]);
+        }
+        parameters.set("picture-size-values", listed.toString());
         camera.setParameters(parameters);
         camera.release();
         return parameters;
@@ -108,62 +131,73 @@ public class LegacyPreviewSizeTest {
     }
 
     /**
-     * A size that covers the view as it stands is chosen as before, though a smaller one would
-     * cover it in the sensor's orientation.
+     * A size that covers the view as it stands is chosen as before, though a smaller one in the
+     * sensor's shape would cover it in the sensor's orientation.
      */
     @Test
     public void aSizeThatCoversTheViewAsItStandsIsKept() {
-        Camera.Parameters parameters = listPreviewSizes(BACK,
-                new int[] {1280, 720}, new int[] {1920, 1080}, new int[] {1920, 1440},
-                new int[] {4032, 3024});
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {1280, 720}, {1440, 1080}, {1920, 1080}, {1920, 1440}, {4032, 3024}},
+                FOUR_BY_THREE_PICTURES);
 
         assertEquals(new Size(1920, 1440), openOn(720, 1280, parameters));
     }
 
-    /** A portrait view no landscape size covers as it stands takes one that covers it turned. */
+    /**
+     * A portrait view that no size covers as it stands takes the smallest in the sensor's shape
+     * that covers it turned, not the smaller 16:9 one that would.
+     */
     @Test
-    public void aPortraitViewTakesTheSmallestSizeThatCoversItTurned() {
-        Camera.Parameters parameters = listPreviewSizes(BACK,
-                new int[] {640, 480}, new int[] {1280, 720}, new int[] {1920, 1080},
-                new int[] {2560, 1440});
+    public void aPortraitViewTakesTheSmallestSensorShapedSizeThatCoversItTurned() {
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {640, 480}, {1280, 720}, {1920, 1080}, {2048, 1536}, {2560, 1440}},
+                FOUR_BY_THREE_PICTURES);
 
-        assertEquals(new Size(1920, 1080), openOn(1080, 1920, parameters));
+        assertEquals(new Size(2048, 1536), openOn(1080, 1920, parameters));
     }
 
     /**
-     * Where no size covers the Pixel 6 Pro's portrait screen either way, the front lens takes the
-     * size closest to its shape, the larger of the two at 2:1, and not the square listed first.
+     * Where no size covers the Pixel 6 Pro's portrait screen, its front lens takes the largest
+     * 4:3 size, and not the square listed first.
      */
     @Test
-    public void thePixel6ProsFrontLensTakesTheClosestShapeNotTheSquare() {
-        Camera.Parameters parameters = listPreviewSizes(FRONT, PIXEL_6_PRO);
+    public void thePixel6ProsFrontLensTakesItsLargestSensorShapedSize() {
+        Camera.Parameters parameters =
+                listSizes(FRONT, PIXEL_6_PRO_PREVIEWS, PIXEL_6_PRO_FRONT_PICTURES);
         module.setLensFacing(CameraView.LensFacing.FRONT);
 
-        assertEquals(new Size(2560, 1280), openOn(1440, 3120, parameters));
+        assertEquals(new Size(2048, 1536), openOn(1440, 3120, parameters));
     }
 
-    /** A square listed first, though the largest size, loses to the closest in shape. */
+    /** The back lens's largest picture is a few pixels off 4:3, and still has the 4:3 shape. */
     @Test
-    public void aSquareListedFirstLosesToTheClosestShape() {
-        Camera.Parameters parameters = listPreviewSizes(BACK,
-                new int[] {1440, 1440}, new int[] {960, 720}, new int[] {1280, 960},
-                new int[] {1280, 720});
+    public void thePixel6ProsBackLensTakesItsLargestSensorShapedSize() {
+        Camera.Parameters parameters =
+                listSizes(BACK, PIXEL_6_PRO_PREVIEWS, PIXEL_6_PRO_BACK_PICTURES);
 
-        assertEquals(new Size(1280, 720), openOn(1080, 1920, parameters));
+        assertEquals(new Size(2048, 1536), openOn(1440, 3120, parameters));
     }
 
     /**
-     * A camera whose sensor is upright to the display, as on some tablets, compares the view's
-     * shape untouched: turned, 1920x1080 would cover it.
+     * A camera with no size in the sensor's shape takes the one closest to the view's shape, the
+     * larger of the two at 2:1.
      */
     @Test
-    public void anUprightCameraComparesTheViewUnturned() {
-        ShadowCamera.clearCameraInfo();
-        addCamera(BACK, Camera.CameraInfo.CAMERA_FACING_BACK, 0);
-        Camera.Parameters parameters = listPreviewSizes(BACK,
-                new int[] {640, 480}, new int[] {1280, 720}, new int[] {720, 1280},
-                new int[] {1920, 1080});
+    public void withNoSensorShapedSizeTheClosestToTheViewsShapeIsTaken() {
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {1280, 720}, {1920, 1080}, {1280, 640}, {1920, 960}, {1080, 1080}},
+                FOUR_BY_THREE_PICTURES);
 
-        assertEquals(new Size(720, 1280), openOn(1080, 1920, parameters));
+        assertEquals(new Size(1920, 960), openOn(1440, 3120, parameters));
+    }
+
+    /** A square listed first, though the largest size, is never taken over a 4:3 one. */
+    @Test
+    public void aSquareListedFirstIsNotTakenOverASensorShapedSize() {
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {1440, 1440}, {960, 720}, {1280, 960}, {1280, 720}},
+                FOUR_BY_THREE_PICTURES);
+
+        assertEquals(new Size(1280, 960), openOn(1080, 1920, parameters));
     }
 }
