@@ -125,6 +125,19 @@
                 android:textColor="#FFFFFF"
                 android:visibility="gone" />
 
+            <!-- Log video, shown by MainFragment where the camera can record it -->
+            <CheckBox
+                android:id="@+id/log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="96dp"
+                android:layout_marginEnd="88dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/log"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
             <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR -->
             <CheckBox
                 android:id="@+id/palm_timer"

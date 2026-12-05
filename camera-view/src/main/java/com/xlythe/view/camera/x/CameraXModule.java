@@ -1650,6 +1650,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (dynamicRange == null) throw new NullPointerException("dynamicRange cannot be null");
         // Unchanged, a rebind would only stall the preview.
         if (dynamicRange == getDynamicRange()) return;
+        if (dynamicRange == CameraView.DynamicRange.LOG) {
+            // Log is encoded from HLG frames the library draws itself, and CameraX's effects
+            // hand the library SDR frames.
+            Log.w(TAG, "Ignoring a log request, which CameraX cannot record");
+            return;
+        }
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
                 && !supportsHdr(mActiveCamera.getCameraInfo())) {
             Log.w(TAG, "Ignoring HDR request because the active camera does not support it");
@@ -1665,6 +1671,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) return false;
         if (dynamicRange == CameraView.DynamicRange.SDR) return true;
+        if (dynamicRange == CameraView.DynamicRange.LOG) return false;
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }

@@ -133,13 +133,27 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR and HEIF or in
-             their place where they are hidden -->
+        <!-- Log video, shown by MainFragment where the camera can record it -->
+        <CheckBox
+            android:id="@+id/log"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/heif"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginEnd="16dp"
+            android:buttonTint="#FFFFFF"
+            android:text="@string/log"
+            android:textColor="#FFFFFF"
+            android:visibility="gone" />
+
+        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR, HEIF and log
+             or in their place where they are hidden -->
         <CheckBox
             android:id="@+id/palm_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_below="@+id/heif"
+            android:layout_below="@+id/log"
             android:layout_alignParentEnd="true"
             android:layout_alignWithParentIfMissing="true"
             android:layout_marginTop="8dp"
