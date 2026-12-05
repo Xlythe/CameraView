@@ -48,6 +48,7 @@ import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
+import com.xlythe.view.camera.FrameCalibration;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.FrameStream;
@@ -5198,6 +5199,59 @@ public class Camera2Module extends ICameraModule {
         } catch (CameraAccessException | RuntimeException e) {
             return 0;
         }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isCameraClockRealtime() {
+        return isRealtime(getCameraCharacteristics());
+    }
+
+    /** Whether a motion stream runs, which the sessions ask the camera's lens shifts for. */
+    boolean streamsMotion() {
+        return isMotionStreaming();
+    }
+
+    /** The camera a lens was read from, which {@link #mCalibrationLens} is for, or null. */
+    @Nullable
+    private volatile CameraCharacteristics mCalibrationCamera;
+
+    /** What {@link #mCalibrationCamera} says of its lens, or null. */
+    @Nullable
+    private volatile FrameCalibration.Lens mCalibrationLens;
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    @Override
+    protected FrameCalibration.Lens getCalibrationLens() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (characteristics == null) {
+            return null;
+        }
+        if (characteristics != mCalibrationCamera) {
+            mCalibrationLens = FrameCalibration.lens(characteristics::get);
+            mCalibrationCamera = characteristics;
+        }
+        return mCalibrationLens;
+    }
+
+    /** A camera that reports its lens's shifts is asked for them only while a stream runs. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void onMotionStreamChanged() {
+        if (Build.VERSION.SDK_INT >= 28 && offersOisData(getCameraCharacteristics())) {
+            reissueRepeatingRequest("the lens's shifts");
+        }
+    }
+
+    /** Whether a camera stamps its frames on the elapsed-realtime clock. */
+    static boolean isRealtime(@Nullable CameraCharacteristics characteristics) {
+        Integer source = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        return source != null
+                && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
     }
 
     Handler getHandler() {
