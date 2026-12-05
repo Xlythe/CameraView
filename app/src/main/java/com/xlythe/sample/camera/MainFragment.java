@@ -412,7 +412,8 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
                     R.layout.zoom_preset, mZoomPresets, false);
             button.setText(getString(R.string.zoom_preset, preset.getLabel()));
             button.setTag(preset.getRatio());
-            button.setOnClickListener(v -> camera.setZoomRatio(preset.getRatio(), true /* animate */));
+            button.setOnClickListener(
+                    v -> camera.setZoomRatio(preset.getRatio(), true /* animate */));
             mZoomPresets.addView(button);
         }
         highlightZoomPreset(camera.getZoomRatio());
@@ -560,21 +561,22 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
     }
 
     /** Hears how a sweep ends. CameraView draws its guide over the preview itself. */
-    private final CameraView.PanoramaListener mPanoramaListener = new CameraView.PanoramaListener() {
-        @Override
-        public void onPanoramaSaved(@NonNull Uri uri) {
-            showSweeping(false);
-            mBusy.setVisibility(View.GONE);
-            showLastCapture(uri);
-        }
+    private final CameraView.PanoramaListener mPanoramaListener =
+            new CameraView.PanoramaListener() {
+                @Override
+                public void onPanoramaSaved(@NonNull Uri uri) {
+                    showSweeping(false);
+                    mBusy.setVisibility(View.GONE);
+                    showLastCapture(uri);
+                }
 
-        @Override
-        public void onPanoramaFailed() {
-            showSweeping(false);
-            mBusy.setVisibility(View.GONE);
-            report(R.string.camera_failed);
-        }
-    };
+                @Override
+                public void onPanoramaFailed() {
+                    showSweeping(false);
+                    mBusy.setVisibility(View.GONE);
+                    report(R.string.camera_failed);
+                }
+            };
 
     /** Shows a sweep running: its shutter stops it, and nothing else may change meanwhile. */
     @MainThread
