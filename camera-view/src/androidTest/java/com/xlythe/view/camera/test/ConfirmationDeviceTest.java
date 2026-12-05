@@ -307,30 +307,31 @@ public final class ConfirmationDeviceTest {
                     type.get());
             ShownFrames.save(ShownFrames.onScreen(camera), label("motion-still"));
 
-            // Held, as a long press holds it: the clip plays over the still.
-            scenario.onActivity(activity ->
-                    confirmationOf(activity.getCameraView()).performLongClick());
+            // Held, as a long press holds it: the clip plays over the still. Asked on the main
+            // thread directly from here on, not through the scenario, which first waits for the
+            // main thread to idle: it draws every frame of the clip, and on a busy emulator it
+            // does not idle until the clip has ended.
+            DeviceState.onMain(() -> confirmationOf(camera).performLongClick());
             AtomicBoolean playing = new AtomicBoolean();
             long deadline = System.currentTimeMillis() + 10_000;
             while (!playing.get() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(100);
-                scenario.onActivity(activity -> playing.set(
-                        confirmationOf(activity.getCameraView()).isPlaying()));
+                playing.set(DeviceState.onMain(() -> confirmationOf(camera).isPlaying()));
             }
             assertTrue("holding the motion photo did not play its clip", playing.get());
             Thread.sleep(300);
             ShownFrames.save(ShownFrames.onScreen(camera), label("motion-held"));
 
             // Let go, and the still shows again.
-            scenario.onActivity(activity -> {
-                MediaView confirmation = confirmationOf(activity.getCameraView());
+            DeviceState.onMain(() -> {
+                MediaView confirmation = confirmationOf(camera);
                 long now = android.os.SystemClock.uptimeMillis();
                 android.view.MotionEvent up = android.view.MotionEvent.obtain(now, now,
                         android.view.MotionEvent.ACTION_UP, 10, 10, 0);
                 confirmation.dispatchTouchEvent(up);
                 up.recycle();
                 assertTrue("the clip plays on once let go", !confirmation.isPlaying());
-                activity.getCameraView().rejectPicture();
+                camera.rejectPicture();
             });
         }
     }
