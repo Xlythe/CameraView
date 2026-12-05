@@ -4,4 +4,5 @@
     <string name="suggestion_open">Open link</string>
     <string name="suggestion_join">Join Wi-Fi network</string>
     <string name="suggestion_scan">Scan document</string>
+    <string name="suggestion_add_contact">Add contact</string>
 </resources>

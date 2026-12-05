@@ -194,6 +194,73 @@ public final class SuggestionActionsDeviceTest {
         }
     }
 
+    /**
+     * A business card's text offers the system's actions on its number and its email address,
+     * after the app's own Add contact, beside the card. Run with {@code -e cardNumber <digits in
+     * its number>} and the scene's camera on the whole card. On an emulator the card's number
+     * and address are set large: the old camera API's preview frames there are soft, and read an
+     * ordinary card's number a digit wrong for as long as the test waits.
+     */
+    @Test
+    public void aCardsTextOffersTheSystemsActionsAfterTheApps() throws Exception {
+        String digits = InstrumentationRegistry.getArguments().getString("cardNumber");
+        Assume.assumeTrue("no card in front of the camera; run with -e cardNumber <digits>",
+                digits != null);
+        Assume.assumeTrue("the system reads text from API 28",
+                android.os.Build.VERSION.SDK_INT >= 28);
+        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        List<String> offered = new CopyOnWriteArrayList<>();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario);
+            int supported = onMain(() -> camera.setDetections(
+                    Suggestion.BARCODE | Suggestion.DOCUMENT | Suggestion.TEXT));
+            Assume.assumeTrue("text cannot be read here", (supported & Suggestion.TEXT) != 0);
+            onMain(() -> camera.setSuggestionActionCallback((suggestion, menu) -> {
+                StringBuilder held = new StringBuilder(suggestion.getKind() + ":");
+                for (int i = 0; i < menu.size(); i++) {
+                    held.append(' ').append(menu.getItem(i).getTitle());
+                }
+                offered.add(held.toString());
+                if (suggestion.getKind() == Suggestion.TEXT
+                        && suggestion.getDocumentType() == Suggestion.DOCUMENT_CARD) {
+                    menu.add(Menu.NONE, 4, 0, "Add contact")
+                            .setIcon(new ColorDrawable(Color.WHITE));
+                }
+            }));
+            // Until the system's actions are out beside the app's: a soft frame can misread a
+            // digit of the number, so that the system offers nothing for it, and the card's text
+            // is read again each second.
+            long deadline = SystemClock.uptimeMillis() + FIND_SECONDS * 1000;
+            List<String> titles = new ArrayList<>();
+            while (SystemClock.uptimeMillis() < deadline
+                    && !(titles.contains("Add contact") && titles.size() >= 2)) {
+                SystemClock.sleep(1000);
+                titles.clear();
+                for (AccessibilityNodeInfo button : buttons(automation)) {
+                    titles.add(String.valueOf(button.getContentDescription()));
+                }
+            }
+            SystemClock.sleep(OUT_MILLIS);
+            titles.clear();
+            for (AccessibilityNodeInfo button : buttons(automation)) {
+                titles.add(String.valueOf(button.getContentDescription()));
+            }
+            Log.i(TAG, backend + " card's buttons: " + titles + "; menus as the app saw them: "
+                    + offered + "; in view: " + onMain(camera::getSuggestions)
+                    + "; text read: " + readText(camera));
+            keep(automation, "card-actions-" + backend);
+            assertTrue(backend + " never offered Add contact: " + titles + ", " + offered,
+                    titles.contains("Add contact"));
+            assertTrue(backend + " offered no system action beside Add contact: " + titles
+                    + "; text read: " + readText(camera), titles.size() >= 2);
+            assertEquals("the app's own come first", "Add contact", titles.get(0));
+            onMain(() -> camera.setSuggestionActionCallback(null));
+            onMain(() -> camera.setDetections(0));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+    }
+
     @NonNull
     private CameraView open(@NonNull ActivityScenario<CameraTestActivity> scenario)
             throws InterruptedException {
@@ -224,6 +291,18 @@ public final class SuggestionActionsDeviceTest {
         assertTrue("the camera never opened on " + backend + " "
                 + DeviceState.whyTheCameraMightNotOpen(), opened.await(30, TimeUnit.SECONDS));
         return held.get();
+    }
+
+    /** The text of each text suggestion in view now, a line a bar, for a failure to say. */
+    @NonNull
+    private static List<String> readText(@NonNull CameraView camera) {
+        List<String> read = new ArrayList<>();
+        for (Suggestion suggestion : onMain(camera::getSuggestions)) {
+            if (suggestion.getText() != null) {
+                read.add(suggestion.getText().getText().replace('\n', '|'));
+            }
+        }
+        return read;
     }
 
     /** Waits for a suggestion of the code that says this, or returns null. */

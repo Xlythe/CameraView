@@ -679,6 +679,17 @@ mCameraView.setSuggestionActionCallback(new CameraView.SuggestionActionCallback(
 In Compose, set CameraSettings.detections and pass onSuggestions, onCreateSuggestionActions and
 onSuggestionActionClicked to Camera.
 
+Add Suggestion.TEXT, with an ML Kit text model in your dependencies, and the text on a page, card or
+sticker is a suggestion too: getText() is what it reads, getWifiNetwork() the network a sticker
+names. Its menu already holds the system's own actions on the phone numbers, addresses and links in
+it, such as Call and Map, after yours.
+```java
+if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != null) {
+  menu.add(Menu.NONE, R.id.join, 0, R.string.join).setIcon(R.drawable.ic_wifi)
+      .setIntent(suggestion.getWifiNetwork().createJoinIntent());
+}
+```
+
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
 Add the model for each script you read to your own dependencies:
 `com.google.mlkit:text-recognition` for Latin script, or `text-recognition-chinese`,

@@ -5,6 +5,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -73,6 +74,7 @@ import com.xlythe.view.camera.pano.PanoramaFrame;
 import com.xlythe.view.camera.pano.PanoramaGuideView;
 import com.xlythe.view.camera.pano.PanoramaSession;
 import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.SystemTextActions;
 import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.v2.Camera2Module;
@@ -112,6 +114,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class CameraView extends FrameLayout {
     static final String TAG = CameraView.class.getSimpleName();
     static final boolean DEBUG = false;
+
+    /** What {@link #detectionScript()} says where the app has no text recognition model. */
+    private static final int NO_SCRIPT = -1;
 
     /**
      * Which implementation of the camera a {@link CameraView} drives.
@@ -3776,11 +3781,12 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Notices codes and documents while a shot is framed, so the app can offer an action on
-     * them: opening a link, joining a Wi-Fi network, scanning a receipt. What's in view goes to
-     * each {@link SuggestionListener}, one {@link Suggestion} a thing, with its corners on this
-     * view: steady, so a passing glimpse is not offered, and once, so a code held in view is one
-     * suggestion however many frames read it. Off by default.
+     * Notices codes, documents and text while a shot is framed, so the app can offer an action on
+     * them: opening a link, joining a Wi-Fi network, scanning a receipt, adding a business card as
+     * a contact. What's in view goes to each {@link SuggestionListener}, one {@link Suggestion} a
+     * thing, with its corners on this view: steady, so a passing glimpse is not offered, and
+     * once, so a code held in view is one suggestion however many frames read it. Off by
+     * default.
      *
      * <p>Two to five frames a second are looked at, at a size well below the preview's, and none
      * while a picture, a burst or the start of a recording is being taken, so detections take
@@ -3790,13 +3796,24 @@ public class CameraView extends FrameLayout {
      * background, a {@link #applyFaceMask face mask} or a
      * {@link #setSubjectTrackingListener subject tracking listener} reads them, or while a
      * {@link #setPhotoMode photo mode} is on, whose camera hands out none, detections wait, and
-     * carry on after. A photo mode is never refused because detections run.</p>
+     * carry on after. A photo mode is never refused because detections run.
+     * {@link #enterTextRecognizer Text recognition} reads them too, and detections wait for it
+     * the same way.</p>
      *
-     * @param detections what to notice: {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT},
-     *     both, or 0 for nothing
+     * <p>Text is read off a page, a card, a receipt or a sticker in view, one
+     * {@link Suggestion#TEXT} a page, whether or not {@link Suggestion#DOCUMENT} is asked for too;
+     * with {@link Suggestion#TEXT} alone, it is read wherever it is. Reading text takes several
+     * times as long as finding a code, so it is read at most once a second, and less often on a
+     * slower device.</p>
+     *
+     * @param detections what to notice: any of {@link Suggestion#BARCODE},
+     *     {@link Suggestion#DOCUMENT} and {@link Suggestion#TEXT}, or 0 for nothing
      * @return those of the detections asked for that this device can make.
      *     {@link Suggestion#BARCODE} needs API 21 and ML Kit's
      *     {@code com.google.mlkit:barcode-scanning}, which the app adds.
+     *     {@link Suggestion#TEXT} needs API 21 and one of ML Kit's text recognition models,
+     *     which the app adds: see {@link TextRecognizer}. Text is read with Latin script's model
+     *     where the app has it, and otherwise with the first other script's it has.
      */
     @MainThread
     @Suggestion.Kind
@@ -3864,6 +3881,13 @@ public class CameraView extends FrameLayout {
          * with no icon, hidden items, and any that don't fit in a row across the view are left
          * out; disabled ones show dimmed. Add none, and nothing is drawn for it.
          *
+         * <p>For {@link Suggestion#TEXT}, from API 28, {@code menu} already holds the system's own
+         * actions on what the text holds, such as a call for a phone number or a map for an
+         * address, as its text classifier finds them: items with the id
+         * {@link android.R.id#textAssist}, each with the system's title and icon, in
+         * {@link Menu#CATEGORY_SECONDARY}, so the app's own come first. Remove any, or leave
+         * them.</p>
+         *
          * <p>The menu can be filled in code or from a menu resource, with a
          * {@link android.view.MenuInflater}. An item's {@code android:iconTint} tints its icon,
          * which is white otherwise.</p>
@@ -3874,8 +3898,9 @@ public class CameraView extends FrameLayout {
         /**
          * Called on the main thread when one of the actions beside a suggestion is pressed.
          *
-         * @return whether the press was handled. If not, the item's intent, if it has one, is
-         *     started, as an unhandled menu item's is.
+         * @return whether the press was handled. If not, a system action does what the system
+         *     says, and any other item's intent, if it has one, is started, as an unhandled menu
+         *     item's is.
          */
         @MainThread
         default boolean onSuggestionActionClicked(@NonNull Suggestion suggestion,
@@ -3940,6 +3965,12 @@ public class CameraView extends FrameLayout {
                     if (callback != null && callback.onSuggestionActionClicked(suggestion, item)) {
                         return;
                     }
+                    PendingIntent system = mSuggestionHighlight == null ? null
+                            : mSuggestionHighlight.systemIntentFor(item);
+                    if (system != null && Build.VERSION.SDK_INT >= 28) {
+                        SystemTextActions.send(getContext(), system);
+                        return;
+                    }
                     startItemIntent(item);
                 }
             });
@@ -3964,11 +3995,31 @@ public class CameraView extends FrameLayout {
     /** The detections asked for that this device can make. */
     @Suggestion.Kind
     private static int supportedDetections(@Suggestion.Kind int detections) {
-        int supported = detections & (Suggestion.BARCODE | Suggestion.DOCUMENT);
+        int supported = detections
+                & (Suggestion.BARCODE | Suggestion.DOCUMENT | Suggestion.TEXT);
         if (Build.VERSION.SDK_INT < 21 || !BarcodeScanner.isAvailable()) {
             supported &= ~Suggestion.BARCODE;
         }
+        if (Build.VERSION.SDK_INT < 21 || detectionScript() == NO_SCRIPT) {
+            supported &= ~Suggestion.TEXT;
+        }
         return supported;
+    }
+
+    /**
+     * The script detections read text in: Latin, where the app has its model, or else the first
+     * whose model it has, since each reads Latin script too. {@link #NO_SCRIPT} where it has none.
+     */
+    private static int detectionScript() {
+        int[] scripts = {TextRecognizer.SCRIPT_LATIN, TextRecognizer.SCRIPT_CHINESE,
+                TextRecognizer.SCRIPT_DEVANAGARI, TextRecognizer.SCRIPT_JAPANESE,
+                TextRecognizer.SCRIPT_KOREAN};
+        for (int script : scripts) {
+            if (TextRecognizer.isAvailable(script)) {
+                return script;
+            }
+        }
+        return NO_SCRIPT;
     }
 
     /**
@@ -3990,6 +4041,7 @@ public class CameraView extends FrameLayout {
         }
         FramingAnalysis analysis = new FramingAnalysis(this, mCameraModule, detections,
                 (detections & Suggestion.BARCODE) != 0 ? newCodeReader() : null,
+                (detections & Suggestion.TEXT) != 0 ? createTextReader() : null,
                 this::onFramingAnalyzed);
         if (analysis.start()) {
             mFramingAnalysis = analysis;
@@ -4019,6 +4071,11 @@ public class CameraView extends FrameLayout {
     /** Forgets what is in view, as when the lens changes, telling the listeners if anything was. */
     @MainThread
     private void forgetSuggestions() {
+        FramingAnalysis analysis = mFramingAnalysis;
+        if (analysis != null) {
+            // Text read through one lens is not in the other's view.
+            analysis.forgetText();
+        }
         if (mSuggestionTracker.clear()) {
             notifySuggestions();
         }
@@ -4073,6 +4130,24 @@ public class CameraView extends FrameLayout {
         } catch (RuntimeException | LinkageError error) {
             // Building the client is what reaches for the model.
             Log.w(TAG, "Codes cannot be read on this device", error);
+            return null;
+        }
+    }
+
+    /** ML Kit's text reader, or null where it can't be built. */
+    @VisibleForTesting
+    @MainThread
+    @Nullable
+    FramingAnalysis.TextReader createTextReader() {
+        int script = detectionScript();
+        if (Build.VERSION.SDK_INT < 21 || script == NO_SCRIPT) {
+            return null;
+        }
+        try {
+            return new FramingText(script);
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model.
+            Log.w(TAG, "Text cannot be read on this device", error);
             return null;
         }
     }
@@ -4270,6 +4345,9 @@ public class CameraView extends FrameLayout {
                 () -> enterTextRecognizer(listener, script))) {
             return true;
         }
+        // The recogniser takes the frames tracking and framing analysis were reading.
+        mSubjectTracking.release();
+        suspendDetections();
         mUsingModuleTextRecognizer = mCameraModule.startTextRecognizer(listener, script);
         if (mUsingModuleTextRecognizer) {
             return true;
@@ -4281,6 +4359,7 @@ public class CameraView extends FrameLayout {
             // Building the client is what reaches for the model, and it throws rather than
             // returning anything when ML Kit was never initialised.
             Log.w(TAG, "Text recognition is unavailable on this device", error);
+            updateDetections();
             return false;
         }
         if (mCameraModule.isFrameAnalysisSupported()) {
@@ -4289,6 +4368,7 @@ public class CameraView extends FrameLayout {
             // The original camera API hands its frames over directly, as a sweep reads them.
             Log.w(TAG, "The " + getBackend() + " backend cannot hand frames to a recogniser");
             scanner.stop();
+            updateDetections();
             return false;
         }
         mTextScanner = scanner;
@@ -4309,6 +4389,7 @@ public class CameraView extends FrameLayout {
             mCameraModule.stopTextRecognizer();
             mUsingModuleTextRecognizer = false;
         }
+        updateDetections();
     }
 
     /** Whether text is being recognised. */

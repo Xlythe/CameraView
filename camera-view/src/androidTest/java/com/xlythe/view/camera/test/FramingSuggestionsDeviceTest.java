@@ -24,6 +24,8 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Suggestion;
+import com.xlythe.view.camera.WifiNetwork;
+import com.xlythe.view.camera.text.RecognizedText;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -47,17 +49,19 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Detections on the real pipeline, on each backend: the code on the wall in front of the camera
- * is suggested where it shows, a picture takes no longer with detections on than off,
- * detections carry on across the camera closing and the lens switching, and a document is
- * offered as what is in view now when the camera turns from a page to a card.
+ * is suggested where it shows, and so is the text on a page there, a picture takes no longer with
+ * detections on than off, detections carry on across the camera closing and the lens switching,
+ * and a document is offered as what is in view now when the camera turns from a page to a card.
  *
  * <p>Seeing the code needs one in front of the camera, so those tests run only when told what it
  * says, with {@code -e barcodeValue <what it says>}: on an emulator whose virtual scene has the
  * code as its wall poster, with the scene's camera pointed at it. Without that they are skipped,
- * saying so. The turn needs someone to turn the camera: run with {@code -e turnToCard true}, and
- * aim the scene's camera at a page whenever the log says {@code wants the page}, and at a card
- * whenever it says {@code wants the card}. Each suggestion seen is drawn over the preview and
- * kept under the app's external files, in {@code frames}.</p>
+ * saying so. The text tests likewise need {@code -e textValue <a word on the page>}, and
+ * {@code -e wifiSsid <the network's name>} where the page is a Wi-Fi sticker. The turn needs
+ * someone to turn the camera: run with {@code -e turnToCard true}, and aim the scene's camera at
+ * a page whenever the log says {@code wants the page}, and at a card whenever it says
+ * {@code wants the card}. Each suggestion seen is drawn over the preview and kept under the app's
+ * external files, in {@code frames}.</p>
  */
 @RunWith(Parameterized.class)
 public final class FramingSuggestionsDeviceTest {
@@ -65,6 +69,12 @@ public final class FramingSuggestionsDeviceTest {
 
     /** The instrumentation argument naming what the code in front of the camera says. */
     private static final String VALUE_ARGUMENT = "barcodeValue";
+
+    /** The instrumentation argument naming a word on the page in front of the camera. */
+    private static final String TEXT_ARGUMENT = "textValue";
+
+    /** The instrumentation argument naming the Wi-Fi network the page in front of it names. */
+    private static final String WIFI_ARGUMENT = "wifiSsid";
 
     /** The instrumentation argument saying the camera will be turned from a page to a card. */
     private static final String TURN_ARGUMENT = "turnToCard";
@@ -148,6 +158,44 @@ public final class FramingSuggestionsDeviceTest {
     }
 
     /**
+     * The text on the page on the wall is suggested once, read off the page, with the network it
+     * names, where the page shows; and with text the only detection, read wherever it is.
+     */
+    @Test
+    public void theTextInFrontOfTheCameraIsSuggestedWhereItShows() throws Exception {
+        String word = argument(TEXT_ARGUMENT);
+        String ssid = InstrumentationRegistry.getArguments().getString(WIFI_ARGUMENT);
+        try (ActivityScenario<CameraTestActivity> scenario = open()) {
+            CameraView camera = cameraOf(scenario);
+            int supported = onMain(() -> camera.setDetections(
+                    Suggestion.DOCUMENT | Suggestion.TEXT));
+            Assume.assumeTrue("ML Kit cannot read text here",
+                    (supported & Suggestion.TEXT) != 0);
+            long started = SystemClock.uptimeMillis();
+            Suggestion text = awaitText(camera, word, ssid);
+            long took = SystemClock.uptimeMillis() - started;
+            assertNotNull(backend + " never suggested text saying " + word
+                    + (ssid == null ? "" : " naming " + ssid) + "; last in view: "
+                    + describe(onMain(camera::getSuggestions)), text);
+            Log.i(TAG, backend + " suggested the page's text after " + took + " ms: " + text
+                    + " reading \"" + text.getText().getText().replace('\n', '|') + "\"");
+            assertTrue("text is read off the page: " + text,
+                    text.getDocumentType() != Suggestion.DOCUMENT_NONE);
+            assertOnTheView(camera, text);
+            keepWithOutlines(camera, "text-" + backend);
+
+            onMain(() -> camera.setDetections(Suggestion.TEXT));
+            Suggestion anywhere = awaitText(camera, word, ssid);
+            assertNotNull(backend + " never suggested the text with text alone asked for; last"
+                    + " in view: " + describe(onMain(camera::getSuggestions)), anywhere);
+            Log.i(TAG, backend + " suggested the text alone: " + anywhere);
+            keepWithOutlines(camera, "text-alone-" + backend);
+            onMain(() -> camera.setDetections(0));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+    }
+
+    /**
      * Turned straight from a page to a card, the document in view is offered as a card in less
      * than half the time the page was in view, as the frames since the turn name it.
      */
@@ -198,7 +246,9 @@ public final class FramingSuggestionsDeviceTest {
             // A first picture warms the pipeline up, so neither side pays for it.
             takePicture(camera);
             long off = medianPictureMillis(camera);
-            onMain(() -> camera.setDetections(Suggestion.BARCODE | Suggestion.DOCUMENT));
+            // Text too, which on a page in view is read as well, the slowest of the three.
+            onMain(() -> camera.setDetections(
+                    Suggestion.BARCODE | Suggestion.DOCUMENT | Suggestion.TEXT));
             Thread.sleep(2_000);
             long on = medianPictureMillis(camera);
             onMain(() -> camera.setDetections(0));
@@ -253,6 +303,85 @@ public final class FramingSuggestionsDeviceTest {
         Assume.assumeTrue("needs a code in front of the camera: run with -e " + VALUE_ARGUMENT
                 + " and what it says", expected != null && !expected.isEmpty());
         return expected;
+    }
+
+    /** An instrumentation argument, skipping the test where it isn't given. */
+    @NonNull
+    private static String argument(@NonNull String name) {
+        String value = InstrumentationRegistry.getArguments().getString(name);
+        Assume.assumeTrue("needs text in front of the camera: run with -e " + name,
+                value != null && !value.isEmpty());
+        return value;
+    }
+
+    /** Asserts a suggestion's middle is on the view. */
+    private void assertOnTheView(@NonNull CameraView camera, @NonNull Suggestion suggestion) {
+        // A corner at the preview's edge can be just past it; the middle is on it.
+        int[] size = onMain(() -> new int[] {camera.getWidth(), camera.getHeight()});
+        float x = 0;
+        float y = 0;
+        for (PointF corner : suggestion.getCorners()) {
+            x += corner.x / 4;
+            y += corner.y / 4;
+        }
+        assertTrue(backend + " put it off the view, at " + x + ", " + y,
+                x >= 0 && y >= 0 && x <= size[0] && y <= size[1]);
+    }
+
+    /**
+     * Waits for a suggestion of text with this word in it, and naming this network where one is
+     * given, or returns null. Case and spaces don't count, as the model reads them loosely.
+     */
+    @Nullable
+    private static Suggestion awaitText(@NonNull CameraView camera, @NonNull String word,
+            @Nullable String ssid) throws InterruptedException {
+        String wanted = squeezed(word);
+        AtomicReference<Suggestion> found = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        CameraView.SuggestionListener listener = suggestions -> {
+            for (Suggestion suggestion : suggestions) {
+                RecognizedText text = suggestion.getText();
+                if (suggestion.getKind() != Suggestion.TEXT || text == null
+                        || !squeezed(text.getText()).contains(wanted)) {
+                    continue;
+                }
+                WifiNetwork network = suggestion.getWifiNetwork();
+                if (ssid == null || (network != null && ssid.equals(network.getSsid()))) {
+                    found.set(suggestion);
+                    latch.countDown();
+                }
+            }
+        };
+        onMain(() -> {
+            camera.addSuggestionListener(listener);
+            listener.onSuggestionsChanged(camera.getSuggestions());
+        });
+        latch.await(FIND_SECONDS, TimeUnit.SECONDS);
+        onMain(() -> camera.removeSuggestionListener(listener));
+        return found.get();
+    }
+
+    /** Suggestions as a failure says them: with text, what it read and the network it named. */
+    @NonNull
+    private static String describe(@NonNull List<Suggestion> suggestions) {
+        StringBuilder said = new StringBuilder();
+        for (Suggestion suggestion : suggestions) {
+            said.append(suggestion);
+            RecognizedText text = suggestion.getText();
+            if (text != null) {
+                said.append(" reading \"").append(text.getText().replace('\n', '|'))
+                        .append("\" naming ").append(suggestion.getWifiNetwork() == null ? null
+                                : suggestion.getWifiNetwork().getSsid());
+            }
+            said.append("; ");
+        }
+        return said.length() == 0 ? "nothing" : said.toString();
+    }
+
+    /** Text in lower case without its spaces. */
+    @NonNull
+    private static String squeezed(@NonNull String text) {
+        return text.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
     }
 
     /** Waits for a document of this type to be suggested, or returns null. */
@@ -313,7 +442,18 @@ public final class FramingSuggestionsDeviceTest {
         paint.setStrokeWidth(8);
         for (Suggestion suggestion : suggestions) {
             paint.setColor(suggestion.getKind() == Suggestion.BARCODE ? Color.GREEN
-                    : Color.MAGENTA);
+                    : suggestion.getKind() == Suggestion.TEXT ? Color.CYAN : Color.MAGENTA);
+            RecognizedText text = suggestion.getText();
+            if (text != null) {
+                // Each line where the text says it is, thinner, inside the text's own box.
+                Paint lines = new Paint(paint);
+                lines.setStrokeWidth(3);
+                for (RecognizedText.Block block : text.getBlocks()) {
+                    for (RecognizedText.Line line : block.getLines()) {
+                        canvas.drawPath(outline(line.getCornerPoints()), lines);
+                    }
+                }
+            }
             PointF[] corners = suggestion.getCorners();
             Path path = new Path();
             path.moveTo(corners[0].x, corners[0].y);
@@ -325,6 +465,18 @@ public final class FramingSuggestionsDeviceTest {
         }
         ShownFrames.save(shown, name);
         shown.recycle();
+    }
+
+    /** Four corners, each x then y, as a closed path. */
+    @NonNull
+    private static Path outline(@NonNull float[] corners) {
+        Path path = new Path();
+        path.moveTo(corners[0], corners[1]);
+        for (int i = 2; i < 8; i += 2) {
+            path.lineTo(corners[i], corners[i + 1]);
+        }
+        path.close();
+        return path;
     }
 
     /** The median time from the call to the file over a few pictures. */

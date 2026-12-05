@@ -82,6 +82,15 @@ final class AnalysisPacer {
         return true;
     }
 
+    /**
+     * Whether a capture holds analysis off now, so that the slow part of a frame's analysis
+     * not yet begun, such as a read of text, waits for the next frame after it.
+     */
+    @AnyThread
+    synchronized boolean isHeld(long nowMillis) {
+        return mHolds > 0 && nowMillis < mHoldDeadlineMillis;
+    }
+
     /** Notes how long the analysis {@link #shouldAnalyze} let start took, to pace the next. */
     @AnyThread
     synchronized void onAnalyzed(long startMillis, long endMillis) {
