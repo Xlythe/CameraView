@@ -35,6 +35,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -74,6 +75,26 @@ abstract class SessionImpl implements Camera2Module.Session {
      */
     @Nullable
     private volatile Integer mAeState;
+
+    /**
+     * The physical camera the preview last said it was streaming from, on a logical camera that
+     * switches lenses as it zooms; null until it says, and below API 29, where it can't.
+     */
+    @Nullable
+    private volatile String mActivePhysicalCameraId;
+
+    /**
+     * Whether the torch is lit in place of the flash for a picture being taken, on a phone whose
+     * flash misbehaves. Every request carries it until the picture is in.
+     */
+    private boolean mTorchAsFlash;
+
+    /**
+     * How many of this session's repeating frames the camera has completed, counted only where
+     * the repeating request asks for results: on a phone whose pictures wait for the first few,
+     * those are asked for until they are in.
+     */
+    private int mRepeatingFrames;
 
     SessionImpl(Camera2Module camera2Module) {
         mCamera2Module = camera2Module;
@@ -123,6 +144,34 @@ abstract class SessionImpl implements Camera2Module.Session {
         return mAeState;
     }
 
+    /** The physical camera the preview last said it was streaming from, or null. */
+    @Nullable
+    String getActivePhysicalCameraId() {
+        return mActivePhysicalCameraId;
+    }
+
+    /** Lights the torch in place of the flash on every request from now on, or stops. */
+    @MainThread
+    void setTorchAsFlash(boolean torchAsFlash) {
+        mTorchAsFlash = torchAsFlash;
+    }
+
+    /** Whether the torch is lit in place of the flash for a picture being taken. */
+    @MainThread
+    boolean isTorchAsFlash() {
+        return mTorchAsFlash;
+    }
+
+    /**
+     * Whether a picture sent now has to wait for more of the preview's frames, on a phone where a
+     * still sent too soon after the preview starts fails.
+     */
+    @MainThread
+    boolean awaitsRepeatingFrames() {
+        return mRepeatingFrames < Camera2Quirks.repeatingFramesBeforeStill(
+                mCamera2Module.getCameraCharacteristics());
+    }
+
     /**
      * The sizes that fit inside a bound, or all of them when none do.
      *
@@ -169,9 +218,10 @@ abstract class SessionImpl implements Camera2Module.Session {
         boolean results = mCamera2Module.wantsFrameResults();
         boolean frameDetails = feedsFrameStream();
         boolean lensShifts = reportsLensShifts();
+        boolean countsFrames = awaitsRepeatingFrames();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
                 && !tracksExposure() && !locked && !settling && !results && !frameDetails
-                && !lensShifts) {
+                && !lensShifts && !countsFrames) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -181,6 +231,7 @@ abstract class SessionImpl implements Camera2Module.Session {
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session,
                     @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+                mRepeatingFrames++;
                 if (frameDetails) {
                     FrameCalibration.report(getModule(), result);
                 }
@@ -234,6 +285,12 @@ abstract class SessionImpl implements Camera2Module.Session {
     /** Hears each preview frame's result, while anything is listening for them. */
     void onPreviewCaptured(@NonNull CaptureResult result) {
         mAeState = result.get(CaptureResult.CONTROL_AE_STATE);
+        if (Build.VERSION.SDK_INT >= 29) {
+            String physicalId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
+            if (physicalId != null) {
+                mActivePhysicalCameraId = physicalId;
+            }
+        }
     }
 
     int getPictureQuality() {
@@ -283,13 +340,14 @@ abstract class SessionImpl implements Camera2Module.Session {
      * <p>The torch is FLASH_MODE_TORCH under plain ON, and it goes on a still as well, so that a
      * picture neither puts it out nor has the flash strategy fire over it. Low-light boost is an
      * auto-exposure mode of its own, so the flash strategy waits while it is on; the module never
-     * leaves the torch and low-light boost on together.</p>
+     * leaves the torch and low-light boost on together. The torch lit in place of the flash, on a
+     * phone whose flash misbehaves, goes on every request the same way.</p>
      *
      * @param withFlashStrategy whether the flash strategy belongs on this request. A recording
      *     leaves it off, since there is no still for the flash to fire for.
      */
     void applyAeMode(@NonNull CaptureRequest.Builder builder, boolean withFlashStrategy) {
-        if (isTorchLit()) {
+        if (isTorchLit() || mTorchAsFlash) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
             builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
             return;
@@ -443,11 +501,73 @@ abstract class SessionImpl implements Camera2Module.Session {
     void applyRegions(@NonNull CaptureRequest.Builder builder) {
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AF_REGIONS,
-                    new MeteringRectangle[]{mMeteringRectangle});
+                    new MeteringRectangle[]{focusRegion(mMeteringRectangle)});
         }
         MeteringRectangle[] metering = mCamera2Module.meteringRegions(mMeteringRectangle);
         if (metering != null) {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, metering);
+        }
+    }
+
+    /**
+     * A request for frames an encoder takes, built from the record template.
+     *
+     * <p>Some phones get that template wrong: they lag, stretch, freeze or underexpose the preview
+     * beside it, or record noise. CameraX sends those the preview's capture intent instead, or on
+     * a TCL the preview's template, and so do we.</p>
+     *
+     * @param namesRecordIntent whether the request names the record intent itself rather than
+     *     leaving it to the template, as a stream's does
+     */
+    @NonNull
+    CaptureRequest.Builder newRecordingRequestBuilder(@NonNull CameraDevice device,
+            boolean namesRecordIntent) throws CameraAccessException {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        CaptureRequest.Builder builder = device.createCaptureRequest(
+                Camera2Quirks.RECORD_TEMPLATE_UNDEREXPOSES.matches(characteristics)
+                        ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
+        if (Camera2Quirks.recordsWithPreviewIntent(characteristics)) {
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
+        } else if (namesRecordIntent) {
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        }
+        return builder;
+    }
+
+    /**
+     * The region autofocus is asked to focus on, which is the one asked for, except on a Samsung
+     * front camera before API 33. That camera mirrors it, so it is mirrored first, across the
+     * middle of the active array the module placed it on.
+     */
+    @NonNull
+    MeteringRectangle focusRegion(@NonNull MeteringRectangle region) {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        if (characteristics == null
+                || !Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(characteristics)) {
+            return region;
+        }
+        Rect activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (activeArray == null) {
+            return region;
+        }
+        Rect rect = region.getRect();
+        int across = activeArray.left + activeArray.right;
+        return new MeteringRectangle(new Rect(across - rect.right, rect.top,
+                across - rect.left, rect.bottom), region.getMeteringWeight());
+    }
+
+    /**
+     * Asks a LEGACY camera for a frame rate range that lets exposure lengthen in the dark, as
+     * CameraX does, since its own holds it at 30 frames a second. For a repeating request that
+     * asks for no range of its own.
+     */
+    void applyAeTargetFpsRange(@NonNull CaptureRequest.Builder builder) {
+        Range<Integer> range =
+                Camera2Quirks.aeTargetFpsRange(mCamera2Module.getCameraCharacteristics());
+        if (range != null) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
         }
     }
 
@@ -600,8 +720,12 @@ abstract class SessionImpl implements Camera2Module.Session {
         }
         switch (getFlash()) {
             case AUTO:
+                // A few phones crash, or lose the picture, when the flash fires on its own; auto
+                // flash there is plain auto-exposure, as CameraX makes it.
                 builder.set(CaptureRequest.CONTROL_AE_MODE,
-                        CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
+                        Camera2Quirks.disablesAutoFlash(mCamera2Module.getCameraCharacteristics())
+                                ? CaptureRequest.CONTROL_AE_MODE_ON
+                                : CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
                 break;
             case ON:
                 builder.set(CaptureRequest.CONTROL_AE_MODE,
@@ -1001,6 +1125,12 @@ abstract class SessionImpl implements Camera2Module.Session {
                 availableSizes.add(size);
             }
             return availableSizes;
+        }
+
+        /** Whether a size fits within a bound, as {@link #filter} keeps it; any does, with none. */
+        static boolean fits(@NonNull Size size, @Nullable Size maxSize) {
+            return maxSize == null || (size.getWidth() <= maxSize.getWidth()
+                    && size.getHeight() <= maxSize.getHeight());
         }
 
         static <T> T[] concat(T[] first, T[] second) {
