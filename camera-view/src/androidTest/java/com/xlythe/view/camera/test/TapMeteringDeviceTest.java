@@ -34,8 +34,10 @@ import org.junit.runners.Parameterized;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -61,6 +63,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * region's middle is placed on the view that way. The regions have to land the right way round,
  * neither turned nor flipped against the taps, and under the finger. That needs only a scene
  * with detail, which the emulator's virtual scene has, and API 31 for the camera service.</p>
+ *
+ * <p>CameraX's and the old API's regions are also held to Camera2's for the same taps, where
+ * Camera2 was measured with the same lens and orientation earlier in the run. Every backend's
+ * preview shows a part of the sensor of the view's own shape, centred, so regions placed through
+ * what each preview shows keep Camera2's proportions, though a preview that shows less of the
+ * sensor spreads them less. That needs no look at the scene at all.</p>
  *
  * <p>Each lens is measured with the screen upright and turned to either side, since a lens that
  * is mirrored needs a flip where one that isn't needs a turn. The device stays where it is: only
@@ -110,6 +118,15 @@ public final class TapMeteringDeviceTest {
     /** The furthest, in cells, a region's middle may land from the finger. */
     private static final double OFF_BY = 0.5;
 
+    /**
+     * How much more spread one way than the other a backend's regions may be against Camera2's
+     * for the same taps. Regions spread over the whole of a 16:9 stream that a 20:9 screen crops
+     * are 1.22 times as spread along the cropped axis, and over one that a 16:10 screen crops,
+     * 1.11 times; regions placed through each preview's crop are spread alike both ways, to
+     * within 0.03 on a phone.
+     */
+    private static final double SPREAD_ALIKE_BY = 0.06;
+
     /** The least difference between the lightest and darkest middle cells worth metering. */
     private static final double CONTRAST = 40;
 
@@ -128,6 +145,13 @@ public final class TapMeteringDeviceTest {
      * along any of the turns or flips.
      */
     private static final int[] ORDER = {5, 14, 0, 11, 6, 9, 3, 12, 15, 2, 8, 7, 1, 13, 10, 4};
+
+    /**
+     * Camera2's regions, in cell order, for each lens and orientation measured so far in this
+     * run. Camera2 places a tap through the crop its preview shows, so these are what the other
+     * backends' regions for the same taps are held to.
+     */
+    private static final Map<String, Rect[]> CAMERA2_REGIONS = new HashMap<>();
 
     /** The names of the eight turns and flips, in the order {@link #turn} numbers them. */
     private static final String[] TURNS = {"as tapped", "turned 90", "turned 180", "turned 270",
@@ -251,6 +275,10 @@ public final class TapMeteringDeviceTest {
         }
         Assume.assumeTrue(backend + " " + lens + ": the camera service reported " + reported
                 + " of " + regions.length + " regions", reported == regions.length);
+        Log.i(TAG, backend + " " + lens + " raw regions in cell order "
+                + Arrays.toString(regions));
+        // Before the preview is matched, which a scene with too little detail can't be.
+        holdToCamera2s(lens, regions);
 
         PreviewMap map = null;
         Bitmap matched = null;
@@ -288,7 +316,7 @@ public final class TapMeteringDeviceTest {
         double worst = 0;
         StringBuilder log = new StringBuilder();
         for (int i = 0; i < regions.length; i++) {
-            tapped[i] = new double[] {(1.5 + i % middle) / GRID, (1.5 + i / middle) / GRID};
+            tapped[i] = tapped(i);
             double[] centre = frame.centre(regions[i]);
             landed[i] = map.toView(centre[0], centre[1]);
             double off = Math.hypot((landed[i][0] - tapped[i][0]) * GRID,
@@ -309,6 +337,124 @@ public final class TapMeteringDeviceTest {
         assertTrue(String.format(Locale.US, "%s %s sent the camera regions up to %.2f cells from"
                         + " the finger: they land %s", backend, lens, worst, landing),
                 worst <= OFF_BY);
+    }
+
+    /**
+     * Holds this backend's regions to Camera2's for the same taps, if Camera2's were measured with
+     * this lens and orientation earlier in the run. Camera2's regions, against the cells tapped,
+     * give the map from the view to the sensor, and each region of this backend's is placed on
+     * the view through it. They have to land as Camera2's do, neither turned nor flipped, and
+     * spread alike across and down: by as much as Camera2's where the two previews show the same
+     * part of the sensor, and less where this one shows less of it, as the old API's square
+     * preview on a Pixel 6 Pro does.
+     */
+    private void holdToCamera2s(@NonNull String lens, @NonNull Rect[] regions) {
+        if (backend == CameraView.Backend.CAMERA2) {
+            CAMERA2_REGIONS.put(lens, regions);
+            return;
+        }
+        Rect[] reference = CAMERA2_REGIONS.get(lens);
+        if (reference == null) {
+            Log.i(TAG, backend + " " + lens + ": Camera2 wasn't measured so earlier in this run,"
+                    + " so there are no regions to hold these to");
+            return;
+        }
+        SensorMap map = SensorMap.fit(reference);
+        double[][] camera2 = new double[regions.length][];
+        double[][] landed = new double[regions.length][];
+        double worst = 0;
+        for (int i = 0; i < regions.length; i++) {
+            camera2[i] = map.toView(reference[i]);
+            landed[i] = map.toView(regions[i]);
+            worst = Math.max(worst, Math.hypot((landed[i][0] - camera2[i][0]) * GRID,
+                    (landed[i][1] - camera2[i][1]) * GRID));
+        }
+        Landing landing = Landing.fit(camera2, landed);
+        Log.i(TAG, String.format(Locale.US, "%s %s: against Camera2's regions for the same taps,"
+                + " worst %.2f cells off; they land %s", backend, lens, worst, landing));
+        assertEquals(backend + " " + lens + " turned or flipped the regions against Camera2's:"
+                + " they land " + landing, TURNS[0], TURNS[landing.turn]);
+        assertTrue(String.format(Locale.US, "%s %s spread the regions unlike Camera2's for the"
+                        + " same taps: against Camera2's they land %s", backend, lens, landing),
+                Math.abs(landing.across / landing.down - 1) <= SPREAD_ALIKE_BY);
+    }
+
+    /** Where the middle of a middle cell is, as fractions of the view across and down. */
+    @NonNull
+    private static double[] tapped(int cell) {
+        int middle = GRID - 2;
+        return new double[] {(1.5 + cell % middle) / GRID, (1.5 + cell / middle) / GRID};
+    }
+
+    /**
+     * The straight map from the view to the sensor that a set of regions follows, fitted to them
+     * against the middle cells tapped, and run backwards to place any region on the view.
+     */
+    private static final class SensorMap {
+        /** How far across the sensor a step across the view moves a region, in pixels. */
+        final double xAcross;
+
+        /** How far across the sensor a step down the view moves a region. */
+        final double xDown;
+
+        /** How far down the sensor a step across the view moves a region. */
+        final double yAcross;
+
+        /** How far down the sensor a step down the view moves a region. */
+        final double yDown;
+
+        /** Where the middle of the view lands across the sensor. */
+        final double xMiddle;
+
+        /** Where the middle of the view lands down the sensor. */
+        final double yMiddle;
+
+        private SensorMap(double xAcross, double xDown, double yAcross, double yDown,
+                double xMiddle, double yMiddle) {
+            this.xAcross = xAcross;
+            this.xDown = xDown;
+            this.yAcross = yAcross;
+            this.yDown = yDown;
+            this.xMiddle = xMiddle;
+            this.yMiddle = yMiddle;
+        }
+
+        /**
+         * Fits the map to regions in cell order. The cells tapped lie on a square grid about the
+         * middle of the view, so each step is fitted on its own, by least squares.
+         */
+        @NonNull
+        static SensorMap fit(@NonNull Rect[] regions) {
+            double xMiddle = 0;
+            double yMiddle = 0;
+            double[] sums = new double[6];
+            for (int i = 0; i < regions.length; i++) {
+                double across = tapped(i)[0] - 0.5;
+                double down = tapped(i)[1] - 0.5;
+                double x = regions[i].exactCenterX();
+                double y = regions[i].exactCenterY();
+                xMiddle += x / regions.length;
+                yMiddle += y / regions.length;
+                sums[0] += x * across;
+                sums[1] += x * down;
+                sums[2] += y * across;
+                sums[3] += y * down;
+                sums[4] += across * across;
+                sums[5] += down * down;
+            }
+            return new SensorMap(sums[0] / sums[4], sums[1] / sums[5], sums[2] / sums[4],
+                    sums[3] / sums[5], xMiddle, yMiddle);
+        }
+
+        /** Where a region's middle lands on the view, as fractions across and down. */
+        @NonNull
+        double[] toView(@NonNull Rect region) {
+            double x = region.exactCenterX() - xMiddle;
+            double y = region.exactCenterY() - yMiddle;
+            double determinant = xAcross * yDown - xDown * yAcross;
+            return new double[] {0.5 + (yDown * x - xDown * y) / determinant,
+                    0.5 + (xAcross * y - yAcross * x) / determinant};
+        }
     }
 
     /**
