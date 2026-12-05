@@ -14,7 +14,6 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 
-import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizerOptionsInterface;
@@ -62,9 +61,10 @@ public final class MlKitText {
             return;
         }
         try {
-            client.process(InputImage.fromBitmap(picture, 0))
-                    .addOnSuccessListener(main::post,
-                            text -> callback.onTextRecognized(map(text, new Matrix())))
+            new TextReader(client).read(picture)
+                    .addOnSuccessListener(main::post, read -> callback.onTextRecognized(
+                            map(read.text, TextRecognizer.uprightToView(read.width, read.height,
+                                    read.turn, false, picture.getWidth(), picture.getHeight()))))
                     .addOnFailureListener(main::post, error -> {
                         Log.w(TAG, "Text recognition failed", error);
                         callback.onFailure();
@@ -105,96 +105,55 @@ public final class MlKitText {
     }
 
     /**
-     * ML Kit's result for a picture read the right way up, with every corner mapped through a
-     * matrix: from the picture's pixels to where it is to be drawn.
+     * ML Kit's result, with every corner mapped through a matrix: from the pixels it read, which
+     * it was told need no turn, to where they are to be drawn.
      */
     @AnyThread
     @NonNull
     static RecognizedText map(@NonNull Text text, @NonNull Matrix toTarget) {
-        return map(text, new Frame(0, 0, 0), toTarget);
-    }
-
-    /**
-     * ML Kit's result for a camera frame read with a rotation, with every corner mapped through
-     * a matrix: from the upright frame to where it is to be drawn.
-     *
-     * @param rotationDegrees the clockwise turn the model was told stands the frame upright
-     * @param rawWidth the frame's width as the camera wrote it
-     * @param rawHeight the frame's height as the camera wrote it
-     */
-    @AnyThread
-    @NonNull
-    static RecognizedText map(@NonNull Text text, int rotationDegrees, int rawWidth,
-            int rawHeight, @NonNull Matrix toTarget) {
-        return map(text, new Frame(rotationDegrees, rawWidth, rawHeight), toTarget);
-    }
-
-    @NonNull
-    private static RecognizedText map(@NonNull Text text, @NonNull Frame frame,
-            @NonNull Matrix toTarget) {
         List<RecognizedText.Block> blocks = new ArrayList<>();
         for (Text.TextBlock block : text.getTextBlocks()) {
             List<RecognizedText.Line> lines = new ArrayList<>();
             float confidence = 0;
             for (Text.Line line : block.getLines()) {
-                lines.add(line(line, frame, toTarget));
+                lines.add(line(line, toTarget));
                 confidence += line.getConfidence();
             }
             // A block gives no angle of its own; its lines run the way it does.
             float angle = block.getLines().isEmpty() ? Float.NaN
                     : block.getLines().get(0).getAngle();
             blocks.add(new RecognizedText.Block(block.getText(),
-                    corners(block.getCornerPoints(), block.getBoundingBox(), angle, frame,
-                            toTarget),
+                    corners(block.getCornerPoints(), block.getBoundingBox(), angle, toTarget),
                     lines.isEmpty() ? 0 : confidence / lines.size(),
                     language(block.getRecognizedLanguage()), lines));
         }
         return new RecognizedText(blocks);
     }
 
-    /** The frame a result was read from: how it was turned upright, and its size before. */
-    @VisibleForTesting
-    static final class Frame {
-        /** The clockwise turn that stands the frame upright: 0, 90, 180 or 270. */
-        final int rotation;
-        /** The frame's width as written, before the turn. */
-        final int rawWidth;
-        /** The frame's height as written, before the turn. */
-        final int rawHeight;
-
-        Frame(int rotation, int rawWidth, int rawHeight) {
-            this.rotation = TransformMath.within360(rotation);
-            this.rawWidth = rawWidth;
-            this.rawHeight = rawHeight;
-        }
-
-        /** Turns points in the frame as written into the upright frame, in place. */
-        void rawToUpright(@NonNull float[] points) {
-            for (int i = 0; i < points.length; i += 2) {
-                float x = points[i];
-                float y = points[i + 1];
-                switch (rotation) {
-                    case 90:
-                        points[i] = rawHeight - y;
-                        points[i + 1] = x;
-                        break;
-                    case 180:
-                        points[i] = rawWidth - x;
-                        points[i + 1] = rawHeight - y;
-                        break;
-                    case 270:
-                        points[i] = y;
-                        points[i + 1] = rawWidth - x;
-                        break;
-                    default:
-                        break;
-                }
+    /**
+     * The way most of the text runs, in degrees clockwise from across in the pixels read, or NaN
+     * for no text: the lines' angles, each counted by its length.
+     */
+    @AnyThread
+    static float angle(@NonNull Text text) {
+        double across = 0;
+        double down = 0;
+        for (Text.TextBlock block : text.getTextBlocks()) {
+            for (Text.Line line : block.getLines()) {
+                double radians = Math.toRadians(line.getAngle());
+                int length = line.getText().length();
+                across += length * Math.cos(radians);
+                down += length * Math.sin(radians);
             }
         }
+        if (across == 0 && down == 0) {
+            return Float.NaN;
+        }
+        return (float) Math.toDegrees(Math.atan2(down, across));
     }
 
     @NonNull
-    private static RecognizedText.Line line(@NonNull Text.Line line, @NonNull Frame frame,
+    private static RecognizedText.Line line(@NonNull Text.Line line,
             @NonNull Matrix toTarget) {
         String text = line.getText();
         List<RecognizedText.Word> words = new ArrayList<>();
@@ -208,46 +167,38 @@ public final class MlKitText {
             }
             words.add(new RecognizedText.Word(word,
                     corners(element.getCornerPoints(), element.getBoundingBox(),
-                            element.getAngle(), frame, toTarget),
+                            element.getAngle(), toTarget),
                     element.getConfidence(), language(element.getRecognizedLanguage()),
                     start, end));
         }
         return new RecognizedText.Line(text,
-                corners(line.getCornerPoints(), line.getBoundingBox(), line.getAngle(), frame,
-                        toTarget),
+                corners(line.getCornerPoints(), line.getBoundingBox(), line.getAngle(), toTarget),
                 line.getConfidence(), language(line.getRecognizedLanguage()), words);
     }
 
     /**
-     * Four corners as eight numbers, upright and mapped: the model's own corners where it gives
-     * four, which follow a slant, and the bounding box's otherwise.
+     * Four corners as eight numbers, mapped: the model's own corners where it gives four, which
+     * follow a slant, and the bounding box's otherwise.
      *
-     * <p>For a frame read with a rotation, ML Kit gives the box in the upright frame but the
-     * corners in the frame as the camera wrote it. Corners that don't sit on the box are turned
-     * upright, and where they still don't, the box stands in for them. Which corner ML Kit puts
-     * first there flips as the text crosses a quarter turn from the written frame's up, so they
-     * are then put in order by the text's angle, which it gives in the written frame too.</p>
+     * <p>Which corner ML Kit puts first flips as text turns past a quarter turn from the pixels'
+     * up, and text it reads can run that far, so the corners are put in order by the text's
+     * angle, which it gives in the same pixels.</p>
      *
-     * @param angle the text's angle in the frame as written, in degrees, or NaN for none
+     * @param angle the way the text runs in the pixels read, in degrees clockwise from across,
+     *     or NaN for none
      */
     @VisibleForTesting
     @NonNull
     static float[] corners(@Nullable Point[] points, @Nullable Rect bounds, float angle,
-            @NonNull Frame frame, @NonNull Matrix toTarget) {
+            @NonNull Matrix toTarget) {
         float[] corners = new float[8];
         if (points != null && points.length == 4) {
             for (int i = 0; i < 4; i++) {
                 corners[i * 2] = points[i].x;
                 corners[i * 2 + 1] = points[i].y;
             }
-            if (bounds != null && !fits(corners, bounds)) {
-                frame.rawToUpright(corners);
-                if (!fits(corners, bounds)) {
-                    corners = boxCorners(bounds);
-                }
-            }
-            if (frame.rotation != 0 && !Float.isNaN(angle)) {
-                startWhereTheTextStarts(corners, angle + frame.rotation);
+            if (!Float.isNaN(angle)) {
+                startWhereTheTextStarts(corners, angle);
             }
         } else if (bounds != null) {
             corners = boxCorners(bounds);
@@ -290,20 +241,6 @@ public final class MlKitText {
     private static float[] boxCorners(@NonNull Rect bounds) {
         return new float[] {bounds.left, bounds.top, bounds.right, bounds.top,
                 bounds.right, bounds.bottom, bounds.left, bounds.bottom};
-    }
-
-    /**
-     * Whether corners sit on a box: their own box is the same, give or take a quarter of the
-     * box's shorter side, as rounding and a slant allow.
-     */
-    private static boolean fits(@NonNull float[] corners, @NonNull Rect bounds) {
-        float left = Math.min(Math.min(corners[0], corners[2]), Math.min(corners[4], corners[6]));
-        float right = Math.max(Math.max(corners[0], corners[2]), Math.max(corners[4], corners[6]));
-        float top = Math.min(Math.min(corners[1], corners[3]), Math.min(corners[5], corners[7]));
-        float bottom = Math.max(Math.max(corners[1], corners[3]), Math.max(corners[5], corners[7]));
-        float slack = Math.max(2f, Math.min(bounds.width(), bounds.height()) / 4f);
-        return Math.abs(left - bounds.left) <= slack && Math.abs(right - bounds.right) <= slack
-                && Math.abs(top - bounds.top) <= slack && Math.abs(bottom - bounds.bottom) <= slack;
     }
 
     /** ML Kit says "und" for a language it cannot tell, which this says as null. */

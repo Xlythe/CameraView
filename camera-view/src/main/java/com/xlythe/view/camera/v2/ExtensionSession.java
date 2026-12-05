@@ -343,7 +343,8 @@ class ExtensionSession extends SessionImpl {
         if (mMeteringRectangle != null) {
             MeteringRectangle[] regions = {mMeteringRectangle};
             if (reads(CaptureRequest.CONTROL_AF_REGIONS)) {
-                builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS,
+                        new MeteringRectangle[] {focusRegion(mMeteringRectangle)});
             }
             if (reads(CaptureRequest.CONTROL_AE_REGIONS)) {
                 builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
@@ -526,6 +527,13 @@ class ExtensionSession extends SessionImpl {
         @NonNull
         private ExifCaptureParameters mExifParameters = new ExifCaptureParameters();
 
+        /**
+         * The upright shape the picture for {@link #mFile} is cut to, the view's, or null to keep
+         * the whole frame. Main thread.
+         */
+        @Nullable
+        private Size mShape;
+
         StillOutput(@NonNull Camera2Module camera2Module, @NonNull CameraSurface preview,
                 int format, @NonNull List<Size> sizes) {
             super(camera2Module);
@@ -551,6 +559,12 @@ class ExtensionSession extends SessionImpl {
         void initializePicture(@NonNull File file, @NonNull ExifCaptureParameters exifParameters) {
             mFile = file;
             mExifParameters = exifParameters;
+            // Cut to the view's shape where outputs take it, as every picture is, and not where a
+            // ratio was asked for.
+            int width = mCameraView.getWidth();
+            int height = mCameraView.getHeight();
+            mShape = mCameraView.matchesViewShape() && width > 0 && height > 0
+                    ? new Size(width, height) : null;
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "Failed to delete an existing file before a picture");
             }
@@ -589,7 +603,7 @@ class ExtensionSession extends SessionImpl {
             }
             new PictureSession.ImageSaver(getContext(), getLocation(), frame,
                     mCameraView.getRelativeCameraOrientation(), isUsingFrontFacingCamera(), file,
-                    mExifParameters) {
+                    mExifParameters, mShape, mCameraView.getPictureQuality()) {
                 @UiThread
                 @Override
                 protected void onPostExecute(Boolean saved) {
