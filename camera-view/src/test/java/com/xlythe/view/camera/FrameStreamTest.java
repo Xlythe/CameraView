@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.media.FakeImage;
+import android.media.Image;
 import android.media.ImageReader;
 import android.util.Size;
 import android.view.Surface;
@@ -29,6 +30,7 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -74,7 +76,14 @@ public class FrameStreamTest {
         private final boolean mFlipped;
 
         final CountDownLatch attached = new CountDownLatch(1);
+        /** Counted down as the stream starts to give the surface back. */
+        final CountDownLatch detaching = new CountDownLatch(1);
         final CountDownLatch detached = new CountDownLatch(1);
+        /**
+         * Held until counted down, as a camera that takes a while to let go of the surface, or
+         * null to let go at once.
+         */
+        @Nullable CountDownLatch letGo;
         final AtomicReference<Size> requestedMaxSize = new AtomicReference<>();
         /** The stream's provider, once attached. */
         final AtomicReference<VideoRecorder.SurfaceProvider> provider = new AtomicReference<>();
@@ -102,6 +111,10 @@ public class FrameStreamTest {
 
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            detaching.countDown();
+            if (letGo != null) {
+                awaitQuietly(letGo);
+            }
             detached.countDown();
         }
 
@@ -143,6 +156,11 @@ public class FrameStreamTest {
             assertTrue("only " + mFrames.size() + " of " + count + " frames were analyzed",
                     mFrames.size() >= count);
             return mFrames.get(count - 1);
+        }
+
+        /** How many frames have been analyzed. */
+        synchronized int count() {
+            return mFrames.size();
         }
     }
 
@@ -406,6 +424,73 @@ public class FrameStreamTest {
         assertTrue("and every reader with it", awaitOpenReaders(0));
     }
 
+    /**
+     * A frame that reaches the reader while the camera lets go of the surface is let go too,
+     * unread: the camera writes there until its session without the reader is up, and a reader
+     * nobody empties holds up the camera's other streams.
+     */
+    @Test
+    public void framesArrivingWhileTheSurfaceGoesAreLetGo() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        canvas.letGo = new CountDownLatch(1);
+        FrameCollector frames = new FrameCollector();
+        FrameStream stream = start(canvas, frames, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+
+        Thread closer = new Thread(stream::close, "closer");
+        closer.start();
+        assertTrue(canvas.detaching.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        FakeImage image = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, image);
+
+        assertTrue("the frame is let go while the surface goes", awaitClosed(image));
+        assertEquals("unread", 0, frames.count());
+        assertEquals("from a reader still open", 1, ShadowInjectableImageReader.openReaderCount());
+        canvas.letGo.countDown();
+        assertTrue(canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("the reader closes once the camera has let go", awaitOpenReaders(0));
+        closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+    }
+
+    /**
+     * While the analyzer is busy with a frame, the frames the camera writes meanwhile are taken
+     * in as they land and all but the newest let go at once, so the camera never runs out of
+     * buffers. The newest is analyzed next.
+     */
+    @Test
+    public void framesArrivingWhileOneIsAnalyzedAreTakenInKeepingTheNewest() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        List<Image> analyzed = new CopyOnWriteArrayList<>();
+        start(canvas, frame -> {
+            analyzed.add(frame.getImage());
+            if (analyzed.size() == 1) {
+                analyzing.countDown();
+                awaitQuietly(finish);
+            }
+        }, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        FakeImage older = FakeImage.yuv(640, 480);
+        FakeImage newest = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, older);
+        ShadowInjectableImageReader.offerImage(reader, newest);
+
+        assertTrue("an older frame goes while the analyzer is still busy", awaitClosed(older));
+        assertFalse("the newest is kept for the analyzer", newest.isClosed());
+        finish.countDown();
+        for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+                analyzed.size() < 2 && System.nanoTime() < deadline; ) {
+            Thread.sleep(5);
+        }
+        assertEquals(2, analyzed.size());
+        assertSame("the newest is analyzed next", newest, analyzed.get(1));
+        assertTrue("and let go once analyzed", awaitClosed(newest));
+    }
+
     /** Ending the stream closes every reader it made, including one the camera never reached. */
     @Test
     public void closingClosesEveryReader() throws Exception {
@@ -432,8 +517,221 @@ public class FrameStreamTest {
         assertEquals(ImageFormat.PRIVATE, params.getImageFormat());
     }
 
-    private FrameStream start(
-            FakeCanvas canvas, FrameStream.Analyzer analyzer, FrameStream.Params params) {
+    /**
+     * A backend that reads frames itself hands them over with what they are, and the stream
+     * starts on them without ever being asked for its surface. The frame goes back through the
+     * backend's release once the analyzer returns, never earlier, and the stream closes nothing
+     * of the camera's itself.
+     */
+    @Test
+    public void framesHandedOverReachTheAnalyzerAndGoBackOnceItReturns() throws Exception {
+        HandingCanvas canvas = new HandingCanvas();
+        FrameCollector frames = new FrameCollector();
+        Release release = new Release();
+        AtomicReference<Boolean> releasedInside = new AtomicReference<>();
+        start(canvas, frame -> {
+            releasedInside.set(release.count() > 0);
+            frames.onFrame(frame);
+        }, new FrameStream.Params().setMaxSize(new Size(640, 480)));
+
+        FrameStream.FrameSurfaceProvider provider = canvas.awaitProvider();
+        assertEquals("the format a backend may hand over",
+                ImageFormat.YUV_420_888, provider.getImageFormat());
+        assertEquals("the cap the backend reads frames within",
+                new Size(640, 480), provider.getMaxSize());
+        FakeImage image = FakeImage.yuv(640, 480);
+        provider.offerFrame(image, 90, true, release);
+
+        FrameStream.Frame frame = frames.await(1);
+        assertSame(image, frame.getImage());
+        assertEquals(640, frame.getWidth());
+        assertEquals(480, frame.getHeight());
+        assertEquals("the rotation the backend reported", 90, frame.getRotationDegrees());
+        assertTrue("and the lens", frame.isMirrored());
+        assertTrue("the frame goes back once the analyzer returns", release.await(1));
+        assertEquals("not while the analyzer has it", Boolean.FALSE, releasedInside.get());
+        assertFalse("the camera's image is the backend's to close", image.isClosed());
+        assertEquals("the surface was never asked for", 0,
+                ShadowInjectableImageReader.openReaderCount());
+    }
+
+    /** As with frames from the surface, only the newest frame handed over waits. */
+    @Test
+    public void aFrameHandedOverIsReleasedUnreadWhenANewerOneArrives() throws Exception {
+        HandingCanvas canvas = new HandingCanvas();
+        FrameCollector frames = new FrameCollector();
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        start(canvas, frame -> {
+            analyzing.countDown();
+            awaitQuietly(finish);
+            frames.onFrame(frame);
+        }, new FrameStream.Params());
+        FrameStream.FrameSurfaceProvider provider = canvas.awaitProvider();
+
+        Release first = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, first);
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        Release stale = new Release();
+        FakeImage staleImage = FakeImage.yuv(320, 240);
+        provider.offerFrame(staleImage, 0, false, stale);
+        Release newest = new Release();
+        FakeImage newestImage = FakeImage.yuv(320, 240);
+        provider.offerFrame(newestImage, 0, false, newest);
+
+        assertEquals("the stale frame goes back as soon as a newer one arrives",
+                1, stale.count());
+        finish.countDown();
+        assertSame("the newest is analyzed next", newestImage, frames.await(2).getImage());
+        assertTrue(first.await(1));
+        assertTrue(newest.await(1));
+        assertEquals("each frame goes back once", 1, stale.count());
+    }
+
+    /**
+     * A frame handed over once the stream has ended goes straight back, and one still waiting
+     * when the stream ends goes back with it, unread.
+     */
+    @Test
+    public void framesHandedOverToAnEndedStreamGoStraightBack() throws Exception {
+        HandingCanvas canvas = new HandingCanvas();
+        FrameCollector frames = new FrameCollector();
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        FrameStream stream = start(canvas, frame -> {
+            analyzing.countDown();
+            awaitQuietly(finish);
+            frames.onFrame(frame);
+        }, new FrameStream.Params());
+        FrameStream.FrameSurfaceProvider provider = canvas.awaitProvider();
+        Release first = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, first);
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        Release waiting = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, waiting);
+
+        Thread closer = new Thread(stream::close, "closer");
+        closer.start();
+        closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        finish.countDown();
+
+        assertTrue("the frame being analyzed goes back once the analyzer returns",
+                first.await(1));
+        assertTrue("the backend is told the stream is going",
+                canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("the frame still waiting goes back unread", waiting.await(1));
+        Release late = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, late);
+        assertEquals("one handed over after the end goes straight back", 1, late.count());
+        assertEquals("and neither is analyzed", 1, frames.count());
+    }
+
+    /**
+     * A backend that moves between the surface and reading frames itself, as CameraX does when
+     * analysis takes over the stream for a recording and gives it back after, keeps the frames
+     * coming from both, each labelled as its source said. The reader stays open while frames are
+     * handed over, since the backend may ask for the surface again.
+     */
+    @Test
+    public void theStreamTakesFramesFromItsSurfaceAndFromTheBackendInTurn() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 90, false);
+        FrameCollector frames = new FrameCollector();
+        start(canvas, frames, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        assertEquals(90, frames.await(1).getRotationDegrees());
+
+        FrameStream.FrameSurfaceProvider provider =
+                (FrameStream.FrameSurfaceProvider) canvas.provider.get();
+        Release release = new Release();
+        provider.offerFrame(FakeImage.yuv(480, 360), 270, true, release);
+        FrameStream.Frame handed = frames.await(2);
+        assertEquals(480, handed.getWidth());
+        assertEquals(270, handed.getRotationDegrees());
+        assertTrue(handed.isMirrored());
+        assertTrue(release.await(1));
+        assertEquals("the reader stays the backend's to go back to",
+                1, ShadowInjectableImageReader.openReaderCount());
+
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        FrameStream.Frame after = frames.await(3);
+        assertEquals(640, after.getWidth());
+        assertEquals(90, after.getRotationDegrees());
+        assertFalse(after.isMirrored());
+    }
+
+    /** A backend that reads frames itself and never asks for the stream's surface. */
+    private static final class HandingCanvas implements VideoRecorder.Canvas {
+        /** The stream's provider, once attached. */
+        private final AtomicReference<VideoRecorder.SurfaceProvider> mProvider =
+                new AtomicReference<>();
+        /** Counted down once the stream attaches. */
+        private final CountDownLatch mAttached = new CountDownLatch(1);
+        /** Counted down once the stream detaches. */
+        final CountDownLatch detached = new CountDownLatch(1);
+
+        @Override
+        public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            mProvider.set(surfaceProvider);
+            mAttached.countDown();
+        }
+
+        @Override
+        public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            detached.countDown();
+        }
+
+        /** The provider the stream attached, which a frame stream's always is. */
+        FrameStream.FrameSurfaceProvider awaitProvider() throws InterruptedException {
+            assertTrue("the stream never attached",
+                    mAttached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            return (FrameStream.FrameSurfaceProvider) mProvider.get();
+        }
+    }
+
+    /** Counts how often a frame handed over is given back. */
+    private static final class Release implements Runnable {
+        /** How often it has run. */
+        private int mCount;
+
+        @Override
+        public synchronized void run() {
+            mCount++;
+            notifyAll();
+        }
+
+        synchronized int count() {
+            return mCount;
+        }
+
+        /** Waits until it has run this often, and says whether it did. */
+        synchronized boolean await(int count) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+            while (mCount < count && System.currentTimeMillis() < deadline) {
+                wait(Math.max(1, deadline - System.currentTimeMillis()));
+            }
+            return mCount >= count;
+        }
+    }
+
+    /** Waits for the latch, carrying an interrupt through, as an analyzer busy in native code. */
+    private static void awaitQuietly(CountDownLatch latch) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+        boolean interrupted = false;
+        while (latch.getCount() > 0 && System.nanoTime() < deadline) {
+            try {
+                latch.await(10, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private FrameStream start(VideoRecorder.Canvas canvas, FrameStream.Analyzer analyzer,
+            FrameStream.Params params) {
         FrameStream stream = new FrameStream(canvas, null, params, analyzer);
         mStreams.add(stream);
         stream.start();

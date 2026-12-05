@@ -5,6 +5,7 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -32,7 +33,9 @@ import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * What the device has to be for a camera test to mean anything.
@@ -58,7 +61,7 @@ public final class DeviceState {
      *   compressor in five seconds, which also fails the camera device;</li>
      *   <li>by cameraserver, the HAL not handing back the requests in flight before a new
      *   session, which fails the camera device. The HAL's own line for that stall can come only
-     *   after the test has failed.</li>
+     *   after the test has failed. The newer emulated HAL stalls this way too.</li>
      * </ul>
      */
     private static final String[] CAMERA_HAL_STALLS = {
@@ -79,12 +82,62 @@ public final class DeviceState {
     private DeviceState() {}
 
     /**
-     * Turns the flash off for a test that does not care about it.
+     * Turns the flash off for a test that does not care about it, from any thread.
      *
      * <p>Separate from the tests so there is one place to look when a run starts flashing.</p>
      */
     static void turnTheFlashOff(@NonNull CameraView camera) {
-        camera.setFlash(CameraView.Flash.OFF);
+        onMain(() -> camera.setFlash(CameraView.Flash.OFF));
+    }
+
+    /**
+     * Runs the work on the main thread and waits for it, at once if this is the main thread.
+     * Whatever it throws is thrown here, a checked exception wrapped in a RuntimeException.
+     *
+     * <p>CameraView is used on the main thread: a setter called from another thread is posted
+     * there, and a getter read from one may not have seen it yet. The work must not wait for a
+     * camera callback, since those arrive on the main thread it is holding.</p>
+     */
+    public static void onMain(@NonNull Runnable work) {
+        onMain(() -> {
+            work.run();
+            return null;
+        });
+    }
+
+    /** {@link #onMain(Runnable)} for work with a result, which is returned. */
+    public static <T> T onMain(@NonNull Callable<T> work) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return call(work);
+        }
+        AtomicReference<T> result = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            try {
+                result.set(call(work));
+            } catch (Throwable thrown) {
+                failure.set(thrown);
+            }
+        });
+        // Only these two are left once call() has wrapped the checked ones.
+        if (failure.get() instanceof RuntimeException) {
+            throw (RuntimeException) failure.get();
+        }
+        if (failure.get() instanceof Error) {
+            throw (Error) failure.get();
+        }
+        return result.get();
+    }
+
+    /** Calls the work, wrapping a checked exception in a RuntimeException. */
+    private static <T> T call(@NonNull Callable<T> work) {
+        try {
+            return work.call();
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new RuntimeException(failure);
+        }
     }
 
     /**
@@ -177,7 +230,12 @@ public final class DeviceState {
      * camera device fails, and cameraserver then takes seconds to close it. Whichever test had the
      * camera fails, and so can the next one, whose open collides with that close. A failing test is
      * skipped only when that stall was logged while it or the test before it ran; every other
-     * failure still fails, and on a phone or a newer emulator the rule does nothing.</p>
+     * failure still fails, and on a phone the rule does nothing.</p>
+     *
+     * <p>The emulated HAL in newer images does the same when a frame reader falls behind for half
+     * a second: it gives up on finding a buffer for a request ("waiting for refill timeout"),
+     * never completes that request, even through a flush, and cameraserver fails the device
+     * waiting for it to drain, with the same line.</p>
      */
     @NonNull
     public static TestRule skipWhenTheEmulatorCameraHalStalls() {
@@ -208,9 +266,9 @@ public final class DeviceState {
         };
     }
 
-    /** Whether this is an emulator whose camera HAL is the one that stalls. */
+    /** Whether this is an emulator, whose camera HAL stalls. */
     private static boolean hasTheStallingCameraHal() {
-        return isEmulator() && Build.VERSION.SDK_INT < 29;
+        return isEmulator();
     }
 
     private static void enlargeTheLogBuffer() throws IOException {

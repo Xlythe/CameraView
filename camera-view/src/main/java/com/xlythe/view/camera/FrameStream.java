@@ -58,8 +58,11 @@ public final class FrameStream implements Closeable {
     /** How long to wait before asking the camera for another frame. */
     private static final long IDLE_POLL_MILLIS = 10;
 
-    /** Two buffers let the camera fill one while the analyzer reads the other. */
-    private static final int BUFFER_COUNT = 2;
+    /**
+     * Three buffers: one the analyzer reads, the newest frame kept for it meanwhile, and one more
+     * taken in to replace that, so the camera always has somewhere to write.
+     */
+    private static final int BUFFER_COUNT = 3;
 
     /**
      * The surface frame analysis reads planes from, as a backend is handed it.
@@ -69,10 +72,37 @@ public final class FrameStream implements Closeable {
      * cannot write the planes of a buffer that is read as YUV: the reader is handed buffers it
      * cannot lock, and reading a plane aborts the process.</p>
      *
+     * <p>A backend that reads frames for itself, as CameraX's analysis does, can hand them over
+     * through {@link #offerFrame} instead of asking for the surface. The stream takes frames from
+     * either, and from one and then the other as the backend rebinds.</p>
+     *
      * @hide
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
-    public interface FrameSurfaceProvider extends VideoRecorder.SurfaceProvider {}
+    public interface FrameSurfaceProvider extends VideoRecorder.SurfaceProvider {
+        /**
+         * The pixel format the frames are read in. A backend hands over only frames in this
+         * format, and otherwise asks for the surface.
+         */
+        int getImageFormat();
+
+        /**
+         * Takes a frame the backend read itself, in place of one written into the surface.
+         *
+         * <p>Returns at once. Only the newest frame waits for the analyzer, as with the surface,
+         * so one not yet analyzed when a newer one arrives is released unread.</p>
+         *
+         * @param orientation the clockwise turn, in degrees, that makes the frame upright
+         * @param flipped whether the frame comes from a user-facing lens
+         * @param release gives the frame back to the camera. Run once, on any thread: when the
+         *     analyzer returns from the frame, when a newer frame replaces it, or at once if the
+         *     stream has ended.
+         */
+        @RequiresApi(19)
+        @AnyThread
+        void offerFrame(@NonNull Image image, int orientation, boolean flipped,
+                @NonNull Runnable release);
+    }
 
     /** What an analyzer is given for each frame the camera produces. */
     public interface Analyzer {
@@ -179,6 +209,26 @@ public final class FrameStream implements Closeable {
         }
 
         /**
+         * What the lens did to this frame, in its own pixels: its intrinsics, distortion and
+         * pose, and how long its rows were exposed and read out, for fusing it with
+         * {@link MotionStream}'s samples, whose timestamps are on the same clock as
+         * {@code getImage().getTimestamp()}.
+         *
+         * <p>A camera can hand a frame over before it says how it captured it, so this waits up
+         * to a few frames' time for that, on the analyzer's thread.</p>
+         *
+         * @return the calibration, or null where the camera said nothing of this frame or its
+         *     lens, or this stream is not attached to a view
+         */
+        @WorkerThread
+        @Nullable
+        public LensCalibration getLensCalibration() {
+            CameraView view = mCameraView;
+            return view == null ? null
+                    : view.getLensCalibration(mImage.getTimestamp(), getWidth(), getHeight());
+        }
+
+        /**
          * Maps this frame's pixels onto the CameraView showing it.
          *
          * <p>Use this to draw over the preview: run the detection in frame coordinates, then map
@@ -254,6 +304,24 @@ public final class FrameStream implements Closeable {
     @RequiresApi(19)
     @RequiresPermission(Manifest.permission.CAMERA)
     public void start() {
+        startPump();
+    }
+
+    /**
+     * Starts delivering frames to the library, whose caller checked the camera permission at run
+     * time and fell back without it, which lint cannot follow up a tap or a camera callback.
+     *
+     * @hide
+     */
+    @RequiresApi(19)
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void startForLibrary() {
+        startPump();
+    }
+
+    /** Starts the thread that reads frames. Does nothing if already started. */
+    @RequiresApi(19)
+    private void startPump() {
         if (!mIsAlive.compareAndSet(false, true)) {
             Log.w(TAG, "FrameStream is already running");
             return;
@@ -290,7 +358,8 @@ public final class FrameStream implements Closeable {
 
         // The backend decides the frame size and tells us only as it asks for the surface to
         // fill, so the reader is made then, on its thread. It asks again whenever it rebuilds its
-        // session, a lens switch among them, and a new size gets a new reader.
+        // session, a lens switch among them, and a new size gets a new reader. A backend that
+        // reads the frames itself hands each one over instead, saying what it is as it does.
         Readers readers = new Readers(mParams.getImageFormat());
         VideoRecorder.SurfaceProvider provider = new FrameSurfaceProvider() {
             @Override
@@ -303,17 +372,44 @@ public final class FrameStream implements Closeable {
             public Size getMaxSize() {
                 return mParams.getMaxSize();
             }
+
+            @Override
+            public int getImageFormat() {
+                return mParams.getImageFormat();
+            }
+
+            @Override
+            public void offerFrame(@NonNull Image image, int orientation, boolean flipped,
+                    @NonNull Runnable release) {
+                readers.offer(new Offered(image, orientation, flipped, release));
+            }
         };
         mCanvas.attachSurface(provider);
 
+        // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never leaves
+        // the camera without a buffer, which holds up its requests, the preview's among them.
+        Thread keeper = new Thread(readers::keepNewestWhileAnalyzing, "CameraView-FrameKeeper");
+        keeper.setDaemon(true);
+        keeper.start();
         try {
             readers.awaitFirst(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             while (mIsAlive.get()) {
-                Configured frames = readers.current();
-                Image image = frames.reader.acquireLatestImage();
+                Offered offered = readers.takeOffered();
+                if (offered != null) {
+                    try {
+                        analyze(offered.image, offered.orientation, offered.flipped);
+                    } finally {
+                        offered.release.run();
+                    }
+                    continue;
+                }
+                Kept kept = readers.takeKept();
+                Configured frames = kept != null ? kept.from : readers.current();
+                Image image = kept != null ? kept.image
+                        : frames == null ? null : frames.reader.acquireLatestImage();
                 if (image == null) {
                     try {
-                        Thread.sleep(IDLE_POLL_MILLIS);
+                        readers.awaitOffer(IDLE_POLL_MILLIS);
                     } catch (InterruptedException error) {
                         Thread.currentThread().interrupt();
                         break;
@@ -323,12 +419,11 @@ public final class FrameStream implements Closeable {
                 // A frame in the newest reader means the camera writes there now, and no longer
                 // into the readers before it.
                 readers.closeRetiredOnFrameFrom(frames.reader);
+                readers.setAnalyzing(true);
                 try {
-                    mAnalyzer.onFrame(new Frame(image, frames.configuration.orientation,
-                            frames.configuration.flipped));
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "Frame analysis failed", error);
+                    analyze(image, frames.configuration.orientation, frames.configuration.flipped);
                 } finally {
+                    readers.setAnalyzing(false);
                     image.close();
                 }
             }
@@ -336,19 +431,70 @@ public final class FrameStream implements Closeable {
             Log.e(TAG, "Exception with the frame analysis stream", error);
         } finally {
             mIsAlive.set(false);
-            mCanvas.detachSurface(provider);
+            detachWhileDraining(provider, readers);
             readers.closeAll();
         }
     }
 
     /**
+     * Tells the backend the surface is going, and lets go of every frame that reaches it until
+     * the backend says the camera has. The camera writes into the reader until its session
+     * without it is up, and a reader nobody empties runs out of buffers, which holds up the
+     * camera's requests, the preview's frames among them. A camera that never completes a
+     * request it found no buffer for, as the API 37 emulator's does, then fails the next session.
+     */
+    @RequiresApi(19)
+    @WorkerThread
+    private void detachWhileDraining(@NonNull VideoRecorder.SurfaceProvider provider,
+            @NonNull Readers readers) {
+        // A stream closing interrupts this thread, which the wait below would take as its own.
+        boolean interrupted = Thread.interrupted();
+        Thread detaching = new Thread(() -> {
+            try {
+                mCanvas.detachSurface(provider);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "Unable to give the frame analysis surface back", error);
+            }
+        }, "CameraView-FrameDetach");
+        detaching.setDaemon(true);
+        detaching.start();
+        while (detaching.isAlive()) {
+            readers.drain();
+            try {
+                detaching.join(IDLE_POLL_MILLIS);
+            } catch (InterruptedException error) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Hands one frame to the analyzer, which may throw without ending the stream. */
+    @RequiresApi(19)
+    @WorkerThread
+    private void analyze(@NonNull Image image, int orientation, boolean flipped) {
+        try {
+            mAnalyzer.onFrame(new Frame(image, orientation, flipped));
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Frame analysis failed", error);
+        }
+    }
+
+    /**
      * The readers the backend has been handed: the one it was given last, which frames are read
-     * from, and any before it that the camera may still be writing into.
+     * from, and any before it that the camera may still be writing into. Also the frame the
+     * backend handed over last, until the pump takes it.
      *
      * <p>Asked for on the backend's thread and read on the pump's, so every method holds the
      * lock. A reader the backend has moved away from stays open until a frame reaches the newer
      * one, since closing it while the session being replaced still writes there would fail that
      * session's last requests.</p>
+     *
+     * <p>A frame handed over leaves the readers as they are. Nothing says the camera is done
+     * with a reader then, and a backend that goes back to the surface asks for it again, and is
+     * handed the reader it had, or a new one for a new size.</p>
      */
     @RequiresApi(19)
     private static final class Readers {
@@ -362,8 +508,22 @@ public final class FrameStream implements Closeable {
         /** Readers handed out before {@link #mCurrent}, waiting to be closed. */
         private final List<ImageReader> mRetired = new ArrayList<>();
 
+        /** The frame the backend handed over last, until the pump takes it. */
+        @Nullable
+        private Offered mOffered;
+
+        /** Whether the backend has handed over a frame, which starts the stream as a surface does. */
+        private boolean mWasOffered;
+
         /** Whether the stream has ended, after which no surface is handed out. */
         private boolean mClosed;
+
+        /** Whether the pump is analyzing a frame, while which the readers are kept emptied. */
+        private boolean mAnalyzing;
+
+        /** The newest frame taken from a reader while the pump was busy, for it next, or null. */
+        @Nullable
+        private Kept mKept;
 
         Readers(int imageFormat) {
             mImageFormat = imageFormat;
@@ -395,12 +555,12 @@ public final class FrameStream implements Closeable {
             return reader.getSurface();
         }
 
-        /** Waits for the backend to ask for its first surface. */
+        /** Waits for the backend to ask for its first surface, or hand over its first frame. */
         @WorkerThread
         synchronized void awaitFirst(long timeout, @NonNull TimeUnit unit)
                 throws InterruptedException, TimeoutException {
             long deadline = System.nanoTime() + unit.toNanos(timeout);
-            while (mCurrent == null) {
+            while (mCurrent == null && !mWasOffered) {
                 long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (remaining <= 0) {
                     throw new TimeoutException(
@@ -410,15 +570,56 @@ public final class FrameStream implements Closeable {
             }
         }
 
-        /** The reader frames are read from now. */
+        /** The reader frames are read from now, or null if the backend only hands them over. */
         @AnyThread
-        @NonNull
+        @Nullable
         synchronized Configured current() {
-            Configured current = mCurrent;
-            if (current == null) {
-                throw new IllegalStateException("The frame stream has ended");
+            return mCurrent;
+        }
+
+        /**
+         * Keeps a frame the backend handed over for the pump, and releases the one it replaces,
+         * or this one if the stream has ended.
+         *
+         * <p>The release runs outside the lock, since giving a frame back to the camera can have
+         * it hand over the next one from inside the call.</p>
+         */
+        @AnyThread
+        void offer(@NonNull Offered frame) {
+            Offered dropped;
+            synchronized (this) {
+                if (mClosed) {
+                    dropped = frame;
+                } else {
+                    dropped = mOffered;
+                    mOffered = frame;
+                    mWasOffered = true;
+                    notifyAll();
+                }
             }
-            return current;
+            if (dropped != null) {
+                dropped.release.run();
+            }
+        }
+
+        /** The frame the backend handed over, now the pump's to analyze and release, or null. */
+        @WorkerThread
+        @Nullable
+        synchronized Offered takeOffered() {
+            Offered offered = mOffered;
+            mOffered = null;
+            return offered;
+        }
+
+        /**
+         * Waits up to this long for the backend to hand over a frame, which is also how long the
+         * pump waits before it looks in the reader again.
+         */
+        @WorkerThread
+        synchronized void awaitOffer(long millis) throws InterruptedException {
+            if (mOffered == null && !mClosed) {
+                wait(millis);
+            }
         }
 
         /**
@@ -433,24 +634,176 @@ public final class FrameStream implements Closeable {
             }
         }
 
+        /** Says whether the pump is analyzing a frame, so the readers are kept emptied or not. */
+        @WorkerThread
+        synchronized void setAnalyzing(boolean analyzing) {
+            mAnalyzing = analyzing;
+            notifyAll();
+        }
+
+        /** The frame kept for the pump while it was busy, now the pump's, or null. */
+        @WorkerThread
+        @Nullable
+        synchronized Kept takeKept() {
+            Kept kept = mKept;
+            mKept = null;
+            return kept;
+        }
+
+        /**
+         * Until the stream ends: while the pump analyzes a frame, takes every frame the camera
+         * writes as it lands, keeping only the newest for the pump and letting the rest go.
+         */
+        @WorkerThread
+        synchronized void keepNewestWhileAnalyzing() {
+            try {
+                while (!mClosed) {
+                    if (!mAnalyzing) {
+                        wait();
+                        continue;
+                    }
+                    keepNewest();
+                    wait(IDLE_POLL_MILLIS);
+                }
+            } catch (InterruptedException ended) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /** Takes in what the camera has written since, keeping only the newest frame. */
+        private void keepNewest() {
+            Configured current = mCurrent;
+            if (current != null) {
+                while (true) {
+                    Image next;
+                    try {
+                        next = current.reader.acquireNextImage();
+                    } catch (IllegalStateException full) {
+                        break;
+                    }
+                    if (next == null) {
+                        break;
+                    }
+                    dropKept();
+                    mKept = new Kept(next, current);
+                }
+            }
+            for (ImageReader reader : mRetired) {
+                closeLatest(reader);
+            }
+        }
+
+        /** Lets go of the frame kept for the pump, if there is one. */
+        private void dropKept() {
+            if (mKept != null) {
+                mKept.image.close();
+                mKept = null;
+            }
+        }
+
+        /** Lets go, unread, of the newest frame in each reader and of a frame handed over. */
+        @WorkerThread
+        void drain() {
+            Offered offered;
+            synchronized (this) {
+                offered = mOffered;
+                mOffered = null;
+                dropKept();
+                if (mCurrent != null) {
+                    closeLatest(mCurrent.reader);
+                }
+                for (ImageReader reader : mRetired) {
+                    closeLatest(reader);
+                }
+            }
+            if (offered != null) {
+                offered.release.run();
+            }
+        }
+
+        /** Closes the newest frame waiting in a reader, and with it every older one. */
+        private static void closeLatest(@NonNull ImageReader reader) {
+            Image image;
+            try {
+                image = reader.acquireLatestImage();
+            } catch (IllegalStateException closed) {
+                return;
+            }
+            if (image != null) {
+                image.close();
+            }
+        }
+
         /** Closes the readers the backend has moved on from. */
         @AnyThread
         synchronized void closeRetired() {
+            if (mKept != null && mRetired.contains(mKept.from.reader)) {
+                // Closed with its reader otherwise, and handed to the pump closed.
+                dropKept();
+            }
             for (ImageReader reader : mRetired) {
                 reader.close();
             }
             mRetired.clear();
         }
 
-        /** Closes every reader, once the backend has been told the surface is going. */
+        /**
+         * Closes every reader and releases a frame still waiting, once the backend has been told
+         * the surface is going. A frame handed over after this is released as it arrives.
+         */
         @AnyThread
-        synchronized void closeAll() {
-            mClosed = true;
-            closeRetired();
-            if (mCurrent != null) {
-                mCurrent.reader.close();
-                mCurrent = null;
+        void closeAll() {
+            Offered waiting;
+            synchronized (this) {
+                mClosed = true;
+                notifyAll();
+                dropKept();
+                closeRetired();
+                if (mCurrent != null) {
+                    mCurrent.reader.close();
+                    mCurrent = null;
+                }
+                waiting = mOffered;
+                mOffered = null;
             }
+            if (waiting != null) {
+                waiting.release.run();
+            }
+        }
+    }
+
+    /** A frame taken from a reader while the pump was busy, with what its reader said of it. */
+    @RequiresApi(19)
+    private static final class Kept {
+        /** The frame, which is closed once analyzed or replaced by a newer one. */
+        final Image image;
+        /** The reader it came from, and what the backend said about its frames. */
+        final Configured from;
+
+        Kept(@NonNull Image image, @NonNull Configured from) {
+            this.image = image;
+            this.from = from;
+        }
+    }
+
+    /** A frame the backend read itself and handed over, with what it said about it. */
+    @RequiresApi(19)
+    private static final class Offered {
+        /** The camera's image, which stays the backend's to release. */
+        final Image image;
+        /** The clockwise turn, in degrees, that makes the frame upright. */
+        final int orientation;
+        /** Whether the frame comes from a user-facing lens. */
+        final boolean flipped;
+        /** Gives the image back to the camera. */
+        final Runnable release;
+
+        Offered(@NonNull Image image, int orientation, boolean flipped,
+                @NonNull Runnable release) {
+            this.image = image;
+            this.orientation = orientation;
+            this.flipped = flipped;
+            this.release = release;
         }
     }
 

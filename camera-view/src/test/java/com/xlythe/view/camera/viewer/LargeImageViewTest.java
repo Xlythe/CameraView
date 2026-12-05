@@ -1,5 +1,7 @@
 package com.xlythe.view.camera.viewer;
 
+import static com.xlythe.view.camera.ImageViewPlacement.assertPlaced;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -9,12 +11,16 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import androidx.exifinterface.media.ExifInterface;
+
+import com.xlythe.view.camera.ImageViewPlacement;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -25,8 +31,10 @@ import org.robolectric.RobolectricTestRunner;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.Executor;
 
 /**
  * The large-image viewer, over pictures that decode into solid tiles: placing, zooming, panning
@@ -37,6 +45,12 @@ public class LargeImageViewTest {
     /** A phone screen. */
     private static final int VIEW_WIDTH = 1080;
     private static final int VIEW_HEIGHT = 2400;
+
+    /** What the tiles may take on a phone's screen: four times its pixels. */
+    private static final long TILE_BUDGET_PIXELS = 4L * VIEW_WIDTH * VIEW_HEIGHT;
+
+    /** A full tile's pixels. */
+    private static final long TILE_PIXELS = (long) Tiles.TILE_SIZE * Tiles.TILE_SIZE;
 
     /** A 200 MP picture: 16384 x 12288. */
     private static final int HUGE_WIDTH = 16384;
@@ -103,11 +117,17 @@ public class LargeImageViewTest {
         assertTrue(view.getPeakPixels() <= budget);
         // It did hold tiles, rather than staying within the budget by showing nothing.
         assertTrue(source.peakLivePixels() > budget / 4);
+        // Every tile it let go of, called off, fetched ahead or thrown out, it recycled: what it
+        // holds is all that is live.
+        assertEquals(view.getHeldPixels(), source.livePixels());
     }
 
-    /** At its sharpest the view decodes only what is on screen, at full detail. */
+    /**
+     * At its sharpest the view decodes what is on screen at full detail, and as much of the ring
+     * around it as the budget leaves room for.
+     */
     @Test
-    public void zoomedAllTheWayInOnlyTheScreenIsDecoded() {
+    public void zoomedAllTheWayInTheScreenAndTheRingAroundItAreDecoded() {
         FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
         LargeImageView view = show(new LargeImageView(mActivity), source,
                 ExifInterface.ORIENTATION_NORMAL, null);
@@ -117,8 +137,131 @@ public class LargeImageViewTest {
         List<FakeRegionSource.Decode> decodes = source.decodes();
         FakeRegionSource.Decode last = decodes.get(decodes.size() - 1);
         assertEquals(1, last.sampleSize);
-        // The screen at 1:1 is 1080 x 2400, which takes 3 x 5 tiles, or 4 x 6 off the grid.
-        assertTrue(view.getTileCount(1) >= 15 && view.getTileCount(1) <= 24);
+        // The screen at 1:1 is 1080 x 2400, which takes 3 x 5 tiles, or 4 x 6 off the grid; the
+        // tiles may take four times the screen, about 39 tiles, the rest of them the ring.
+        assertEquals(0, view.getMissingTileCount());
+        long budget = TILE_BUDGET_PIXELS;
+        assertTrue(view.getTileCount(1) > 24);
+        assertTrue(view.getTileCount(1) <= budget / TILE_PIXELS);
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+        // Some of what it holds is off screen, fetched ahead.
+        int ahead = 0;
+        for (long key : view.getPlan().keys) {
+            if (view.getPlan().priorityOf(key) == TilePlan.AHEAD && view.hasTile(key)) {
+                ahead++;
+            }
+        }
+        assertTrue(ahead > 0);
+    }
+
+    /**
+     * Panned by a tile, the column that comes on screen was fetched ahead, so it shows sharp in
+     * the first frame, before anything new has been decoded.
+     */
+    @Test
+    public void aPanShowsTilesThatLandedAhead() {
+        FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        view.mViewport.scaleTo(1f, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+        settle(view, source);
+        assertEquals(0, view.getMissingTileCount());
+
+        int decodes = source.decodeCount();
+        view.mViewport.panBy(-Tiles.TILE_SIZE, 0);
+        view.draw(mCanvas);
+        assertEquals(0, view.getMissingTileCount());
+        // What it decodes next is at full detail: the ring the pan has moved on to.
+        idle();
+        for (FakeRegionSource.Decode decode : source.decodes().subList(decodes,
+                source.decodeCount())) {
+            assertEquals(1, decode.sampleSize);
+        }
+        settle(view, source);
+        // And back the other way, onto the ring that has landed behind it.
+        view.mViewport.panBy(Tiles.TILE_SIZE, 0);
+        view.draw(mCanvas);
+        assertEquals(0, view.getMissingTileCount());
+        settle(view, source);
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+    }
+
+    /**
+     * Dragged quickly, the tiles fetched first lie the way the drag goes; what was asked for and
+     * is left behind is called off, and its memory given back.
+     */
+    @Test
+    public void prefetchesThatFallBehindAreCalledOff() {
+        FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        Viewport viewport = view.mViewport;
+        viewport.scaleTo(1f, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+        settle(view, source);
+        Deferred deferred = new Deferred();
+        view.setExecutor(deferred);
+
+        // A finger moving left at a screen a second: the window moves right over the picture.
+        long now = SystemClock.uptimeMillis();
+        view.onTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 900, 1200, 0));
+        for (int step = 1; step <= 5; step++) {
+            view.onTouchEvent(MotionEvent.obtain(now, now + step * 16L,
+                    MotionEvent.ACTION_MOVE, 900 - step * 30, 1200, 0));
+        }
+        view.draw(mCanvas);
+        TilePlan plan = view.getPlan();
+        long firstAhead = -1;
+        for (long key : plan.keys) {
+            if (plan.priorityOf(key) == TilePlan.AHEAD) {
+                firstAhead = key;
+                break;
+            }
+        }
+        // Right of the screen's middle column.
+        double[] window = viewport.window();
+        double middle = (window[0] + window[2]) / 2;
+        assertTrue(Tiles.region(firstAhead, HUGE_WIDTH, HUGE_HEIGHT).left > middle);
+        List<Long> asked = new ArrayList<>();
+        for (long key : plan.keys) {
+            if (view.isRequested(key)) {
+                asked.add(key);
+            }
+        }
+        assertTrue(asked.size() > 0);
+
+        // Far off to the other side, everything asked for is behind, and called off.
+        viewport.moveTo(0, 0);
+        view.draw(mCanvas);
+        for (long key : asked) {
+            if (!view.getPlan().wants(key)) {
+                assertFalse(view.isRequested(key));
+            }
+        }
+        assertTrue(view.getHeldPixels() <= view.getBudgetPixels());
+        deferred.runAll();
+        idle();
+        view.setExecutor(Runnable::run);
+        settle(view, source);
+        assertEquals(0, view.getMissingTileCount());
+        assertTrue(source.peakLivePixels() <= 5L * VIEW_WIDTH * VIEW_HEIGHT);
+    }
+
+    /** A double tap's zoom asks for the level it lands on before anything else. */
+    @Test
+    public void aDoubleTapFetchesWhereItLandsFirst() {
+        FakeRegionSource source = new FakeRegionSource(8000, 6000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        view.setExecutor(new Deferred());
+        float min = view.mViewport.getMinScale();
+        doubleTap(view, 540, 1200);
+        view.draw(mCanvas);
+
+        TilePlan plan = view.getPlan();
+        int landing = Tiles.sampleSize(min * 3);
+        assertTrue(landing < plan.sampleSize);
+        assertEquals(landing, Tiles.sampleSizeOf(plan.keys.get(0)));
+        assertTrue(plan.isOnScreen(plan.keys.get(0)));
     }
 
     /** Leaving the window lets go of every pixel and the file; coming back shows it again. */
@@ -263,6 +406,174 @@ public class LargeImageViewTest {
         assertEquals(min * 3, viewport.getScale(), 1e-3f);
     }
 
+    /**
+     * Asked to fill the view, a picture opens cropped to it as a camera preview is, then pinches
+     * out until all of it shows, and a double tap zooms in from where it opened and back there.
+     */
+    @Test
+    public void opensFillingTheViewWhenAsked() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = new LargeImageView(mActivity);
+        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.getScaleType());
+        show(view, source, ExifInterface.ORIENTATION_NORMAL, null);
+        Viewport viewport = view.mViewport;
+        float fill = (float) VIEW_HEIGHT / 3000;
+        float fit = (float) VIEW_WIDTH / 4000;
+
+        assertEquals(fill, viewport.getScale(), 1e-4f);
+        assertEquals((VIEW_WIDTH - 4000 * fill) / 2, viewport.getX(), 0.5f);
+        assertEquals(0, viewport.getY(), 0.5f);
+        assertEquals(fit, viewport.getMinScale(), 1e-4f);
+
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill * 3, viewport.getScale(), 1e-3f);
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill, viewport.getScale(), 1e-3f);
+
+        // Pinched in, it goes past where it opened to the whole picture, and no further.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        pinch(view, 900, 100);
+        pinch(view, 900, 100);
+        assertEquals(fit, viewport.getScale(), 1e-4f);
+        // A double tap from there goes back to where it opened.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        doubleTap(view, 540, 1200);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(fill, viewport.getScale(), 1e-3f);
+    }
+
+    /** Changing how a picture opens places the one showing again. */
+    @Test
+    public void choosingToFillPlacesAShowingPictureAgain() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        assertEquals(ImageView.ScaleType.FIT_CENTER, view.getScaleType());
+        assertEquals((float) VIEW_WIDTH / 4000, view.mViewport.getScale(), 1e-4f);
+
+        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        assertEquals((float) VIEW_HEIGHT / 3000, view.mViewport.getScale(), 1e-4f);
+        view.mViewport.scaleTo(2f, 0, 0);
+        // Asking again for what it already does leaves the picture where the person put it.
+        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        assertEquals(2f, view.mViewport.getScale(), 1e-4f);
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        assertEquals((float) VIEW_WIDTH / 4000, view.mViewport.getScale(), 1e-4f);
+    }
+
+    /**
+     * Each scale type opens a picture exactly where ImageView puts one of the same size: larger
+     * than the view, smaller than it, and an odd size whose centring ImageView rounds.
+     */
+    @Test
+    public void opensWhereImageViewPlacesEachScaleType() {
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            for (int[] size : new int[][] {{4000, 3000}, {400, 300}, {1001, 333}}) {
+                LargeImageView view = new LargeImageView(mActivity);
+                view.setScaleType(type);
+                show(view, new FakeRegionSource(size[0], size[1], Color.RED),
+                        ExifInterface.ORIENTATION_NORMAL, null);
+                assertPlaced(type + " " + size[0] + "x" + size[1],
+                        ImageViewPlacement.of(type, size[0], size[1], VIEW_WIDTH, VIEW_HEIGHT),
+                        placed(view.mViewport, size[0], size[1]), 1e-2f);
+                mParent.removeView(view);
+            }
+        }
+    }
+
+    /** A picture its Exif turns a quarter is placed by its upright size. */
+    @Test
+    public void aTurnedPictureIsPlacedUpright() {
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            LargeImageView view = new LargeImageView(mActivity);
+            view.setScaleType(type);
+            show(view, new FakeRegionSource(4000, 3000, Color.RED),
+                    ExifInterface.ORIENTATION_ROTATE_90, null);
+            assertPlaced(type + " turned", ImageViewPlacement.of(type, 3000, 4000, VIEW_WIDTH,
+                    VIEW_HEIGHT), placed(view.mViewport, 3000, 4000), 1e-2f);
+            mParent.removeView(view);
+        }
+    }
+
+    /**
+     * Where it opens sets how far it zooms: out until all of it shows, unless it opened smaller
+     * than that, and in four times past where it opened, or to two screen pixels a picture
+     * pixel.
+     */
+    @Test
+    public void theZoomLimitsFollowFromWhereItOpens() {
+        // 400 x 300 fits 1080 wide at 2.7, so CENTER, CENTER_INSIDE and MATRIX open smaller.
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            LargeImageView view = new LargeImageView(mActivity);
+            view.setScaleType(type);
+            show(view, new FakeRegionSource(400, 300, Color.RED),
+                    ExifInterface.ORIENTATION_NORMAL, null);
+            RectF expected = ImageViewPlacement.of(type, 400, 300, VIEW_WIDTH, VIEW_HEIGHT);
+            float start = Math.max(expected.width() / 400, expected.height() / 300);
+            float fit = type == ImageView.ScaleType.FIT_XY ? start : VIEW_WIDTH / 400f;
+            Viewport viewport = view.mViewport;
+            assertEquals(type.toString(), start, viewport.getStartScale(), 1e-4f);
+            assertEquals(type.toString(), Math.min(fit, start), viewport.getMinScale(), 1e-4f);
+            assertEquals(type.toString(), Math.max(start * Viewport.MAX_ZOOM,
+                    Viewport.MAX_PIXEL_SCALE), viewport.getMaxScale(), 1e-4f);
+            mParent.removeView(view);
+        }
+    }
+
+    /**
+     * Pinched out smaller than the view, a picture rests where its scale type aligns it: the top
+     * left for MATRIX, the middle on whole pixels for CENTER, the bottom right for FIT_END.
+     */
+    @Test
+    public void zoomedOutItRestsWhereTheScaleTypeAlignsIt() {
+        float fit = (float) VIEW_WIDTH / 4000;
+        float shown = 3000 * fit;
+        float[][] expected = {{0, 0}, {0, Math.round((VIEW_HEIGHT - shown) / 2)},
+                {0, VIEW_HEIGHT - shown}};
+        ImageView.ScaleType[] types = {ImageView.ScaleType.MATRIX, ImageView.ScaleType.CENTER,
+                ImageView.ScaleType.FIT_END};
+        for (int i = 0; i < types.length; i++) {
+            LargeImageView view = new LargeImageView(mActivity);
+            view.setScaleType(types[i]);
+            show(view, new FakeRegionSource(4000, 3000, Color.RED),
+                    ExifInterface.ORIENTATION_NORMAL, null);
+            Viewport viewport = view.mViewport;
+            viewport.scaleTo(fit * 2, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+            viewport.scaleTo(fit, VIEW_WIDTH / 2f, VIEW_HEIGHT / 2f);
+            assertEquals(types[i].toString(), fit, viewport.getScale(), 1e-5f);
+            assertEquals(types[i].toString(), expected[i][0], viewport.getX(), 1e-2f);
+            assertEquals(types[i].toString(), expected[i][1], viewport.getY(), 1e-2f);
+            mParent.removeView(view);
+        }
+    }
+
+    /**
+     * Stretched over the view by FIT_XY, a picture keeps its stretch as it zooms, and the tiles
+     * asked for are the part of it on screen.
+     */
+    @Test
+    public void aStretchedPictureZoomsStretched() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = new LargeImageView(mActivity);
+        view.setScaleType(ImageView.ScaleType.FIT_XY);
+        show(view, source, ExifInterface.ORIENTATION_NORMAL, null);
+        Viewport viewport = view.mViewport;
+        assertEquals((float) VIEW_WIDTH / 4000, viewport.getScaleX(), 1e-5f);
+        assertEquals((float) VIEW_HEIGHT / 3000, viewport.getScaleY(), 1e-5f);
+        assertArrayEquals(new double[] {0, 0, 4000, 3000}, viewport.visible(0), 1e-2);
+
+        viewport.scaleTo(viewport.getScale() * 2, 0, 0);
+        assertEquals((float) VIEW_WIDTH / 2000, viewport.getScaleX(), 1e-5f);
+        assertEquals((float) VIEW_HEIGHT / 1500, viewport.getScaleY(), 1e-5f);
+        // From the top left corner, half of each side shows.
+        assertArrayEquals(new double[] {0, 0, 2000, 1500}, viewport.visible(0), 1e-2);
+        settle(view, source);
+        assertTrue(view.getTileCount() > 0);
+    }
+
     /** A single tap is the view's click. */
     @Test
     public void aTapClicks() {
@@ -312,6 +623,25 @@ public class LargeImageViewTest {
         settle(view, source);
     }
 
+    /**
+     * A panorama is a strip to pan along whatever the scale type, which would shrink a long one
+     * to a sliver: it opens filling the view from top to bottom.
+     */
+    @Test
+    public void aPanoramaIgnoresTheScaleType() {
+        for (ImageView.ScaleType type : ImageView.ScaleType.values()) {
+            PanoramaView view = new PanoramaView(mActivity);
+            view.setScaleType(type);
+            show(view, new FakeRegionSource(3032, 532, Color.RED),
+                    ExifInterface.ORIENTATION_NORMAL, null);
+            assertEquals(type.toString(), (float) VIEW_HEIGHT / 532, view.mViewport.getScale(),
+                    1e-4f);
+            assertEquals(type.toString(), VIEW_WIDTH / 2f,
+                    view.mViewport.getX() + 1516 * view.mViewport.getScale(), 0.5f);
+            mParent.removeView(view);
+        }
+    }
+
     /** A panorama that does not go all the way round, or says nothing, has ends. */
     @Test
     public void aPartialPanoramaHasEnds() {
@@ -330,6 +660,30 @@ public class LargeImageViewTest {
                 new FakeRegionSource(1000, 300, Color.RED), ExifInterface.ORIENTATION_NORMAL,
                 null);
         assertFalse(plain.mViewport.wraps());
+    }
+
+    /** Where the viewport has put a picture of a size, in view pixels. */
+    private static RectF placed(Viewport viewport, int width, int height) {
+        return new RectF(viewport.getX(), viewport.getY(),
+                viewport.getX() + width * viewport.getScaleX(),
+                viewport.getY() + height * viewport.getScaleY());
+    }
+
+    /** Holds work until told to run it, so what is asked for stays waiting. */
+    private static final class Deferred implements Executor {
+        /** The work, in the order it came. */
+        private final List<Runnable> mWork = new ArrayList<>();
+
+        @Override
+        public void execute(Runnable runnable) {
+            mWork.add(runnable);
+        }
+
+        void runAll() {
+            while (!mWork.isEmpty()) {
+                mWork.remove(0).run();
+            }
+        }
     }
 
     /** Puts a view on screen at a phone's size, showing a source. */

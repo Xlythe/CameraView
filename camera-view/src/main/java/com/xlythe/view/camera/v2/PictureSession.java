@@ -26,12 +26,16 @@ import android.util.Size;
 import android.view.Surface;
 
 import com.xlythe.view.camera.Burst;
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
+import com.xlythe.view.camera.HeifPictures;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -50,6 +54,7 @@ import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -116,6 +121,18 @@ class PictureSession extends PreviewSession {
     private volatile Metering mMetering;
 
     /**
+     * The picture whose shutter has fired and which has not been reported yet, which a closing
+     * camera stays open for; null otherwise. Touched on the main thread only, where the camera's
+     * callbacks run.
+     */
+    @Nullable
+    private PendingPicture mExposedPicture;
+
+    /** Told once {@link #mExposedPicture} is reported, then forgotten. */
+    @Nullable
+    private Runnable mOnPictureSettled;
+
+    /**
      * The renderer input the camera writes a still into, or null when nothing is drawing.
      *
      * <p>Made once in {@link #initialize} and held, because the session is configured around it
@@ -159,8 +176,11 @@ class PictureSession extends PreviewSession {
         // hook goes between the two: a recording session sizes its video here and the still is
         // then capped to it.
         onPreviewInitialized(map);
+        // Beside another camera a session has room for the preview and one output, at the sizes
+        // the concurrent table promises; the extras a lone camera can carry are left out.
+        boolean beside = getModule().isBesideOtherCameras();
         // Before the still, which a motion photo output may cap.
-        mMotionSurface = createMotionSurface(map);
+        mMotionSurface = beside ? null : createMotionSurface(map);
         if (hasStillCapture()) {
             // Asked of the camera again rather than trusted from the request, because a lens
             // change can leave a format accepted for the back camera in front of a front camera
@@ -168,13 +188,17 @@ class PictureSession extends PreviewSession {
             // while frames are drawn.
             CameraView.PictureFormat format = getPictureFormat();
             boolean drawing = getModule().getEffect() != null;
-            boolean raw = !drawing && allowsRaw() && writesRaw(format)
+            boolean raw = !drawing && !beside && allowsRaw() && writesRaw(format)
                     && isPictureFormatSupported(format);
             // One request reads all of its outputs in one pixel mode, and the RAW output is
             // sized for the binned one, so a session that writes a DNG keeps its JPEG binned. A
             // drawn picture keeps it binned too, since the renderer reads a binned stream.
-            mPictureSurface.initialize(map, maxPictureSize(), allowsUltraHdr(),
-                    allowsMaximumResolution() && !raw && !drawing);
+            Size maxSize = maxPictureSize();
+            if (beside) {
+                maxSize = smaller(maxSize, Camera2Module.CONCURRENT_OUTPUT_SIZE);
+            }
+            mPictureSurface.initialize(map, maxSize, allowsUltraHdr() && !beside,
+                    allowsMaximumResolution() && !raw && !drawing && !beside);
             // Once the still has a size, and once only: asking the renderer for an input makes
             // one, so asking twice leaves the session configured around a surface that nothing
             // is drawing into - which is a capture that configures and then never arrives.
@@ -183,6 +207,16 @@ class PictureSession extends PreviewSession {
                 mRawSurface.initialize(map);
             }
         }
+    }
+
+    /** The tighter of an optional cap and another, by area. */
+    @NonNull
+    private static Size smaller(@Nullable Size cap, @NonNull Size other) {
+        if (cap == null) {
+            return other;
+        }
+        return (long) cap.getWidth() * cap.getHeight() <= (long) other.getWidth() * other.getHeight()
+                ? cap : other;
     }
 
     /**
@@ -354,12 +388,52 @@ class PictureSession extends PreviewSession {
         if (mMotionSurface != null) {
             mMotionSurface.close();
         }
-        abandonDrawnPicture();
+        abandonDrawnPicture(getModule().closedError());
     }
 
-    /** Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. */
+    /**
+     * Whether a picture's shutter has fired and it has not been reported yet, which is the
+     * picture a closing camera stays open for. See {@link com.xlythe.view.camera.ICameraModule#close}.
+     */
+    @UiThread
+    boolean isFinishingPicture() {
+        return mExposedPicture != null && !mExposedPicture.isReported();
+    }
+
+    /** Tells a listener once the picture being finished is reported. Null stops telling. */
+    @UiThread
+    void setOnPictureSettledListener(@Nullable Runnable listener) {
+        mOnPictureSettled = listener;
+    }
+
+    /**
+     * Called as the camera closes with this session kept open to finish a picture: everything
+     * but the picture stops now. A picture session runs nothing else.
+     */
+    @UiThread
+    void onCameraClosing() {}
+
+    /** Forgets the picture being finished once it is reported, and says so. */
+    @UiThread
+    private void onPictureReported() {
+        PendingPicture picture = mExposedPicture;
+        if (picture == null || !picture.isReported()) {
+            return;
+        }
+        mExposedPicture = null;
+        Runnable listener = mOnPictureSettled;
+        mOnPictureSettled = null;
+        if (listener != null) {
+            listener.run();
+        }
+    }
+
+    /**
+     * Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. Not
+     * under the app's own exposure, which turns auto-exposure, and its metering, off.
+     */
     protected boolean metersForFlash() {
-        return true;
+        return getModule().manualExposure(0) == null;
     }
 
     /**
@@ -394,12 +468,13 @@ class PictureSession extends PreviewSession {
     void takePicture(@NonNull File file, @NonNull CameraDevice device, @NonNull CameraCaptureSession session) {
         if (!hasStillCapture() || mBurstCapture != null) {
             Log.w(TAG, "This camera cannot take a picture in its current configuration");
-            onImageFailed();
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "This camera cannot take a picture in its current configuration"));
             return;
         }
         if (mMetering != null) {
             Log.w(TAG, "Ignoring a picture asked for while another meters for its flash");
-            onImageFailed();
+            onImageFailed(new CameraError.Cancelled("Another picture is being taken"));
             return;
         }
         CameraView.PictureFormat format = getPictureFormat();
@@ -410,7 +485,8 @@ class PictureSession extends PreviewSession {
             // RAW. A renderer draws a JPEG and nothing else, and a caller who asked for a DNG and
             // quietly got a JPEG would have no way to tell, so this refuses.
             Log.w(TAG, "This session cannot capture " + format);
-            onImageFailed();
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "This session cannot capture " + format));
             return;
         }
         boolean jpeg = format != CameraView.PictureFormat.RAW;
@@ -431,11 +507,13 @@ class PictureSession extends PreviewSession {
                 // never hears of a picture before the moment it was taken.
                 shutter.report();
                 showImageConfirmation(saved, files);
+                getHandler().post(PictureSession.this::onPictureReported);
             }
 
             @Override
-            public void onFailed() {
-                onImageFailed();
+            public void onFailed(@NonNull CameraError error) {
+                onImageFailed(error);
+                getHandler().post(PictureSession.this::onPictureReported);
             }
         });
         Targets targets;
@@ -445,7 +523,7 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            targets = new Targets(drawn, shutter);
+            targets = new Targets(drawn, picture, shutter);
         } else {
             if (jpeg) {
                 mPictureSurface.initializePicture(file, exifCaptureParameters(), picture);
@@ -453,7 +531,7 @@ class PictureSession extends PreviewSession {
             if (raw) {
                 mRawSurface.initializePicture(dng, picture);
             }
-            targets = new Targets(jpeg, raw, shutter);
+            targets = new Targets(jpeg, raw, picture, shutter);
         }
         // The torch takes the flash strategy's place on every request, so nothing fires to meter
         // for.
@@ -482,21 +560,29 @@ class PictureSession extends PreviewSession {
         @Nullable
         final DrawnPicture mDrawn;
 
+        /** The press, reported once every file it writes is in, or null for a burst's. */
+        @Nullable
+        final PendingPicture mPicture;
+
         /** The press's shutter, or null for a picture of a burst, which reports its own. */
         @Nullable
         final Shutter mShutter;
 
-        Targets(boolean jpeg, boolean raw, @NonNull Shutter shutter) {
+        Targets(boolean jpeg, boolean raw, @Nullable PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = jpeg;
             mRaw = raw;
             mDrawn = null;
+            mPicture = picture;
             mShutter = shutter;
         }
 
-        Targets(@NonNull DrawnPicture drawn, @Nullable Shutter shutter) {
+        Targets(@NonNull DrawnPicture drawn, @NonNull PendingPicture picture,
+                @Nullable Shutter shutter) {
             mJpeg = false;
             mRaw = false;
             mDrawn = drawn;
+            mPicture = picture;
             mShutter = shutter;
         }
     }
@@ -535,10 +621,12 @@ class PictureSession extends PreviewSession {
         try {
             CaptureRequest.Builder builder = newStillRequest(device, fromBuffer);
             if (burst) {
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
             } else {
                 applyStillAeMode(builder);
             }
+            // A burst keeps to the preview's frame time; a single picture takes as long as asked.
+            applyManualExposure(builder, burst ? PREVIEW_FRAME_NANOS : 0);
             if (targets.mJpeg) {
                 builder.addTarget(mPictureSurface.getSurface());
             }
@@ -560,8 +648,14 @@ class PictureSession extends PreviewSession {
                         @NonNull CaptureRequest request, long timestamp, long frameNumber) {
                     if (burst) {
                         onBurstShutter();
-                    } else if (shutter != null) {
-                        shutter.report();
+                    } else {
+                        // Before the shutter is reported, because an app may close the camera
+                        // from inside onShutter, and the close has to see the picture it is to
+                        // wait for.
+                        mExposedPicture = targets.mPicture;
+                        if (shutter != null) {
+                            shutter.report();
+                        }
                     }
                 }
 
@@ -588,6 +682,15 @@ class PictureSession extends PreviewSession {
                     if (drawn != null) {
                         drawn.onCaptureFailed(failure);
                     }
+                    // A failed capture may still have pushed its frame, which is then saved as
+                    // usual. One that did not never will, and a camera kept open for it would
+                    // otherwise wait out its timeout.
+                    if (!burst && targets.mJpeg && !failure.wasImageCaptured()) {
+                        Log.w(TAG, "The camera failed to capture the picture: "
+                                + failure.getReason());
+                        mPictureSurface.abandonPicture(new CameraError.Unknown(
+                                "The camera failed to capture the picture: " + failure.getReason()));
+                    }
                 }
 
                 @Override
@@ -596,16 +699,18 @@ class PictureSession extends PreviewSession {
                         long frameNumber) {
                     if (drawn != null && target == drawn.mInput) {
                         Log.e(TAG, "The camera lost the frame a picture was to be drawn from");
-                        drawn.abandon();
+                        drawn.abandon(new CameraError.Unknown(
+                                "The camera lost the frame the picture was to be drawn from"));
                     }
                 }
             }, getHandler());
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             // Crashes if the Camera is interacted with while still loading
             Log.e(TAG, "Failed to create capture request", e);
-            mPictureSurface.abandonPicture();
-            mRawSurface.abandonPicture();
-            abandonDrawnPicture();
+            CameraError error = CameraErrors.fromThrowable("Could not request the picture", e);
+            mPictureSurface.abandonPicture(error);
+            mRawSurface.abandonPicture(error);
+            abandonDrawnPicture(error);
         }
     }
 
@@ -623,6 +728,8 @@ class PictureSession extends PreviewSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
+        applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;
         if (Build.VERSION.SDK_INT >= 31 && mPictureSurface.isMaximumResolution()) {
@@ -632,12 +739,22 @@ class PictureSession extends PreviewSession {
             cropRegion = toMaximumResolution(cropRegion);
         }
         if (metering != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{metering});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{metering});
+        }
+        MeteringRectangle[] exposure = getModule().meteringRegions(mMeteringRectangle);
+        if (exposure != null && Build.VERSION.SDK_INT >= 31
+                && mPictureSurface.isMaximumResolution()) {
+            exposure = toMaximumResolution(exposure);
+        }
+        if (exposure != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, exposure);
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
-        builder.set(CaptureRequest.JPEG_QUALITY, (byte) getPictureQuality());
+        applyProcessing(builder);
+        // The camera compresses its own HEIC at this quality too.
+        builder.set(CaptureRequest.JPEG_QUALITY, (byte) (mPictureSurface.isHeic()
+                ? getPictureQuality() : getModule().stillJpegQuality()));
         if (Build.VERSION.SDK_INT >= 26 && isZeroShutterLagSupported()) {
             // Set either way, since some still templates turn it on themselves. A RAW frame
             // taken from the buffer carries that frame's timestamp, and so does its result,
@@ -658,6 +775,20 @@ class PictureSession extends PreviewSession {
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
         applyAeMode(builder, false /* withFlashStrategy */);
+    }
+
+    /**
+     * Sets up a still request for a picture of a burst: the burst's auto-exposure mode, and the
+     * preview's intent rather than a still's. A camera may take a still from its zero-shutter-lag
+     * buffer though the request turns that off, as a Pixel 6 Pro does once a burst is under way.
+     * There it hands a picture a frame an earlier one already took, and that picture never
+     * arrives. The buffer is for still captures only, so a picture asked for with the preview's
+     * intent is a frame captured after it was asked for.
+     */
+    private void applyBurstSettings(@NonNull CaptureRequest.Builder builder) {
+        applyBurstAeMode(builder);
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
     }
 
     /**
@@ -755,6 +886,13 @@ class PictureSession extends PreviewSession {
                     }
 
                     @Override
+                    public void onCaptureCompleted(@NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request,
+                            @NonNull TotalCaptureResult result) {
+                        onPictureExposed(request, result);
+                    }
+
+                    @Override
                     public void onCaptureFailed(@NonNull CameraCaptureSession session,
                             @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
                         if (!failure.wasImageCaptured()) {
@@ -804,13 +942,15 @@ class PictureSession extends PreviewSession {
          * cannot be read out in that mode, and the readout holds it up anyway.
          *
          * <p>Never from the zero-shutter-lag buffer: pictures asked for back to back could be
-         * handed the same buffered frame, or frames from before the burst began.</p>
+         * handed the same buffered frame, or frames from before the burst began. See
+         * {@link #applyBurstSettings}.</p>
          */
         private void requestFrame(@NonNull File file) {
             mPictureSurface.expectBurstPicture(file, burstExifParameters());
             try {
                 CaptureRequest.Builder builder = newStillRequest(mDevice, false /* fromBuffer */);
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
+                applyManualExposure(builder, PREVIEW_FRAME_NANOS);
                 builder.addTarget(mPictureSurface.getSurface());
                 if (!mPictureSurface.isMaximumResolution()) {
                     builder.addTarget(getPreviewSurface().getSurface());
@@ -839,7 +979,7 @@ class PictureSession extends PreviewSession {
                 }
 
                 @Override
-                public void onFailed() {
+                public void onFailed(@NonNull CameraError error) {
                     mBurst.onPictureFailed(file);
                 }
             });
@@ -847,8 +987,21 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
-            captureStill(mDevice, mSession, new Targets(drawn, null /* shutter */),
+            drawn.noteExposure();
+            captureStill(mDevice, mSession, new Targets(drawn, picture, null /* shutter */),
                     false /* fromBuffer */, false /* metered */, true /* burst */);
+        }
+
+        /**
+         * Tells the module how a burst picture was exposed, so its motion over the exposure can be
+         * picked out once it is written.
+         */
+        private void onPictureExposed(@NonNull CaptureRequest request,
+                @NonNull TotalCaptureResult result) {
+            Object tag = request.getTag();
+            if (tag instanceof File) {
+                noteBurstExposure((File) tag, result);
+            }
         }
 
         /** A picture of the camera's own frames that the camera dropped. */
@@ -901,9 +1054,10 @@ class PictureSession extends PreviewSession {
             Log.e(TAG, "Failed to meter for the flash", e);
             mMetering = null;
             getHandler().removeCallbacks(metering);
-            mPictureSurface.abandonPicture();
-            mRawSurface.abandonPicture();
-            abandonDrawnPicture();
+            CameraError error = CameraErrors.fromThrowable("Could not meter for the flash", e);
+            mPictureSurface.abandonPicture(error);
+            mRawSurface.abandonPicture(error);
+            abandonDrawnPicture(error);
         }
     }
 
@@ -1014,7 +1168,7 @@ class PictureSession extends PreviewSession {
         Surface input = mEffectStillInput;
         if (input == null) {
             Log.w(TAG, "The renderer has no still input, so there is nothing to draw into");
-            picture.fail();
+            picture.fail(new CameraError.Unknown("The renderer has no still input"));
             return null;
         }
         DrawnPicture previous = mDrawnPicture;
@@ -1022,7 +1176,7 @@ class PictureSession extends PreviewSession {
             // The renderer draws one still at a time, so the newer press takes its place rather
             // than both waiting on a frame only one of them can have.
             Log.w(TAG, "Giving up a drawn picture for the one asked for after it");
-            previous.abandon();
+            previous.abandon(new CameraError.Cancelled("A newer picture took its place"));
         }
         int orientation = getRelativeCameraOrientation();
         boolean mirrored = getModule().isUsingFrontFacingCamera();
@@ -1039,7 +1193,7 @@ class PictureSession extends PreviewSession {
                 () -> {});
         if (!armed) {
             reader.close();
-            picture.fail();
+            picture.fail(new CameraError.Unknown("The renderer could not draw the still"));
             return null;
         }
         DrawnPicture drawn = new DrawnPicture(
@@ -1049,11 +1203,26 @@ class PictureSession extends PreviewSession {
         return drawn;
     }
 
+    /**
+     * Tells the module how a burst picture was exposed, from its frame's capture result, so its
+     * motion over the exposure can be picked out once it is written.
+     */
+    @AnyThread
+    private void noteBurstExposure(@NonNull File file, @NonNull CaptureResult result) {
+        Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (timestamp == null || exposure == null) {
+            return;
+        }
+        Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+        getModule().onPictureExposed(file, timestamp, exposure, skew == null ? 0 : skew);
+    }
+
     /** Gives up the drawn picture on its way, if there is one. */
-    private void abandonDrawnPicture() {
+    private void abandonDrawnPicture(@NonNull CameraError error) {
         DrawnPicture drawn = mDrawnPicture;
         if (drawn != null) {
-            drawn.abandon();
+            drawn.abandon(error);
         }
     }
 
@@ -1097,6 +1266,12 @@ class PictureSession extends PreviewSession {
         /** Whether the picture has gone to its writer or been given up. */
         private boolean mFinished;
 
+        /**
+         * Whether the module hears how the frame was exposed, for a burst picture's motion over
+         * its exposure.
+         */
+        private boolean mNotesExposure;
+
         DrawnPicture(@NonNull FrameRenderThread effect, @NonNull Surface input,
                 @NonNull SafeCloseImageReader reader, @NonNull File file,
                 @NonNull ExifCaptureParameters exifParameters, @NonNull PendingPicture picture) {
@@ -1115,7 +1290,7 @@ class PictureSession extends PreviewSession {
                 frame = reader.acquireLatestImage();
             } catch (IllegalStateException error) {
                 Log.e(TAG, "Failed to acquire a drawn picture", error);
-                abandon();
+                abandon(CameraErrors.fromThrowable("Could not acquire the drawn picture", error));
                 return;
             }
             if (frame == null) {
@@ -1126,7 +1301,7 @@ class PictureSession extends PreviewSession {
                 bitmap = DrawnPictures.toBitmap(frame.getImage());
             } catch (RuntimeException | OutOfMemoryError error) {
                 Log.e(TAG, "Failed to read back a drawn picture", error);
-                abandon();
+                abandon(CameraErrors.fromThrowable("Could not read back the drawn picture", error));
                 return;
             } finally {
                 frame.close();
@@ -1141,10 +1316,19 @@ class PictureSession extends PreviewSession {
             saveWhenReady();
         }
 
+        /** Has the module hear how the frame was exposed, as a burst picture's is. */
+        @MainThread
+        void noteExposure() {
+            mNotesExposure = true;
+        }
+
         @MainThread
         void onCaptureCompleted(@NonNull TotalCaptureResult result) {
             mResult = result;
             mCaptured = true;
+            if (mNotesExposure) {
+                noteBurstExposure(mFile, result);
+            }
             saveWhenReady();
         }
 
@@ -1158,7 +1342,7 @@ class PictureSession extends PreviewSession {
                 return;
             }
             Log.e(TAG, "The camera dropped a drawn picture, reason " + failure.getReason());
-            abandon();
+            abandon(Camera2Errors.fromCaptureFailure(failure));
         }
 
         /** Hands the picture to its writer once both the drawing and the camera's report are in. */
@@ -1182,7 +1366,8 @@ class PictureSession extends PreviewSession {
             // Read now rather than on the writer's thread, because the camera can close before
             // the writer runs and the fix it was following goes with it.
             Location location = getModule().getLocation();
-            new DrawnImageSaver(getContext(), location, bitmap, file, getPictureQuality(),
+            new DrawnImageSaver(getContext(), location, bitmap, file,
+                    getModule().stillJpegQuality(),
                     mExifParameters) {
                 @UiThread
                 @Override
@@ -1193,7 +1378,7 @@ class PictureSession extends PreviewSession {
         }
 
         /** Reports the picture lost, and lets go of what it was holding. */
-        void abandon() {
+        void abandon(@NonNull CameraError error) {
             if (mFinished) {
                 return;
             }
@@ -1208,7 +1393,7 @@ class PictureSession extends PreviewSession {
             if (bitmap != null) {
                 bitmap.recycle();
             }
-            mPicture.onWritten(mFile, false);
+            mPicture.onWritten(mFile, error);
         }
     }
 
@@ -1251,6 +1436,20 @@ class PictureSession extends PreviewSession {
             return DrawnPictures.write(mContext, mBitmap, mFile, mQuality, mExifParameters,
                     mLocation);
         }
+    }
+
+    /** Metering regions moved onto the unbinned sensor, leaving out any that cannot be. */
+    @RequiresApi(31)
+    @NonNull
+    private MeteringRectangle[] toMaximumResolution(@NonNull MeteringRectangle[] regions) {
+        List<MeteringRectangle> converted = new ArrayList<>();
+        for (MeteringRectangle region : regions) {
+            MeteringRectangle maximum = toMaximumResolution(region);
+            if (maximum != null) {
+                converted.add(maximum);
+            }
+        }
+        return converted.toArray(new MeteringRectangle[0]);
     }
 
     /**
@@ -1363,19 +1562,15 @@ class PictureSession extends PreviewSession {
             }
 
             try {
-                Exif exif = new Exif(mFile);
-                exif.attachTimestamp();
-                exif.attachCaptureDevice(mContext);
-                exif.attachThumbnail();
-                mExifParameters.applyTo(exif);
-                exif.rotate(mOrientation);
-                if (mIsReversed) {
-                    exif.flipHorizontally();
+                if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
+                    // The camera's own HEIC, tagged as its JPEG would be. A HEIF's thumbnail is
+                    // an item of its own, which the camera writes or not.
+                    HeifPictures.editExif(mFile, exif -> tag(exif, false /* thumbnail */));
+                } else {
+                    Exif exif = new Exif(mFile);
+                    tag(exif, true /* thumbnail */);
+                    exif.save();
                 }
-                if (mLocation != null) {
-                    exif.attachLocation(mLocation);
-                }
-                exif.save();
             } catch (ExifNoRoomException e) {
                 // The picture keeps everything else, and is never failed over its metadata.
                 Log.w(TAG, "Saved the picture without some of its Exif tags", e);
@@ -1386,11 +1581,29 @@ class PictureSession extends PreviewSession {
             return true;
         }
 
+        /** Adds what the camera's own Exif leaves out. */
+        private void tag(@NonNull Exif exif, boolean thumbnail) {
+            exif.attachTimestamp();
+            exif.attachCaptureDevice(mContext);
+            if (thumbnail) {
+                exif.attachThumbnail();
+            }
+            mExifParameters.applyTo(exif);
+            exif.rotate(mOrientation);
+            if (mIsReversed) {
+                exif.flipHorizontally();
+            }
+            if (mLocation != null) {
+                exif.attachLocation(mLocation);
+            }
+        }
+
         @Nullable
         private static byte[] toByteArray(Image image) {
             byte[] data = null;
             if (image.getFormat() == ImageFormat.JPEG
-                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)) {
+                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)
+                    || (Build.VERSION.SDK_INT >= 29 && image.getFormat() == ImageFormat.HEIC)) {
                 Image.Plane[] planes = image.getPlanes();
                 ByteBuffer buffer = planes[0].getBuffer();
                 data = new byte[buffer.capacity()];
@@ -1544,17 +1757,17 @@ class PictureSession extends PreviewSession {
                         SafeCloseImageReader.Frame frame = reader.acquireLatestImage();
                         if (frame == null) {
                             Log.w(TAG, "OnImageAvailable called but no image available");
-                            abandonPicture();
+                            abandonPicture(new CameraError.Unknown("The camera delivered no image"));
                             return;
                         }
                         final File file = mFile;
                         final PendingPicture picture = mPicture;
                         new ImageSaver(
                                 mCameraView.getContext(),
-                                getLocation(),
+                                mLocation,
                                 frame,
-                                mCameraView.getRelativeCameraOrientation(),
-                                isUsingFrontFacingCamera(),
+                                mOrientation,
+                                mIsReversed,
                                 mFile,
                                 mExifParameters) {
                             @UiThread
@@ -1565,13 +1778,15 @@ class PictureSession extends PreviewSession {
                         }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
                         mFile = null;
                         mPicture = null;
+                        mLocation = null;
                     } else {
                         Log.w(TAG, "OnImageAvailable called but no file to write to");
-                        onImageFailed();
+                        onImageFailed(new CameraError.Unknown(
+                                "An image arrived with no file to write it to"));
                     }
                 } catch (IllegalStateException e) {
                     Log.e(TAG, "Failed to save image", e);
-                    abandonPicture();
+                    abandonPicture(CameraErrors.fromThrowable("Could not save the image", e));
                 }
             }
         };
@@ -1587,6 +1802,21 @@ class PictureSession extends PreviewSession {
         /** How the picture for {@link #mFile} is being taken, described when it was asked for. */
         private ExifCaptureParameters mExifParameters = new ExifCaptureParameters();
 
+        /**
+         * The rotation the picture for {@link #mFile} is tagged with. This, its mirroring and its
+         * location are read when the picture is asked for rather than when its frame arrives, by
+         * which time a closing camera has stopped following location and a lens toggle may be
+         * waiting to change the lens.
+         */
+        private int mOrientation;
+
+        /** Whether the picture for {@link #mFile} came from a front lens, and is flipped to match. */
+        private boolean mIsReversed;
+
+        /** Where the picture for {@link #mFile} was taken, or null to leave it untagged. */
+        @Nullable
+        private Location mLocation;
+
         /** The burst whose frames this reader collects, or null when none is running. */
         @Nullable
         private Burst mBurst;
@@ -1598,7 +1828,10 @@ class PictureSession extends PreviewSession {
         @Nullable
         private Runnable mOnBurstFrame;
 
-        /** What {@link #mImageReader} was made for: JPEG, or JPEG_R for Ultra HDR. */
+        /**
+         * What {@link #mImageReader} was made for: JPEG, JPEG_R for Ultra HDR, or the camera's
+         * own HEIC for HEIF.
+         */
         private int mImageFormat = IMAGE_FORMAT_DEFAULT;
 
         /**
@@ -1644,8 +1877,9 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * JPEG_R where Ultra HDR is asked for and this camera writes it. Asked again each time,
-         * because a lens or colour space that changed since the request may not support it.
+         * JPEG_R where Ultra HDR is asked for and this camera writes it, and HEIC where HEIF is
+         * and this camera writes its own. Asked again each time, because a lens or colour space
+         * that changed since the request may not support it.
          */
         private int chooseImageFormat(boolean ultraHdrAllowed) {
             if (ultraHdrAllowed && Build.VERSION.SDK_INT >= 34
@@ -1653,7 +1887,15 @@ class PictureSession extends PreviewSession {
                     && mCameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)) {
                 return ImageFormat.JPEG_R;
             }
+            if (Build.VERSION.SDK_INT >= 29 && mCameraView.writesOwnHeic()) {
+                return ImageFormat.HEIC;
+            }
             return getImageFormat(getQuality());
+        }
+
+        /** Whether the reader takes the camera's own HEIC. */
+        boolean isHeic() {
+            return Build.VERSION.SDK_INT >= 29 && mImageFormat == ImageFormat.HEIC;
         }
 
         void initializePicture(File file, ExifCaptureParameters exifParameters,
@@ -1661,6 +1903,9 @@ class PictureSession extends PreviewSession {
             mFile = file;
             mExifParameters = exifParameters;
             mPicture = picture;
+            mOrientation = mCameraView.getRelativeCameraOrientation();
+            mIsReversed = isUsingFrontFacingCamera();
+            mLocation = getLocation();
             if (mFile.exists()) {
                 Log.w(TAG, "File already exists. Deleting.");
                 if (!mFile.delete()) {
@@ -1670,13 +1915,14 @@ class PictureSession extends PreviewSession {
         }
 
         /** Reports the outstanding picture lost, if there is one. */
-        void abandonPicture() {
+        void abandonPicture(@NonNull CameraError error) {
             File file = mFile;
             PendingPicture picture = mPicture;
             mFile = null;
             mPicture = null;
+            mLocation = null;
             if (file != null && picture != null) {
-                picture.onWritten(file, false);
+                picture.onWritten(file, error);
             }
         }
 
@@ -1822,7 +2068,7 @@ class PictureSession extends PreviewSession {
                 mImageReader = null;
             }
             abandonBurstPictures();
-            abandonPicture();
+            abandonPicture(mCameraView.closedError());
         }
     }
 
@@ -1920,13 +2166,13 @@ class PictureSession extends PreviewSession {
         }
 
         /** Reports the outstanding DNG lost, if there is one. */
-        void abandonPicture() {
+        void abandonPicture(@NonNull CameraError error) {
             File file = mFile;
             PendingPicture picture = mPicture;
             mFile = null;
             mPicture = null;
             if (file != null && picture != null) {
-                picture.onWritten(file, false);
+                picture.onWritten(file, error);
             }
         }
 
@@ -1956,7 +2202,7 @@ class PictureSession extends PreviewSession {
                     // Nothing is coming for this capture, so what is waiting would only be
                     // paired with the next one.
                     mPairer.clear();
-                    abandonPicture();
+                    abandonPicture(Camera2Errors.fromCaptureFailure(failure));
                 }
             };
         }
@@ -1970,7 +2216,7 @@ class PictureSession extends PreviewSession {
             if (file == null || picture == null || characteristics == null) {
                 Log.w(TAG, "A raw frame arrived with nowhere to write it");
                 pairing.frame.close();
-                abandonPicture();
+                abandonPicture(new CameraError.Unknown("A raw frame arrived with nowhere to write it"));
                 return;
             }
             mFile = null;
@@ -2009,7 +2255,7 @@ class PictureSession extends PreviewSession {
                 mImageReader.close();
                 mImageReader = null;
             }
-            abandonPicture();
+            abandonPicture(mCameraView.closedError());
         }
     }
 

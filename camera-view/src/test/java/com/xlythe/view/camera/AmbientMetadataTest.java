@@ -10,8 +10,10 @@ import android.Manifest;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.hardware.Camera;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
+import android.os.SystemClock;
 
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
@@ -31,6 +33,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.SensorEventBuilder;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.SensorBuilder;
+import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowSensorManager;
 
 import java.io.File;
@@ -43,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The ambient conditions in a capture's metadata: written where each belongs, Exif or XMP, read
@@ -277,6 +281,58 @@ public class AmbientMetadataTest {
 
         assertEquals(30, handedOn.get(0).getTemperature(), 1e-3);
         assertNotNull("the device is recorded too", MediaTags.open(video).getMake());
+    }
+
+    /**
+     * A video that recorded the camera's motion keeps that track and its conditions both: the
+     * track is written first, off the main thread, and the conditions after it, before the app
+     * hears of the video.
+     */
+    @Test
+    public void aVideoKeepsItsMotionAndItsConditions() throws IOException {
+        Camera.CameraInfo back = new Camera.CameraInfo();
+        back.facing = Camera.CameraInfo.CAMERA_FACING_BACK;
+        back.orientation = 90;
+        ShadowCamera.addCameraInfo(0, back);
+        Sensor temperature = add(Sensor.TYPE_AMBIENT_TEMPERATURE);
+        Sensor gyroscope = add(Sensor.TYPE_GYROSCOPE);
+        cameraView.getAmbientSensors().start();
+        report(temperature, 30f);
+        // Tagged with the quarter turn the old API's recorder tags a 90 degree sensor's with.
+        File video = resource("chromium_bear_rotate_90.mp4");
+        List<File> handedOn = new ArrayList<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override
+            public void onVideoConfirmation() {}
+
+            @Override
+            public void onVideoCaptured(File file) {
+                handedOn.add(file);
+            }
+
+            @Override
+            public void onFailure() {}
+        });
+
+        // As the view holds it: what starts the sensors is the view's package's alone.
+        ICameraModule module = new LegacyCameraModule(cameraView);
+        module.startRecordingMotion();
+        module.onRecorderStarted();
+        long started = SystemClock.elapsedRealtimeNanos();
+        sensors.sendSensorEventToListeners(SensorEventBuilder.newBuilder().setSensor(gyroscope)
+                .setTimestamp(started + 10_000_000L).setValues(new float[] {0.5f, 0, 0})
+                .build());
+        module.showVideoConfirmation(video);
+        awaitHandOff(handedOn, 1);
+
+        MediaTags tags = MediaTags.open(video);
+        List<MediaTags.MotionSample> motion = tags.getMotionSamples();
+        assertEquals(1, motion.size());
+        assertEquals(10_000, motion.get(0).getTime(TimeUnit.MICROSECONDS));
+        // The device's x is a 90 degree back camera's -y.
+        assertEquals(-0.5, motion.get(0).getValues()[1], 1e-6);
+        assertNotNull(tags.getAmbientConditions());
+        assertEquals(30, tags.getAmbientConditions().getTemperature(), 1e-3);
     }
 
     @Test

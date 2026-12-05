@@ -2,6 +2,7 @@ package com.xlythe.view.camera.legacy;
 
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -10,27 +11,37 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.location.Location;
 import android.location.LocationManager;
 import android.media.CamcorderProfile;
 import android.media.MediaActionSound;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 import android.media.MediaRecorder;
+import android.os.SystemClock;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.MlKitForTests;
+import com.xlythe.view.camera.MotionRecorderAccess;
+import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.ShadowPreviewlessCamera;
 import com.xlythe.view.camera.shadow.ShadowRecordingCamera;
+import com.xlythe.view.camera.shadow.ShadowUnlockedCamera;
 
 import org.junit.After;
 import org.junit.Before;
@@ -43,13 +54,21 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaCodecList;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowMediaActionSound;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -110,7 +129,7 @@ public class LegacyCaptureTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, 1080, 1920);
         module = new LegacyCameraModule(cameraView);
-        ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowGeotaggingMediaRecorder.forgetEverything();
     }
 
     @After
@@ -170,6 +189,149 @@ public class LegacyCaptureTest {
         assertEquals("the recording asks for nothing of its own",
                 2, FakeLocation.listeners(context));
         cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * A steady frame rate the camera lists holds the camera to it while it records, and the
+     * recorder writes at it; the camera's own range comes back once the recording ends.
+     */
+    @Test
+    @Config(shadows = ShadowUnlockedCamera.class)
+    public void aSteadyRateHoldsTheCameraWhileItRecords() throws IOException {
+        module.open();
+        idle();
+        List<Integer> rates = module.getSupportedVideoFrameRates();
+        assertFalse("the shadowed camera lists a fixed range", rates.isEmpty());
+        int rate = rates.get(0);
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        int[] own = new int[2];
+        camera.getParameters().getPreviewFpsRange(own);
+        module.setVideoFrameRate(rate);
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        int[] held = new int[2];
+        camera.getParameters().getPreviewFpsRange(held);
+        assertEquals(rate * 1000, held[0]);
+        assertEquals(rate * 1000, held[1]);
+        ShadowMediaRecorder recorder = Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(rate, recorder.getVideoFrameRate());
+
+        module.stopRecording();
+        idle();
+        int[] after = new int[2];
+        camera.getParameters().getPreviewFpsRange(after);
+        assertEquals(own[0], after[0]);
+        assertEquals(own[1], after[1]);
+    }
+
+    /** A codec and a bit rate reach the recorder, with the profile's audio and container. */
+    @Test
+    public void aCodecAndBitRateReachTheRecorder() throws IOException {
+        ShadowMediaCodecList.reset();
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        try {
+            module.open();
+            idle();
+            module.setVideoCodec(CameraView.VideoCodec.HEVC);
+            module.setVideoBitRate(6_000_000);
+            File file = File.createTempFile("legacy", ".mp4");
+            file.deleteOnExit();
+
+            module.startRecording(file);
+            idle();
+            ShadowMediaRecorder recorder = Shadows.shadowOf(
+                    ShadowGeotaggingMediaRecorder.getLastRecorder());
+            assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
+            assertEquals(6_000_000, recorder.getVideoEncodingBitRate());
+            assertEquals(MediaRecorder.AudioEncoder.AAC, recorder.getAudioEncoder());
+            module.stopRecording();
+            idle();
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /**
+     * A time-lapse takes the codec asked for, as any recording does, and keeps the profile's frame
+     * rate, which the recorder's capture rate is worked out from.
+     */
+    @Test
+    public void aTimeLapseTakesTheCodecAndKeepsItsFrameRate() throws IOException {
+        ShadowMediaCodecList.reset();
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        try {
+            module.setTimeLapseSpeed(10);
+            module.open();
+            idle();
+            module.setVideoCodec(CameraView.VideoCodec.HEVC);
+            File file = File.createTempFile("legacy-time-lapse", ".mp4");
+            file.deleteOnExit();
+
+            module.startRecording(file);
+            idle();
+            ShadowMediaRecorder recorder = Shadows.shadowOf(
+                    ShadowGeotaggingMediaRecorder.getLastRecorder());
+            assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
+            Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+            assertNotNull(captureRate);
+            assertEquals("its own frame rate over the speed", 3.0, captureRate, 1e-9);
+            module.stopRecording();
+            idle();
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /** With no encoder for a codec, the recording keeps the profile's own. */
+    @Test
+    public void aCodecWithNoEncoderKeepsTheProfiles() throws IOException {
+        ShadowMediaCodecList.reset();
+        module.open();
+        idle();
+        module.setVideoCodec(CameraView.VideoCodec.AV1);
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        assertEquals(MediaRecorder.VideoEncoder.H264, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoEncoder());
+        module.stopRecording();
         idle();
     }
 
@@ -385,6 +547,274 @@ public class LegacyCaptureTest {
         assertFalse("stopping has to leave it not recording", module.isRecording());
     }
 
+    /** A recording pauses and resumes through the view, into the same recorder. */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingPausesAndResumesIntoTheSameRecorder() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertTrue(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+        cameraView.pauseRecording();
+        assertTrue(cameraView.isRecordingPaused());
+        assertTrue("a paused recording is still recording", cameraView.isRecording());
+        assertTrue(recorder.isPaused());
+        assertEquals("pausing twice pauses once", 1, recorder.getPauseCount());
+
+        cameraView.resumeRecording();
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertFalse(recorder.isPaused());
+        assertEquals("resuming twice resumes once", 1, recorder.getResumeCount());
+        assertEquals("the same recorder carries on",
+                recorder, Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder()));
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * The camera's motion leaves a pause out as MediaRecorder leaves out its frames: nothing read
+     * while paused is kept, and what is read after it is moved back by the pause, less the part
+     * MediaRecorder keeps.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theMotionLeavesThePauseOutAsTheRecorderDoes() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        ICameraModule recording = ReflectionHelpers.getField(cameraView, "mCameraModule");
+        long before = SystemClock.elapsedRealtimeNanos();
+        MotionRecorderAccess.read(recording, before);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100));
+
+        long paused = SystemClock.elapsedRealtimeNanos();
+        cameraView.pauseRecording();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+        MotionRecorderAccess.read(recording, paused + 1_000_000_000L);
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        cameraView.resumeRecording();
+        MotionRecorderAccess.read(recording, resumed + 500_000_000L);
+
+        long leftOut = resumed - paused - ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertArrayEquals(new long[] {before, resumed + 500_000_000L - leftOut},
+                MotionRecorderAccess.takeReadingTimes(recording));
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * Before API 30, MediaRecorder resumes with sound queued from before the pause, which loses
+     * the file, so a recording doesn't pause: it carries on, and the recorder is never paused.
+     */
+    @Test
+    @Config(sdk = 29)
+    public void beforeApi30ARecordingDoesNotPause() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        assertFalse(cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
+     * answers while it records, not a speed set since.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTimeLapseDoesNotPause() throws IOException {
+        cameraView.setTimeLapseSpeed(10);
+        cameraView.open();
+        idle();
+        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.setTimeLapseSpeed(1);
+        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+
+        cameraView.pauseRecording();
+
+        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecording());
+        assertEquals(0, recorder.getPauseCount());
+        cameraView.stopRecording();
+        idle();
+        assertTrue("the next recording, at normal speed, pauses",
+                cameraView.isRecordingPauseSupported());
+    }
+
+    /** A recording stopped while paused is delivered, and the next one starts unpaused. */
+    @Test
+    @Config(sdk = 37)
+    public void aRecordingStoppedWhilePausedIsDelivered() throws IOException {
+        AtomicReference<File> captured = new AtomicReference<>();
+        cameraView.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+            @Override public void onVideoConfirmation() {}
+
+            @Override public void onVideoCaptured(File file) {
+                captured.set(file);
+            }
+
+            @Override public void onFailure() {}
+        });
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        cameraView.pauseRecording();
+
+        cameraView.stopRecording();
+        idle();
+
+        assertEquals(file, captured.get());
+        assertFalse(cameraView.isRecording());
+        assertFalse(cameraView.isRecordingPaused());
+        File next = File.createTempFile("legacy", ".mp4");
+        next.deleteOnExit();
+        cameraView.startRecording(next);
+        idle();
+        assertFalse("the next recording starts unpaused", cameraView.isRecordingPaused());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertFalse(recorder.isPaused());
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /** With nothing recording there is nothing to pause, and nothing to resume. */
+    @Test
+    public void pausingWithNothingRecordingDoesNothing() {
+        cameraView.open();
+        idle();
+
+        cameraView.pauseRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertNull("no recorder was made", ShadowGeotaggingMediaRecorder.getLastRecorder());
+    }
+
+    /**
+     * A time-lapse is kept by the recorder, since the camera hands its frames straight to it:
+     * told to capture one frame in the speed's worth of the profile's rate, and given no
+     * microphone.
+     */
+    @Test
+    public void aTimeLapseIsKeptByTheRecorderWithoutSound() throws IOException {
+        module.setTimeLapseSpeed(10);
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-time-lapse", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertTrue(module.isRecording());
+        Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+        assertNotNull("the recorder is told to keep one frame in ten", captureRate);
+        assertEquals("three frames a second, played at thirty", 3.0, captureRate, 1e-9);
+        assertNull("a time-lapse has no sound", ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        module.stopRecording();
+        idle();
+    }
+
+    /** A recording at normal speed keeps its sound and every frame. */
+    @Test
+    public void aNormalRecordingKeepsItsSound() throws IOException {
+        module.open();
+        idle();
+        File file = File.createTempFile("legacy-sound", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+
+        assertEquals(Integer.valueOf(MediaRecorder.AudioSource.CAMCORDER),
+                ShadowGeotaggingMediaRecorder.getLastAudioSource());
+        assertNull(ShadowGeotaggingMediaRecorder.getLastCaptureRate());
+        module.stopRecording();
+        idle();
+    }
+
+    /**
+     * The barcode scanner reads the preview callback's frames, rather than a surface painted with
+     * them, which ML Kit cannot read: reading its planes aborted the process.
+     */
+    @Test
+    public void theBarcodeScannerReadsThePreviewFramesRatherThanASurface() {
+        MlKitForTests.bringUp();
+        try {
+            cameraView.open();
+            idle();
+            LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+            assertTrue(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+            idle();
+
+            assertTrue("the preview's frames go to the scanner",
+                    ReflectionHelpers.getField(viewModule, "mPreviewFrameListener")
+                            instanceof PreviewBarcodeScanner);
+            assertNull("nothing paints frames onto a surface for it",
+                    ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+
+            cameraView.exitBarcodeScanner();
+            idle();
+            assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+            assertNull(ReflectionHelpers.getField(viewModule, "mBarcodeScanner"));
+        } finally {
+            MlKitForTests.takeDown();
+        }
+    }
+
+    /**
+     * Where ML Kit cannot scan, the old camera declines, and does not fall back to the scanner
+     * that reads a surface.
+     */
+    @Test
+    public void withoutMlKitTheBarcodeScannerDeclines() {
+        cameraView.open();
+        idle();
+        LegacyCameraModule viewModule = ReflectionHelpers.getField(cameraView, "mCameraModule");
+
+        assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
+        idle();
+
+        assertNull(ReflectionHelpers.getField(viewModule, "mPreviewFrameListener"));
+        assertNull(ReflectionHelpers.getField(viewModule, "mStreamCallback"));
+        cameraView.exitBarcodeScanner();
+        idle();
+    }
+
     /**
      * A recording turns the camera's preview callback off, and whatever reads preview frames gets
      * them again once it stops, without the camera being reopened.
@@ -508,6 +938,59 @@ public class LegacyCaptureTest {
      * <p>The shadow camera hands its listener an empty frame, which leaves nothing to write EXIF
      * into, so this hands it a real one as the driver would.</p>
      */
+    /** A ratio asked for keeps its shape whatever it costs; matching the preview gives way. */
+    @Test
+    public void aRatioKeepsItsShapeWhateverItCosts() {
+        List<Point> sizes = Arrays.asList(
+                new Point(1920, 1080), new Point(640, 480));
+        Point fourByThree = new Point(4000, 3000);
+
+        assertEquals(new Point(640, 480), LegacyCameraModule.choosePictureSize(
+                sizes, CameraView.Quality.HIGH, fourByThree, true, true /* strict */));
+        assertEquals("matching the preview gives way when it costs over half the pixels",
+                new Point(1920, 1080), LegacyCameraModule.choosePictureSize(
+                        sizes, CameraView.Quality.HIGH, fourByThree, true));
+    }
+
+    /** The picture and the recording take the ratio asked for, from what the camera lists. */
+    @Test
+    public void aRatioReachesThePictureAndTheRecording() throws IOException {
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        Camera.Size picture = camera.getParameters().getPictureSize();
+        assertEquals(4f / 3, (float) picture.width / picture.height, 0.01f);
+
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        module.startRecording(file);
+        idle();
+        ShadowMediaRecorder recorder = Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(4f / 3, (float) recorder.getVideoWidth() / recorder.getVideoHeight(), 0.01f);
+        module.stopRecording();
+        idle();
+    }
+
+    /**
+     * A recording's shape is kept within the profile's size, which its encoder is set up for:
+     * a 4:3 size taller than a 720p profile would fail to start, as 1024x768 did on an emulator.
+     */
+    @Test
+    public void aShapedRecordingFitsTheProfile() {
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        List<Point> sizes = Arrays.asList(new Point(1024, 768), new Point(960, 720),
+                new Point(640, 480), new Point(1280, 720));
+
+        assertEquals(new Point(960, 720), module.shapedVideoSize(sizes, 1280, 720));
+        assertNull("no 4:3 size fits a QCIF profile",
+                module.shapedVideoSize(sizes, 176, 144));
+        module.setAspectRatio(CameraView.AspectRatio.AUTO);
+        assertNull("nothing asked for keeps the profile's",
+                module.shapedVideoSize(sizes, 1280, 720));
+    }
+
     private File savePicture() throws IOException {
         return savePicture(EMPTY_JPEG);
     }
@@ -554,6 +1037,19 @@ public class LegacyCaptureTest {
         ShadowCamera.addCameraInfo(id, info);
     }
 
+    /** Makes the back camera list these preview frame rate ranges, and start at one of them. */
+    private static void givenTheCameraOffersFrameRates(String ranges, String current) {
+        Camera camera = Camera.open(0);
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            parameters.set("preview-fps-range-values", ranges);
+            parameters.set("preview-fps-range", current);
+            camera.setParameters(parameters);
+        } finally {
+            camera.release();
+        }
+    }
+
     /** Recorder profiles for both cameras, which MediaRecorder setup reads. */
     private static void addRecorderProfiles() {
         for (int cameraId : new int[] {0, 1}) {
@@ -580,5 +1076,39 @@ public class LegacyCaptureTest {
                                 /* audioChannels= */ 1));
             }
         }
+    }
+
+    /**
+     * A recording leaves the preview's frame rate range where it was. MediaRecorder resets it to
+     * the camera's widest as it records, as on the API 37 emulator, where the preview then ran
+     * brighter and as slowly as 5 fps once the recording was over.
+     */
+    @Test
+    public void aRecordingLeavesThePreviewsFrameRateWhereItWas() throws IOException {
+        givenTheCameraOffersFrameRates("(15000,15000),(5000,30000),(15000,30000),(30000,30000)",
+                "5000,30000");
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        // What MediaRecorder leaves the camera with.
+        Camera.Parameters recording = camera.getParameters();
+        recording.setPreviewFpsRange(5000, 30000);
+        camera.setParameters(recording);
+        module.stopRecording();
+        idle();
+
+        assertArrayEquals(new int[] {15000, 30000}, previewFpsRange(camera));
+    }
+
+    private static int[] previewFpsRange(Camera camera) {
+        int[] range = new int[2];
+        camera.getParameters().getPreviewFpsRange(range);
+        return range;
     }
 }

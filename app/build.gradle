@@ -50,6 +50,13 @@ dependencies {
     implementation 'com.google.android.gms:play-services-wearable:+'
     // CameraView only compiles against ARCore, so an app that enters AR adds it.
     implementation 'com.google.ar:core:+'
+    if (!coreOnly) {
+        // The palm timer's gesture recognizer. MediaPipe needs API 24, so the core build's sample,
+        // at 23, goes without, and offers no palm timer.
+        implementation 'com.google.mediapipe:tasks-vision:+'
+        // Every subject for the editor's select tool, also from API 24.
+        implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:+'
+    }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'
     // For the pillar's render test, which needs a GPU. The library's own instrumented tests use

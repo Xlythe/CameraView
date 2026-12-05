@@ -26,6 +26,11 @@ public final class FakeImage extends Image {
         return new FakeImage(ImageFormat.JPEG, width, height, bytes);
     }
 
+    /** A HEIC frame, as a camera that writes its own hands one over, holding these bytes. */
+    public static FakeImage heic(int width, int height, byte[] bytes) {
+        return new FakeImage(ImageFormat.HEIC, width, height, bytes);
+    }
+
     /** A frame in a format nothing in the library knows how to decode. */
     public static FakeImage unsupportedFormat(int width, int height) {
         return new FakeImage(ImageFormat.RAW10, width, height, new byte[] {1, 2, 3, 4});
@@ -50,6 +55,13 @@ public final class FakeImage extends Image {
     public static FakeImage yuv(int width, int height) {
         return new FakeImage(
                 ImageFormat.YUV_420_888, width, height, new byte[width * height]);
+    }
+
+    /** {@link #yuv(int, int)} at a chosen moment, for a reader that times what it sees. */
+    public static FakeImage yuv(int width, int height, long timestamp) {
+        return new FakeImage(ImageFormat.YUV_420_888, width, height,
+                new Plane[] {new FakePlane(ByteBuffer.wrap(new byte[width * height]), 1, width)},
+                timestamp);
     }
 
     /**
@@ -111,6 +123,13 @@ public final class FakeImage extends Image {
         }
         return new FakeImage(ImageFormat.YUV_420_888, width, height,
                 new Plane[] {lumaPlane, uPlane, vPlane});
+    }
+
+    /** As {@link #yuv420(int, int, int, int)}, taken at a chosen time on the camera's clock. */
+    public static FakeImage yuv420(int width, int height, int rowPadding, int uvPixelStride,
+            long timestamp) {
+        FakeImage image = yuv420(width, height, rowPadding, uvPixelStride);
+        return new FakeImage(image.format, width, height, image.planes, timestamp);
     }
 
     /**

@@ -12,6 +12,7 @@ import org.robolectric.annotation.Resetter;
 
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,6 +72,15 @@ public class ShadowRecordingGles20 {
     /** Every draw call, in order, with the state it was made in. */
     private static final List<Draw> sDraws = new ArrayList<>();
 
+    /** Every {@code glDrawElements}, in order, with the blending it was made with. */
+    private static final List<ElementDraw> sElementDraws = new ArrayList<>();
+
+    /** Whether {@code GL_BLEND} is enabled. */
+    private static boolean sBlending;
+
+    /** What was last passed to {@code glBlendFunc}, as the source then the destination factor. */
+    private static int[] sBlendFunction = {GLES20.GL_ONE, GLES20.GL_ZERO};
+
     /** Programs given back with {@code glDeleteProgram}. */
     private static final Set<Integer> sDeletedPrograms = new HashSet<>();
 
@@ -79,6 +89,24 @@ public class ShadowRecordingGles20 {
 
     /** How many framebuffers have been made, which is how often a canvas was allocated. */
     private static int sFramebuffersCreated;
+
+    /** Whether the depth test is on. */
+    private static boolean sDepthTest;
+
+    /** Whether colour is written, rather than masked off. */
+    private static boolean sColorWritten = true;
+
+    /** The format each renderbuffer was given storage in, by name. */
+    private static final Map<Integer, Integer> sRenderbufferFormats = new HashMap<>();
+
+    /** The renderbuffer bound. */
+    private static int sRenderbufferBound;
+
+    /** The renderbuffers deleted. */
+    private static final Set<Integer> sDeletedRenderbuffers = new HashSet<>();
+
+    /** The framebuffers deleted. */
+    private static final Set<Integer> sDeletedFramebuffers = new HashSet<>();
 
     /** The program last passed to {@code glUseProgram}. */
     private static int sProgramInUse;
@@ -144,6 +172,42 @@ public class ShadowRecordingGles20 {
         }
     }
 
+    /** One {@code glDrawElements}, with the indices it drew and how it blended. */
+    public static final class ElementDraw {
+        /** The program in use. */
+        public final int program;
+        /** The texture bound to {@code GL_TEXTURE_2D}. */
+        public final int texture2d;
+        /** The indices drawn, in order. */
+        public final short[] indices;
+        /** Whether blending was on. */
+        public final boolean blending;
+        /** The source and destination blend factors. */
+        public final int[] blendFunction;
+        /** The framebuffer bound, 0 for the default. */
+        public final int framebuffer;
+        /** Whether the depth test was on. */
+        public final boolean depthTest;
+        /** Whether colour was written, rather than masked off. */
+        public final boolean colorWritten;
+        /** The uniform matrix {@code uMatrix} of the program in use, or null. */
+        @Nullable public final float[] matrix;
+
+        private ElementDraw(int program, int texture2d, short[] indices, boolean blending,
+                int[] blendFunction, int framebuffer, boolean depthTest, boolean colorWritten,
+                @Nullable float[] matrix) {
+            this.program = program;
+            this.texture2d = texture2d;
+            this.indices = indices;
+            this.blending = blending;
+            this.blendFunction = blendFunction;
+            this.framebuffer = framebuffer;
+            this.depthTest = depthTest;
+            this.colorWritten = colorWritten;
+            this.matrix = matrix;
+        }
+    }
+
     /** Makes every shader compile or none, for the path taken on a driver that refuses one. */
     public static void setShadersCompile(boolean compile) {
         synchronized (sLock) {
@@ -177,6 +241,19 @@ public class ShadowRecordingGles20 {
 
     /** Every draw call so far, in order. */
     @NonNull
+    public static List<ElementDraw> elementDraws() {
+        synchronized (sLock) {
+            return new ArrayList<>(sElementDraws);
+        }
+    }
+
+    /** Whether {@code GL_BLEND} is enabled now. */
+    public static boolean isBlending() {
+        synchronized (sLock) {
+            return sBlending;
+        }
+    }
+
     public static List<Draw> draws() {
         synchronized (sLock) {
             return new ArrayList<>(sDraws);
@@ -221,6 +298,9 @@ public class ShadowRecordingGles20 {
             sLastUniformByName.clear();
             sUploads.clear();
             sDraws.clear();
+            sElementDraws.clear();
+            sBlending = false;
+            sBlendFunction = new int[] {GLES20.GL_ONE, GLES20.GL_ZERO};
             sDeletedPrograms.clear();
             sDeletedTextures.clear();
             sFramebuffersCreated = 0;
@@ -229,6 +309,12 @@ public class ShadowRecordingGles20 {
             sTexture2dBound = 0;
             sExternalTextureBound = 0;
             sViewport = new int[] {0, 0, 0, 0};
+            sDepthTest = false;
+            sColorWritten = true;
+            sRenderbufferFormats.clear();
+            sRenderbufferBound = 0;
+            sDeletedRenderbuffers.clear();
+            sDeletedFramebuffers.clear();
         }
     }
 
@@ -376,6 +462,25 @@ public class ShadowRecordingGles20 {
     }
 
     @Implementation
+    protected static void glUniform2f(int location, float x, float y) {
+        recordUniform(location, new float[] {x, y}, 0, 2);
+    }
+
+    /** Answers the framebuffer bound and the viewport, which a renderer saves and restores. */
+    @Implementation
+    protected static void glGetIntegerv(int pname, int[] params, int offset) {
+        synchronized (sLock) {
+            if (pname == GLES20.GL_FRAMEBUFFER_BINDING) {
+                params[offset] = sFramebufferBound;
+            } else if (pname == GLES20.GL_VIEWPORT) {
+                System.arraycopy(sViewport, 0, params, offset, sViewport.length);
+            } else {
+                params[offset] = 0;
+            }
+        }
+    }
+
+    @Implementation
     protected static void glTexImage2D(int target, int level, int internalformat, int width,
             int height, int border, int format, int type, Buffer pixels) {
         byte[] bytes = null;
@@ -398,6 +503,135 @@ public class ShadowRecordingGles20 {
             sDraws.add(new Draw(sProgramInUse, sFramebufferBound, sViewport.clone(),
                     matrix == null ? null : matrix.clone(), sTexture2dBound,
                     sExternalTextureBound));
+        }
+    }
+
+    @Implementation
+    protected static void glDrawElements(int mode, int count, int type, Buffer indices) {
+        short[] drawn = new short[count];
+        if (indices instanceof ShortBuffer) {
+            ShortBuffer copy = ((ShortBuffer) indices).duplicate();
+            copy.get(drawn, 0, Math.min(count, copy.remaining()));
+        }
+        synchronized (sLock) {
+            Integer location = sLocations.get(sProgramInUse + "/uMatrix");
+            float[] matrix = location == null ? null : sUniformValues.get(location);
+            sElementDraws.add(new ElementDraw(sProgramInUse, sTexture2dBound, drawn, sBlending,
+                    sBlendFunction.clone(), sFramebufferBound, sDepthTest, sColorWritten,
+                    matrix == null ? null : matrix.clone()));
+        }
+    }
+
+    @Implementation
+    protected static void glEnable(int capability) {
+        synchronized (sLock) {
+            if (capability == GLES20.GL_BLEND) {
+                sBlending = true;
+            } else if (capability == GLES20.GL_DEPTH_TEST) {
+                sDepthTest = true;
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glDisable(int capability) {
+        synchronized (sLock) {
+            if (capability == GLES20.GL_BLEND) {
+                sBlending = false;
+            } else if (capability == GLES20.GL_DEPTH_TEST) {
+                sDepthTest = false;
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        synchronized (sLock) {
+            sColorWritten = red || green || blue || alpha;
+        }
+    }
+
+    @Implementation
+    protected static void glGenRenderbuffers(int n, int[] renderbuffers, int offset) {
+        synchronized (sLock) {
+            for (int i = 0; i < n; i++) {
+                renderbuffers[offset + i] = ++sLastName;
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glBindRenderbuffer(int target, int renderbuffer) {
+        synchronized (sLock) {
+            sRenderbufferBound = renderbuffer;
+        }
+    }
+
+    @Implementation
+    protected static void glRenderbufferStorage(int target, int internalFormat, int width,
+            int height) {
+        synchronized (sLock) {
+            sRenderbufferFormats.put(sRenderbufferBound, internalFormat);
+        }
+    }
+
+    @Implementation
+    protected static void glDeleteRenderbuffers(int n, int[] renderbuffers, int offset) {
+        synchronized (sLock) {
+            for (int i = 0; i < n; i++) {
+                sDeletedRenderbuffers.add(renderbuffers[offset + i]);
+            }
+        }
+    }
+
+    @Implementation
+    protected static void glDeleteFramebuffers(int n, int[] framebuffers, int offset) {
+        synchronized (sLock) {
+            for (int i = 0; i < n; i++) {
+                sDeletedFramebuffers.add(framebuffers[offset + i]);
+            }
+        }
+    }
+
+    /** The format each renderbuffer was given storage in, by name. */
+    public static Map<Integer, Integer> renderbufferFormats() {
+        synchronized (sLock) {
+            return new HashMap<>(sRenderbufferFormats);
+        }
+    }
+
+    /** Whether a renderbuffer has been deleted. */
+    public static boolean isRenderbufferDeleted(int renderbuffer) {
+        synchronized (sLock) {
+            return sDeletedRenderbuffers.contains(renderbuffer);
+        }
+    }
+
+    /** Whether a framebuffer has been deleted. */
+    public static boolean isFramebufferDeleted(int framebuffer) {
+        synchronized (sLock) {
+            return sDeletedFramebuffers.contains(framebuffer);
+        }
+    }
+
+    /** Whether the depth test is on now. */
+    public static boolean isDepthTesting() {
+        synchronized (sLock) {
+            return sDepthTest;
+        }
+    }
+
+    /** Binds a framebuffer as a host renderer would before handing a frame on. */
+    public static void bindFramebufferForTest(int framebuffer) {
+        synchronized (sLock) {
+            sFramebufferBound = framebuffer;
+        }
+    }
+
+    @Implementation
+    protected static void glBlendFunc(int source, int destination) {
+        synchronized (sLock) {
+            sBlendFunction = new int[] {source, destination};
         }
     }
 

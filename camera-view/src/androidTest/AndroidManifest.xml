@@ -9,13 +9,24 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!--
+      Below API 29 a capture with no file of its own is filed in shared storage, which needs this,
+      so the tests that file one there can be granted it.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!--
       For the stream tests that run one end on each of two devices, joined by a socket the host
       forwards between them. Also so ArDeviceTest can move the emulator's virtual scene camera,
       through the emulator's gRPC endpoint on the host: AR only starts tracking a camera that moves.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <application>
+    <!--
+      Cleartext allowed so VideoViewFeedDeviceTest can play feeds from a plain HTTP server on the
+      test machine, as an app playing an IP camera on its own network would have to allow too.
+    -->
+    <application android:usesCleartextTraffic="true">
         <!-- What an app that enters AR declares, so ArDeviceTest can. -->
         <meta-data
             android:name="com.google.ar.core"
@@ -24,6 +35,9 @@
             android:name="com.xlythe.view.camera.test.CameraTestActivity"
             android:exported="false"
             android:screenOrientation="fullSensor" />
+        <activity
+            android:name="com.xlythe.view.camera.test.ComposeCameraTestActivity"
+            android:exported="false" />
         <activity
             android:name="com.xlythe.view.camera.viewer.ViewerTestActivity"
             android:exported="false" />

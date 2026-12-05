@@ -453,7 +453,8 @@ public class CameraViewLifecycleTest {
         assertFalse(cameraView.isLowLightBoostSupported());
         assertFalse(cameraView.isStabilizationSupported());
         assertTrue(cameraView.isDynamicRangeSupported(CameraView.DynamicRange.SDR));
-        assertFalse(cameraView.isExtensionSupported(CameraView.Extension.BOKEH));
+        assertTrue("the library's night, which every camera has",
+                cameraView.isPhotoModeSupported(CameraView.PhotoMode.NIGHT));
         assertNotNull(cameraView.getQuality());
     }
 
@@ -494,6 +495,7 @@ public class CameraViewLifecycleTest {
     }
 
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        // After the Camera2 backend's closing thread, whose onClosed a lens switch waits for.
+        FakeCamera2.idleMainLooper();
     }
 }

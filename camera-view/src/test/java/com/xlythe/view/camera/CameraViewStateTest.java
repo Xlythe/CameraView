@@ -12,6 +12,8 @@ import android.os.Parcelable;
 import android.util.SparseArray;
 import android.view.View;
 
+import com.xlythe.view.camera.viewer.MediaView;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -69,11 +71,22 @@ public class CameraViewStateTest {
         cameraView.setImageConfirmationEnabled(true);
         cameraView.setVideoConfirmationEnabled(true);
         cameraView.setMatchPreviewAspectRatio(false);
+        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
+        cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
+        cameraView.setVideoFrameRate(24);
+        cameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
+        cameraView.setVideoBitRate(25_000_000);
+        cameraView.setTimecodeEnabled(true);
         cameraView.setExposureCompensation(3);
+        cameraView.setFocusDistance(2.5f);
+        cameraView.setFocusPeakingEnabled(true);
+        cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        cameraView.setColorTemperature(4500);
+        cameraView.setColorTint(-12);
         cameraView.setTorchEnabled(true);
         cameraView.setShutterSoundEnabled(false);
         cameraView.setShutterSound(0x7f120001);
@@ -88,14 +101,54 @@ public class CameraViewStateTest {
         assertTrue(restored.isImageConfirmationEnabled());
         assertTrue(restored.isVideoConfirmationEnabled());
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
+        assertEquals(CameraView.AspectRatio.RATIO_16_9, restored.getAspectRatio());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
+        assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
+        assertEquals(24, restored.getVideoFrameRate());
+        assertEquals(CameraView.VideoCodec.HEVC, restored.getVideoCodec());
+        assertEquals(25_000_000, restored.getVideoBitRate());
+        assertTrue(restored.isTimecodeEnabled());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(2.5f, restored.getFocusDistance(), 0f);
+        assertTrue(restored.isFocusPeakingEnabled());
+        assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
+        assertEquals(4500, restored.getColorTemperature());
+        assertEquals(-12, restored.getColorTint());
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
+    }
+
+    /** A stabilization mode picked and the processing levels come back with the view. */
+    @Test
+    public void processingAndAPickedStabilizationModeSurviveSaveAndRestore() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        cameraView.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, restored.getStabilizationMode());
+        assertTrue(restored.isStabilizationEnabled());
+        assertEquals(CameraView.ProcessingLevel.OFF, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, restored.getSharpening());
+    }
+
+    /** With no mode picked, the switch alone comes back, and the levels as AUTO. */
+    @Test
+    public void noPickComesBackAsNoPick() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setStabilizationEnabled(false);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertFalse(restored.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, restored.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getSharpening());
     }
 
     /** A capture waiting to be confirmed has to still be waiting on the other side. */
@@ -184,6 +237,91 @@ public class CameraViewStateTest {
                 IllegalStateException.class, cameraView::rejectPicture);
     }
 
+    /**
+     * A picture awaiting confirmation shows in the view, filling it as the preview did, with
+     * nothing drawn over it, and goes once it is confirmed or rejected.
+     */
+    @Test
+    public void aPictureAwaitingConfirmationFillsTheViewUntilDealtWith() throws IOException {
+        cameraView.setImageConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+        assertEquals(View.GONE, confirmation.getVisibility());
+        assertEquals("it opens cropped to the view, as the preview is",
+                android.widget.ImageView.ScaleType.CENTER_CROP, confirmation.getScaleType());
+        assertFalse(confirmation.isProgressVisible());
+
+        cameraView.showImageConfirmation(writeTempFile("shown.jpg"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        assertEquals("a picture is never shown mirrored", 1f, confirmation.getScaleX(), 0f);
+        cameraView.confirmPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+        assertEquals(MediaView.UNKNOWN, confirmation.getMediaType());
+
+        cameraView.showImageConfirmation(writeTempFile("shown-again.jpg"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        cameraView.rejectPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /** A recording awaiting confirmation plays round and round, quietly, in the same view. */
+    @Test
+    public void aRecordingAwaitingConfirmationLoopsQuietly() throws IOException {
+        cameraView.setVideoConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+
+        cameraView.showVideoConfirmation(writeTempFile("shown.mp4"));
+        assertEquals(View.VISIBLE, confirmation.getVisibility());
+        assertTrue(confirmation.isLooping());
+        assertEquals(0.3f, confirmation.getVolume(), 1e-6f);
+        assertEquals("a back recording is shown as it is", 1f, confirmation.getScaleX(), 0f);
+
+        cameraView.rejectVideo();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /**
+     * A picture taken while recording waits behind the recording, and shows once the recording
+     * is dealt with.
+     */
+    @Test
+    public void aRecordingShowsAheadOfAPictureTakenWhileItRecorded() throws IOException {
+        cameraView.setImageConfirmationEnabled(true);
+        cameraView.setVideoConfirmationEnabled(true);
+        MediaView confirmation = confirmationView();
+
+        cameraView.showImageConfirmation(writeTempFile("during.jpg"));
+        cameraView.showVideoConfirmation(writeTempFile("recording.mp4"));
+        cameraView.confirmVideo();
+        assertEquals("the picture still waits", View.VISIBLE, confirmation.getVisibility());
+        assertTrue(cameraView.isImageConfirmationPending());
+
+        cameraView.confirmPicture();
+        assertEquals(View.GONE, confirmation.getVisibility());
+    }
+
+    /** A tap on a capture awaiting confirmation is still the view's click, for the app. */
+    @Test
+    public void aTapOnTheConfirmationReachesTheAppsClickListener() throws IOException {
+        AtomicInteger clicks = new AtomicInteger();
+        cameraView.setOnClickListener(view -> clicks.incrementAndGet());
+        cameraView.setImageConfirmationEnabled(true);
+        cameraView.showImageConfirmation(writeTempFile("tapped.jpg"));
+
+        confirmationView().performClick();
+
+        assertEquals(1, clicks.get());
+    }
+
+    /** The view that shows a capture awaiting confirmation. */
+    private MediaView confirmationView() {
+        for (int i = 0; i < cameraView.getChildCount(); i++) {
+            if (cameraView.getChildAt(i) instanceof MediaView) {
+                return (MediaView) cameraView.getChildAt(i);
+            }
+        }
+        throw new AssertionError("CameraView has no confirmation view");
+    }
+
     /** With confirmation off, a capture goes straight to the caller. */
     @Test
     public void withoutConfirmationAPictureIsReportedImmediately() throws IOException {
@@ -209,7 +347,7 @@ public class CameraViewStateTest {
         AtomicInteger failures = new AtomicInteger();
         cameraView.setOnImageCapturedListener(listener(new AtomicReference<>(), failures));
 
-        cameraView.onImageFailed();
+        cameraView.onImageFailed(new CameraError.Unknown("test"));
 
         assertEquals(1, failures.get());
     }
@@ -249,8 +387,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the two confirmation views, the sweep guide and the focus reticle.
-        assertEquals(5, cameraView.getChildCount());
+        // The preview, the exposure tools, the confirmation view, the sweep guide, the grid, the
+        // level, the countdown, focus peaking and the focus reticle.
+        assertEquals(9, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

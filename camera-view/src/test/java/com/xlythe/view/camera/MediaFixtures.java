@@ -16,6 +16,8 @@ final class MediaFixtures {
     static File file(byte[] bytes, String suffix) throws IOException {
         File file = File.createTempFile("media", suffix);
         file.deleteOnExit();
+        // Where a format that keeps its metadata beside the file writes it.
+        SidecarContainer.sidecarOf(file).deleteOnExit();
         Files.write(file.toPath(), bytes);
         return file;
     }

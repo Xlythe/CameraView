@@ -2,13 +2,16 @@ package com.xlythe.compose.camera
 
 import android.Manifest
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.media.FakeImage
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -18,9 +21,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
+import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.v2.FakeCamera2
 import org.junit.Assert.assertEquals
@@ -109,12 +114,16 @@ class CameraComposableTest {
                 imageConfirmationEnabled = true,
                 videoConfirmationEnabled = true,
                 matchPreviewAspectRatioEnabled = false,
+                gridEnabled = true,
+                levelEnabled = true,
                 controller = controller,
             )
         }
         compose.waitForIdle()
 
         val camera = requireCameraView()
+        assertTrue(camera.isGridEnabled)
+        assertTrue(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.LOW, camera.quality)
         assertEquals(CameraView.Flash.ON, camera.flash)
         assertEquals(CameraView.LensFacing.FRONT, camera.lensFacing)
@@ -136,6 +145,9 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.INDEFINITE_VIDEO_DURATION.toLong(), camera.maxVideoDuration)
         assertEquals(CameraView.INDEFINITE_VIDEO_SIZE.toLong(), camera.maxVideoSize)
+        assertEquals(0L, camera.captureDelay)
+        assertFalse(camera.isGridEnabled)
+        assertFalse(camera.isLevelEnabled)
         assertEquals(CameraView.Quality.HIGH, camera.quality)
         assertEquals(CameraView.Flash.AUTO, camera.flash)
         assertTrue(camera.isPinchToZoomEnabled)
@@ -284,6 +296,26 @@ class CameraComposableTest {
         assertTrue(tracking.isEmpty())
     }
 
+    /** The controller answers for the camera it holds, as the view does. */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerSaysWhichLensCanStreamBesideIt() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            val controller = mutableStateOf<CameraController?>(null)
+            compose.setContent { Camera(lensFacing = LensFacing.BACK, controller = controller) }
+            compose.waitForIdle()
+            val camera = requireNotNull(controller.value)
+
+            assertTrue(camera.canStreamWith(LensFacing.FRONT))
+            assertFalse(camera.canStreamWith(LensFacing.BACK))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
+    }
+
     @Test
     fun togglingSwitchesTheLens() {
         val controller = mutableStateOf<CameraController?>(null)
@@ -295,6 +327,103 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /** A camera plugged into the device is a lens like the others. */
+    @Test
+    fun anExternalLensReachesTheCamera() {
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(lensFacing = LensFacing.EXTERNAL, controller = controller) }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.LensFacing.EXTERNAL, requireCameraView().lensFacing)
+        assertTrue(requireNotNull(controller.value).hasCamera(LensFacing.EXTERNAL))
+    }
+
+    /**
+     * Whoever asks the controller about a lens is composed again as a camera is plugged in, so a
+     * lens picker offers it without polling.
+     */
+    @Test
+    fun pluggingACameraInRecomposesWhoeverAsked() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val offered = mutableListOf<Boolean>()
+        compose.setContent {
+            Camera(controller = controller)
+            controller.value?.let { offered.add(it.hasCamera(LensFacing.EXTERNAL)) }
+        }
+        compose.waitForIdle()
+        assertTrue("the camera is open, so plugging in is watched", requireCameraView().isOpen)
+        assertEquals(false, offered.last())
+
+        FakeCamera2.plugInUsbCamera(RuntimeEnvironment.getApplication())
+        compose.waitForIdle()
+
+        assertEquals(true, offered.last())
+    }
+
+    /**
+     * The gestures asked for reach the view, and a swipe on it comes back through onGesture,
+     * which is where a caller switches the lens.
+     */
+    @Test
+    fun aSwipeIsReportedOnceAskedFor() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val gestures = mutableStateOf(setOf(Gesture.SWIPE_VERTICAL))
+        val heard = mutableListOf<Gesture>()
+        compose.setContent {
+            Camera(controller = controller, gestures = gestures.value,
+                    onGesture = { heard.add(it) })
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertTrue(camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        assertFalse(camera.isGestureEnabled(CameraView.Gesture.DOUBLE_TAP))
+
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+
+        gestures.value = emptySet()
+        compose.waitForIdle()
+        assertFalse("a gesture taken out of the set is turned off",
+                camera.isGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL))
+        swipeUp(camera)
+        assertEquals(listOf(Gesture.SWIPE_VERTICAL), heard)
+    }
+
+    /** Leaving gestures out leaves the camera exactly as it was. */
+    @Test
+    fun noGestureIsOnByDefault() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+
+        val camera = requireCameraView()
+        for (gesture in CameraView.Gesture.entries) {
+            assertFalse(camera.isGestureEnabled(gesture))
+        }
+    }
+
+    /**
+     * A swipe 400 pixels up, as a finger draws one: past a tenth of any height the view can have
+     * in this window, and handed straight to the view, so wherever it was laid out.
+     */
+    private fun swipeUp(camera: CameraView) {
+        val down = SystemClock.uptimeMillis()
+        val x = 100f
+        val fromY = 450f
+        val toY = 50f
+        val events = listOf(
+            MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, fromY, 0),
+            MotionEvent.obtain(down, down + 50, MotionEvent.ACTION_MOVE, x, (fromY + toY) / 2, 0),
+            MotionEvent.obtain(down, down + 100, MotionEvent.ACTION_UP, x, toY, 0),
+        )
+        for (event in events) {
+            camera.onTouchEvent(event)
+            event.recycle()
+        }
+        compose.waitForIdle()
     }
 
     /** A capture asked for before the camera can deliver is reported as a failure, not thrown. */
@@ -318,6 +447,7 @@ class CameraComposableTest {
     }
 
     /** The settings the backends read, which have to land on the view like the older ones. */
+    @Suppress("DEPRECATION")
     @Test
     fun theBackendSettingsReachTheCamera() {
         val controller = mutableStateOf<CameraController?>(null)
@@ -342,8 +472,35 @@ class CameraComposableTest {
         assertTrue(camera.isTorchEnabled)
         assertEquals(CameraView.DynamicRange.HDR, camera.dynamicRange)
         assertEquals(CameraView.Extension.BOKEH, camera.extension)
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, camera.photoMode)
         assertEquals(60, camera.pictureQuality)
         assertTrue(camera.isStabilizationEnabled)
+    }
+
+    /** The overload that names a photo mode as an extension still reaches the camera. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun theDeprecatedExtensionReachesTheCameraAsAPhotoMode() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent { Camera(extension = Extension.BOKEH, controller = controller) }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, requireCameraView().photoMode)
+    }
+
+    /** And the one that zooms by level, which keeps its extension. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun theZoomLevelOverloadsExtensionReachesTheCameraAsAPhotoMode() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent {
+            Camera(zoomLevel = 10, extension = Extension.NIGHT, controller = controller)
+        }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.PhotoMode.NIGHT, requireCameraView().photoMode)
     }
 
     /** Low-light boost on its own, since it and the torch turn each other off. */
@@ -435,7 +592,7 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.ColorSpace.SRGB, camera.colorSpace)
         assertEquals(CameraView.DynamicRange.SDR, camera.dynamicRange)
-        assertEquals(CameraView.Extension.NONE, camera.extension)
+        assertEquals(CameraView.PhotoMode.NONE, camera.photoMode)
         assertEquals(95, camera.pictureQuality)
         assertFalse(camera.isTorchEnabled)
     }
@@ -482,7 +639,11 @@ class CameraComposableTest {
         assertTrue("a FULL camera2 device can hold a still alongside a recording",
                 published.isSnapshotWhileRecordingSupported)
         assertEquals(setOf(DynamicRange.SDR), published.supportedDynamicRanges)
-        assertEquals(setOf(Extension.NONE), published.supportedExtensions)
+        assertEquals("every mode, the library's where the camera has none",
+                PhotoMode.entries.toSet(), published.supportedPhotoModes)
+        @Suppress("DEPRECATION")
+        assertEquals("the extensions are the camera's own, which it has none of",
+                setOf(Extension.NONE), published.supportedExtensions)
         assertEquals(setOf(PictureFormat.JPEG), published.supportedPictureFormats)
         assertFalse(published.isRecording)
         assertFalse(published.isAnalyzingFrames)
@@ -512,6 +673,10 @@ class CameraComposableTest {
         assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
         assertTrue(published.isStabilizationSupported)
         assertFalse(published.isLowLightBoostSupported)
+        assertEquals(StabilizationMode.values().toSet(), published.supportedStabilizationModes)
+        assertEquals("a camera listing no levels offers AUTO alone",
+            setOf(ProcessingLevel.AUTO), published.supportedNoiseReductions)
+        assertEquals(setOf(ProcessingLevel.AUTO), published.supportedSharpenings)
     }
 
     /** A closed camera has nothing to report, which is not the same as reporting false. */
@@ -837,6 +1002,29 @@ class CameraComposableTest {
                 requireCameraView().frameRenderer)
     }
 
+    /**
+     * A face mask goes through the controller. Without the landmarker's model, which a unit test
+     * does not have, it is refused and the caller's renderer stays, and null, which clears a
+     * mask, leaves the renderer too.
+     */
+    @Test
+    fun aRefusedFaceMaskLeavesTheRenderer() {
+        val renderer = FrameRenderer { false }
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(frameRenderer = renderer, controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+
+        assertFalse("no face model here", camera.applyFaceMask(mask))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+
+        assertTrue("null clears, with or without a mask shown", camera.applyFaceMask(null))
+        compose.waitForIdle()
+        assertSame(renderer, requireCameraView().frameRenderer)
+    }
+
     /** Face detection says whether the camera took the listener on. */
     @Test
     fun faceDetectionReportsWhetherTheCameraTookItOn() {
@@ -984,7 +1172,7 @@ class CameraComposableTest {
             val reader = requireNotNull(ShadowInjectableImageReader.latestReader())
             ShadowInjectableImageReader.offerImage(reader, FakeImage.jpeg(1920, 1080, JPEG_BYTES))
             compose.waitForIdle()
-            ShadowLooper.idleMainLooper()
+            FakeCamera2.idleMainLooper()
         }
     }
 
@@ -1028,6 +1216,30 @@ class CameraComposableTest {
         compose.waitForIdle()
     }
 
+    /** The controller pauses and resumes a recording, and the published state follows. */
+    @Test
+    fun theControllerPausesAndResumesARecording() {
+        val controller = mutableStateOf<CameraController?>(null)
+        val state = mutableStateOf<CameraState?>(null)
+        compose.setContent { Camera(controller = controller, state = state) }
+        compose.waitForIdle()
+        assertEquals(true, state.value?.isRecordingPauseSupported)
+        requireNotNull(controller.value).startRecording()
+        compose.waitForIdle()
+
+        requireNotNull(controller.value).pauseRecording()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecordingPaused)
+        assertEquals(true, state.value?.isRecordingPaused)
+
+        requireNotNull(controller.value).resumeRecording()
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isRecordingPaused)
+        assertEquals(false, state.value?.isRecordingPaused)
+        requireNotNull(controller.value).stopRecording()
+        compose.waitForIdle()
+    }
+
     /** A filed recording reaches the onVideoSaved the latest composition passed. */
     @Test
     fun aRecordingWithoutAFileIsReportedByUriToTheLatestCallback() {
@@ -1066,7 +1278,7 @@ class CameraComposableTest {
      * frame, which a paused choreographer gives only as the looper's clock moves on.
      */
     private fun recompose() {
-        ShadowLooper.idleMainLooper()
+        FakeCamera2.idleMainLooper()
         Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeByFrame()
     }
@@ -1085,7 +1297,7 @@ class CameraComposableTest {
         // as soon as it reports, so a passing run is no slower.
         val deadline = System.currentTimeMillis() + 30_000
         while (!done() && System.currentTimeMillis() < deadline) {
-            ShadowLooper.idleMainLooper()
+            FakeCamera2.idleMainLooper()
             Thread.sleep(10)
         }
     }

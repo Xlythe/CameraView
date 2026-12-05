@@ -1,17 +1,23 @@
 package com.xlythe.compose.camera
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Constraints
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextSelectionView
+import com.xlythe.view.camera.text.TranslatedText
+import com.xlythe.view.camera.text.TranslatedTextView
 import com.xlythe.view.camera.viewer.LargeImageView
 import com.xlythe.view.camera.viewer.MediaView
 import com.xlythe.view.camera.viewer.PanoramaView
@@ -20,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -178,10 +185,17 @@ class ViewersComposableTest {
                 holdToPlay = on.value,
                 showProgress = on.value,
                 showError = on.value,
+                scaleType = if (on.value) ImageView.ScaleType.CENTER_CROP
+                    else ImageView.ScaleType.FIT_CENTER,
+                looping = on.value,
+                volume = if (on.value) 0.5f else 1f,
             )
         }
         compose.waitForIdle()
         val view = find(MediaView::class.java)
+        assertEquals(ImageView.ScaleType.FIT_CENTER, view.scaleType)
+        assertFalse(view.isLooping)
+        assertEquals(1f, view.volume, 0f)
         assertFalse(view.isTapToPlayEnabled)
         assertFalse(view.isHoldToPlayEnabled)
         assertFalse(view.isProgressVisible)
@@ -192,6 +206,9 @@ class ViewersComposableTest {
         assertTrue(view.isTapToPlayEnabled)
         assertTrue(view.isHoldToPlayEnabled)
         assertTrue(view.isProgressVisible)
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.scaleType)
+        assertTrue(view.isLooping)
+        assertEquals(0.5f, view.volume, 0f)
         // The library's own icon comes back.
         assertNotNull(view.errorPlaceholder)
     }
@@ -220,6 +237,76 @@ class ViewersComposableTest {
         }
         awaitTrue { failed > 0 }
         assertEquals(1, failed)
+    }
+
+    /**
+     * Text given to Media is laid over the picture, to select and to read in place, along with
+     * every other parameter; taking it away takes the views away.
+     */
+    @Test
+    fun mediaLaysItsTextOverThePicture() {
+        val text = hello()
+        val drawn = Bitmap.createBitmap(64, 32, Bitmap.Config.ARGB_8888)
+        val translated = TranslatedText.Builder(text, drawn)
+            .setText(text.blocks[0], "Hallo")
+            .build()
+        val shown = mutableStateOf(true)
+        var loaded = 0
+        compose.setContent {
+            Media(
+                modifier = SQUARE,
+                file = picture,
+                scaleType = ImageView.ScaleType.CENTER_CROP,
+                recognizedText = if (shown.value) text else null,
+                translatedText = if (shown.value) translated else null,
+                onLoaded = { loaded++ },
+            )
+        }
+        awaitTrue { loaded > 0 }
+        val view = find(MediaView::class.java)
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.scaleType)
+        // The text shows once the picture has been drawn somewhere.
+        compose.runOnUiThread {
+            view.draw(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)))
+        }
+        awaitTrue { find(view, TextSelectionView::class.java)?.isShown == true }
+        assertSame(text, find(view, TextSelectionView::class.java)!!.text)
+        assertEquals("Hallo", find(view, TranslatedTextView::class.java)!!.text!!.text)
+
+        shown.value = false
+        compose.waitForIdle()
+        assertNull(find(view, TextSelectionView::class.java))
+        assertNull(find(view, TranslatedTextView::class.java))
+    }
+
+    /** Translation hands its text to the view, and swaps it as the text changes. */
+    @Test
+    fun translationDrawsItsText() {
+        val text = hello()
+        val drawn = Bitmap.createBitmap(64, 32, Bitmap.Config.ARGB_8888)
+        val german = TranslatedText.Builder(text, drawn).setText(text.blocks[0], "Hallo").build()
+        val french = TranslatedText.Builder(text, drawn).setText(text.blocks[0], "Salut").build()
+        val current = mutableStateOf<TranslatedText?>(german)
+        compose.setContent { Translation(current.value, SQUARE) }
+        compose.waitForIdle()
+        val view = find(TranslatedTextView::class.java)
+        assertSame(german, view.text)
+
+        current.value = french
+        compose.waitForIdle()
+        assertSame(french, view.text)
+        current.value = null
+        compose.waitForIdle()
+        assertNull(view.text)
+    }
+
+    /** One word, "Hello", from (8, 8) to (40, 24) of a picture. */
+    private fun hello(): RecognizedText {
+        val corners = floatArrayOf(8f, 8f, 40f, 8f, 40f, 24f, 8f, 24f)
+        val word = RecognizedText.Word("Hello", corners, 0.9f, "en", 0, 5)
+        val line = RecognizedText.Line("Hello", corners, 0.9f, "en", listOf(word))
+        return RecognizedText(listOf(RecognizedText.Block("Hello", corners, 0.9f, "en",
+            listOf(line))))
     }
 
     /** Runs the main thread, while the viewer decodes on its own, until something is true. */

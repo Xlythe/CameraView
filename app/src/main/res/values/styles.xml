@@ -10,6 +10,23 @@
         <item name="textAppearanceBody2">@style/TextAppearance.App.Body2</item>
     </style>
 
+    <!-- Controls laid over the camera's preview, on a dark scrim whatever the day/night theme:
+         light text and outlines, and the theme's accent filling whatever is chosen, so they read
+         over a bright scene as well as a dark one. -->
+    <style name="ThemeOverlay.App.OverPreview" parent="ThemeOverlay.MaterialComponents.Dark">
+        <item name="colorPrimary">?attr/colorAccent</item>
+        <item name="colorOnPrimary">?attr/colorOnSurface</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.App.Button.OverPreview</item>
+    </style>
+
+    <!-- An outlined button over the preview, filled with the accent while it's the one chosen. -->
+    <style name="Widget.App.Button.OverPreview" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:textColor">@color/over_preview_button_text</item>
+        <item name="iconTint">@color/over_preview_button_text</item>
+        <item name="backgroundTint">@color/over_preview_button_background</item>
+        <item name="strokeColor">@color/over_preview_button_stroke</item>
+    </style>
+
     <!-- One of the viewer's choices along its bottom bar. -->
     <style name="ViewerChoice">
         <item name="android:layout_width">wrap_content</item>
@@ -26,6 +43,11 @@
         <item name="android:padding">12dp</item>
         <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
         <item name="tint">?attr/colorControlNormal</item>
+    </style>
+
+    <!-- A tool that stays on, shown in the theme's activated colour while it is. -->
+    <style name="EditorTool.Toggle">
+        <item name="tint">@color/editor_tool_tint</item>
     </style>
 
     <style name="TextAppearance.App.Headline6" parent="TextAppearance.MaterialComponents.Subtitle1">

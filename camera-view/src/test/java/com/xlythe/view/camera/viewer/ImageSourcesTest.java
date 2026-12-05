@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.viewer;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -23,6 +24,10 @@ import androidx.annotation.Nullable;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ApplicationProvider;
 
+import com.xlythe.view.camera.FakeJxlCodec;
+import com.xlythe.view.camera.MediaTestFiles;
+
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -64,6 +69,138 @@ public class ImageSourcesTest {
             for (File file : old) {
                 assertTrue(file.delete());
             }
+        }
+    }
+
+    @After
+    public void tearDown() {
+        MediaTestFiles.useFakeJpegXl(false);
+        FakeJxlCodec.failCfa = false;
+    }
+
+    /** Caps the 488x488 CFA raw's overview at 1/4: 122x122. */
+    private static final long SMALL_OVERVIEW = 20_000;
+
+    /** The overview in the cache, or null. */
+    @Nullable
+    private File overviewFile() {
+        for (File file : copies()) {
+            if (file.getName().endsWith(".overview.jpg")) {
+                return file;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A DNG whose largest image is a tiled JPEG XL CFA raw opens at the raw's size, turned as
+     * IFD0 says, to develop a region at a time: its overview developed whole once, at 1/4 here,
+     * and kept in the cache.
+     */
+    @Test
+    public void aTiledRawOpensToDevelopARegionAtATime() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        FakeJxlCodec.cfaDevelopments = 0;
+        File dng = new File(mDirectory, "cfa-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.cfaMain(ExifInterface.ORIENTATION_ROTATE_90));
+        ImageSources.Opened opened = ImageSources.openRaw(mContext, ImageLocation.of(dng),
+                SMALL_OVERVIEW);
+        assertNotNull(opened);
+        try {
+            assertTrue(opened.source instanceof RawRegionSource);
+            assertEquals(488, opened.source.getWidth());
+            assertEquals(488, opened.source.getHeight());
+            assertEquals(ExifInterface.ORIENTATION_ROTATE_90, opened.orientation);
+            assertEquals(4, ((RawRegionSource) opened.source).getOverviewSampleSize());
+            assertEquals(1, FakeJxlCodec.cfaDevelopments);
+            File overview = overviewFile();
+            assertNotNull(overview);
+            assertArrayEquals(new int[] {122, 122}, bounds(overview));
+        } finally {
+            opened.source.close();
+        }
+    }
+
+    /** Opened again, the overview in the cache is used rather than developed again. */
+    @Test
+    public void aTiledRawsOverviewIsKeptAndFoundAgain() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        FakeJxlCodec.cfaDevelopments = 0;
+        File dng = new File(mDirectory, "cfa-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.cfaMain(ExifInterface.ORIENTATION_NORMAL));
+        ImageSources.openRaw(mContext, ImageLocation.of(dng), SMALL_OVERVIEW).source.close();
+        File overview = overviewFile();
+        assertNotNull(overview);
+        long written = overview.lastModified();
+        ImageSources.Opened again = ImageSources.openRaw(mContext, ImageLocation.of(dng),
+                SMALL_OVERVIEW);
+        try {
+            assertTrue(again.source instanceof RawRegionSource);
+            assertEquals(1, FakeJxlCodec.cfaDevelopments);
+            assertEquals(written, overview.lastModified());
+        } finally {
+            again.source.close();
+        }
+    }
+
+    /**
+     * Through open, at the viewers' own cap, the 488x488 raw's overview is the whole raw, so it
+     * is all there is to decode: no raw is held open behind it.
+     */
+    @Test
+    public void aTiledRawWhoseOverviewCoversItOpensAsTheOverviewAlone() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        File dng = new File(mDirectory, "cfa-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.cfaMain(ExifInterface.ORIENTATION_NORMAL));
+        ImageSources.Opened opened = ImageSources.open(mContext, ImageLocation.of(dng));
+        try {
+            assertTrue(opened.source instanceof ScaledRegionSource);
+            assertEquals(488, opened.source.getWidth());
+            assertEquals(488, opened.source.getHeight());
+            assertNotNull(overviewFile());
+        } finally {
+            opened.source.close();
+        }
+    }
+
+    /** A raw whose overview the add-on fails to develop gives way to the next, here tiled too. */
+    @Test
+    public void aTiledRawThatFailsToDevelopGivesWayToTheNext() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        FakeJxlCodec.failCfa = true;
+        File dng = new File(mDirectory, "cfa-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.cfaMain(ExifInterface.ORIENTATION_NORMAL));
+        ImageSources.Opened opened = ImageSources.openRaw(mContext, ImageLocation.of(dng),
+                SMALL_OVERVIEW);
+        assertNotNull(opened);
+        try {
+            // The 512x341 linear raw, with an overview of its own at 1/4.
+            assertTrue(opened.source instanceof RawRegionSource);
+            assertEquals(512, opened.source.getWidth());
+            assertEquals(341, opened.source.getHeight());
+        } finally {
+            opened.source.close();
+        }
+    }
+
+    /**
+     * A DNG whose best image is a JPEG preview opens from that preview copied, with no overview,
+     * as before.
+     */
+    @Test
+    public void aRawFileWhoseBestImageIsAPreviewOpensFromItsCopy() throws IOException {
+        MediaTestFiles.useOldFakeJpegXl();
+        File dng = new File(mDirectory, "linear-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.linearRawMain(ExifInterface.ORIENTATION_NORMAL));
+        ImageSources.Opened opened = ImageSources.openRaw(mContext, ImageLocation.of(dng),
+                SMALL_OVERVIEW);
+        assertNotNull(opened);
+        try {
+            assertTrue(opened.source instanceof DecoderRegionSource);
+            assertEquals(1024, opened.source.getWidth());
+            assertNull(overviewFile());
+        } finally {
+            opened.source.close();
         }
     }
 
@@ -260,6 +397,84 @@ public class ImageSourcesTest {
         assertThrows(IOException.class, () -> ImageSources.copy(mContext, ImageLocation.of(file),
                 100, 100, ImageSources.MAX_COPY_PIXELS));
         assertFalse(copies().length > 0);
+    }
+
+    /**
+     * A DNG whose raw image and previews are JPEG XL, as ProRAW and Expert RAW write them, opens
+     * from its preview, decoded by the add-on, and turned as IFD0 says, without asking the
+     * platform's decoders.
+     */
+    @Test
+    public void aJpegXlDngOpensUprightFromItsPreview() throws IOException {
+        File dng = new File(mDirectory, "proraw.dng");
+        Files.write(dng.toPath(), JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_ROTATE_90));
+        MediaTestFiles.useFakeJpegXl(true);
+        try {
+            assertTrue(ImageSources.isJpegXlRaw(mContext, ImageLocation.of(dng)));
+            assertArrayEquals(new int[] {2048, 1365, 0},
+                    ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+            ImageSources.Opened opened = ImageSources.open(mContext, ImageLocation.of(dng));
+            try {
+                assertEquals(2048, opened.source.getWidth());
+                assertEquals(1365, opened.source.getHeight());
+                assertEquals(ExifInterface.ORIENTATION_ROTATE_90, opened.orientation);
+            } finally {
+                opened.source.close();
+            }
+        } finally {
+            MediaTestFiles.useFakeJpegXl(false);
+        }
+    }
+
+    /**
+     * A DNG whose main image is a JPEG XL linear raw, as ProRAW's is, larger than its JPEG preview,
+     * opens developed by the add-on, and turned as IFD0 says.
+     */
+    @Test
+    public void aMainLinearRawOpensDevelopedAndTurnedAsIfd0Says() throws IOException {
+        MediaTestFiles.useFakeJpegXl(true);
+        File dng = new File(mDirectory, "linear-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.linearRawMain(ExifInterface.ORIENTATION_ROTATE_90));
+        assertTrue(ImageSources.isJpegXlRaw(mContext, ImageLocation.of(dng)));
+        assertArrayEquals(new int[] {2048, 1365, 0},
+                ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+        ImageSources.Opened opened = ImageSources.open(mContext, ImageLocation.of(dng));
+        try {
+            assertEquals(2048, opened.source.getWidth());
+            assertEquals(1365, opened.source.getHeight());
+            assertEquals(ExifInterface.ORIENTATION_ROTATE_90, opened.orientation);
+        } finally {
+            opened.source.close();
+        }
+    }
+
+    /** An add-on from before it developed raws opens the same DNG from its JPEG preview. */
+    @Test
+    public void anAddOnThatDoesNotDevelopShowsThePreview() throws IOException {
+        MediaTestFiles.useOldFakeJpegXl();
+        File dng = new File(mDirectory, "linear-main.dng");
+        Files.write(dng.toPath(), JxlDngFiles.linearRawMain(ExifInterface.ORIENTATION_NORMAL));
+        assertArrayEquals(new int[] {1024, 683, 0},
+                ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+        ImageSources.Opened opened = ImageSources.open(mContext, ImageLocation.of(dng));
+        try {
+            assertEquals(1024, opened.source.getWidth());
+            assertEquals(683, opened.source.getHeight());
+        } finally {
+            opened.source.close();
+        }
+    }
+
+    /** Without the add-on, the same DNG has no preview here, and fails rather than opening. */
+    @Test
+    public void aJpegXlDngFailsWithoutTheAddOn() throws IOException {
+        File dng = new File(mDirectory, "proraw.dng");
+        Files.write(dng.toPath(), JxlDngFiles.proRawShaped(ExifInterface.ORIENTATION_NORMAL));
+        MediaTestFiles.useFakeJpegXl(false);
+        assertNull(ImageSources.previewSize(mContext, ImageLocation.of(dng)));
+        assertNull(ImageSources.rawPreview(mContext, ImageLocation.of(dng)));
+        assertThrows(IOException.class, () -> ImageSources.open(mContext,
+                ImageLocation.of(dng)));
     }
 
     private File[] copies() {

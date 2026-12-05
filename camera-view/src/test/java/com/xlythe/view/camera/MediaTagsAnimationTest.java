@@ -15,6 +15,7 @@ import org.robolectric.RobolectricTestRunner;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.zip.CRC32;
 
 /** Whether a picture animates: GIF frames, an APNG's control chunk, WebP frames, a sequence. */
@@ -96,15 +97,33 @@ public class MediaTagsAnimationTest {
     }
 
     @Test
-    public void aGifKeepsNothing() throws IOException {
+    public void aGifKeepsXmpAndStaysAnimated() throws IOException {
         File file = File.createTempFile("animation", ".gif");
         file.deleteOnExit();
         Files.write(file.toPath(), gif(2));
         MediaTags tags = MediaTags.open(file);
+        assertFalse(tags.isReadOnly());
+        assertTrue(tags.setTitle("Something"));
+        assertTrue(tags.setXmp(Xmp.NS_DC, "source", "Somewhere"));
+        tags.save();
+        MediaTags after = MediaTags.open(file);
+        assertEquals("Something", after.getTitle());
+        assertEquals("Somewhere", after.getXmp(Xmp.NS_DC, "source"));
+        assertTrue(after.isAnimated());
+        assertEquals(2, GifContainer.frames(ByteSource.of(Files.readAllBytes(file.toPath()))));
+    }
+
+    @Test
+    public void aGifThatDoesNotEndWellIsReadOnly() throws IOException {
+        byte[] whole = gif(2);
+        File file = File.createTempFile("animation", ".gif");
+        file.deleteOnExit();
+        // No trailer: whatever was after the last frame is gone.
+        Files.write(file.toPath(), Arrays.copyOf(whole, whole.length - 1));
+        MediaTags tags = MediaTags.open(file);
         assertTrue(tags.isReadOnly());
         assertFalse(tags.setTitle("Nothing"));
-        assertFalse(tags.setXmp(Xmp.NS_DC, "source", "Nowhere"));
-        tags.save();
+        assertFalse(tags.setDescription("Nothing"));
     }
 
     @Test

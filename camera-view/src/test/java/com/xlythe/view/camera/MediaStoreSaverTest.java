@@ -176,6 +176,24 @@ public class MediaStoreSaverTest {
     }
 
     /**
+     * A .heic picture is filed as a HEIF when it is one, and as a JPEG when it couldn't be
+     * encoded and stayed the camera's JPEG.
+     */
+    @Test
+    public void aHeicIsFiledAsAHeifOnlyIfItIsOne() throws IOException {
+        File heif = File.createTempFile("IMG_1", ".heic");
+        heif.deleteOnExit();
+        HeifCaptureTest.copySampleHeif(heif);
+        assertEquals("image/heic", MediaStoreSaver.mimeType(heif, false /* isVideo */));
+
+        File jpeg = File.createTempFile("IMG_2", ".heic");
+        jpeg.deleteOnExit();
+        Files.write(jpeg.toPath(), ExifFixtures.exifJpeg(false));
+        assertEquals(MediaStoreSaver.MIME_TYPE_JPEG,
+                MediaStoreSaver.mimeType(jpeg, false /* isVideo */));
+    }
+
+    /**
      * Two files of one capture are filed in the order given, each under its own name and type,
      * and reported together.
      */
@@ -291,7 +309,7 @@ public class MediaStoreSaverTest {
     private List<Uri> save(List<File> files, boolean isVideo) throws InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<List<Uri>> result = new AtomicReference<>();
-        MediaStoreSaver.save(context, files, isVideo, uris -> {
+        MediaStoreSaver.save(context, files, isVideo, (uris, error) -> {
             result.set(uris);
             done.countDown();
         });

@@ -3,6 +3,7 @@ package com.xlythe.view.camera.gl;
 import android.opengl.GLES20;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -53,13 +54,47 @@ final class Texture2dProgram {
     /** The quad from {@link GlMath#fullFrameQuad}, in native memory where GL can read it. */
     private final FloatBuffer mVertices;
 
+    /** Sets the shader's own uniforms before each draw, or null for a shader with none. */
+    @Nullable private final Uniforms mUniforms;
+
+    /** Sets a shader's own uniforms, and any textures they read past the first unit. */
+    interface Uniforms {
+        /** Finds the uniforms in the program, once it has linked. */
+        void start(int program);
+
+        /** Sets them for a draw, with the program in use. */
+        void bind();
+    }
+
     /**
      * @throws IllegalStateException if either shader will not compile or the two will not link
      */
     Texture2dProgram() {
+        this(FRAGMENT_SHADER);
+    }
+
+    /**
+     * A program that draws the texture through a fragment shader of its own, which samples
+     * {@code uTexture} at {@code vTextureCoordinate}: one that tone-maps as it draws, say.
+     *
+     * @throws IllegalStateException if either shader will not compile or the two will not link
+     */
+    Texture2dProgram(@NonNull String fragmentShaderSource) {
+        this(fragmentShaderSource, null);
+    }
+
+    /**
+     * A program that draws the texture through a fragment shader of its own, as above, with
+     * uniforms of its own that {@code uniforms} sets before each draw.
+     *
+     * @throws IllegalStateException if either shader will not compile or the two will not link
+     */
+    Texture2dProgram(@NonNull String fragmentShaderSource, @Nullable Uniforms uniforms) {
+        mUniforms = uniforms;
         int vertexShader = OesTextureProgram.compile(
                 GLES20.GL_VERTEX_SHADER, OesTextureProgram.VERTEX_SHADER);
-        int fragmentShader = OesTextureProgram.compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+        int fragmentShader =
+                OesTextureProgram.compile(GLES20.GL_FRAGMENT_SHADER, fragmentShaderSource);
         mProgram = GLES20.glCreateProgram();
         if (mProgram == 0) {
             throw new IllegalStateException("GL would not create a program");
@@ -86,6 +121,9 @@ final class Texture2dProgram {
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer();
         mVertices.put(quad).position(0);
+        if (uniforms != null) {
+            uniforms.start(mProgram);
+        }
     }
 
     /**
@@ -97,6 +135,9 @@ final class Texture2dProgram {
     void draw(int textureName, @NonNull float[] textureMatrix, @NonNull int[] viewport) {
         GLES20.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         GLES20.glUseProgram(mProgram);
+        if (mUniforms != null) {
+            mUniforms.bind();
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureName);
         GLES20.glUniformMatrix4fv(mTextureMatrixHandle, 1, false, textureMatrix, 0);

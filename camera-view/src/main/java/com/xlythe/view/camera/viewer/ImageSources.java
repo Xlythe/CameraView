@@ -17,6 +17,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
 
 import java.io.File;
@@ -27,8 +28,10 @@ import java.io.InputStream;
 import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 
 /**
  * Opens a picture for the viewers: how big it is, which way up, where it sits on the sphere, and
@@ -42,6 +45,10 @@ import java.util.Comparator;
  *
  * <p>A camera's raw file that this release cannot decode at all shows the largest JPEG the
  * camera embedded in it instead, copied out to the cache the same way.</p>
+ *
+ * <p>A DNG whose best image is a tiled JPEG XL raw is developed a region at a time by
+ * {@link RawRegionSource} instead, with only an overview of it kept in the cache, so no more than
+ * that overview is ever held whole.</p>
  */
 final class ImageSources {
     /** Where the copies go, under the app's cache. */
@@ -63,8 +70,49 @@ final class ImageSources {
     /** How hard to compress a copy. High: it stands in for the picture at full detail. */
     private static final int COPY_QUALITY = 95;
 
+    /** The TIFF tag of which way up the picture is, as an Exif orientation. */
+    private static final int TAG_ORIENTATION = 0x0112;
+
     /** The largest sample size worth trying before deciding a picture cannot be decoded. */
     private static final int MAX_SAMPLE_SIZE = 64;
+
+    /**
+     * The most pixels a raw's overview is developed at: 8 MP, 32 MB while it is written. Enough
+     * that a phone's or tablet's screen shows a whole 50 MP raw from the overview; zoomed in
+     * further, the raw develops a tile at a time.
+     */
+    @VisibleForTesting
+    static final long MAX_OVERVIEW_PIXELS = 8_000_000L;
+
+    /**
+     * The longest side a raw's tiles may have for it to develop a region at a time. A raw in
+     * strips across a wide picture, or in one piece, would decode all of each strip for every
+     * region, so it is developed whole and copied, as other raws are.
+     */
+    @VisibleForTesting
+    static final int MAX_TILE_SIDE = 2048;
+
+    /** A raw file's preview to show, and how to develop it if it is a raw. */
+    private static final class Chosen {
+        /** The preview, or the raw. */
+        @NonNull
+        final RawPreview.Found found;
+
+        /** How to develop it, for a linear raw; null otherwise. */
+        @Nullable
+        final LinearRaws.Recipe recipe;
+
+        /** How to develop it, for a CFA raw; null otherwise. */
+        @Nullable
+        final CfaRaws.Recipe cfaRecipe;
+
+        Chosen(@NonNull RawPreview.Found found, @Nullable LinearRaws.Recipe recipe,
+                @Nullable CfaRaws.Recipe cfaRecipe) {
+            this.found = found;
+            this.recipe = recipe;
+            this.cfaRecipe = cfaRecipe;
+        }
+    }
 
     /** Opens pictures; the viewers take another in tests, to stand in for huge ones. */
     interface Opener {
@@ -105,17 +153,30 @@ final class ImageSources {
     @NonNull
     static Opened open(@NonNull Context context, @NonNull ImageLocation location)
             throws IOException {
+        if (JxlPictures.isJpegXl(context, location)) {
+            return JxlPictures.open(context, location);
+        }
+        if (isJpegXlRaw(context, location)) {
+            // No release of Android decodes a DNG's JPEG XL raw image, so its preview stands
+            // in for it, or the add-on develops it. Said here rather than left to the platform's
+            // decoders, which some test environments let decode anything.
+            Opened raw = openRaw(context, location, MAX_OVERVIEW_PIXELS);
+            if (raw == null) {
+                throw new IOException(location + " has no preview this device can decode");
+            }
+            return raw;
+        }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream input = location.open(context)) {
             BitmapFactory.decodeStream(input, null, bounds);
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            File preview = rawPreview(context, location);
-            if (preview == null) {
+            Opened raw = openRaw(context, location, MAX_OVERVIEW_PIXELS);
+            if (raw == null) {
                 throw new IOException(location + " is not a picture this device can decode");
             }
-            return openPreview(context, location, preview);
+            return raw;
         }
         int orientation = ExifInterface.ORIENTATION_NORMAL;
         GPano gpano = null;
@@ -161,69 +222,324 @@ final class ImageSources {
     }
 
     /**
+     * Opens a raw file: its JPEG XL raw developed a region at a time where that is the best image
+     * the file holds and is tiled, or else its best image copied to the cache whole. A raw that
+     * fails to develop gives way to the next best image.
+     *
+     * @param maxOverviewPixels the most pixels a raw's overview is developed at
+     * @return the picture, or null if the file holds no image this device can show, or is not a
+     *     raw file
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @Nullable
+    static Opened openRaw(@NonNull Context context, @NonNull ImageLocation location,
+            long maxOverviewPixels) throws IOException {
+        ParcelFileDescriptor descriptor = location.openDescriptor(context);
+        FileInputStream input = new FileInputStream(descriptor.getFileDescriptor());
+        boolean kept = false;
+        try {
+            FileChannel channel = input.getChannel();
+            List<Chosen> choices = choose(channel);
+            for (int i = 0; i < choices.size(); i++) {
+                Chosen chosen = choices.get(i);
+                if (!isTiledRaw(chosen.found)) {
+                    File preview = previewCopy(context, location, channel,
+                            choices.subList(i, choices.size()));
+                    return openPreview(context, channel, preview);
+                }
+                DecoderRegionSource overview;
+                try {
+                    overview = overview(context, location, channel, chosen, maxOverviewPixels);
+                } catch (IOException e) {
+                    if (i == choices.size() - 1) {
+                        throw e;
+                    }
+                    Log.w(TAG, "Unable to develop a raw in " + location
+                            + ", so the next largest image stands in", e);
+                    continue;
+                }
+                RawPreview.Found raw = chosen.found;
+                int orientation = orientation(channel, null);
+                RegionSource scaled = new ScaledRegionSource(overview, raw.width, raw.height);
+                int sampleSize = Tiles.floorPowerOfTwo(
+                        Math.round((double) raw.width / overview.getWidth()));
+                if (sampleSize <= 1) {
+                    // The overview is the whole raw, so it's all there is to decode.
+                    return new Opened(scaled, orientation, null);
+                }
+                kept = true;
+                return new Opened(new RawRegionSource(descriptor, input, raw, chosen.recipe,
+                        chosen.cfaRecipe, scaled, sampleSize),
+                        orientation, null);
+            }
+            return null;
+        } finally {
+            if (!kept) {
+                closeQuietly(input);
+                closeQuietly(descriptor);
+            }
+        }
+    }
+
+    /**
+     * Whether a raw file's image is a JPEG XL raw whose tiles are small enough to develop a
+     * region at a time.
+     */
+    private static boolean isTiledRaw(@NonNull RawPreview.Found found) {
+        return found.jpegXl && found.isRaw() && found.pieceWidth <= MAX_TILE_SIDE
+                && found.pieceHeight <= MAX_TILE_SIDE;
+    }
+
+    /**
+     * A raw's overview: developed at no more than a number of pixels, each pixel the mean of the
+     * block it stands for, and kept in the cache as a JPEG; or found there from an earlier time.
+     */
+    @WorkerThread
+    @NonNull
+    private static DecoderRegionSource overview(@NonNull Context context,
+            @NonNull ImageLocation location, @NonNull FileChannel channel,
+            @NonNull Chosen chosen, long maxPixels) throws IOException {
+        File directory = cacheDirectory(context);
+        File copy = new File(directory, digest(location.fingerprint(context)) + ".overview.jpg");
+        if (copy.isFile()) {
+            try {
+                return DecoderRegionSource.open(ImageLocation.of(copy).openDescriptor(context));
+            } catch (IOException e) {
+                Log.w(TAG, "The overview of " + location + " is unreadable; making it again", e);
+            }
+        }
+        File partial = new File(directory, copy.getName() + ".partial");
+        writeJpegXl(channel, chosen, partial, location, maxPixels);
+        if (!partial.renameTo(copy)) {
+            throw new IOException("Unable to keep the overview of " + location);
+        }
+        trim(directory);
+        return DecoderRegionSource.open(ImageLocation.of(copy).openDescriptor(context));
+    }
+
+    /**
      * Opens the JPEG a raw file embeds, turned as the raw file says, or as the JPEG itself says
      * when the raw file does not.
      */
     @WorkerThread
     @NonNull
-    private static Opened openPreview(@NonNull Context context, @NonNull ImageLocation location,
+    private static Opened openPreview(@NonNull Context context, @NonNull FileChannel channel,
             @NonNull File preview) throws IOException {
-        int orientation = ExifInterface.ORIENTATION_NORMAL;
-        try {
-            MediaTags tags = location.openTags(context);
-            if (tags.getRotation() == 0 && !tags.isMirrored()) {
-                tags = MediaTags.open(preview);
-            }
-            orientation = Orientation.exifOrientation(tags.getRotation(), tags.isMirrored());
-        } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "Unable to read the metadata of " + location, e);
-        }
         return new Opened(DecoderRegionSource.open(ImageLocation.of(preview)
-                .openDescriptor(context)), orientation, null);
+                .openDescriptor(context)), orientation(channel, preview), null);
     }
 
     /**
-     * The largest JPEG a raw file embeds, copied to the cache, or null if it embeds none or is
-     * not a raw file.
+     * Which way up a raw file is, as an Exif orientation: as IFD0's Orientation says, or as its
+     * embedded JPEG says when it says nothing. IFD0 is read here rather than by the platform's
+     * Exif reader, which buffers its way through a large file to reach IFDs written after its
+     * image data, and runs out of memory doing so.
+     */
+    @WorkerThread
+    private static int orientation(@NonNull FileChannel channel, @Nullable File preview) {
+        try {
+            double[] orientation = LinearRaws.ifd0(channel).numbers(TAG_ORIENTATION);
+            if (orientation != null && orientation.length == 1 && orientation[0] >= 1
+                    && orientation[0] <= 8 && orientation[0] != ExifInterface.ORIENTATION_NORMAL) {
+                return (int) orientation[0];
+            }
+            if (preview != null) {
+                MediaTags tags = MediaTags.open(preview);
+                return Orientation.exifOrientation(tags.getRotation(), tags.isMirrored());
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to read a raw file's orientation", e);
+        }
+        return ExifInterface.ORIENTATION_NORMAL;
+    }
+
+    /** Whether a picture is a DNG whose raw image is JPEG XL compressed. */
+    @WorkerThread
+    static boolean isJpegXlRaw(@NonNull Context context, @NonNull ImageLocation location) {
+        try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
+                FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
+            return RawPreview.isJpegXlRaw(input.getChannel());
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The width and height of the largest preview a raw file embeds that this device can decode,
+     * or null if it has none.
+     */
+    @WorkerThread
+    @Nullable
+    static int[] previewSize(@NonNull Context context, @NonNull ImageLocation location)
+            throws IOException {
+        try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
+                FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
+            List<Chosen> choices = choose(input.getChannel());
+            return choices.isEmpty() ? null
+                    : new int[] {choices.get(0).found.width, choices.get(0).found.height, 0};
+        }
+    }
+
+    /**
+     * What a raw file can show, best first: its JPEG XL raws that are larger than every preview
+     * this device can decode and that the add-on develops, a CFA raw demosaiced or a linear raw,
+     * the largest first; and then its largest preview. A raw whose tags ask for something the
+     * development doesn't do is left out.
+     */
+    @WorkerThread
+    @NonNull
+    private static List<Chosen> choose(@NonNull FileChannel channel) throws IOException {
+        boolean jpegXl = JpegXl.isAvailable();
+        List<Chosen> choices = new ArrayList<>();
+        for (RawPreview.Found found : RawPreview.choices(channel, jpegXl,
+                jpegXl && JpegXl.canDevelopLinearRaws(), jpegXl && JpegXl.canDevelopCfaRaws())) {
+            try {
+                if (found.cfaRaw) {
+                    choices.add(new Chosen(found, null, CfaRaws.recipe(channel, found)));
+                } else if (found.linearRaw) {
+                    choices.add(new Chosen(found, LinearRaws.of(channel, found), null));
+                } else {
+                    choices.add(new Chosen(found, null, null));
+                }
+            } catch (IOException e) {
+                Log.d(TAG, "A raw isn't developed, so the next largest image stands in", e);
+            }
+        }
+        return choices;
+    }
+
+    /**
+     * The largest preview a raw file embeds, copied to the cache as a JPEG, or null if it embeds
+     * none this device can decode or is not a raw file. A JPEG is copied as it is. A DNG's JPEG
+     * XL preview is decoded by the add-on, where the app includes it, and written as a JPEG; so
+     * is a JPEG XL CFA or linear raw, developed, where it is larger than every preview.
      */
     @VisibleForTesting
     @WorkerThread
     @Nullable
     static File rawPreview(@NonNull Context context, @NonNull ImageLocation location)
             throws IOException {
-        File directory = new File(context.getCacheDir(), CACHE_DIRECTORY);
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            throw new IOException("Unable to make " + directory);
-        }
-        File copy = new File(directory, digest(location.fingerprint(context)) + ".raw.jpg");
+        File copy = new File(cacheDirectory(context),
+                digest(location.fingerprint(context)) + ".raw.jpg");
         if (copy.isFile()) {
             return copy;
         }
         try (ParcelFileDescriptor descriptor = location.openDescriptor(context);
                 FileInputStream input = new FileInputStream(descriptor.getFileDescriptor())) {
             FileChannel channel = input.getChannel();
-            RawPreview.Found found = RawPreview.find(channel);
-            if (found == null) {
-                return null;
-            }
-            File partial = new File(directory, copy.getName() + ".partial");
-            try (FileOutputStream output = new FileOutputStream(partial)) {
-                FileChannel out = output.getChannel();
-                long done = 0;
-                while (done < found.length) {
-                    long moved = channel.transferTo(found.offset + done, found.length - done, out);
-                    if (moved <= 0) {
-                        throw new IOException("The preview in " + location + " ends early");
-                    }
-                    done += moved;
+            List<Chosen> choices = choose(channel);
+            return choices.isEmpty() ? null : previewCopy(context, location, channel, choices);
+        }
+    }
+
+    /**
+     * The first of a raw file's choices that can be written, copied to the cache as a JPEG, or
+     * the copy from an earlier time; a raw is developed whole, at no more than
+     * {@link #MAX_COPY_PIXELS}.
+     *
+     * @param choices what the file can show, best first; not empty
+     */
+    @WorkerThread
+    @NonNull
+    private static File previewCopy(@NonNull Context context, @NonNull ImageLocation location,
+            @NonNull FileChannel channel, @NonNull List<Chosen> choices) throws IOException {
+        File directory = cacheDirectory(context);
+        File copy = new File(directory, digest(location.fingerprint(context)) + ".raw.jpg");
+        if (copy.isFile()) {
+            return copy;
+        }
+        File partial = new File(directory, copy.getName() + ".partial");
+        for (int i = 0; i < choices.size(); i++) {
+            Chosen chosen = choices.get(i);
+            try {
+                if (chosen.found.jpegXl) {
+                    writeJpegXl(channel, chosen, partial, location, MAX_COPY_PIXELS);
+                } else {
+                    copyJpeg(channel, chosen.found, partial, location);
                 }
+                break;
+            } catch (IOException e) {
+                // A raw the add-on can't develop after all gives way to the next choice.
+                if (i == choices.size() - 1) {
+                    throw e;
+                }
+                Log.w(TAG, "Unable to develop a raw in " + location
+                        + ", so the next largest image stands in", e);
             }
-            if (!partial.renameTo(copy)) {
-                throw new IOException("Unable to keep the preview of " + location);
-            }
+        }
+        if (!partial.renameTo(copy)) {
+            throw new IOException("Unable to keep the preview of " + location);
         }
         trim(directory);
         return copy;
+    }
+
+    /** The cache folder the copies go in, made if it isn't there. */
+    @WorkerThread
+    @NonNull
+    private static File cacheDirectory(@NonNull Context context) throws IOException {
+        File directory = new File(context.getCacheDir(), CACHE_DIRECTORY);
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            throw new IOException("Unable to make " + directory);
+        }
+        return directory;
+    }
+
+    /** Copies an embedded JPEG as it is. */
+    @WorkerThread
+    private static void copyJpeg(@NonNull FileChannel channel, @NonNull RawPreview.Found preview,
+            @NonNull File partial, @NonNull ImageLocation location) throws IOException {
+        try (FileOutputStream output = new FileOutputStream(partial)) {
+            FileChannel out = output.getChannel();
+            long done = 0;
+            while (done < preview.length) {
+                long moved = channel.transferTo(preview.offset + done, preview.length - done,
+                        out);
+                if (moved <= 0) {
+                    throw new IOException("The preview in " + location + " ends early");
+                }
+                done += moved;
+            }
+        }
+    }
+
+    /**
+     * Writes a JPEG XL preview, or a developed raw, as a JPEG, at full size if it is no more than
+     * a number of pixels, and otherwise at the largest power-of-two fraction that is. A decode
+     * that runs out of memory is tried again at half the size.
+     */
+    @WorkerThread
+    private static void writeJpegXl(@NonNull FileChannel channel, @NonNull Chosen chosen,
+            @NonNull File partial, @NonNull ImageLocation location, long maxPixels)
+            throws IOException {
+        RawPreview.Found preview = chosen.found;
+        int sampleSize = Tiles.sampleSizeWithin(preview.width, preview.height, maxPixels);
+        for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
+            Bitmap whole;
+            try {
+                if (chosen.cfaRecipe != null) {
+                    whole = JxlTiles.developCfa(channel, preview, chosen.cfaRecipe, sampleSize);
+                } else if (chosen.recipe != null) {
+                    whole = JxlTiles.develop(channel, preview, chosen.recipe, sampleSize);
+                } else {
+                    whole = JxlTiles.decode(channel, preview, sampleSize);
+                }
+            } catch (OutOfMemoryError e) {
+                Log.w(TAG, "Out of memory decoding the preview of " + location + " at 1/"
+                        + sampleSize, e);
+                continue;
+            }
+            try (FileOutputStream output = new FileOutputStream(partial)) {
+                if (!whole.compress(Bitmap.CompressFormat.JPEG, COPY_QUALITY, output)) {
+                    throw new IOException("Unable to write the preview of " + location);
+                }
+            } finally {
+                whole.recycle();
+            }
+            return;
+        }
+        throw new IOException("Unable to decode the preview of " + location);
     }
 
     /**
@@ -253,10 +569,7 @@ final class ImageSources {
     @NonNull
     static RegionSource copy(@NonNull Context context, @NonNull ImageLocation location,
             int width, int height, long maxPixels) throws IOException {
-        File directory = new File(context.getCacheDir(), CACHE_DIRECTORY);
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            throw new IOException("Unable to make " + directory);
-        }
+        File directory = cacheDirectory(context);
         File copy = new File(directory, digest(location.fingerprint(context)) + ".jpg");
         if (copy.isFile()) {
             try {
@@ -301,7 +614,19 @@ final class ImageSources {
     private static Bitmap decodeWhole(@NonNull Context context, @NonNull ImageLocation location,
             int width, int height, long maxPixels) throws IOException {
         int sampleSize = Tiles.sampleSizeWithin(width, height, maxPixels);
+        boolean jpegXl = JxlPictures.isJpegXl(context, location);
         for (; sampleSize <= MAX_SAMPLE_SIZE; sampleSize *= 2) {
+            if (jpegXl) {
+                try {
+                    Bitmap bitmap = JxlPictures.decodeWhole(context, location, sampleSize);
+                    if (bitmap != null) {
+                        return bitmap;
+                    }
+                } catch (OutOfMemoryError e) {
+                    Log.w(TAG, "Out of memory decoding " + location + " at 1/" + sampleSize, e);
+                }
+                continue;
+            }
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = sampleSize;
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
@@ -315,6 +640,22 @@ final class ImageSources {
             }
         }
         throw new IOException("Unable to decode " + location);
+    }
+
+    private static void closeQuietly(@NonNull FileInputStream input) {
+        try {
+            input.close();
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to close a raw file", e);
+        }
+    }
+
+    private static void closeQuietly(@NonNull ParcelFileDescriptor descriptor) {
+        try {
+            descriptor.close();
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to close a raw file", e);
+        }
     }
 
     /** Deletes all but the newest copies. */

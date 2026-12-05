@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -30,8 +31,12 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
+import com.xlythe.view.camera.HeifEncoder;
+import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.Look;
+import com.xlythe.view.camera.gl.TrackedFaces;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -504,14 +509,19 @@ public class PictureEditor {
             throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream input = openSource()) {
-            BitmapFactory.decodeStream(input, null, bounds);
+        // No release of Android decodes JPEG XL; the add-on decodes it, upright, where it is.
+        byte[] jpegXl = tags != null && tags.getFormat() == MediaTags.FORMAT_JXL
+                ? readJpegXl(bounds) : null;
+        if (jpegXl == null) {
+            try (InputStream input = openSource()) {
+                BitmapFactory.decodeStream(input, null, bounds);
+            }
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw new IOException(mSource + " is not a picture this device can decode");
         }
-        int rotation = tags == null ? 0 : tags.getRotation();
-        boolean mirrored = tags != null && tags.isMirrored();
+        int rotation = tags == null || jpegXl != null ? 0 : tags.getRotation();
+        boolean mirrored = tags != null && jpegXl == null && tags.isMirrored();
         PictureGeometry geometry = new PictureGeometry(bounds.outWidth, bounds.outHeight,
                 rotation, mirrored, mEdits);
         long fullPixels = (long) geometry.getOutputWidth() * geometry.getOutputHeight();
@@ -540,8 +550,9 @@ public class PictureEditor {
                 && !mEdits.isDocumentCleanup()
                 && tags != null && (tags.getGainMap() == MediaTags.GAIN_MAP_ULTRA_HDR
                         || tags.getGainMap() == MediaTags.GAIN_MAP_ISO_21496_1);
-        Decoded decoded = decode(region, sample, bounds, wantsGainmap, budget,
-                4L * width * height);
+        Decoded decoded = jpegXl != null
+                ? decodeJpegXl(jpegXl, sample, bounds, budget, 4L * width * height)
+                : decode(region, sample, bounds, wantsGainmap, budget, 4L * width * height);
         checkCancelled();
 
         Matrix decodedToOutput = new Matrix();
@@ -562,6 +573,13 @@ public class PictureEditor {
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         paint.setColorFilter(filter);
         canvas.drawBitmap(decoded.bitmap, decodedToOutput, paint);
+        // The mask is part of the picture, so the look finishes it as it does the faces.
+        FaceMask faceMask = mEdits.getFaceMask();
+        if (faceMask != null) {
+            paintFaceMask(faceMask, decoded, geometry, canvas, width, height, filter);
+            checkCancelled();
+        }
+
         Look look = mEdits.getLook();
         if (look != null && !mEdits.isOverlayFiltered()) {
             look.apply(output);
@@ -611,6 +629,40 @@ public class PictureEditor {
         } finally {
             delete(clip);
         }
+    }
+
+    /**
+     * Finds the faces in the picture and paints the mask onto them, beneath the overlay and
+     * before the geometry, as the overlay is drawn.
+     *
+     * @throws IOException when the faces cannot be looked for, so the edit fails rather than
+     *     quietly leaving the mask off
+     */
+    private void paintFaceMask(@NonNull FaceMask mask, @NonNull Decoded decoded,
+            @NonNull PictureGeometry geometry, @NonNull Canvas canvas, int width, int height,
+            @Nullable ColorFilter filter) throws IOException {
+        Matrix decodedToUpright = new Matrix();
+        decodedToUpright.setScale(decoded.region.width() / (float) decoded.bitmap.getWidth(),
+                decoded.region.height() / (float) decoded.bitmap.getHeight());
+        decodedToUpright.postTranslate(decoded.region.left, decoded.region.top);
+        decodedToUpright.postConcat(geometry.storedToUpright());
+        Bitmap detection = FaceMaskPainter.detectionBitmap(decoded.bitmap, decodedToUpright,
+                geometry.getUprightWidth(), geometry.getUprightHeight());
+        TrackedFaces faces;
+        try {
+            faces = FaceMaskPainter.findFaces(mContext, mask, detection);
+        } finally {
+            detection.recycle();
+        }
+        checkCancelled();
+        Matrix uprightToOutput = geometry.uprightToOutput();
+        uprightToOutput.postScale(width / (float) geometry.getOutputWidth(),
+                height / (float) geometry.getOutputHeight());
+        canvas.save();
+        canvas.concat(uprightToOutput);
+        FaceMaskPainter.paint(canvas, mask, faces, geometry.getUprightWidth(),
+                geometry.getUprightHeight(), filter);
+        canvas.restore();
     }
 
     /** The largest power of two a picture can be decoded smaller by and still fill the result. */
@@ -676,6 +728,49 @@ public class PictureEditor {
         try (InputStream input = openSource()) {
             bitmap = BitmapFactory.decodeStream(input, null, options);
         }
+        if (bitmap == null) {
+            throw new IOException(mSource + " could not be decoded");
+        }
+        return new Decoded(bitmap, new Rect(0, 0, bounds.outWidth, bounds.outHeight));
+    }
+
+    /**
+     * Reads a JPEG XL whole, for the add-on to decode, and gives the bounds its upright size.
+     *
+     * @throws IOException if the add-on is not here or cannot read it
+     */
+    @WorkerThread
+    @NonNull
+    private byte[] readJpegXl(@NonNull BitmapFactory.Options bounds) throws IOException {
+        if (!JpegXl.isAvailable()) {
+            throw new IOException(mSource + " is JPEG XL, which needs the JPEG XL add-on");
+        }
+        byte[] file;
+        try (InputStream input = openSource()) {
+            file = JpegXl.readAll(input);
+        }
+        int[] info = JpegXl.getInfo(file);
+        if (info == null) {
+            throw new IOException(mSource + " is not a JPEG XL this device can decode");
+        }
+        bounds.outWidth = info[0];
+        bounds.outHeight = info[1];
+        return file;
+    }
+
+    /** Decodes all of a JPEG XL, upright, in SDR, as the add-on does. */
+    @WorkerThread
+    @NonNull
+    private Decoded decodeJpegXl(@NonNull byte[] file, int sample,
+            @NonNull BitmapFactory.Options bounds, long budget, long outputBytes)
+            throws IOException {
+        long needed = 4L * pixels(bounds.outWidth, bounds.outHeight, sample) + outputBytes
+                + file.length;
+        if (needed > budget) {
+            throw new IOException("Decoding all of " + mSource + " needs " + needed
+                    + " bytes, but only " + budget + " are free; set a maximum number of pixels");
+        }
+        Bitmap bitmap = JpegXl.decode(file, sample, false);
         if (bitmap == null) {
             throw new IOException(mSource + " could not be decoded");
         }

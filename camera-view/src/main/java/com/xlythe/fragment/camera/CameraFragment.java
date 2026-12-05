@@ -12,8 +12,8 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
-import android.os.Vibrator;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
@@ -26,6 +26,7 @@ import android.widget.TextView;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.R;
+import com.xlythe.view.camera.ui.Haptics;
 
 import java.util.Arrays;
 import java.util.Formatter;
@@ -56,7 +57,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE,
             };
         } else if (Build.VERSION.SDK_INT >= 33) {
             // In T+, READ_EXTERNAL_STORAGE is removed and replaced with READ_MEDIA_IMAGES and READ_MEDIA_VIDEO
@@ -67,7 +67,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE,
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO
             };
@@ -80,8 +79,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE
+                    Manifest.permission.ACCESS_COARSE_LOCATION
             };
         } else {
             REQUIRED_PERMISSIONS = new String[] {
@@ -91,8 +89,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             };
             OPTIONAL_PERMISSIONS = new String[] {
                     Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.VIBRATE
+                    Manifest.permission.ACCESS_COARSE_LOCATION
             };
         }
     }
@@ -127,6 +124,22 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     private View mCancel;
 
     private final ProgressBarAnimator mAnimator = new ProgressBarAnimator();
+
+    /**
+     * The photo mode a hold set aside to record, which comes back once the recording has ended,
+     * or {@link CameraView.PhotoMode#NONE}.
+     */
+    @CameraView.PhotoMode
+    private int mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
+
+    /** How often a photo mode set aside for a recording asks whether the recording has ended. */
+    private static final long PHOTO_MODE_RESTORE_POLL_MILLIS = 100;
+
+    /** How long a photo mode set aside for a recording waits for it to end before giving up. */
+    private static final long PHOTO_MODE_RESTORE_TIMEOUT_MILLIS = 10_000;
+
+    /** Brings back a photo mode set aside for a recording. */
+    private final Handler mPhotoModeHandler = new Handler(Looper.getMainLooper());
 
     /** Held so invalidate() can set the toggle's state without the listener reading it as a tap. */
     private final CompoundButton.OnCheckedChangeListener mToggleListener = (button, checked) -> {
@@ -429,6 +442,8 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     public void onDestroyView() {
         // Drop the Views with the hierarchy that owned them, so anything still arriving, such as
         // the camera state broadcast, does not reach a destroyed CameraView.
+        mPhotoModeHandler.removeCallbacksAndMessages(null);
+        mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
         mCameraHolder = null;
         mPermissionPrompt = null;
         mPermissionRequest = null;
@@ -570,6 +585,30 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         }
     }
 
+    /**
+     * Brings back the photo mode a hold set aside, once the recording has ended: some cameras
+     * finish a recording a moment after it is stopped, and a photo mode is refused until then.
+     * A mode set since, or a camera that has closed, keeps what it has.
+     *
+     * @param waitedMillis how long it has waited so far
+     */
+    private void restorePhotoMode(long waitedMillis) {
+        int photoMode = mPhotoModeBeforeRecording;
+        if (photoMode == CameraView.PhotoMode.NONE || mCamera == null) {
+            return;
+        }
+        if (mCamera.isRecording() && waitedMillis < PHOTO_MODE_RESTORE_TIMEOUT_MILLIS) {
+            mPhotoModeHandler.postDelayed(
+                    () -> restorePhotoMode(waitedMillis + PHOTO_MODE_RESTORE_POLL_MILLIS),
+                    PHOTO_MODE_RESTORE_POLL_MILLIS);
+            return;
+        }
+        mPhotoModeBeforeRecording = CameraView.PhotoMode.NONE;
+        if (mCamera.getPhotoMode() == CameraView.PhotoMode.NONE) {
+            mCamera.setPhotoMode(photoMode);
+        }
+    }
+
     private class OnTouchListener implements View.OnTouchListener {
         private final int TAP = 1;
         private final int HOLD = 2;
@@ -626,8 +665,26 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         // it stays in REQUIRED_PERMISSIONS for that reason.
         @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void onHold() {
-            vibrate();
+            // Through the view rather than the Vibrator, so the system's touch feedback setting
+            // decides, as it does for every other tick in the library, and no permission is
+            // needed.
+            if (mCapture != null) {
+                Haptics.held(mCapture);
+            }
+            // A photo mode takes pictures only, so a hold sets it aside to record, as a camera
+            // app's video mode does, and brings it back once the recording has ended.
+            mPhotoModeHandler.removeCallbacksAndMessages(null);
+            int photoMode = mCamera.getPhotoMode();
+            if (photoMode != CameraView.PhotoMode.NONE) {
+                mPhotoModeBeforeRecording = photoMode;
+                mCamera.setPhotoMode(CameraView.PhotoMode.NONE);
+            }
             mCamera.startRecording();
+            // A recording behind a capture delay starts once the count ends, so the mode stays
+            // aside until the hold is let go, which stops the recording or cancels the count.
+            if (!mCamera.isRecording() && mCamera.getCaptureDelay() <= 0) {
+                restorePhotoMode(0);
+            }
             if (mCamera.isRecording()) {
                 boolean hasDurationLimit = mCamera.getMaxVideoDuration() > 0;
                 if (mDuration != null) {
@@ -645,6 +702,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
 
         void onRelease() {
             mCamera.stopRecording();
+            restorePhotoMode(0);
             mAnimator.cancel();
             if (mProgress != null) {
                 mProgress.setProgress(0);
@@ -694,14 +752,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         /** How long the finger had been down when this event happened. */
         private long delta(@NonNull MotionEvent event) {
             return event.getEventTime() - mDownEventTime;
-        }
-
-        @SuppressWarnings({"MissingPermission"})
-        private void vibrate() {
-            Vibrator vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-            if (PermissionChecker.hasPermissions(getContext(), Manifest.permission.VIBRATE) && vibrator.hasVibrator()) {
-                vibrator.vibrate(25);
-            }
         }
 
         private void clearHandler() {

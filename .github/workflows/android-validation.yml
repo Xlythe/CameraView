@@ -68,6 +68,83 @@ jobs:
             **/build/reports/tests/**
             camera-view/build/reports/jacoco/**
 
+  # The JPEG XL add-on builds libjxl from source with the NDK, which no other job needs, so it
+  # has a job of its own and the others never configure it. It builds every ABI, lints the
+  # module, and runs its device tests on the 16 KB-page API 37 image.
+  jxl-addon:
+    # A native build and an emulator, so it runs only when asked for and weekly, as the device
+    # suite does. Batches with JPEG XL changes run its device tests on the project's own
+    # emulator host instead.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          check-latest: false
+      - name: Configure Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          gradle-version: '9.9.2'
+      # The pinned libjxl commit, checked out once and kept: the build checks it is that commit.
+      - name: Cache the libjxl checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/libjxl
+          key: libjxl-5a7da83447212fe4900fc29ce97430b881caa67e
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+      # As the device job does: licences first, then the NDK and CMake the module names, the
+      # emulator and its image, so Gradle downloads nothing during the build.
+      - name: Accept the SDK licences
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Install the NDK, CMake, the emulator and the system image
+        run: >-
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "ndk;28.0.12433566"
+          "cmake;3.22.1"
+          emulator
+          "system-images;android-37.0;google_apis_ps16k;x86_64"
+      - name: Build and lint the add-on
+        run: >-
+          gradle --no-daemon --stacktrace
+          -Pcameraview.jxl=true -Pcameraview.libjxl.dir="$HOME/libjxl"
+          :camera-view-jxl:lintRelease
+          :camera-view-jxl:assembleRelease
+          :camera-view-jxl:generatePomFileForReleasePublication
+      # The size each ABI adds to an app, and the licence notices the AAR carries for them.
+      - name: Report each ABI's library and the licence notices
+        run: |
+          aar=camera-view-jxl/build/outputs/aar/camera-view-jxl-release.aar
+          unzip -l "$aar" 'jni/*' | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
+          unzip -l "$RUNNER_TEMP/classes.jar" 'META-INF/camera-view-jxl/*' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the add-on's device tests
+        run: >-
+          gradle --no-daemon --stacktrace
+          -Pcameraview.jxl=true -Pcameraview.libjxl.dir="$HOME/libjxl"
+          :camera-view-jxl:pixel6Api37DebugAndroidTest
+          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+      - name: Upload the add-on's reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jxl-addon-reports
+          if-no-files-found: ignore
+          path: |
+            camera-view-jxl/build/reports/**
+            camera-view-jxl/build/outputs/androidTest-results/**
+            camera-view-jxl/build/outputs/aar/*.aar
+            camera-view-jxl/build/publications/release/pom-default.xml
+
   managed-device:
     needs: verify
     # Emulator time is most of a run's cost, so the device suite runs only when asked for and

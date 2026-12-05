@@ -9,6 +9,8 @@ import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.VideoCompositorSettings;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
@@ -32,9 +34,11 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
+import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -476,9 +480,133 @@ public class VideoEditorTranslationTest {
                 }));
     }
 
+    @Test
+    public void aVoiceIsAnAudioProcessorOnTheRecording() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setVoice(CameraView.VOICE_PHONE)
+                .build());
+
+        ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
+        assertEquals(1, processors.size());
+        assertTrue(processors.get(0) instanceof VideoEditVoices.Phone);
+        assertTrue("the picture is untouched",
+                onlyItem(composition, 0).effects.videoEffects.isEmpty());
+    }
+
+    @Test
+    public void aPitchIsShiftedBeforeTheVoiceIsChanged() throws Exception {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setPitch(1.5f)
+                .setVoice(CameraView.VOICE_ROBOT)
+                .build());
+
+        ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
+        assertEquals(2, processors.size());
+        SonicAudioProcessor pitch = (SonicAudioProcessor) processors.get(0);
+        pitch.configure(new AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT));
+        assertTrue("Sonic has a pitch to shift", pitch.isActive());
+        assertEquals("and keeps the pace", 1_000_000, pitch.getPlayoutDuration(1_000_000));
+        assertTrue(processors.get(1) instanceof VideoEditVoices.Robot);
+    }
+
+    @Test
+    public void theRecordedVoiceNeedsNoProcessors() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setPitch(1f)
+                .setVoice(CameraView.VOICE_NONE)
+                .build());
+
+        assertTrue(onlyItem(composition, 0).effects.audioProcessors.isEmpty());
+    }
+
+    @Test
+    public void aVoiceChangesEveryClipBeforeItsCrossfade() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(0, 2_000)
+                .addClip(SECOND, 0, 2_000)
+                .setCrossfadeMs(500)
+                .setVoice(CameraView.VOICE_ECHO)
+                .build(), file -> 0);
+
+        ImmutableList<AudioProcessor> first =
+                composition.sequences.get(0).editedMediaItems.get(0).effects.audioProcessors;
+        ImmutableList<AudioProcessor> second =
+                composition.sequences.get(1).editedMediaItems.get(1).effects.audioProcessors;
+        for (ImmutableList<AudioProcessor> processors : ImmutableList.of(first, second)) {
+            assertEquals(2, processors.size());
+            assertTrue(processors.get(0) instanceof VideoEditVoices.Echo);
+            assertTrue("the echo fades with its clip", processors.get(1) instanceof VideoEditGain);
+        }
+        assertNotSame("each clip has an echo of its own", first.get(0), second.get(0));
+    }
+
+    @Test
+    public void aPitchGoesWithASpeedChange() throws Exception {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setSpeed(2f)
+                .setPitch(2f)
+                .build());
+
+        EditedMediaItem item = onlyItem(composition, 0);
+        assertEquals(2f, item.speedParameters.speedProvider.getSpeed(0), 0f);
+        assertTrue("the speed alone keeps the pitch", item.speedParameters.shouldMaintainPitch);
+        SonicAudioProcessor pitch = (SonicAudioProcessor) item.effects.audioProcessors.get(0);
+        pitch.configure(new AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT));
+        assertTrue(pitch.isActive());
+        assertEquals("the pitch keeps the new pace", 500_000, pitch.getPlayoutDuration(500_000));
+    }
+
+    @Test
+    public void aVoiceLeavesTheMusicAlone() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setBackgroundMusic(new File("/music/track.m4a"), 1f)
+                .setVoice(CameraView.VOICE_ROBOT)
+                .build());
+
+        assertTrue(onlyItem(composition, 0).effects.audioProcessors.get(0)
+                instanceof VideoEditVoices.Robot);
+        assertTrue(onlyItem(composition, 1).effects.audioProcessors.isEmpty());
+    }
+
     private static void assertGap(long durationUs, EditedMediaItem item) {
         assertNull("a gap has no media", item.mediaItem.localConfiguration);
         assertEquals(durationUs, item.durationUs);
+    }
+
+    /**
+     * Steadying runs first on each recording, joined clips too, with the clip's own file, start
+     * and speed, so the crop and the turn after it work on the steadied frame.
+     */
+    @Test
+    public void steadyingRunsFirstOnEachRecording() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 500, 1_500)
+                .setCrop(new RectF(0f, 0f, 0.5f, 0.25f))
+                .setSpeed(2f)
+                .setStabilized(true)
+                .build());
+
+        ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
+        assertEquals(2, items.size());
+        File[] files = {INPUT, SECOND};
+        long[] startsUs = {1_000_000, 500_000};
+        for (int i = 0; i < items.size(); i++) {
+            ImmutableList<Effect> effects = items.get(i).effects.videoEffects;
+            assertEquals(2, effects.size());
+            StabilizeEffect steadying = (StabilizeEffect) effects.get(0);
+            assertEquals(files[i], steadying.getFile());
+            assertEquals(startsUs[i], steadying.getStartUs());
+            assertEquals(2f, steadying.getSpeed(), 0f);
+            assertTrue(effects.get(1) instanceof Crop);
+        }
+
+        // Without it, nothing is steadied.
+        for (Effect effect : onlyItem(VideoEditor.toComposition(INPUT,
+                new VideoEdits.Builder().setRotationDegrees(90).build()), 0)
+                .effects.videoEffects) {
+            assertFalse(effect instanceof StabilizeEffect);
+        }
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {

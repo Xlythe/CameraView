@@ -49,6 +49,9 @@ public class ShadowFrameSurfaceTexture {
     /** What {@code getTransformMatrix} reports for the frame being consumed. */
     @NonNull private static float[] sTransform = identity();
 
+    /** What {@code getDataSpace} reports for the frame being consumed: 0, which says nothing. */
+    private static int sDataSpace;
+
     /** The texture this shadows. */
     @RealObject private SurfaceTexture mRealTexture;
 
@@ -71,6 +74,13 @@ public class ShadowFrameSurfaceTexture {
     public static void setFrameTimestamp(long timestampNanos) {
         synchronized (sLock) {
             sTimestampNanos = timestampNanos;
+        }
+    }
+
+    /** The dataspace every frame reports from now on, as {@code getDataSpace} gives it. */
+    public static void setFrameDataSpace(int dataSpace) {
+        synchronized (sLock) {
+            sDataSpace = dataSpace;
         }
     }
 
@@ -171,6 +181,7 @@ public class ShadowFrameSurfaceTexture {
             sListening.clear();
             sTimestampNanos = 0;
             sTransform = identity();
+            sDataSpace = 0;
         }
     }
 
@@ -198,6 +209,13 @@ public class ShadowFrameSurfaceTexture {
     protected void updateTexImage() {
         synchronized (sLock) {
             mUpdates++;
+        }
+    }
+
+    @Implementation(minSdk = 33)
+    protected int getDataSpace() {
+        synchronized (sLock) {
+            return sDataSpace;
         }
     }
 

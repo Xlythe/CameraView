@@ -29,6 +29,7 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.GestureDetector;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -44,15 +45,23 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.Px;
+import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 
 import com.xlythe.view.camera.HdrColorMode;
+import com.xlythe.view.camera.PlaybackKeys;
+import com.xlythe.view.camera.PlaybackSession;
 import com.xlythe.view.camera.R;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextSelectionView;
+import com.xlythe.view.camera.text.TranslatedText;
+import com.xlythe.view.camera.text.TranslatedTextView;
 
 import java.io.File;
 import java.io.IOException;
@@ -160,6 +169,18 @@ public class MediaView extends FrameLayout {
     /** How large the library's icons are drawn, as a fraction of the view's shorter side. */
     private static final float PLACEHOLDER_FRACTION = 0.25f;
 
+    /** What {@code android:scaleType}'s values stand for, in order, as ImageView reads them. */
+    private static final ImageView.ScaleType[] SCALE_TYPES = {
+            ImageView.ScaleType.MATRIX,
+            ImageView.ScaleType.FIT_XY,
+            ImageView.ScaleType.FIT_START,
+            ImageView.ScaleType.FIT_CENTER,
+            ImageView.ScaleType.FIT_END,
+            ImageView.ScaleType.CENTER,
+            ImageView.ScaleType.CENTER_CROP,
+            ImageView.ScaleType.CENTER_INSIDE,
+    };
+
     /** Posts the worker's results back to the main thread. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
@@ -194,6 +215,16 @@ public class MediaView extends FrameLayout {
 
     /** Whether turning the phone looks around a sphere. */
     private boolean mGyroscopeEnabled;
+
+    /** How pictures and videos are placed, as ImageView places a picture for the same type. */
+    @NonNull
+    private ImageView.ScaleType mScaleType = ImageView.ScaleType.FIT_CENTER;
+
+    /** Whether a video starts again from the beginning when it ends. */
+    private boolean mLooping;
+
+    /** How loud videos and sound play, from 0 to 1. */
+    private float mVolume = 1f;
 
     /** What stands for sound with no cover, or null for nothing. */
     @Nullable
@@ -243,12 +274,94 @@ public class MediaView extends FrameLayout {
     /** Whether the player is ready. */
     private boolean mPlayerPrepared;
 
+    /** Whether M has silenced the player. */
+    private boolean mMuted;
+
+    /**
+     * Holds the media keys of headsets and remotes from a recording's first play until the view
+     * lets go of it, or null before then and below API 21. Typed loosely so that older releases
+     * never load a class that names the API 21 session.
+     */
+    @Nullable
+    private Object mPlaybackSession;
+
+    /** Whether a recording playing here takes the media keys, as it does unless told not to. */
+    private boolean mPlaybackSessionEnabled = true;
+
+    /** What the keys and the media session work for sound and 360° video. */
+    private final PlaybackKeys.Player mPlayerKeys = new PlaybackKeys.Player() {
+        @Override
+        public boolean isPlaying() {
+            return MediaView.this.isPlaying();
+        }
+
+        @Override
+        public boolean play() {
+            return MediaView.this.play();
+        }
+
+        @Override
+        public boolean pause() {
+            return MediaView.this.pause();
+        }
+
+        @Override
+        public void seekBy(int deltaMillis) {
+            MediaPlayer player = mPlayer;
+            if (player == null || !mPlayerPrepared) {
+                return;
+            }
+            int target = Math.max(0, player.getCurrentPosition() + deltaMillis);
+            player.seekTo(mDuration > 0 ? Math.min(target, mDuration) : target);
+            updateProgress();
+        }
+
+        @Override
+        public void toggleMute() {
+            mMuted = !mMuted;
+            MediaPlayer player = mPlayer;
+            if (player != null) {
+                float volume = mMuted ? 0f : 1f;
+                player.setVolume(volume, volume);
+            }
+        }
+    };
+
     /** Where a motion photo's clip is drawn while it plays. */
     @Nullable
     private TextureView mClipView;
 
+    /** The clip's upright width and height, once read off the main thread; null until then. */
+    @Nullable
+    private int[] mClipSize;
+
     /** Whether a held motion photo is playing its clip. */
     private boolean mHolding;
+
+    /** Text the user can select in the picture, in its upright pixels, or null. */
+    @Nullable
+    private RecognizedText mRecognizedText;
+
+    /** Text drawn in place of what the picture says, in its upright pixels, or null. */
+    @Nullable
+    private TranslatedText mTranslatedText;
+
+    /** Lets the user select the picture's text, while it shows a picture with some. */
+    @Nullable
+    private TextSelectionView mTextSelection;
+
+    /** Draws the translated text over the picture, while it shows a picture with some. */
+    @Nullable
+    private TranslatedTextView mTranslation;
+
+    /** Whether the touch under way is the text selection's rather than the picture's. */
+    private boolean mTouchOnSelection;
+
+    /** Whether the rest of the touch under way goes nowhere, once a long press selected a word. */
+    private boolean mSwallowingTouch;
+
+    /** Reused to map the picture's upright pixels into this view. */
+    private final Matrix mPictureToView = new Matrix();
 
     /** Whether the window is held in HDR colour mode. */
     @Nullable
@@ -285,6 +398,9 @@ public class MediaView extends FrameLayout {
     public MediaView(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         setWillNotDraw(false);
+        // Focusable, so that a keyboard or a remote can reach the playback keys. Not in touch
+        // mode, where it would take focus from the app's own fields.
+        setFocusable(true);
         mGestures = new GestureDetector(context, new Gestures());
         mProgressHeight = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                 DEFAULT_PROGRESS_DP, getResources().getDisplayMetrics()));
@@ -303,6 +419,13 @@ public class MediaView extends FrameLayout {
                 mProgressVisible = a.getBoolean(R.styleable.MediaView_mediaProgressVisible,
                         true);
                 mGyroscopeEnabled = a.getBoolean(R.styleable.MediaView_gyroscopeEnabled, false);
+                mLooping = a.getBoolean(R.styleable.MediaView_mediaLooping, false);
+                mVolume = Math.max(0f, Math.min(1f,
+                        a.getFloat(R.styleable.MediaView_mediaVolume, 1f)));
+                int scaleType = a.getInt(R.styleable.MediaView_android_scaleType, -1);
+                if (scaleType >= 0 && scaleType < SCALE_TYPES.length) {
+                    setScaleType(SCALE_TYPES[scaleType]);
+                }
                 mProgressHeight = a.getDimensionPixelSize(
                         R.styleable.MediaView_mediaProgressHeight, mProgressHeight);
                 mProgressPaint.setColor(a.getColor(R.styleable.MediaView_mediaProgressColor,
@@ -360,10 +483,128 @@ public class MediaView extends FrameLayout {
         load(file == null ? null : ImageLocation.of(file));
     }
 
-    /** Shows a file behind a Uri, such as one in the gallery. */
+    /**
+     * Shows a file behind a Uri, such as one in the gallery.
+     *
+     * <p>A uri over the network, {@code rtsp}, {@code http} or {@code https}, is played as a video
+     * feed: an IP camera, an HLS playlist or a DASH manifest, as {@link VideoView#setUri} plays
+     * them. A feed can't be read ahead to tell what it is, so a picture over the network isn't
+     * shown.</p>
+     */
     @MainThread
     public void setUri(@Nullable Uri uri) {
         load(uri == null ? null : ImageLocation.of(uri));
+    }
+
+    /**
+     * Lets the user select and copy text in the picture shown, as a {@link TextSelectionView}
+     * does, wherever it is zoomed and panned to: long-press a word, drag the handles, and copy
+     * from the platform's toolbar. Give the text in the picture's own pixels, the right way up
+     * and at its full size, as {@link com.xlythe.view.camera.text.TextRecognizer#recognize}
+     * gives it for the picture decoded that way. Pictures and motion photos only; it is
+     * forgotten when another file is shown.
+     *
+     * @param text the text, or null for none
+     */
+    @MainThread
+    public void setRecognizedText(@Nullable RecognizedText text) {
+        mRecognizedText = text;
+        layTextOver();
+    }
+
+    /**
+     * Draws text in place of what the picture says, a translation say, wherever it is zoomed
+     * and panned to. Give it in the picture's own pixels, as for
+     * {@link #setRecognizedText}. Pictures and motion photos only; it is forgotten when another
+     * file is shown.
+     *
+     * @param text the text, or null for none
+     */
+    @MainThread
+    public void setTranslatedText(@Nullable TranslatedText text) {
+        mTranslatedText = text;
+        layTextOver();
+    }
+
+    /** The picture showing, which text can be laid over, or null. */
+    @Nullable
+    private LargeImageView textPicture() {
+        return (mType == PICTURE || mType == MOTION_PHOTO) && mContent instanceof LargeImageView
+                ? (LargeImageView) mContent : null;
+    }
+
+    /** Lays the text views over the picture, or takes away the ones it has nothing for. */
+    @MainThread
+    private void layTextOver() {
+        LargeImageView picture = textPicture();
+        TranslatedText translated = picture == null ? null : mTranslatedText;
+        RecognizedText recognized = picture == null ? null : mRecognizedText;
+        if (translated == null && mTranslation != null) {
+            removeView(mTranslation);
+            mTranslation = null;
+        } else if (translated != null && mTranslation == null) {
+            mTranslation = new TranslatedTextView(getContext());
+            mTranslation.setVisibility(INVISIBLE);
+            addView(mTranslation, indexOfChild(picture) + 1, new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (recognized == null && mTextSelection != null) {
+            mTextSelection.setText(null);
+            removeView(mTextSelection);
+            mTextSelection = null;
+            mTouchOnSelection = false;
+        } else if (recognized != null) {
+            if (mTextSelection == null) {
+                mTextSelection = new TextSelectionView(getContext());
+                mTextSelection.setVisibility(INVISIBLE);
+                View below = mTranslation != null ? mTranslation : picture;
+                addView(mTextSelection, indexOfChild(below) + 1, new LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            if (mTextSelection.getText() != recognized) {
+                mTextSelection.setText(recognized);
+            }
+        }
+        if (picture != null) {
+            picture.setOnPictureMovedListener(
+                    mTranslation != null || mTextSelection != null ? this::placeText : null);
+            placeText();
+        }
+    }
+
+    /** Puts the text where the picture is drawn now. */
+    @MainThread
+    private void placeText() {
+        LargeImageView picture = textPicture();
+        if (picture == null || !picture.getPictureToView(mPictureToView)) {
+            // Shown once the picture has been, so it never flashes up where the picture is not.
+            return;
+        }
+        TranslatedText translated = mTranslatedText;
+        if (mTranslation != null && translated != null) {
+            mTranslation.setText(translated.transform(mPictureToView));
+            mTranslation.setVisibility(VISIBLE);
+        }
+        if (mTextSelection != null) {
+            mTextSelection.setTextMatrix(mPictureToView);
+            mTextSelection.setVisibility(VISIBLE);
+        }
+    }
+
+    /** Takes the text views away, keeping the text for a picture shown again. */
+    @MainThread
+    private void removeTextViews() {
+        if (mTranslation != null) {
+            removeView(mTranslation);
+            mTranslation = null;
+        }
+        if (mTextSelection != null) {
+            mTextSelection.setText(null);
+            removeView(mTextSelection);
+            mTextSelection = null;
+        }
+        mTouchOnSelection = false;
     }
 
     /** Hears whether each file could be shown. */
@@ -406,6 +647,9 @@ public class MediaView extends FrameLayout {
         clearContent();
         mGeneration++;
         mLocation = location;
+        // Read from the picture that was showing, so it means nothing over the next one.
+        mRecognizedText = null;
+        mTranslatedText = null;
         mDetection = null;
         mType = UNKNOWN;
         mReported = false;
@@ -414,6 +658,13 @@ public class MediaView extends FrameLayout {
             return;
         }
         final int generation = mGeneration;
+        if (!location.isFile() && VideoView.isNetworkUri(location.uri())) {
+            // A feed has nothing to read ahead of the player, and an RTSP camera nothing the
+            // detector could open at all, so it is a video, played as VideoView plays feeds.
+            onDetected(generation, new MediaDetector.Detection(VIDEO, false, null, null,
+                    new float[] {0, 0, 1, 1}, null));
+            return;
+        }
         final Context context = getContext().getApplicationContext();
         mExecutor.execute(() -> {
             MediaDetector.Detection detection;
@@ -462,6 +713,7 @@ public class MediaView extends FrameLayout {
             case PICTURE:
             case MOTION_PHOTO:
                 showPicture(new LargeImageView(getContext()), location);
+                layTextOver();
                 break;
             case PANORAMA:
                 showPicture(new PanoramaView(getContext()), location);
@@ -486,6 +738,7 @@ public class MediaView extends FrameLayout {
                 break;
             case ANIMATION: {
                 AnimationView animation = new AnimationView(getContext(), mAnimationExecutor);
+                animation.setScaleType(mScaleType);
                 animation.setImageLoadListener(imageListener());
                 setContent(animation);
                 animation.setLocation(location);
@@ -500,6 +753,7 @@ public class MediaView extends FrameLayout {
 
     @MainThread
     private void showPicture(@NonNull LargeImageView view, @NonNull ImageLocation location) {
+        view.setScaleType(mScaleType);
         view.setImageLoadListener(imageListener());
         setContent(view);
         if (location.isFile()) {
@@ -542,7 +796,10 @@ public class MediaView extends FrameLayout {
     @MainThread
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
-        video.setFitsInside(true);
+        video.setScaleType(mScaleType);
+        video.setShouldLoop(mLooping);
+        // Keys are this view's to hear, and it passes them on, so focus stays here.
+        video.setFocusable(false);
         // Taps are this view's to decide, so the video does not play or pause on its own.
         video.setClickable(true);
         ViewCompat.setImportantForAccessibility(video,
@@ -552,8 +809,8 @@ public class MediaView extends FrameLayout {
             @Override
             public void onPrepared() {
                 if (generation == mGeneration) {
-                    MediaPlayer player = video.getMediaPlayer();
-                    mDuration = safeDuration(player);
+                    video.setVolume(mVolume);
+                    mDuration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                     reportLoaded();
                     invalidate();
                 }
@@ -624,7 +881,7 @@ public class MediaView extends FrameLayout {
                     detection.coverArt.length);
         }
         if (cover != null) {
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setScaleType(mScaleType);
             image.setImageBitmap(cover);
         } else {
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -647,6 +904,7 @@ public class MediaView extends FrameLayout {
     private void clearContent() {
         stopClip();
         releasePlayer();
+        removeTextViews();
         if (mContent != null) {
             if (mContent instanceof PhotosphereView) {
                 ((PhotosphereView) mContent).clearVideo();
@@ -776,6 +1034,7 @@ public class MediaView extends FrameLayout {
                     return;
                 }
                 mPlayerPrepared = true;
+                prepared.setVolume(mVolume, mVolume);
                 mDuration = safeDuration(prepared);
                 if (report) {
                     reportLoaded();
@@ -856,6 +1115,90 @@ public class MediaView extends FrameLayout {
         if (player != null) {
             player.release();
         }
+        releasePlaybackSession();
+    }
+
+    /**
+     * Answers the playback keys while the view has focus, as {@link VideoView} does: Space or K
+     * plays and pauses, J and L skip ten seconds back and forward, the left and right arrows five,
+     * M mutes, and the media keys do what they say. Headsets and remotes reach a playing video or
+     * recording through a media session, focused or not.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (mContent instanceof VideoView) {
+            return mContent.onKeyDown(keyCode, event);
+        }
+        if (mPlayer != null && PlaybackKeys.onKeyDown(keyCode, event, mPlayerKeys)) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (mContent instanceof VideoView) {
+            return mContent.onKeyUp(keyCode, event);
+        }
+        if (mPlayer != null && PlaybackKeys.onKeyUp(keyCode)) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    /**
+     * Whether a recording playing here takes the media keys. A camera showing its own recording
+     * for confirmation keeps them for its shutter instead.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setPlaybackSessionEnabled(boolean enabled) {
+        mPlaybackSessionEnabled = enabled;
+        if (!enabled) {
+            releasePlaybackSession();
+        }
+    }
+
+    /** Tells the media session whether a recording plays, making one at the first play. */
+    @MainThread
+    private void updatePlaybackSession(boolean playing) {
+        if (Build.VERSION.SDK_INT < 21 || !mPlaybackSessionEnabled) {
+            return;
+        }
+        if (mPlaybackSession == null) {
+            if (!playing) {
+                return;
+            }
+            mPlaybackSession = PlaybackSession.create(getContext(), mPlayerKeys);
+        }
+        if (mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).setPlaying(playing);
+        }
+    }
+
+    /** Gives the media keys back. */
+    @MainThread
+    private void releasePlaybackSession() {
+        if (Build.VERSION.SDK_INT >= 21 && mPlaybackSession != null) {
+            ((PlaybackSession) mPlaybackSession).release();
+        }
+        mPlaybackSession = null;
+    }
+
+    /** The media session of a playing recording, or null before its first play. */
+    @VisibleForTesting
+    @Nullable
+    @RequiresApi(21)
+    PlaybackSession getPlaybackSession() {
+        return (PlaybackSession) mPlaybackSession;
+    }
+
+    /** Whether M has silenced a recording, for a test to read. */
+    @VisibleForTesting
+    boolean isMuted() {
+        return mMuted;
     }
 
     /** Whether a video or recording is playing. */
@@ -895,6 +1238,7 @@ public class MediaView extends FrameLayout {
         }
         mPlayer.start();
         startProgress();
+        updatePlaybackSession(true);
         return true;
     }
 
@@ -916,6 +1260,7 @@ public class MediaView extends FrameLayout {
         }
         mPlayer.pause();
         updateProgress();
+        updatePlaybackSession(false);
         return true;
     }
 
@@ -958,11 +1303,18 @@ public class MediaView extends FrameLayout {
             @Override
             public void onSurfaceTextureUpdated(@NonNull SurfaceTexture texture) {}
         });
+        // Laid out after the still, so it is placed over where the still now is.
+        clip.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop,
+                oldRight, oldBottom) -> {
+            if (clip == mClipView) {
+                placeClip();
+            }
+        });
         addView(clip, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** Turns and fits the clip over the still, as the still is fitted. */
+    /** Reads the clip's size, then places it over the still as the still is placed. */
     @MainThread
     private void fitClip(@NonNull final TextureView clip, @NonNull final ImageLocation location,
             final long offset, final long length) {
@@ -973,15 +1325,62 @@ public class MediaView extends FrameLayout {
                 if (size == null || clip != mClipView) {
                     return;
                 }
-                RectF whole = new RectF(0, 0, size[0], size[1]);
-                clip.setTransform(TransformMath.asTextureTransform(TransformMath.centerInside(
-                        whole, size[2], false, clip.getWidth(), clip.getHeight()), size[0],
-                        size[1], clip.getWidth(), clip.getHeight()));
+                mClipSize = size;
+                placeClip();
             });
         });
     }
 
-    /** A clip's width, height and rotation, or null if they cannot be read. */
+    /** Places the clip showing over its still, once its size is known. */
+    @MainThread
+    private void placeClip() {
+        TextureView clip = mClipView;
+        int[] size = mClipSize;
+        if (clip == null || size == null) {
+            return;
+        }
+        LargeImageView still = mContent instanceof LargeImageView
+                ? (LargeImageView) mContent : null;
+        clip.setTransform(clipTransform(size[0], size[1], clip.getWidth(), clip.getHeight(),
+                mScaleType, still == null ? null : still.getUprightSize(),
+                still == null ? null : still.getShownBounds()));
+    }
+
+    /**
+     * The TextureView transform that places a motion photo's clip. It plays over its still
+     * wherever the still shows, as the scale type placed it or as far as it was zoomed: fitted
+     * inside the still's pixels, then moved and stretched with them. A clip the still's shape,
+     * as a camera records one, covers it exactly, whatever their resolutions. Placing the clip by
+     * its own size instead would shrink it under the still for CENTER, CENTER_INSIDE and MATRIX,
+     * which place a picture by its pixels.
+     *
+     * @param stillSize the still's upright width and height, or null while it has not opened,
+     *     when the clip is placed by the scale type alone
+     * @param still where the still shows in the view, or null while it has not opened
+     */
+    @VisibleForTesting
+    @NonNull
+    static Matrix clipTransform(int clipWidth, int clipHeight, int viewWidth, int viewHeight,
+            @NonNull ImageView.ScaleType scaleType, @Nullable int[] stillSize,
+            @Nullable RectF still) {
+        Matrix placed;
+        if (stillSize == null || still == null || still.isEmpty()) {
+            placed = TransformMath.scaleType(scaleType, clipWidth, clipHeight, viewWidth,
+                    viewHeight);
+        } else {
+            RectF stillPixels = new RectF(0, 0, stillSize[0], stillSize[1]);
+            placed = new Matrix();
+            placed.setRectToRect(new RectF(0, 0, clipWidth, clipHeight), stillPixels,
+                    Matrix.ScaleToFit.CENTER);
+            Matrix shown = new Matrix();
+            shown.setRectToRect(stillPixels, still, Matrix.ScaleToFit.FILL);
+            placed.postConcat(shown);
+        }
+        return TransformMath.asTextureTransform(placed, clipWidth, clipHeight, viewWidth,
+                viewHeight);
+    }
+
+    /** A clip's upright width and height, or null if they cannot be read. */
     @WorkerThread
     @Nullable
     private static int[] clipSize(@NonNull Context context, @NonNull ImageLocation location,
@@ -998,7 +1397,7 @@ public class MediaView extends FrameLayout {
             // The decoder turns the frames itself, so what arrives is already upright.
             boolean turned = rotation == 90 || rotation == 270;
             return width > 0 && height > 0 ? new int[] {turned ? height : width,
-                    turned ? width : height, 0} : null;
+                    turned ? width : height} : null;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to read the clip of " + location, e);
             return null;
@@ -1033,6 +1432,7 @@ public class MediaView extends FrameLayout {
             removeView(mClipView);
             mClipView = null;
         }
+        mClipSize = null;
         mPosition = 0;
         mDuration = 0;
         invalidate();
@@ -1051,8 +1451,62 @@ public class MediaView extends FrameLayout {
             // The still stays where it was while its clip plays.
             return true;
         }
+        TextSelectionView selection = mTextSelection;
+        View content = mContent;
+        if (selection != null && selection.getVisibility() == VISIBLE && content != null) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                mSwallowingTouch = false;
+                mTouchOnSelection = selection.claimsTouchAt(event.getX() - selection.getLeft(),
+                        event.getY() - selection.getTop());
+            }
+            // A touch on the selection is the selection's. Every other one zooms and pans the
+            // picture, even over a word, and a long press on a word selects it.
+            boolean handled = mSwallowingTouch
+                    || dispatchToChild(mTouchOnSelection ? selection : content, event);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mTouchOnSelection = false;
+                mSwallowingTouch = false;
+            }
+            return handled || action == MotionEvent.ACTION_DOWN;
+        }
         boolean handled = super.dispatchTouchEvent(event);
         return handled || action == MotionEvent.ACTION_DOWN;
+    }
+
+    /** Hands a touch to one child, in its own coordinates. */
+    private boolean dispatchToChild(@NonNull View child, @NonNull MotionEvent event) {
+        MotionEvent local = MotionEvent.obtain(event);
+        local.offsetLocation(getScrollX() - child.getLeft(), getScrollY() - child.getTop());
+        boolean handled = child.dispatchTouchEvent(local);
+        local.recycle();
+        return handled;
+    }
+
+    /**
+     * Selects the word under a long press, if there is one, and hands the rest of the touch to
+     * the selection rather than the picture.
+     *
+     * @return whether a word was selected
+     */
+    private boolean selectWordUnder(@NonNull MotionEvent event) {
+        TextSelectionView selection = mTextSelection;
+        View content = mContent;
+        if (selection == null || selection.getVisibility() != VISIBLE || content == null
+                || mTouchOnSelection || mSwallowingTouch) {
+            return false;
+        }
+        if (!selection.selectWordIfAt(event.getX() - selection.getLeft(),
+                event.getY() - selection.getTop())) {
+            return false;
+        }
+        // What the picture was doing with the finger stops there.
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        dispatchToChild(content, cancel);
+        cancel.recycle();
+        // The rest of the touch goes nowhere: the selection never saw it begin.
+        mSwallowingTouch = true;
+        return true;
     }
 
     /** A tap: plays or pauses, where tapping does. */
@@ -1096,11 +1550,19 @@ public class MediaView extends FrameLayout {
 
         @Override
         public void onLongPress(@NonNull MotionEvent event) {
+            if (selectWordUnder(event)) {
+                return;
+            }
             if (mType == MOTION_PHOTO && mHoldToPlay) {
                 // What the still was doing with the finger stops there.
                 MotionEvent cancel = MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
-                MediaView.super.dispatchTouchEvent(cancel);
+                if (mTextSelection != null && mContent != null) {
+                    // Touches go straight to the picture while there is text over it.
+                    dispatchToChild(mContent, cancel);
+                } else {
+                    MediaView.super.dispatchTouchEvent(cancel);
+                }
                 cancel.recycle();
                 startClip();
             }
@@ -1127,10 +1589,10 @@ public class MediaView extends FrameLayout {
                 if (!video.isPrepared()) {
                     return;
                 }
-                MediaPlayer player = video.getMediaPlayer();
                 if (video.isPlaying() || duration > 0) {
-                    position = player.getCurrentPosition();
-                    duration = player.getDuration();
+                    // Whichever player plays it: the platform's, or media3's for a feed.
+                    position = (int) Math.min(Integer.MAX_VALUE, video.getPositionMillis());
+                    duration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                 }
             } else if (mPlayer != null && mPlayerPrepared) {
                 position = mPlayer.getCurrentPosition();
@@ -1337,6 +1799,80 @@ public class MediaView extends FrameLayout {
         return mGyroscopeEnabled;
     }
 
+    /**
+     * Places pictures and videos where {@link ImageView} places a picture of the same size for
+     * each scale type. {@link ImageView.ScaleType#FIT_CENTER}, the default, shows all of each in
+     * the middle; {@link ImageView.ScaleType#CENTER_CROP} fills the view, cropping evenly what
+     * overflows, as a camera preview or a thumbnail does; {@link ImageView.ScaleType#MATRIX}
+     * leaves each unscaled in the top left corner, as an ImageView with no matrix set does.
+     * Pictures, motion photos and their clips, videos, animated pictures and the covers of
+     * recordings are all placed alike.
+     *
+     * <p>A picture can be pinched out from where it opens until all of it shows, unless it
+     * opens smaller than that. A panorama still opens filling the view from top to bottom to pan
+     * along, and a photo sphere or 360&deg; video still fills the view to look around. What
+     * shows already is placed again. The {@code android:scaleType} attribute sets it too.</p>
+     */
+    @MainThread
+    public void setScaleType(@NonNull ImageView.ScaleType scaleType) {
+        mScaleType = scaleType;
+        if (mContent instanceof LargeImageView) {
+            ((LargeImageView) mContent).setScaleType(scaleType);
+        } else if (mContent instanceof VideoView) {
+            ((VideoView) mContent).setScaleType(scaleType);
+        } else if (mContent instanceof AnimationView) {
+            ((AnimationView) mContent).setScaleType(scaleType);
+        } else if (mContent instanceof ImageView && mDetection != null
+                && mDetection.coverArt != null) {
+            ((ImageView) mContent).setScaleType(scaleType);
+        }
+        placeClip();
+    }
+
+    /** How pictures and videos are placed. See {@link #setScaleType}. */
+    @MainThread
+    @NonNull
+    public ImageView.ScaleType getScaleType() {
+        return mScaleType;
+    }
+
+    /**
+     * Plays videos round from the beginning each time they end. Off by default; the
+     * {@code mediaLooping} attribute sets it too.
+     */
+    @MainThread
+    public void setLooping(boolean looping) {
+        mLooping = looping;
+        if (mContent instanceof VideoView) {
+            ((VideoView) mContent).setShouldLoop(looping);
+        }
+    }
+
+    @MainThread
+    public boolean isLooping() {
+        return mLooping;
+    }
+
+    /**
+     * How loud videos and sound play, from 0 for silent to 1, the default, for as loud as the
+     * media volume allows. The {@code mediaVolume} attribute sets it too.
+     */
+    @MainThread
+    public void setVolume(float volume) {
+        mVolume = Math.max(0f, Math.min(1f, volume));
+        if (mContent instanceof VideoView && mReported && !mFailed) {
+            // Reported means prepared, and only a prepared player takes a volume.
+            ((VideoView) mContent).setVolume(mVolume);
+        } else if (mPlayer != null && mPlayerPrepared) {
+            mPlayer.setVolume(mVolume, mVolume);
+        }
+    }
+
+    @MainThread
+    public float getVolume() {
+        return mVolume;
+    }
+
     @VisibleForTesting
     void setExecutor(@NonNull Executor executor) {
         mExecutor = executor;
@@ -1369,6 +1905,7 @@ public class MediaView extends FrameLayout {
             // Playback stops with the view; it prepares again when shown again.
             pause();
         }
+        releasePlaybackSession();
         holdHdr(false);
         removeCallbacks(mProgressStep);
         super.onDetachedFromWindow();
