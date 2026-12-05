@@ -29,8 +29,8 @@ import android.view.Surface;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
-import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -148,6 +148,18 @@ class VideoSession extends PictureSession {
     /** Whether this session was built to carry a stream beside the recording. */
     boolean carriesStream() {
         return mStreamSurface != null;
+    }
+
+    /** A recording keeps the lens's shifts beside the gyroscope, so it always asks for them. */
+    @Override
+    boolean asksForOisData() {
+        return true;
+    }
+
+    @Override
+    boolean feedsFrameStream() {
+        return mStreamSurface != null
+                && mStreamSurface.mSurfaceProvider instanceof FrameStream.FrameSurfaceProvider;
     }
 
     /**
@@ -333,6 +345,7 @@ class VideoSession extends PictureSession {
         // A recording's frames are shown at 30 a second, so none is exposed for longer.
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
@@ -370,6 +383,7 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
@@ -427,9 +441,6 @@ class VideoSession extends PictureSession {
                 Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
                 if (skew != null) {
                     getModule().onFrameReadout(skew);
-                }
-                if (Build.VERSION.SDK_INT >= 28) {
-                    LensShifts.report(getModule(), result);
                 }
                 if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;

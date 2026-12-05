@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import android.app.Activity;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.ActionMode;
@@ -68,6 +69,42 @@ public class TextSelectionViewTest {
 
         assertEquals("world", view.getSelectedText());
         assertEquals("world", selections.get(selections.size() - 1));
+    }
+
+    /**
+     * Text that moves with a zoomed picture keeps what is selected, and is touched where it is
+     * drawn now.
+     */
+    @Test
+    public void movedTextKeepsItsSelection() {
+        assertTrue(view.selectWordIfAt(85, 10));
+        assertEquals("world", view.getSelectedText());
+
+        Matrix zoomed = new Matrix();
+        zoomed.setScale(2f, 2f);
+        zoomed.postTranslate(10f, 20f);
+        view.setTextMatrix(zoomed);
+
+        assertEquals("the selection outlived the zoom", "world", view.getSelectedText());
+        assertTrue("a tap where the selection now is is the selection's",
+                view.claimsTouchAt(180, 40));
+        assertEquals("the text given stays as it was given", TextSelectionTest.sample(),
+                view.getText());
+
+        view.clearSelection();
+        assertTrue("where Hello is now", view.selectWordIfAt(60, 40));
+        assertEquals("Hello", view.getSelectedText());
+        view.clearSelection();
+        assertTrue("where world is now", view.selectWordIfAt(180, 40));
+        assertEquals("world", view.getSelectedText());
+    }
+
+    /** With nothing selected, a touch even on a word is left to a view that zooms. */
+    @Test
+    public void nothingSelectedClaimsNoTouch() {
+        assertFalse(view.claimsTouchAt(85, 10));
+        assertFalse("nothing there", view.selectWordIfAt(300, 300));
+        assertEquals("", view.getSelectedText());
     }
 
     /** Away from every word, with nothing selected, a touch goes through to the preview. */

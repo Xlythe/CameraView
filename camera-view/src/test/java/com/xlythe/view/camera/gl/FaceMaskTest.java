@@ -22,6 +22,7 @@ import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -371,6 +372,122 @@ public class FaceMaskTest {
         ShadowRecordingGles20.reset();
         mask.onDrawFrame(frame);
         assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    /**
+     * A prop is drawn into a framebuffer of the frame's size with a 16-bit depth buffer: the
+     * face's depth first, colour off, then the prop through the same pose, depth-tested so the
+     * face hides it. The framebuffer's colour is then laid over the frame where it was bound.
+     */
+    @Test
+    public void aPropIsDrawnBehindTheFaceThenLaidOverTheFrame() {
+        ShadowRecordingGles20.bindFramebufferForTest(77);
+        mask.setDurationScale(0f);
+        mask.setProp(prop());
+        mask.onRendererStarted();
+        mask.setFaces(posed());
+
+        assertTrue(mask.onDrawFrame(frame));
+
+        assertEquals("one depth buffer", Collections.singletonList(GLES20.GL_DEPTH_COMPONENT16),
+                new ArrayList<>(ShadowRecordingGles20.renderbufferFormats().values()));
+        List<ShadowRecordingGles20.ElementDraw> draws = ShadowRecordingGles20.elementDraws();
+        assertEquals("the mask's mesh, the face's depth and the prop", 3, draws.size());
+        ShadowRecordingGles20.ElementDraw mesh = draws.get(0);
+        ShadowRecordingGles20.ElementDraw face = draws.get(1);
+        ShadowRecordingGles20.ElementDraw prop = draws.get(2);
+        assertEquals("the mask draws over the frame itself", 77, mesh.framebuffer);
+        assertFalse(mesh.depthTest);
+        assertTrue("the face writes depth", face.depthTest);
+        assertFalse("and no colour", face.colorWritten);
+        assertTrue(face.framebuffer != 77);
+        assertEquals("the canonical face's two triangles", 6, face.indices.length);
+        assertTrue("the prop is depth-tested", prop.depthTest);
+        assertTrue(prop.colorWritten);
+        assertEquals(face.framebuffer, prop.framebuffer);
+        assertArrayEquals("through the same pose", face.matrix, prop.matrix, 0f);
+        assertArrayEquals(FacePropGeometry.faceToClip(FacePropTest.straightAhead(), posed(),
+                1080, 1920, 1f), prop.matrix, 1e-5f);
+
+        List<ShadowRecordingGles20.Draw> laid = ShadowRecordingGles20.draws();
+        ShadowRecordingGles20.Draw over = laid.get(laid.size() - 1);
+        assertEquals("the props go over the frame where it was bound", 77, over.framebuffer);
+        assertArrayEquals(new int[] {0, 0, 1080, 1920}, over.viewport);
+        assertFalse("nothing is left depth-testing", ShadowRecordingGles20.isDepthTesting());
+        assertFalse(ShadowRecordingGles20.isBlending());
+    }
+
+    /** A face without a pose, or a mask without a prop, makes no framebuffer. */
+    @Test
+    public void withoutAPoseOrAPropNoFramebufferIsMade() {
+        mask.setDurationScale(0f);
+        mask.setProp(prop());
+        mask.onRendererStarted();
+        mask.setFaces(FaceMeshFixtures.tracked(FaceMeshFixtures.face(1f), 360, 640, false,
+                5_000L));
+        mask.onDrawFrame(frame);
+        assertEquals(1, ShadowRecordingGles20.elementDraws().size());
+        assertTrue(ShadowRecordingGles20.renderbufferFormats().isEmpty());
+
+        mask.setProp(null);
+        mask.setFaces(posed());
+        mask.onDrawFrame(frame);
+        assertEquals(2, ShadowRecordingGles20.elementDraws().size());
+        assertTrue(ShadowRecordingGles20.renderbufferFormats().isEmpty());
+        assertNull(mask.getProp());
+    }
+
+    /** A stopped renderer lets the framebuffer and its depth buffer go; a new size remakes them. */
+    @Test
+    public void theFramebufferFollowsTheFrameAndGoesWithTheRenderer() {
+        mask.setDurationScale(0f);
+        mask.setProp(prop());
+        mask.onRendererStarted();
+        mask.setFaces(posed());
+        mask.onDrawFrame(frame);
+        int depth = ShadowRecordingGles20.renderbufferFormats().keySet().iterator().next();
+        int framebuffer = ShadowRecordingGles20.elementDraws().get(1).framebuffer;
+
+        frame.set(CAMERA_TEXTURE, GlMath.identity(), 720, 1280, 5_000L,
+                new int[] {0, 0, 720, 1280});
+        mask.onDrawFrame(frame);
+        assertTrue("a new size remakes it", ShadowRecordingGles20.isFramebufferDeleted(
+                framebuffer));
+        assertTrue(ShadowRecordingGles20.isRenderbufferDeleted(depth));
+
+        int remade = ShadowRecordingGles20.elementDraws().get(4).framebuffer;
+        mask.onRendererStopped();
+        assertTrue(ShadowRecordingGles20.isFramebufferDeleted(remade));
+    }
+
+    /** A framebuffer the driver won't complete leaves the prop off and the mask drawing. */
+    @Test
+    public void anIncompleteFramebufferLeavesThePropOff() {
+        ShadowRecordingGles20.setFramebufferStatus(GLES20.GL_FRAMEBUFFER_UNSUPPORTED);
+        mask.setDurationScale(0f);
+        mask.setProp(prop());
+        mask.onRendererStarted();
+        mask.setFaces(posed());
+
+        assertTrue(mask.onDrawFrame(frame));
+
+        assertEquals("the mask alone", 1, ShadowRecordingGles20.elementDraws().size());
+        assertFalse(ShadowRecordingGles20.isDepthTesting());
+    }
+
+    /** A triangle of a prop, painted with an 8x8 texture. */
+    private static FaceProp prop() {
+        return new FaceProp(new float[] {-2, 0, 3, 2, 0, 3, 0, 2, 3},
+                new float[] {0, 1, 1, 1, 0.5f, 0}, new short[] {0, 1, 2},
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
+    }
+
+    /** One face at the frame's moment, looking straight at the camera from half a metre. */
+    private static TrackedFaces posed() {
+        return new TrackedFaces(FaceMeshFixtures.topology(),
+                Collections.singletonList(FaceMeshFixtures.face(1f)), null,
+                Collections.singletonList(FacePropTest.straightAhead()), 360, 640, false,
+                5_000L);
     }
 
     /** One face found at the frame's own moment, making these expressions. */

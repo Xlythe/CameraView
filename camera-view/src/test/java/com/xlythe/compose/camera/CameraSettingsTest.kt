@@ -75,6 +75,7 @@ class CameraSettingsTest {
     }
 
     /** Every setting survives the activity being recreated, and the first values are set once. */
+    @Suppress("DEPRECATION")
     @Test
     fun theSettingsSurviveRecreation() {
         val restoration = StateRestorationTester(compose)
@@ -104,6 +105,7 @@ class CameraSettingsTest {
             pictureFormat = PictureFormat.RAW_JPEG
             dynamicRange = DynamicRange.HDR
             extension = Extension.NIGHT
+            photoMode = PhotoMode.HDR
             pictureQuality = 80
             stabilizationEnabled = true
             lowLightBoostEnabled = true
@@ -140,6 +142,9 @@ class CameraSettingsTest {
             videoCodec = VideoCodec.HEVC
             videoBitRate = 20_000_000
             timecodeEnabled = true
+            focusDistance = 2.5f
+            focusPeakingEnabled = true
+            focusPeakingColor = Color(0xFFFF00FF)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -164,6 +169,7 @@ class CameraSettingsTest {
         assertEquals(PictureFormat.RAW_JPEG, after.pictureFormat)
         assertEquals(DynamicRange.HDR, after.dynamicRange)
         assertEquals(Extension.NIGHT, after.extension)
+        assertEquals(PhotoMode.HDR, after.photoMode)
         assertEquals(80, after.pictureQuality)
         assertEquals(true, after.stabilizationEnabled)
         assertEquals(true, after.lowLightBoostEnabled)
@@ -190,6 +196,9 @@ class CameraSettingsTest {
         assertEquals(VideoCodec.HEVC, after.videoCodec)
         assertEquals(20_000_000, after.videoBitRate)
         assertEquals(true, after.timecodeEnabled)
+        assertEquals(2.5f, after.focusDistance)
+        assertEquals(true, after.focusPeakingEnabled)
+        assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
@@ -328,6 +337,24 @@ class CameraSettingsTest {
         assertFalse(requireCameraView().isFocusLocked)
     }
 
+    /** The aspect ratio, added after the other settings, is saved by name and reaches the view. */
+    @Test
+    fun theAspectRatioSurvivesRestorationAndReachesTheCamera() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent {
+            settings = rememberCameraSettings()
+            Camera(settings = settings!!)
+        }
+        settings!!.aspectRatio = AspectRatio.RATIO_4_3
+        compose.waitForIdle()
+        assertEquals(CameraView.AspectRatio.RATIO_4_3, requireCameraView().aspectRatio)
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(AspectRatio.RATIO_4_3, settings!!.aspectRatio)
+    }
+
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
     @Test
     fun unsetSettingsStayUnset() {
@@ -352,6 +379,9 @@ class CameraSettingsTest {
         assertEquals(VideoCodec.AUTO, settings!!.videoCodec)
         assertEquals("the camera's own bit rate", 0, settings!!.videoBitRate)
         assertFalse("no timecode unless asked for", settings!!.timecodeEnabled)
+        assertNull(settings!!.focusDistance)
+        assertEquals("the theme's colour unless asked for", Color.Unspecified,
+            settings!!.focusPeakingColor)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
@@ -511,6 +541,88 @@ class CameraSettingsTest {
         assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
         assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
         assertFalse(requireCameraView().isTimecodeEnabled)
+    }
+
+    /**
+     * The photo mode in the settings reaches the camera. The deprecated extension asks for its
+     * mode through the camera's own processing, and a photo mode takes its place.
+     */
+    @Suppress("DEPRECATION")
+    @Test
+    fun thePhotoModeReachesTheCamera() {
+        val settings = CameraSettings().apply { photoMode = PhotoMode.NIGHT }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NIGHT, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.BOKEH
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, requireCameraView().photoMode)
+        assertEquals(CameraView.Extension.BOKEH, requireCameraView().extension)
+
+        settings.photoMode = PhotoMode.HDR
+        compose.waitForIdle()
+        assertEquals("a photo mode takes the extension's place",
+                CameraView.PhotoMode.HDR, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.NONE
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NONE, requireCameraView().photoMode)
+    }
+
+    /**
+     * The peaking colour in the settings reaches the overlay that marks the edges, and unset
+     * gives it the theme's back. The view has no public colour setter: the settings reach it
+     * through the library's own call.
+     */
+    @Test
+    fun theFocusPeakingColorReachesTheOverlay() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val themeColor = peakingColor()
+
+        settings.focusPeakingColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+        assertEquals(0xFF00FF00.toInt(), peakingColor())
+
+        settings.focusPeakingColor = Color.Unspecified
+        compose.waitForIdle()
+        assertEquals(themeColor, peakingColor())
+    }
+
+    /** The colour the focus peaking overlay marks edges in, read from the overlay itself. */
+    private fun peakingColor(): Int {
+        val view = requireCameraView()
+        val peaking = (0 until view.childCount).map { view.getChildAt(it) }
+            .first { it.javaClass.simpleName == "FocusPeaking" }
+        val getter = peaking.javaClass.getDeclaredMethod("getColor")
+        getter.isAccessible = true
+        return getter.invoke(peaking) as Int
+    }
+
+    /** The focus distance and peaking reach the camera, and null hands focus back to it. */
+    @Test
+    fun theFocusReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+        assertFalse(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = 3f
+        settings.focusPeakingEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().focusDistance)
+        assertTrue(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

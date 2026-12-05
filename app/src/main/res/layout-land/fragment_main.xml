@@ -86,6 +86,18 @@
                 android:layout_marginTop="72dp"
                 android:orientation="vertical">
 
+                <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/aspect_ratio"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/aspect_ratio_description"
+                    android:text="@string/aspect_ratio_auto"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
                 <!-- The next recording's frame rate, codec, bit rate and timecode, in a menu -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/video_format"
@@ -210,7 +222,51 @@
 
             </LinearLayout>
 
+            <!-- Manual focus, shown by MainFragment where the lens can be told where to focus -->
+            <LinearLayout
+                android:id="@+id/focus_control"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="120dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <!-- Focuses by hand, with peaking marking what is in focus -->
+                <CheckBox
+                    android:id="@+id/manual_focus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="#FFFFFF"
+                    android:text="@string/manual_focus"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <!-- From infinity at the left to the closest the lens focuses at the right -->
+                <SeekBar
+                    android:id="@+id/focus_slider"
+                    android:layout_width="200dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/focus_distance_description"
+                    android:max="100"
+                    android:visibility="gone" />
+
+            </LinearLayout>
+
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
+            <!-- Photo modes, filled in by MainFragment with the ones the camera has -->
+            <LinearLayout
+                android:id="@+id/photo_modes"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/photo_mode_row_background"
+                android:orientation="horizontal"
+                android:paddingHorizontal="4dp"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/exposure_control"
                 android:layout_width="wrap_content"

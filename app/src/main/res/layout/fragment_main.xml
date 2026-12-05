@@ -46,6 +46,19 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Photo modes, filled in by MainFragment with the ones the camera has -->
+        <LinearLayout
+            android:id="@+id/photo_modes"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:layout_centerHorizontal="true"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/photo_mode_row_background"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp"
+            android:visibility="gone" />
+
         <!-- RAW, shown by MainFragment where the camera can write a DNG beside the JPEG -->
         <CheckBox
             android:id="@+id/raw"
@@ -80,6 +93,51 @@
                 app:cornerRadius="20dp"
                 tools:text="1x" />
 
+            <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/exposure_tool"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/exposure_tool_off"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
+            <!-- The histogram or waveform CameraView reports, drawn by the sample -->
+            <com.xlythe.sample.camera.ScopeView
+                android:id="@+id/scope"
+                android:layout_width="160dp"
+                android:layout_height="96dp"
+                android:layout_marginTop="4dp"
+                android:visibility="gone" />
+
+            <!-- The next recording's frame rate, codec, bit rate and timecode, in a menu -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/video_format"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:contentDescription="@string/video_format_description"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
+            <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/aspect_ratio"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:contentDescription="@string/aspect_ratio_description"
+                android:text="@string/aspect_ratio_auto"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
             <!-- The stabilization mode, where the camera has one to pick -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/stabilization"
@@ -105,47 +163,6 @@
                 android:visibility="gone" />
 
         </LinearLayout>
-
-        <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/exposure_tool"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_below="@+id/speed"
-            android:layout_alignParentStart="true"
-            android:layout_alignWithParentIfMissing="true"
-            android:layout_marginStart="16dp"
-            android:layout_marginTop="8dp"
-            android:text="@string/exposure_tool_off"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            app:backgroundTint="#80000000"
-            app:cornerRadius="20dp" />
-
-        <!-- The histogram or waveform CameraView reports, drawn by the sample -->
-        <com.xlythe.sample.camera.ScopeView
-            android:id="@+id/scope"
-            android:layout_width="160dp"
-            android:layout_height="96dp"
-            android:layout_below="@+id/exposure_tool"
-            android:layout_alignParentStart="true"
-            android:layout_marginStart="16dp"
-            android:layout_marginTop="8dp"
-            android:visibility="gone" />
-
-        <!-- The next recording's frame rate, codec, bit rate and timecode, in a menu -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/video_format"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_below="@+id/speed"
-            android:layout_alignParentStart="true"
-            android:layout_marginStart="16dp"
-            android:contentDescription="@string/video_format_description"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            app:backgroundTint="#80000000"
-            app:cornerRadius="20dp" />
 
         <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or record
              HDR video -->
@@ -219,6 +236,38 @@
             android:orientation="vertical">
 
             <include layout="@layout/audio_controls" />
+
+        </LinearLayout>
+
+        <!-- Manual focus, shown by MainFragment where the lens can be told where to focus -->
+        <LinearLayout
+            android:id="@+id/focus_control"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_above="@+id/exposure_control"
+            android:layout_centerHorizontal="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <!-- Focuses by hand, with peaking marking what is in focus -->
+            <CheckBox
+                android:id="@+id/manual_focus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/manual_focus"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <!-- From infinity at the left to the closest the lens focuses at the right -->
+            <SeekBar
+                android:id="@+id/focus_slider"
+                android:layout_width="200dp"
+                android:layout_height="48dp"
+                android:contentDescription="@string/focus_distance_description"
+                android:max="100"
+                android:visibility="gone" />
 
         </LinearLayout>
 

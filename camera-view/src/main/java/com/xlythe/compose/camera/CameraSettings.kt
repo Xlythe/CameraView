@@ -83,6 +83,12 @@ class CameraSettings {
     var matchPreviewAspectRatioEnabled by mutableStateOf(true)
 
     /**
+     * The shape pictures and recordings are taken in, apart from the preview's. [AspectRatio.AUTO]
+     * leaves it to [matchPreviewAspectRatioEnabled]. See [CameraView.AspectRatio].
+     */
+    var aspectRatio by mutableStateOf(AspectRatio.AUTO)
+
+    /**
      * The zoom in the camera's own terms, where 1 is the main lens, from
      * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
      * A pinch writes the ratio it reaches here.
@@ -110,7 +116,29 @@ class CameraSettings {
     /** The dynamic range videos are recorded in. */
     var dynamicRange by mutableStateOf(DynamicRange.SDR)
 
-    /** An optional vendor photo-processing extension. */
+    /**
+     * A photo mode, such as night, on a camera that lists it in [CameraState.supportedPhotoModes]:
+     * through the phone maker's own processing where the camera has it, and the library's where
+     * it does not, as CameraView.setPhotoMode describes. While one is on, the camera shows a
+     * preview and takes pictures and does nothing else: a recording fails, frame analysis,
+     * barcode scanning, background replacement, face masks and sweeps are refused, a stream
+     * throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
+     * stabilization stay off, [Camera]'s frameRenderer and cameraTextureProvider are kept but not
+     * called, and pictures are JPEGs, but for the camera's own HDR with [PictureFormat.ULTRA_HDR]
+     * where it writes it. A mode set while one of those is running is refused. A mode can take a
+     * second or more to capture.
+     */
+    var photoMode by mutableStateOf(PhotoMode.NONE)
+
+    /**
+     * One of the phone maker's own photo modes, which runs only through the camera's own
+     * processing: a camera without it takes ordinary pictures. A [photoMode] other than
+     * [PhotoMode.NONE] takes its place.
+     */
+    @Deprecated("Use photoMode, where Extension.BOKEH is PhotoMode.BACKGROUND_BLUR and each " +
+        "other value keeps its name, and which runs through the library's processing where the " +
+        "camera has none.")
+    @Suppress("DEPRECATION")
     var extension by mutableStateOf(Extension.NONE)
 
     /** How hard a still is compressed, from 1 to 100. */
@@ -337,6 +365,22 @@ class CameraSettings {
      */
     var timecodeEnabled by mutableStateOf(false)
 
+    /**
+     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
+     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
+     * camera without [CameraState.isManualFocusSupported] ignores it.
+     */
+    var focusDistance by mutableStateOf<Float?>(null)
+
+    /** Whether the edges in focus are marked over the preview, on any camera. */
+    var focusPeakingEnabled by mutableStateOf(false)
+
+    /**
+     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
+     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     */
+    var focusPeakingColor by mutableStateOf(Color.Unspecified)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -345,6 +389,7 @@ class CameraSettings {
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
          * process death. Enums are saved by name, which outlasts a change in their order.
          */
+        @Suppress("DEPRECATION")
         val Saver: Saver<CameraSettings, *> = listSaver(
             save = {
                 listOf(
@@ -372,6 +417,10 @@ class CameraSettings {
                     if (it.zebraColor.isSpecified) it.zebraColor.toArgb() else null,
                     it.falseColorEnabled,
                     it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
+                    it.aspectRatio.name,
+                    it.photoMode.name,
+                    it.focusDistance, it.focusPeakingEnabled,
+                    if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                 )
             },
             restore = { saved ->
@@ -431,6 +480,11 @@ class CameraSettings {
                     videoCodec = VideoCodec.valueOf(saved[51] as String)
                     videoBitRate = saved[52] as Int
                     timecodeEnabled = saved[53] as Boolean
+                    aspectRatio = AspectRatio.valueOf(saved[54] as String)
+                    photoMode = PhotoMode.valueOf(saved[55] as String)
+                    focusDistance = saved[56] as Float?
+                    focusPeakingEnabled = saved[57] as Boolean
+                    focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
                 }
             },
         )

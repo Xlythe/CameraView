@@ -51,6 +51,10 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * <p>A mask can change with the face's expression: {@link #setExpressionTexture} gives a blink,
  * a smile, an open mouth or raised brows a texture of their own, laid out as the mask's is, which
  * fades in over it as far as the face makes that expression.</p>
+ *
+ * <p>A mask can also put a 3D {@link FaceProp} on each head, as glasses or a hat sit on one:
+ * {@link #setProp}. It turns and tilts with the head, and the face hides the parts of it behind
+ * the face.</p>
  */
 public final class FaceMask implements FrameRenderer {
     /** Where the model is looked for in the app's assets unless {@link #setModel} says. */
@@ -157,6 +161,10 @@ public final class FaceMask implements FrameRenderer {
     private final boolean[] mExpressionCleared = new boolean[EXPRESSION_COUNT];
     /** How the texture is combined with the face. */
     @BlendMode private volatile int mBlendMode = BLEND_NORMAL;
+    /** The 3D model put on each head, or null for none. */
+    @Nullable private volatile FaceProp mProp;
+    /** Draws {@link #mProp} on each head, hidden behind the face. Render thread only. */
+    private final FacePropRenderer mPropRenderer = new FacePropRenderer();
     /** The model's path in the app's assets, or null when {@link #mModelFile} names it. */
     @Nullable private volatile String mModelAsset = DEFAULT_MODEL_ASSET;
     /** The model's file, or null when {@link #mModelAsset} names it. */
@@ -248,6 +256,23 @@ public final class FaceMask implements FrameRenderer {
     @Nullable
     public Bitmap getExpressionTexture(@Expression int expression) {
         return mExpressionTextures.get(expression);
+    }
+
+    /**
+     * Puts a 3D model on each head, as well as the texture on each face, from the next frame,
+     * or takes it off with null. It turns and tilts with the head, and the face hides the parts
+     * of it behind the face. See {@link FaceProp} for where it sits.
+     *
+     * <p>A mask that should show only the prop can be given a transparent texture.</p>
+     */
+    public void setProp(@Nullable FaceProp prop) {
+        mProp = prop;
+    }
+
+    /** The 3D model put on each head, or null for none. */
+    @Nullable
+    public FaceProp getProp() {
+        return mProp;
     }
 
     /** How the texture is combined with the face beneath it, {@link #BLEND_NORMAL} by default. */
@@ -383,6 +408,7 @@ public final class FaceMask implements FrameRenderer {
             }
             mStrengthsHandle = GLES20.glGetUniformLocation(mProgram, "uStrengths");
             mTextureName = createTexture();
+            mPropRenderer.start();
             mFailed = false;
         } catch (RuntimeException error) {
             // The camera has to keep working on a driver that will not compile this.
@@ -477,6 +503,11 @@ public final class FaceMask implements FrameRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glUseProgram(0);
+
+        FaceProp prop = mProp;
+        if (prop != null) {
+            mPropRenderer.draw(frame, faces, prop, mMotion.getOpacity(), mMotion.getScale());
+        }
         return true;
     }
 
@@ -513,6 +544,7 @@ public final class FaceMask implements FrameRenderer {
                 mPendingExpressions.compareAndSet(i, null, mExpressionTextures.get(i));
             }
         }
+        mPropRenderer.stop();
         mTextureUploaded = false;
         mVertices = null;
         mIndices = null;

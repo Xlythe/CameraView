@@ -47,6 +47,7 @@ import android.widget.ImageView;
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -81,6 +82,8 @@ import com.xlythe.view.camera.viewer.MediaView;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -190,6 +193,8 @@ public class CameraView extends FrameLayout {
     /** Records at the encoder's own bit rate for the size. See {@link #setVideoBitRate}. */
     public static final int VIDEO_BIT_RATE_AUTO = 0;
 
+    /** The focus distance that leaves focus to autofocus. See {@link #setFocusDistance}. */
+    public static final float FOCUS_DISTANCE_AUTO = -1f;
     /**
      * The colour temperature that leaves white balance to the preset from
      * {@link #setWhiteBalance}. See {@link #setColorTemperature}.
@@ -278,10 +283,17 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_PENDING_IMAGE_FILE_PATHS = "pending_image_file_paths";
     private static final String EXTRA_PENDING_VIDEO_FILE_PATH = "pending_video_file_path";
     private static final String EXTRA_MATCH_PREVIEW_ASPECT_RATIO = "match_preview_aspect_ratio";
+    /** Saved-state key for the shape pictures and recordings are taken in. */
+    private static final String EXTRA_ASPECT_RATIO = "aspect_ratio";
     /** Saved-state key for dynamic range. */
     private static final String EXTRA_DYNAMIC_RANGE = "dynamic_range";
-    /** Saved-state key for the CameraX photo extension. */
-    private static final String EXTRA_EXTENSION = "extension";
+    /** Saved-state key for the photo mode. */
+    private static final String EXTRA_PHOTO_MODE = "photo_mode";
+    /**
+     * Saved-state key for whether the photo mode was asked for as a deprecated extension, which
+     * runs only through the camera's own processing.
+     */
+    private static final String EXTRA_PHOTO_MODE_OWN_ONLY = "photo_mode_own_only";
     /** Saved-state key for stabilization. */
     private static final String EXTRA_STABILIZATION = "stabilization";
     /** Saved-state key for the time-lapse speed. */
@@ -368,6 +380,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_ZEBRA = "zebra";
     /** Saved-state key for whether false colour shows. */
     private static final String EXTRA_FALSE_COLOR = "false_color";
+    /** Saved-state key for the focus distance. */
+    private static final String EXTRA_FOCUS_DISTANCE = "focus_distance";
+    /** Saved-state key for whether focus peaking shows. */
+    private static final String EXTRA_FOCUS_PEAKING = "focus_peaking";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -522,22 +538,70 @@ public class CameraView extends FrameLayout {
         }
     }
 
-    /** Selects an optional CameraX vendor photo-processing extension. */
+    /**
+     * A way of taking pictures, such as a night mode. See {@link #setPhotoMode}.
+     *
+     * <p>Each runs through the phone maker's own processing where the camera has it, and through
+     * the library's where it does not.</p>
+     */
+    @IntDef({PhotoMode.NONE, PhotoMode.BACKGROUND_BLUR, PhotoMode.HDR, PhotoMode.NIGHT,
+            PhotoMode.FACE_RETOUCH, PhotoMode.AUTO})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface PhotoMode {
+        /** The camera's ordinary pictures. */
+        int NONE = 0;
+        /** Keeps the subject sharp and blurs what is behind them, as a portrait mode does. */
+        int BACKGROUND_BLUR = 1;
+        /** Combines several frames, so a scene's bright and dark parts both keep detail. */
+        int HDR = 2;
+        /** Combines several frames of a dark scene into one brighter, less noisy picture. */
+        int NIGHT = 3;
+        /** Smooths skin and evens out the faces in the picture. */
+        int FACE_RETOUCH = 4;
+        /** Lets the camera choose among its other modes, scene by scene. */
+        int AUTO = 5;
+    }
+
+    /** The highest {@link PhotoMode}, for checking that a number is one. */
+    private static final int LAST_PHOTO_MODE = PhotoMode.AUTO;
+
+    /**
+     * Throws for a number that is not a {@link PhotoMode}.
+     *
+     * @throws IllegalArgumentException if it is not one
+     */
+    static void checkPhotoMode(int photoMode) {
+        if (photoMode < PhotoMode.NONE || photoMode > LAST_PHOTO_MODE) {
+            throw new IllegalArgumentException("Not a photo mode: " + photoMode);
+        }
+    }
+
+    /**
+     * Selects one of the phone maker's own photo modes.
+     *
+     * @deprecated Use {@link PhotoMode} with {@link #setPhotoMode}. {@link #BOKEH} is
+     *     {@link PhotoMode#BACKGROUND_BLUR}, and each other value is the mode of the same name.
+     *     An extension runs only through the camera's own processing.
+     */
+    @Deprecated
     public enum Extension {
-        NONE(0), BOKEH(1), HDR(2), NIGHT(3), FACE_RETOUCH(4), AUTO(5);
+        NONE(PhotoMode.NONE), BOKEH(PhotoMode.BACKGROUND_BLUR), HDR(PhotoMode.HDR),
+        NIGHT(PhotoMode.NIGHT), FACE_RETOUCH(PhotoMode.FACE_RETOUCH), AUTO(PhotoMode.AUTO);
 
-        /** Stable XML and saved-state identifier. */
-        private final int id;
+        /** The photo mode this stands for, which is also its XML identifier. */
+        @PhotoMode
+        final int photoMode;
 
-        Extension(int id) {
-            this.id = id;
+        Extension(@PhotoMode int photoMode) {
+            this.photoMode = photoMode;
         }
 
-        static Extension fromId(int id) {
+        /** The extension named for a photo mode, or for its XML identifier. */
+        static Extension fromPhotoMode(@PhotoMode int photoMode) {
             for (Extension extension : values()) {
-                if (extension.id == id) return extension;
+                if (extension.photoMode == photoMode) return extension;
             }
-            throw new IllegalArgumentException();
+            throw new IllegalArgumentException("Not a photo mode: " + photoMode);
         }
     }
 
@@ -646,6 +710,21 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The shape of pictures and recordings, apart from the preview, which keeps filling the view.
+     *
+     * <p>{@link #AUTO}, the default, leaves it to {@link #setMatchPreviewAspectRatio}, as before.
+     * {@link #VIEW} takes the view's shape, as matching the preview's aspect ratio does, whatever
+     * that is set to. {@link #RATIO_4_3} and {@link #RATIO_16_9} take the largest size of that
+     * shape the quality allows, on every backend.</p>
+     */
+    public enum AspectRatio {
+        AUTO,
+        VIEW,
+        RATIO_4_3,
+        RATIO_16_9
+    }
+
+    /**
      * The file a picture is written as.
      *
      * <p>{@link #ULTRA_HDR} is a JPEG carrying a gain map: an HDR display uses it to brighten the
@@ -716,6 +795,9 @@ public class CameraView extends FrameLayout {
             mCameraModule.dispatchPreviewFrameShown();
             if (mExposureTools != null) {
                 mExposureTools.onPreviewFrame();
+            }
+            if (mFocusPeaking != null) {
+                mFocusPeaking.onPreviewFrame();
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
@@ -870,6 +952,24 @@ public class CameraView extends FrameLayout {
     @Nullable
     private OnWaveformListener mOnWaveformListener;
 
+    /** Marks the edges in focus while {@link #mFocusPeakingEnabled}. */
+    @Nullable
+    private FocusPeaking mFocusPeaking;
+    /** Whether focus peaking shows. Off by default. */
+    private boolean mFocusPeakingEnabled;
+    /** The focus peaking colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mFocusPeakingColor = UNSET_COLOR;
+    /** The focus peaking colour from the theme, which the others fall back to. */
+    @ColorInt
+    private int mFocusPeakingThemeColor;
+    /**
+     * The focus peaking colour Compose's settings name, which comes before the layout's, or
+     * {@link #UNSET_COLOR} for none.
+     */
+    @ColorInt
+    private int mFocusPeakingSettingsColor = UNSET_COLOR;
+
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
     private boolean mVolumeKeysEnabled;
@@ -932,6 +1032,13 @@ public class CameraView extends FrameLayout {
 
     /** Lets a burst of layout passes finish before the camera is reconfigured for the last one. */
     private final Runnable mLayoutSettledRunnable = this::onLayoutSettled;
+
+    /**
+     * Hears the device's screen turn while the view is attached, from API 17, so the preview
+     * turns with it where no layout pass says so; null below API 17. Typed loosely so that older
+     * releases never load a class that names the API 17 listener.
+     */
+    @Nullable private Object mRotationWatcher;
 
     @Nullable
     private OnCameraStateChangedListener mOnCameraStateChangedListener;
@@ -1045,6 +1152,10 @@ public class CameraView extends FrameLayout {
     /** The caller's own frame analyzer, if one is running. */
     @Nullable
     private FrameStream mFrameStream;
+
+    /** The caller's live motion stream, if one is running. */
+    @Nullable
+    private MotionStream mMotionStream;
 
     /** The panorama or photosphere being swept, or null when none is. */
     @Nullable
@@ -1203,7 +1314,14 @@ public class CameraView extends FrameLayout {
             setShutterSoundEnabled(a.getBoolean(R.styleable.CameraView_shutterSoundEnabled, isShutterSoundEnabled()));
             setShutterSound(a.getResourceId(R.styleable.CameraView_shutterSound, getShutterSound()));
             setDynamicRange(DynamicRange.fromId(a.getInteger(R.styleable.CameraView_dynamicRange, getDynamicRange().id)));
-            setExtension(Extension.fromId(a.getInteger(R.styleable.CameraView_extension, getExtension().id)));
+            // The older attribute first, so a layout that sets both gets the newer one.
+            if (a.hasValue(R.styleable.CameraView_extension)) {
+                setExtension(Extension.fromPhotoMode(
+                        a.getInteger(R.styleable.CameraView_extension, getPhotoMode())));
+            }
+            if (a.hasValue(R.styleable.CameraView_photoMode)) {
+                setPhotoMode(a.getInteger(R.styleable.CameraView_photoMode, getPhotoMode()));
+            }
             setStabilizationEnabled(a.getBoolean(R.styleable.CameraView_stabilizationEnabled, isStabilizationEnabled()));
             setExposureCompensation(a.getInteger(R.styleable.CameraView_exposureCompensation, getExposureCompensation()));
             setTorchEnabled(a.getBoolean(R.styleable.CameraView_torchEnabled, isTorchEnabled()));
@@ -1230,6 +1348,7 @@ public class CameraView extends FrameLayout {
             mZebraThreshold = a.getFraction(R.styleable.CameraView_zebraThreshold, 1, 1,
                     ExposureTools.DEFAULT_ZEBRA_THRESHOLD);
             mZebraColor = a.getColor(R.styleable.CameraView_zebraColor, UNSET_COLOR);
+            mFocusPeakingColor = a.getColor(R.styleable.CameraView_focusPeakingColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -1287,6 +1406,14 @@ public class CameraView extends FrameLayout {
             mLevel.setGuideColor(mLevelGuideColor);
         }
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
+        addView(mFocusPeaking = new FocusPeaking(getContext()));
+        mFocusPeaking.setPreview(mCameraView);
+        mFocusPeakingThemeColor = mFocusPeaking.getColor();
+        if (mFocusPeakingColor != UNSET_COLOR) {
+            mFocusPeaking.setColor(mFocusPeakingColor);
+        }
+        mFocusPeaking.setPeakingEnabled(mFocusPeakingEnabled);
+        mFocusPeaking.setVisibility(mFocusPeakingEnabled ? View.VISIBLE : View.GONE);
         addView(mConfirmationView = new MediaView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
@@ -1336,8 +1463,10 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_CONFIRM_IMAGE, isImageConfirmationEnabled());
         state.putBoolean(EXTRA_CONFIRM_VIDEO, isVideoConfirmationEnabled());
         state.putBoolean(EXTRA_MATCH_PREVIEW_ASPECT_RATIO, isMatchPreviewAspectRatioEnabled());
+        state.putString(EXTRA_ASPECT_RATIO, getAspectRatio().name());
         state.putInt(EXTRA_DYNAMIC_RANGE, getDynamicRange().id);
-        state.putInt(EXTRA_EXTENSION, getExtension().id);
+        state.putInt(EXTRA_PHOTO_MODE, getPhotoMode());
+        state.putBoolean(EXTRA_PHOTO_MODE_OWN_ONLY, mCameraModule.isPhotoModeOwnOnly());
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
         StabilizationMode pickedStabilization = mCameraModule.getPickedStabilizationMode();
@@ -1374,6 +1503,8 @@ public class CameraView extends FrameLayout {
         }
         state.putBoolean(EXTRA_ZEBRA, isZebraEnabled());
         state.putBoolean(EXTRA_FALSE_COLOR, isFalseColorEnabled());
+        state.putFloat(EXTRA_FOCUS_DISTANCE, getFocusDistance());
+        state.putBoolean(EXTRA_FOCUS_PEAKING, isFocusPeakingEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1410,8 +1541,14 @@ public class CameraView extends FrameLayout {
             setImageConfirmationEnabled(state.getBoolean(EXTRA_CONFIRM_IMAGE));
             setVideoConfirmationEnabled(state.getBoolean(EXTRA_CONFIRM_VIDEO));
             setMatchPreviewAspectRatio(state.getBoolean(EXTRA_MATCH_PREVIEW_ASPECT_RATIO));
+            setAspectRatio(aspectRatioNamed(state.getString(EXTRA_ASPECT_RATIO)));
             setDynamicRange(DynamicRange.fromId(state.getInt(EXTRA_DYNAMIC_RANGE, DynamicRange.SDR.id)));
-            setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
+            int photoMode = state.getInt(EXTRA_PHOTO_MODE, PhotoMode.NONE);
+            if (state.getBoolean(EXTRA_PHOTO_MODE_OWN_ONLY)) {
+                setExtension(Extension.fromPhotoMode(photoMode));
+            } else {
+                setPhotoMode(photoMode);
+            }
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
             // After the switch, which goes back to the best available.
@@ -1454,6 +1591,8 @@ public class CameraView extends FrameLayout {
             }
             setZebraEnabled(state.getBoolean(EXTRA_ZEBRA));
             setFalseColorEnabled(state.getBoolean(EXTRA_FALSE_COLOR));
+            setFocusDistance(state.getFloat(EXTRA_FOCUS_DISTANCE, FOCUS_DISTANCE_AUTO));
+            setFocusPeakingEnabled(state.getBoolean(EXTRA_FOCUS_PEAKING));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -1621,6 +1760,12 @@ public class CameraView extends FrameLayout {
         } catch (RuntimeException e) {
             onCameraError(e);
         }
+    }
+
+    /** Whether the camera is opening or open, rather than closed, closing or failed. */
+    boolean isCameraActive() {
+        Status status = getStatus();
+        return status == Status.OPENING || status == Status.OPEN;
     }
 
     /**
@@ -2245,6 +2390,38 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The shape pictures and recordings are taken in, {@link AspectRatio#AUTO} by default. Set
+     * while the camera is open, the camera reconfigures, which briefly interrupts the preview.
+     * A ratio overrides {@link #setMatchPreviewAspectRatio}, which keeps its own setting.
+     */
+    @MainThread
+    public void setAspectRatio(@NonNull AspectRatio aspectRatio) {
+        if (postedToMainThread("setAspectRatio", () -> setAspectRatio(aspectRatio))) {
+            return;
+        }
+        mCameraModule.setAspectRatio(aspectRatio);
+    }
+
+    @MainThread
+    @NonNull
+    public AspectRatio getAspectRatio() {
+        return mCameraModule.getAspectRatio();
+    }
+
+    /** The aspect ratio a saved name stands for, or AUTO for none or one this version lacks. */
+    @NonNull
+    private static AspectRatio aspectRatioNamed(@Nullable String name) {
+        if (name != null) {
+            for (AspectRatio aspectRatio : AspectRatio.values()) {
+                if (aspectRatio.name().equals(name)) {
+                    return aspectRatio;
+                }
+            }
+        }
+        return AspectRatio.AUTO;
+    }
+
+    /**
      * Sets the quality for image and video outputs.
      */
     @MainThread
@@ -2351,6 +2528,7 @@ public class CameraView extends FrameLayout {
         mCameraModule.loadSounds();
         mCameraModule.open();
         resumeBackgroundReplacement();
+        mCameraModule.applyBlurFallback();
         FaceMask mask = mFaceMask;
         if (mask != null && mFaceTracker != null) {
             // The backend hands the tracker frames again as it opens.
@@ -2394,6 +2572,7 @@ public class CameraView extends FrameLayout {
         stopFrameAnalysis();
         // What a long press held belongs to the scene it was pressed on.
         releaseLongPressLock();
+        stopMotionStream();
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
@@ -2402,6 +2581,9 @@ public class CameraView extends FrameLayout {
             mPlugWatcher.stop();
         }
         finishZoomAnimation();
+        // Before the camera, so the segmenter stops with the frames it reads. It starts again
+        // when the camera reopens.
+        mCameraModule.stopBlurFallback();
         mCameraModule.close();
         // A recording the close ends keeps what was read until it is written.
         mCameraModule.stopRecordingMotion();
@@ -2431,6 +2613,9 @@ public class CameraView extends FrameLayout {
             mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
             if (mExposureTools != null) {
                 mExposureTools.setPreview(mCameraView);
+            }
+            if (mFocusPeaking != null) {
+                mFocusPeaking.setPreview(mCameraView);
             }
         }
 
@@ -2550,14 +2735,16 @@ public class CameraView extends FrameLayout {
             boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
             // Freezing the preview to show the picture is right for a still, and wrong in the
             // middle of a recording: the recording would freeze with it. A motion photo keeps the
-            // camera running for the second and a half after the shutter that its clip needs,
-            // and freezes when it is shown.
-            if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto) {
+            // camera running for the second and a half after the shutter that its clip needs, and
+            // a photo mode the library merges keeps it running for its frames; both freeze when
+            // shown.
+            if (isImageConfirmationEnabled() && !isRecording() && !motionPhoto
+                    && !mCameraModule.capturesBurst()) {
                 mCameraModule.pause();
             }
 
             mCameraModule.noteCaptureStarting(file);
-            mCameraModule.takePicture(file);
+            mCameraModule.capturePicture(file);
         } finally {
             mPictureRequests.end(request);
         }
@@ -2580,7 +2767,8 @@ public class CameraView extends FrameLayout {
      * its rate while it runs, and a tone once it ends. Image confirmation does not apply. While something is drawing, each picture is drawn and written
      * before the next is taken, so the burst is slower.</p>
      *
-     * <p>A burst that can't start finishes at once with a count of 0. Below API 29, filing needs
+     * <p>A burst that can't start finishes at once with a count of 0, as one does while a
+     * {@link #setPhotoMode photo mode} is on. Below API 29, filing needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, as it does for {@link #takePicture()}.</p>
      *
      * @throws IllegalArgumentException if count is less than 1
@@ -2617,7 +2805,8 @@ public class CameraView extends FrameLayout {
         // way to tell, so a RAW format refuses the burst instead.
         PictureFormat format = getPictureFormat();
         if (mBurst != null || !isOpen() || isRecording() || isImageConfirmationPending()
-                || format == PictureFormat.RAW || format == PictureFormat.RAW_JPEG) {
+                || format == PictureFormat.RAW || format == PictureFormat.RAW_JPEG
+                || mCameraModule.isPhotoModeOn()) {
             Log.w(TAG, "Cannot start a burst in the camera's current state");
             listener.onBurstFinished(0);
             return;
@@ -2817,8 +3006,8 @@ public class CameraView extends FrameLayout {
      * Takes a video and calls {@link OnVideoCapturedListener#onVideoCaptured(File)} when done.
      *
      * <p>Records audio alongside the video, so this is where the microphone is needed rather
-     * than at {@link #open()}. Needs API 16; below it, {@link OnVideoCapturedListener#onFailure()}
-     * is called instead.</p>
+     * than at {@link #open()}. Needs API 16; below it, and while a {@link #setPhotoMode photo
+     * mode} is on, {@link OnVideoCapturedListener#onFailure()} is called instead.</p>
      *
      * <p>{@link #startRecording(File, OnCaptureResultListener)} records the same video and
      * reports it, or why it failed, to a listener of its own.</p>
@@ -2892,6 +3081,16 @@ public class CameraView extends FrameLayout {
      */
     @SuppressWarnings("deprecation")
     private void recordTo(@NonNull File file, @Nullable OnCaptureResultListener listener) {
+        if (mCameraModule.isPhotoModeOn()) {
+            String refusal = "A video cannot be recorded while a photo mode is on";
+            Log.w(TAG, refusal);
+            fail(new CaptureRequests.Request(file, listener),
+                    new CameraError.UnsupportedFeature(refusal));
+            if (getOnVideoCapturedListener() != null) {
+                getOnVideoCapturedListener().onFailure();
+            }
+            return;
+        }
         Log.v(TAG, "Recording a video");
         // Refused here for every backend alike: one would end the recording already running, and
         // another would start a second recorder over the first.
@@ -3076,6 +3275,8 @@ public class CameraView extends FrameLayout {
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
      *
      * @return A stream that can be shared to a remote device.
+     * @throws IllegalStateException if the stream has video and the camera is not open, or a
+     *     {@link #setPhotoMode photo mode} is on
      */
     @MainThread
     @RequiresPermission(allOf = {
@@ -3086,6 +3287,9 @@ public class CameraView extends FrameLayout {
     public VideoStream stream(VideoStream.Params params) {
         if (params.isVideoEnabled() && !isOpen()) {
             throw new IllegalStateException("Camera must be open before starting a video stream");
+        }
+        if (params.isVideoEnabled() && mCameraModule.isPhotoModeOn()) {
+            throw new IllegalStateException("A video stream cannot start while a photo mode is on");
         }
         if (!isMainThread()) {
             // Built here rather than posted, because the caller is handed the running stream.
@@ -3150,9 +3354,9 @@ public class CameraView extends FrameLayout {
      * Starts reporting the barcodes the camera can see.
      *
      * @return whether scanning started. False below API 21, while the background is being
-     *     replaced, when the app does not include ML Kit's
-     *     {@code com.google.mlkit:barcode-scanning}, or when its barcode model is not available on
-     *     this device.
+     *     replaced or a {@link #setPhotoMode photo mode} is on, when the app does not include ML
+     *     Kit's {@code com.google.mlkit:barcode-scanning}, or when its barcode model is not
+     *     available on this device.
      */
     @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -3178,6 +3382,11 @@ public class CameraView extends FrameLayout {
         }
         if (mFaceMask != null) {
             Log.w(TAG, "Barcodes cannot be scanned while a face mask is shown");
+            return false;
+        }
+
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "Barcodes cannot be scanned while a photo mode is on");
             return false;
         }
 
@@ -3342,7 +3551,8 @@ public class CameraView extends FrameLayout {
      *
      * @return whether it started. Returns false, changing nothing, while
      *     {@link #startFrameAnalysis frame analysis}, the barcode scanner or text recognition is
-     *     running, since it reads the same frames. False also where frames cannot be drawn, which
+     *     running, since it reads the same frames, and while a {@link #setPhotoMode photo mode} is
+     *     on. False also where frames cannot be drawn, which
      *     {@link #isFrameEffectSupported()} says in advance, when the app does not include ML
      *     Kit's {@code com.google.mlkit:segmentation-selfie}, or when its model is not available
      *     on this device.
@@ -3357,6 +3567,10 @@ public class CameraView extends FrameLayout {
         }
         if (isReadingFrames()) {
             Log.w(TAG, "The background cannot be replaced while frames are being analyzed");
+            return false;
+        }
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "The background cannot be replaced while a photo mode is on");
             return false;
         }
         if (mFaceMask != null) {
@@ -3451,7 +3665,8 @@ public class CameraView extends FrameLayout {
      * @return whether the mask is now as asked: true once null clears it. Returns false,
      *     changing nothing, while {@link #startFrameAnalysis frame analysis}, the barcode scanner,
      *     text recognition, a sweep or a background replacement is running, since they read the
-     *     same frames. False also where frames cannot be drawn, which
+     *     same frames, and while a {@link #setPhotoMode photo mode} is on. False also where frames
+     *     cannot be drawn, which
      *     {@link #isFrameEffectSupported()} says in advance; below API 24; when the app does not
      *     include MediaPipe's {@code com.google.mediapipe:tasks-vision}; and when the mask's model
      *     is missing.
@@ -3471,6 +3686,10 @@ public class CameraView extends FrameLayout {
         }
         if (isReadingFrames() || mReplacingBackground) {
             Log.w(TAG, "A face mask cannot be shown while frames are being analyzed");
+            return false;
+        }
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "A face mask cannot be shown while a photo mode is on");
             return false;
         }
         if (!isFrameEffectSupported()) {
@@ -3753,8 +3972,9 @@ public class CameraView extends FrameLayout {
      * <p>This runs alongside the preview and recording, and stays attached across a lens switch.
      * Call {@link #stopFrameAnalysis()} to let the camera give the buffers back.</p>
      *
-     * @return whether analysis started. False below API 21, on a backend that cannot produce
-     *     frames to read, and while the background is being replaced.
+     * @return whether analysis started. False below API 21, on a camera that cannot produce
+     *     frames to read, while the background is being replaced, and while a
+     *     {@link #setPhotoMode photo mode} is on.
      * @throws IllegalStateException if the camera is not open, or analysis is already running
      */
     @MainThread
@@ -3783,6 +4003,10 @@ public class CameraView extends FrameLayout {
         }
         if (mReplacingBackground) {
             Log.w(TAG, "Frames cannot be analyzed while the background is being replaced");
+            return false;
+        }
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "Frames cannot be analyzed while a photo mode is on");
             return false;
         }
         if (mFaceMask != null) {
@@ -3843,6 +4067,63 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isAnalyzingFrames() {
         return mFrameStream != null && mFrameStream.isAnalyzing();
+    }
+
+    /**
+     * Hands the camera's motion to a listener as the gyroscope and accelerometer read it, on the
+     * clock the camera stamps its frames with and in the axes of the frames
+     * {@link #startFrameAnalysis frame analysis} hands out, for an app that fuses them itself.
+     * Each frame's {@link FrameStream.Frame#getLensCalibration lens calibration} says where its
+     * rays land.
+     *
+     * <p>The listener is called on the sensors' own thread as each reading arrives. This runs
+     * alongside frame analysis and recording, and follows the camera across a lens switch. Call
+     * {@link #stopMotionStream()} to let the sensors go.</p>
+     *
+     * @return whether the stream started. False where the device has neither a gyroscope nor an
+     *     accelerometer.
+     * @throws IllegalStateException if the camera is not open, or a stream is already running
+     */
+    @MainThread
+    public boolean startMotionStream(@NonNull MotionStream.Listener listener) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before streaming its motion");
+        }
+        if (mMotionStream != null) {
+            throw new IllegalStateException("The motion stream cannot be started twice");
+        }
+        if (!MotionHistory.hasSensors(getContext())) {
+            Log.w(TAG, "This device has no gyroscope or accelerometer to stream");
+            return false;
+        }
+        if (postedToMainThread("startMotionStream", () -> startMotionStream(listener))) {
+            return true;
+        }
+        mMotionStream = new MotionStream(mCameraModule, listener);
+        mMotionStream.start();
+        return true;
+    }
+
+    /** Stops the stream started by {@link #startMotionStream}. */
+    @MainThread
+    public void stopMotionStream() {
+        if (postedToMainThread("stopMotionStream", () -> stopMotionStream())) {
+            return;
+        }
+        if (mMotionStream != null) {
+            mMotionStream.close();
+            mMotionStream = null;
+        }
+    }
+
+    /**
+     * The lens calibration of a frame the camera captured, by its timestamp, in its own pixels,
+     * or null where the camera said nothing of it. May wait a few frames for the camera to.
+     */
+    @WorkerThread
+    @Nullable
+    LensCalibration getLensCalibration(long timestampNs, int width, int height) {
+        return mCameraModule.getLensCalibration(timestampNs, width, height);
     }
 
     /**
@@ -3912,8 +4193,8 @@ public class CameraView extends FrameLayout {
      * viewer shows it as a panorama.</p>
      *
      * @return whether the sweep started. False on a device that cannot report its rotation, or a
-     *     camera that does not publish its angle of view, before API 19, and while the background
-     *     is being replaced.
+     *     camera that does not publish its angle of view, before API 19, while the background
+     *     is being replaced, and while a {@link #setPhotoMode photo mode} is on.
      * @throws IllegalStateException if the camera is not open, a sweep is already running, or the
      *     camera's frames are already going to a barcode scanner, text recognition, a frame
      *     analyzer or a recording
@@ -3944,6 +4225,10 @@ public class CameraView extends FrameLayout {
         }
         if (mReplacingBackground) {
             Log.w(TAG, "A sweep cannot run while the background is being replaced");
+            return false;
+        }
+        if (mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "A sweep cannot run while a photo mode is on");
             return false;
         }
         if (mFaceMask != null) {
@@ -4244,6 +4529,9 @@ public class CameraView extends FrameLayout {
      * Ultra HDR set beforehand falls back to JPEG, and a picture taken in RAW or RAW_JPEG set
      * beforehand fails. Every format the camera writes is supported again once nothing is
      * drawing.</p>
+     *
+     * <p>While a {@link #setPhotoMode photo mode} is on, which writes a JPEG of its own, JPEG is
+     * the only format supported, and Ultra HDR where the camera's own HDR writes it.</p>
      *
      * <p>HEIF is supported in sRGB only: in {@link ColorSpace#DISPLAY_P3}, pictures stay JPEG.</p>
      */
@@ -4769,6 +5057,118 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Focuses the lens at a distance, in diopters (one over the distance in metres), as a pro
+     * camera's manual focus does, or with {@link #FOCUS_DISTANCE_AUTO}, the default, leaves focus
+     * to autofocus. 0 is infinity, and {@link #getMinimumFocusDistance()} the closest the lens
+     * focuses; a distance past it is taken at the closest. It applies to the preview, to pictures
+     * and to recordings alike.
+     *
+     * <p>Autofocus is off while a distance is set, and a tap on the preview meters where it lands
+     * but doesn't refocus. Where {@link #isFocusDistanceCalibrated()} is false, the distances are
+     * only ordered, not in diopters. Focus peaking, from {@link #setFocusPeakingEnabled}, shows
+     * what is in focus.</p>
+     *
+     * <p>Where {@link #isManualFocusSupported()} is false, the camera keeps focusing itself, and
+     * the next camera that can applies the distance. It is kept from before the camera opens and
+     * across a lens switch, and saved with the view's state.</p>
+     *
+     * @param diopters where to focus, from 0 to {@link #getMinimumFocusDistance()}, or
+     *     {@link #FOCUS_DISTANCE_AUTO}
+     */
+    @MainThread
+    public void setFocusDistance(float diopters) {
+        if (postedToMainThread("setFocusDistance", () -> setFocusDistance(diopters))) {
+            return;
+        }
+        mCameraModule.setFocusDistance(diopters);
+    }
+
+    /**
+     * Returns the focus distance asked for, in diopters, as it was given, or
+     * {@link #FOCUS_DISTANCE_AUTO}. See {@link #setFocusDistance}.
+     */
+    @MainThread
+    public float getFocusDistance() {
+        return mCameraModule.getFocusDistance();
+    }
+
+    /**
+     * Returns the closest the active camera's lens focuses, in diopters: 10 is 10 cm. 0 for a
+     * fixed-focus camera, which most front cameras are, or with no camera open.
+     */
+    @MainThread
+    public float getMinimumFocusDistance() {
+        return mCameraModule.getMinimumFocusDistance();
+    }
+
+    /**
+     * Returns whether the active camera's lens can be told where to focus with
+     * {@link #setFocusDistance}. Cameras on one device can differ, so read it once the camera has
+     * opened, and again after a lens switch.
+     */
+    @MainThread
+    public boolean isManualFocusSupported() {
+        return mCameraModule.isManualFocusSupported();
+    }
+
+    /**
+     * Returns whether the active camera's focus distances are in diopters. Where it is false, they
+     * are only ordered, from 0, the farthest, to {@link #getMinimumFocusDistance()}, the closest,
+     * and can't be turned into metres.
+     */
+    @MainThread
+    public boolean isFocusDistanceCalibrated() {
+        return mCameraModule.isFocusDistanceCalibrated();
+    }
+
+    /**
+     * Whether to mark the edges in focus over the preview, as pro cameras do while focusing by
+     * hand. Off by default. It works with autofocus too, on every camera, and never reaches a
+     * picture or a recording.
+     *
+     * <p>The edges are marked in the theme's {@code colorAccent}; the {@code focusPeakingColor}
+     * attribute changes it. It is saved with the view's state.</p>
+     */
+    @MainThread
+    public void setFocusPeakingEnabled(boolean enabled) {
+        if (postedToMainThread("setFocusPeakingEnabled",
+                () -> setFocusPeakingEnabled(enabled))) {
+            return;
+        }
+        mFocusPeakingEnabled = enabled;
+        if (mFocusPeaking != null) {
+            mFocusPeaking.setPeakingEnabled(enabled);
+            mFocusPeaking.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Returns whether focus peaking shows. See {@link #setFocusPeakingEnabled}. */
+    @MainThread
+    public boolean isFocusPeakingEnabled() {
+        return mFocusPeakingEnabled;
+    }
+
+    /**
+     * Marks focus peaking in the colour Compose's {@code CameraSettings.focusPeakingColor} names,
+     * or, for null, in the layout's {@code focusPeakingColor} or the theme's again. A View app
+     * sets the colour with the attribute.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void applyFocusPeakingColor(@Nullable @ColorInt Integer color) {
+        mFocusPeakingSettingsColor = color == null ? UNSET_COLOR : color;
+        if (mFocusPeaking == null) {
+            return;
+        }
+        int shown = mFocusPeakingSettingsColor != UNSET_COLOR ? mFocusPeakingSettingsColor
+                : mFocusPeakingColor != UNSET_COLOR ? mFocusPeakingColor
+                : mFocusPeakingThemeColor;
+        if (mFocusPeaking.getColor() != shown) {
+            mFocusPeaking.setColor(shown);
+        }
+    }
+
+    /**
      * Follows a subject picked by a tap on the preview, as a camera app's tap-to-track does.
      *
      * <p>This library draws nothing over the preview, so an app that wants a box around the
@@ -4787,9 +5187,10 @@ public class CameraView extends FrameLayout {
         /**
          * Called on the main thread once a subject {@link #onSubjectTracked} reported is gone:
          * it left the frame, a tap on nothing to follow replaced it, the camera closed or changed
-         * lens, a recording started, or frame analysis, the barcode scanner, a sweep, a
-         * replaced background or a face mask took the frames. Focus goes back to the camera's own
-         * choice until the next tap. A tap that never found anything to follow is not reported.
+         * lens, a recording started, a photo mode was set, or frame analysis, the barcode
+         * scanner, a sweep, a replaced background or a face mask took the frames. Focus goes back
+         * to the camera's own choice until the next tap. A tap that never found anything to
+         * follow is not reported.
          */
         void onSubjectLost();
     }
@@ -4804,8 +5205,8 @@ public class CameraView extends FrameLayout {
      *
      * <p>Following a subject reads the camera's frames, so it gives way to
      * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
-     * background and a {@link #applyFaceMask face mask}, and does not start while any of them
-     * runs.</p>
+     * background, a {@link #applyFaceMask face mask} and a {@link #setPhotoMode photo mode}, and
+     * does not start while any of them runs.</p>
      *
      * @see #isSubjectTrackingSupported
      */
@@ -5432,25 +5833,197 @@ public class CameraView extends FrameLayout {
         return mCameraModule.isHdrPreviewSupported();
     }
 
-    /** Sets the optional CameraX photo-processing extension. */
+    /**
+     * Selects one of the phone maker's own photo modes.
+     *
+     * @deprecated Use {@link #setPhotoMode}. This sets the extension's mode on the same terms,
+     *     except that it runs only through the camera's own processing: a camera without it takes
+     *     ordinary pictures.
+     */
+    @Deprecated
     @MainThread
     public void setExtension(Extension extension) {
+        if (extension == null) throw new NullPointerException("extension cannot be null");
         if (postedToMainThread("setExtension", () -> setExtension(extension))) {
             return;
+        }
+        if (extension != Extension.NONE && extension.photoMode != getPhotoMode()) {
+            String busy = whatAPhotoModeWaitsFor();
+            if (busy != null) {
+                Log.w(TAG, "A photo mode cannot be set while " + busy);
+                return;
+            }
+            // Tracking reads frames, which a photo mode's camera does not hand out.
+            mSubjectTracking.release();
         }
         mCameraModule.setExtension(extension);
     }
 
-    /** Returns the requested CameraX photo-processing extension. */
+    /**
+     * Returns the photo mode asked for, as an extension.
+     *
+     * @deprecated Use {@link #getPhotoMode}.
+     */
+    @Deprecated
     @MainThread
     public Extension getExtension() {
-        return mCameraModule.getExtension();
+        return Extension.fromPhotoMode(getPhotoMode());
     }
 
-    /** Returns whether the active backend and lens support the extension. */
+    /**
+     * Returns whether the active camera runs the extension's photo mode through its own
+     * processing.
+     *
+     * @deprecated Use {@link #isPhotoModeSupported}.
+     */
+    @Deprecated
     @MainThread
     public boolean isExtensionSupported(Extension extension) {
         return mCameraModule.isExtensionSupported(extension);
+    }
+
+    /**
+     * Takes pictures in a photo mode, such as a night mode, or in none for the camera's ordinary
+     * pictures.
+     *
+     * <p>A mode runs through the phone maker's own processing where the camera has it, and
+     * otherwise through the library's, which works on any camera:</p>
+     * <ul>
+     *     <li>night takes a short burst, lines its frames up and averages them, which cuts the
+     *     noise, and brightens the result;</li>
+     *     <li>HDR does the same with fewer frames, and lifts the shadows of a contrasty or dim
+     *     scene while keeping its highlights and the detail in each, so the picture is never
+     *     darker than one taken without it. Where
+     *     {@link PictureFormat#ULTRA_HDR} is asked for and written, pictures are Ultra HDR
+     *     instead, which keeps the whole range of light already;</li>
+     *     <li>auto takes the burst and picks night for a dark scene, HDR for a contrasty one, or
+     *     neither, and retouches the faces of a portrait;</li>
+     *     <li>face retouch smooths the skin of the faces it finds;</li>
+     *     <li>background blur segments the subject out of each frame and blurs what is behind
+     *     them, in the preview too where the camera can draw its frames. It needs the app to
+     *     include ML Kit's {@code com.google.mlkit:segmentation-selfie}.</li>
+     * </ul>
+     * <p>{@link #getSupportedPhotoModes} says which modes the active camera can take, either
+     * way.</p>
+     *
+     * <p>The mode is kept across a lens switch and the camera closing and opening again, and
+     * applies on whichever camera supports it. A camera that does not takes ordinary pictures,
+     * and none of what follows applies there. Changing the mode reconfigures the camera, which
+     * can interrupt the preview for a moment.</p>
+     *
+     * <p>While a mode is on, the camera shows a preview and takes pictures, and does nothing
+     * else:</p>
+     * <ul>
+     *     <li>{@link #startRecording} fails, calling {@link OnVideoCapturedListener#onFailure()};
+     *     </li>
+     *     <li>{@link #startFrameAnalysis}, {@link #enterBarcodeScanner},
+     *     {@link #enterBackgroundReplacement}, {@link #applyFaceMask} and {@link #startPanorama}
+     *     return false, and a tap focuses once rather than
+     *     {@link #setSubjectTrackingListener following a subject};</li>
+     *     <li>{@link #stream} throws, and a {@link #startBurst burst} finishes at once with no
+     *     pictures;</li>
+     *     <li>the flash never fires, and the torch, low-light boost and stabilization stay off,
+     *     each keeping its setting for when the mode is off again;</li>
+     *     <li>a {@link #setFrameRenderer renderer} and a
+     *     {@link #setCameraTextureProvider texture provider} are kept, but not called;</li>
+     *     <li>pictures are JPEGs, and {@link #isPictureFormatSupported} says so. The one
+     *     exception is the phone maker's own HDR, which writes {@link PictureFormat#ULTRA_HDR}
+     *     where that is asked for and the camera lists it for the mode.</li>
+     * </ul>
+     *
+     * <p>Setting a mode is refused, and changes nothing, while one of those is already running:
+     * a recording, a stream, frame analysis, a barcode scan, a background replacement, a face
+     * mask, a burst or a panorama. A subject being followed is let go. Turning the mode off is
+     * never refused.</p>
+     *
+     * <p>A mode can take longer to capture than an ordinary picture: a night mode combines
+     * frames over a second or more, so the phone should be held still until
+     * {@link OnImageCapturedListener} hears of the picture. {@link OnImageCapturedListener}
+     * hears of the shutter once, as the first frame is exposed.</p>
+     *
+     * @param photoMode the mode, or {@link PhotoMode#NONE}
+     * @throws IllegalArgumentException for a number that is not a {@link PhotoMode}
+     */
+    @MainThread
+    public void setPhotoMode(@PhotoMode int photoMode) {
+        checkPhotoMode(photoMode);
+        if (postedToMainThread("setPhotoMode", () -> setPhotoMode(photoMode))) {
+            return;
+        }
+        if (photoMode != PhotoMode.NONE && photoMode != getPhotoMode()) {
+            String busy = whatAPhotoModeWaitsFor();
+            if (busy != null) {
+                Log.w(TAG, "A photo mode cannot be set while " + busy);
+                return;
+            }
+            // Tracking reads frames, which a photo mode's camera does not hand out.
+            mSubjectTracking.release();
+        }
+        mCameraModule.setPhotoMode(photoMode);
+    }
+
+    /**
+     * Returns the photo mode asked for, which on a camera without it does nothing. See
+     * {@link #setPhotoMode}.
+     */
+    @PhotoMode
+    @MainThread
+    public int getPhotoMode() {
+        return mCameraModule.getPhotoMode();
+    }
+
+    /**
+     * Returns whether the active camera can take pictures in a photo mode, through its own
+     * processing or the library's. Cameras on one device can differ, so read it once the camera
+     * has opened, and again after a lens switch. {@link PhotoMode#NONE} is always supported.
+     */
+    @MainThread
+    public boolean isPhotoModeSupported(@PhotoMode int photoMode) {
+        return photoMode >= PhotoMode.NONE && photoMode <= LAST_PHOTO_MODE
+                && mCameraModule.isPhotoModeSupported(photoMode);
+    }
+
+    /**
+     * Returns the photo modes the active camera can take pictures in, as {@link PhotoMode}
+     * values, starting with {@link PhotoMode#NONE}, which is always there. Read it once the
+     * camera has opened, and again after a lens switch.
+     */
+    @NonNull
+    @MainThread
+    public List<Integer> getSupportedPhotoModes() {
+        List<Integer> photoModes = new ArrayList<>();
+        for (int photoMode = PhotoMode.NONE; photoMode <= LAST_PHOTO_MODE; photoMode++) {
+            if (isPhotoModeSupported(photoMode)) {
+                photoModes.add(photoMode);
+            }
+        }
+        return Collections.unmodifiableList(photoModes);
+    }
+
+    /**
+     * What is running that a photo mode cannot start beside, for the log, or null for nothing.
+     */
+    @Nullable
+    private String whatAPhotoModeWaitsFor() {
+        if (isRecording()) {
+            return "recording";
+        }
+        if (mReplacingBackground) {
+            return "the background is replaced";
+        }
+        if (mFaceMask != null) {
+            return "a face mask is shown";
+        }
+        if (isReadingFrames() || mCameraModule.hasCallerStreams()) {
+            return "frames are analyzed or streamed";
+        }
+        if (mBurst != null) {
+            return "a burst is taken";
+        }
+        if (mPanoramaSession != null) {
+            return "a panorama is swept";
+        }
+        return null;
     }
 
     /**
@@ -6309,8 +6882,36 @@ public class CameraView extends FrameLayout {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (Build.VERSION.SDK_INT >= 17) {
+            if (mRotationWatcher == null) {
+                mRotationWatcher = new RotationWatcher(getContext(), this::onDeviceTurned);
+            }
+            ((RotationWatcher) mRotationWatcher).start(mHandler);
+        }
+    }
+
+    /**
+     * Turns the preview with the device's screen, without closing the camera: the same re-aim a
+     * layout pass makes, plus whatever the backend fixed when it opened, such as the old camera
+     * API's display orientation. A quarter turn also changes the view's size, and the layout pass
+     * that follows settles that as any resize.
+     */
+    @MainThread
+    private void onDeviceTurned() {
+        if (!isOpen()) {
+            return;
+        }
+        mCameraModule.onDeviceTurned();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        if (Build.VERSION.SDK_INT >= 17 && mRotationWatcher != null) {
+            ((RotationWatcher) mRotationWatcher).stop();
+        }
         // Nothing to reconfigure for a view that is no longer on screen, and the next layout pass
         // after it comes back will ask again.
         mHandler.removeCallbacks(mLayoutSettledRunnable);

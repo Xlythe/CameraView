@@ -16,8 +16,9 @@ import java.util.List;
  * develops a CFA raw as its tiles, each in one colour by its place in the list, after checking
  * each is a JPEG XL of its tile's size; as the add-on, it asks only for the tiles under the part
  * shown and the two pixels around it, or at a sample size above 1 under the blocks it averages,
- * and colours each block by its top left pixel. Its Brotli reads only stored meta-blocks, which is
- * what the tests write.
+ * and colours each block by its top left pixel. It develops a corrected linear raw's part shown
+ * the same way, by the tiles under it, noting its corrections. Its Brotli reads only stored
+ * meta-blocks, which is what the tests write.
  */
 public final class FakeJxlCodec {
     private FakeJxlCodec() {}
@@ -139,6 +140,61 @@ public final class FakeJxlCodec {
         lastCorrections = corrections;
         correctedDevelopments++;
         return developCfaRaw(tiles, layout, recipe, sampleSize);
+    }
+
+    /** The corrections the last corrected linear development was given, or null. */
+    public static float[] lastLinearCorrections;
+
+    /** The layout the last corrected linear development was given, or null. */
+    public static int[] lastLinearLayout;
+
+    /** How many corrected linear developments there have been since this was set to 0. */
+    public static int correctedLinearDevelopments;
+
+    /** Which tiles the last corrected linear development asked for, a count each. */
+    public static int[] linearTileReads = new int[0];
+
+    /**
+     * Develops the part of a linear raw its layout shows, each pixel in the colour of the tile
+     * under it, after checking each tile under the part is a JPEG XL of three channels at most
+     * the tile's size; and notes the corrections.
+     */
+    public static Bitmap developLinearRaw(List<byte[]> tiles, int[] layout, float[] recipe,
+            float[] linearization, float[] corrections, int sampleSize) {
+        if (layout.length != 12 || recipe.length < 44) {
+            return null;
+        }
+        lastLinearCorrections = corrections;
+        lastLinearLayout = layout;
+        correctedLinearDevelopments++;
+        int tileWidth = layout[2];
+        int tileHeight = layout[3];
+        int across = (layout[0] + tileWidth - 1) / tileWidth;
+        int top = layout[8];
+        int left = layout[9];
+        int width = (layout[11] - left + sampleSize - 1) / sampleSize;
+        int height = (layout[10] - top + sampleSize - 1) / sampleSize;
+        linearTileReads = new int[tiles.size()];
+        for (int row = top / tileHeight; row <= (layout[10] - 1) / tileHeight; row++) {
+            for (int column = left / tileWidth; column <= (layout[11] - 1) / tileWidth;
+                    column++) {
+                int i = row * across + column;
+                int[] info = getInfo(tiles.get(i));
+                linearTileReads[i]++;
+                if (info == null || info[0] > tileWidth || info[1] > tileHeight) {
+                    return null;
+                }
+            }
+        }
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int tile = ((top + y * sampleSize) / tileHeight) * across
+                        + (left + x * sampleSize) / tileWidth;
+                pixels[y * width + x] = CFA_TILE_COLORS[tile % CFA_TILE_COLORS.length];
+            }
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
     public static byte[] decompress(byte[] brotli) {

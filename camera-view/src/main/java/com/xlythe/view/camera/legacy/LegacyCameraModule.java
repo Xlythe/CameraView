@@ -417,6 +417,67 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /** The sizes the open camera records at, or null where it won't say. */
+    @Nullable
+    private List<Point> listedVideoSizes() {
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            List<Camera.Size> listed = parameters.getSupportedVideoSizes();
+            if (listed == null) {
+                // The camera records at its preview sizes.
+                listed = parameters.getSupportedPreviewSizes();
+            }
+            return listed == null ? null : toPoints(listed);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what sizes it records at", e);
+            return null;
+        }
+    }
+
+    /**
+     * The size to record at for a ratio asked for: the largest of the camera's sizes of that
+     * shape that fits within the profile's, which is what its encoder was set up for. Null where
+     * no ratio was asked for, or none fits, and the profile's size stands.
+     */
+    @VisibleForTesting
+    @Nullable
+    Point shapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
+        float ratio = outputRatio();
+        if (ratio <= 0) {
+            return null;
+        }
+        int longSide = Math.max(profileWidth, profileHeight);
+        int shortSide = Math.min(profileWidth, profileHeight);
+        Point best = null;
+        for (Point size : sizes) {
+            int sizeLong = Math.max(size.x, size.y);
+            int sizeShort = Math.min(size.x, size.y);
+            if (sizeLong > longSide || sizeShort > shortSide
+                    || Math.abs((float) sizeLong / sizeShort - ratio) >= 0.01f) {
+                continue;
+            }
+            if (best == null || area(size) > area(best)) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
+    @Override
+    public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        super.setAspectRatio(aspectRatio);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            applyPictureSize(parameters);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not change its picture size", e);
+        }
+    }
+
     @Override
     public void setQuality(CameraView.Quality quality) {
         super.setQuality(quality);
@@ -435,9 +496,13 @@ public class LegacyCameraModule extends ICameraModule {
     /** Asks for the picture size the quality allows. */
     private void applyPictureSize(Camera.Parameters parameters) {
         List<Point> sizes = toPoints(parameters.getSupportedPictureSizes());
-        Point size = choosePictureSize(sizes, getQuality(),
-                mPreviewSize == null ? null : new Point(mPreviewSize.width, mPreviewSize.height),
-                isMatchPreviewAspectRatioEnabled());
+        float ratio = outputRatio();
+        Point size = ratio > 0
+                ? choosePictureSize(sizes, getQuality(), new Point(Math.round(ratio * 1000), 1000),
+                        true /* matchPreview */, true /* strict */)
+                : choosePictureSize(sizes, getQuality(), mPreviewSize == null ? null
+                                : new Point(mPreviewSize.width, mPreviewSize.height),
+                        matchesViewShape());
         if (size != null) {
             parameters.setPictureSize(size.x, size.y);
         }
@@ -456,6 +521,17 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable
     static Point choosePictureSize(@NonNull List<Point> sizes, @NonNull CameraView.Quality quality,
             @Nullable Point preview, boolean matchPreview) {
+        return choosePictureSize(sizes, quality, preview, matchPreview, false /* strict */);
+    }
+
+    /**
+     * As {@link #choosePictureSize(List, CameraView.Quality, Point, boolean)}, keeping to the
+     * shape whatever it costs where {@code strict}, as a ratio asked for is.
+     */
+    @VisibleForTesting
+    @Nullable
+    static Point choosePictureSize(@NonNull List<Point> sizes, @NonNull CameraView.Quality quality,
+            @Nullable Point preview, boolean matchPreview, boolean strict) {
         if (sizes.isEmpty()) {
             return null;
         }
@@ -485,7 +561,7 @@ public class LegacyCameraModule extends ICameraModule {
                 return largest;
             }
             Point largestMatching = Collections.max(matching, BY_AREA);
-            return area(largestMatching) < area(largest) * MIN_MATCHED_PIXEL_FRACTION
+            return !strict && area(largestMatching) < area(largest) * MIN_MATCHED_PIXEL_FRACTION
                     ? largest : largestMatching;
         }
         return Collections.max(sizes, BY_AREA);
@@ -536,10 +612,13 @@ public class LegacyCameraModule extends ICameraModule {
 
     /**
      * Lights the flash as the torch asks, or as the strategy does, in a camera's parameters. A
-     * camera with no flash unit lists no flash modes, and is left alone.
+     * camera with no flash unit lists no flash modes, and is left alone. While a photo mode is
+     * on, neither lights it.
      */
     private void applyFlash(@NonNull Camera.Parameters parameters) {
-        String mode = flashMode(parameters.getSupportedFlashModes(), getFlash(), isTorchEnabled());
+        boolean photoMode = isPhotoModeOn();
+        String mode = flashMode(parameters.getSupportedFlashModes(),
+                photoMode ? CameraView.Flash.OFF : getFlash(), isTorchEnabled() && !photoMode);
         if (mode != null) {
             parameters.setFlashMode(mode);
         }
@@ -674,6 +753,13 @@ public class LegacyCameraModule extends ICameraModule {
         updateFlash();
     }
 
+    /** A photo mode keeps the flash and the torch off, and gives them back once it is off. */
+    @MainThread
+    @Override
+    protected void onPhotoModeChanged() {
+        updateFlash();
+    }
+
     /** Whether the open camera has a flash unit, which it says by listing a mode that lights it. */
     @Override
     public boolean hasFlash() {
@@ -776,6 +862,25 @@ public class LegacyCameraModule extends ICameraModule {
             mOpenAfterPicture = false;
             openCamera();
         }
+    }
+
+    /**
+     * Turns the preview with the device by the camera's display orientation, which was set as it
+     * opened, then re-aims it as a layout pass does. The old API takes a new display orientation
+     * while it previews, so the camera stays open.
+     */
+    @MainThread
+    @Override
+    public void onDeviceTurned() {
+        Camera camera = mCamera;
+        if (camera != null) {
+            try {
+                camera.setDisplayOrientation(getRelativeCameraOrientation());
+            } catch (RuntimeException e) {
+                Log.w(TAG, "The camera would not turn its preview with the device", e);
+            }
+        }
+        onLayoutChanged();
     }
 
     @Override
@@ -940,12 +1045,17 @@ public class LegacyCameraModule extends ICameraModule {
      */
     @NonNull
     private ExifCaptureParameters exifCaptureParameters() {
+        ExifCaptureParameters parameters;
         try {
-            return ExifCaptureParameters.forLegacyCamera(mCamera.getParameters());
+            parameters = ExifCaptureParameters.forLegacyCamera(mCamera.getParameters());
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to read the camera's parameters for a picture's Exif", error);
-            return new ExifCaptureParameters();
+            parameters = new ExifCaptureParameters();
         }
+        // The camera's own scene, unless a photo mode names one.
+        int photoMode = getPhotoModeInUse();
+        return photoMode == CameraView.PhotoMode.NONE ? parameters
+                : parameters.setPhotoMode(photoMode);
     }
 
     /**
@@ -994,8 +1104,12 @@ public class LegacyCameraModule extends ICameraModule {
         mBurstFile = file;
         try {
             // The shutter callback plays nothing: the burst's sound starts with the first
-            // picture, and the platform clicks for each only where it cannot be silenced.
-            camera.takePicture(this::onBurstShutter, null, new LegacyPictureListener(
+            // picture, and the platform clicks for each only where it cannot be silenced. It is
+            // all this API says of when the picture was exposed.
+            camera.takePicture(() -> {
+                onPictureShutter(file);
+                onBurstShutter();
+            }, null, new LegacyPictureListener(
                     file, getRelativeCameraOrientation(false /* isPreview */),
                     isUsingFrontFacingCamera(), exifCaptureParameters(), this,
                     burst.getExecutor(),
@@ -1134,6 +1248,7 @@ public class LegacyCameraModule extends ICameraModule {
             holdFrameRate(frameRate);
             mHoldingFrameRate = true;
         }
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1182,6 +1297,11 @@ public class LegacyCameraModule extends ICameraModule {
             // The profile's rate is for its own frame rate; a faster one needs more.
             mVideoRecorder.setVideoEncodingBitRate((int) Math.min(Integer.MAX_VALUE,
                     (long) profile.videoBitRate * frameRate / profile.videoFrameRate));
+        }
+        Point shapedVideoSize = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        if (shapedVideoSize != null) {
+            mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());

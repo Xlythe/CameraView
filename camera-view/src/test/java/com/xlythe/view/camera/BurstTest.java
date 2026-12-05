@@ -206,6 +206,96 @@ public class BurstTest {
         assertEquals(List.of(0, 1, 2), order);
     }
 
+    @Test
+    public void eachPictureIsFinishedBeforeItIsReportedInTheOrderTaken() throws Exception {
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        Burst burst = new Burst(directory, "finish", 2, new Burst.Callback() {
+            @Override
+            public void onPictureTaken(@NonNull File file) {
+                events.add("reported " + file.getName());
+            }
+
+            @Override
+            public void onBurstFinished() {
+                events.add("finished");
+            }
+        });
+        burst.setFinisher(file -> () -> events.add("finished " + file.getName()));
+        File first = write(burst.nextFile());
+        File second = write(burst.nextFile());
+
+        burst.onPictureTaken(first);
+        burst.onPictureTaken(second);
+        assertFalse("not over while its pictures are being finished", burst.isFinished());
+        awaitSaves(burst);
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(List.of("finished " + first.getName(), "finished " + second.getName(),
+                "reported " + first.getName(), "reported " + second.getName(), "finished"),
+                events);
+        assertTrue(burst.isFinished());
+    }
+
+    @Test
+    public void aFinisherThatFailsStillHasThePictureReported() throws Exception {
+        Burst burst = new Burst(directory, "throws", 1, heard);
+        burst.setFinisher(file -> () -> {
+            throw new IllegalStateException("A finisher that fails");
+        });
+        File file = write(burst.nextFile());
+
+        burst.onPictureTaken(file);
+        awaitSaves(burst);
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(List.of(file), heard.pictures);
+        assertEquals(1, heard.finishes);
+    }
+
+    @Test
+    public void aPictureFinishedAfterTheBurstGaveUpIsNotReported() throws Exception {
+        Burst burst = new Burst(directory, "late", 1, heard);
+        CountDownLatch release = new CountDownLatch(1);
+        burst.setFinisher(file -> () -> {
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        File file = write(burst.nextFile());
+        burst.onPictureTaken(file);
+
+        ShadowLooper.idleMainLooper(Burst.STALL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        assertTrue("the burst gave up on it", burst.isFinished());
+        release.countDown();
+        awaitSaves(burst);
+        ShadowLooper.idleMainLooper();
+
+        assertTrue(heard.pictures.isEmpty());
+        assertFalse("its file is cleaned up", file.exists());
+        assertEquals(1, heard.finishes);
+    }
+
+    @Test
+    public void aPictureWithNothingToFinishIsReportedAtOnce() throws IOException {
+        Burst burst = new Burst(directory, "nothing", 1, heard);
+        burst.setFinisher(file -> null);
+        File file = write(burst.nextFile());
+
+        burst.onPictureTaken(file);
+
+        assertEquals(List.of(file), heard.pictures);
+        assertTrue(burst.isFinished());
+    }
+
+    /** Waits for everything queued on the burst's thread for saves so far to have run. */
+    private static void awaitSaves(Burst burst) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        burst.getExecutor().execute(done::countDown);
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+    }
+
     private static File write(File file) throws IOException {
         assertNotNull(file);
         try (FileOutputStream output = new FileOutputStream(file)) {
