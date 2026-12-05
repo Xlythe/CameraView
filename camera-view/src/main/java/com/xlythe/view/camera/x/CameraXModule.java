@@ -140,6 +140,7 @@ import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.WhiteBalanceRequest;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.v2.Camera2Module;
@@ -3538,13 +3539,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
             // combinations promise.
-            recorder = newRecorderBuilder().setQualitySelector(mBesideOthers
+            Recorder.Builder recorderBuilder = newRecorderBuilder().setQualitySelector(mBesideOthers
                     ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector()).build();
+                    : createQualitySelector());
+            // An HDR recording is left to CameraX's own codec, the HEVC HDR video is played in. A
+            // time-lapse, drawn in SDR, takes the codec asked for and keeps its own frame rate,
+            // as on every backend.
+            boolean hdr = cameraInfo != null && mTimeLapse == null
+                    && !DynamicRange.SDR.equals(selectedDynamicRange(cameraInfo));
+            CameraView.VideoCodec codec = hdr ? CameraView.VideoCodec.AUTO : videoCodec();
+            applyVideoFormat(recorderBuilder, codec,
+                    VideoFormats.clampBitRate(codec, getVideoBitRate()));
+            recorder = recorderBuilder.build();
             VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .setTargetRotation(getTargetRotation());
+            int frameRate = mTimeLapse == null ? steadyFrameRate() : 0;
+            if (frameRate > 0) {
+                // Held steady, rather than slowed in the dark, to the rate the file is written
+                // at.
+                videoBuilder.setTargetFrameRate(new Range<>(frameRate, frameRate));
+            }
             if (cameraInfo != null) {
                 // A time-lapse is drawn through GL, which draws eight bits a channel.
                 videoBuilder.setDynamicRange(mTimeLapse == null
@@ -4489,6 +4505,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return ranges;
     }
 
+    /** The frame rates the active camera holds steady, slowest first. */
+    @MainThread
+    @NonNull
+    @Override
+    public List<Integer> getSupportedVideoFrameRates() {
+        if (mActiveCamera == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> bounds = new ArrayList<>();
+        for (Range<Integer> range : mActiveCamera.getCameraInfo().getSupportedFrameRateRanges()) {
+            bounds.add(new int[] {range.getLower(), range.getUpper()});
+        }
+        return VideoFormats.fixedFrameRates(bounds);
+    }
+
     @NonNull @Override public List<Integer> getSupportedSlowMotionFrameRates() {
         Map<Quality, Set<Range<Integer>>> ranges = slowMotionRanges();
         return ranges.isEmpty() || Build.VERSION.SDK_INT < 23
@@ -4874,6 +4905,48 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             releaseFrameEffect();
             reconcileUseCases(false);
         });
+    }
+
+    /**
+     * Names a codec and a bit rate to a recorder. AUTO and 0 leave CameraX's own.
+     *
+     * @param bitRate the bit rate, already held to the encoder's range, or 0
+     */
+    @VisibleForTesting
+    static void applyVideoFormat(@NonNull Recorder.Builder builder,
+            @NonNull CameraView.VideoCodec codec, int bitRate) {
+        String mime = VideoFormats.mimeType(codec);
+        if (mime != null) {
+            builder.setVideoMimeType(mime);
+        }
+        if (bitRate > 0) {
+            builder.setTargetVideoEncodingBitRate(bitRate);
+        }
+    }
+
+    /** The codec asked for, where this device has an encoder for it, or AUTO. */
+    @NonNull
+    private CameraView.VideoCodec videoCodec() {
+        CameraView.VideoCodec asked = getVideoCodec();
+        if (!getSupportedVideoCodecs().contains(asked)) {
+            Log.w(TAG, "No encoder for " + asked + "; recording with CameraX's own");
+            return CameraView.VideoCodec.AUTO;
+        }
+        return asked;
+    }
+
+    /**
+     * The steady frame rate asked for, where the camera holds that rate, or 0 for the camera's
+     * own.
+     */
+    private int steadyFrameRate() {
+        int asked = getVideoFrameRate();
+        if (asked > 0 && !getSupportedVideoFrameRates().contains(asked)) {
+            Log.w(TAG, "This camera doesn't hold " + asked + " frames a second; recording at its"
+                    + " own");
+            return 0;
+        }
+        return asked;
     }
 
     /**

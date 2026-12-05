@@ -17,6 +17,8 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.media.CamcorderProfile;
 import android.media.MediaActionSound;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 import android.media.MediaRecorder;
 import android.os.SystemClock;
 
@@ -38,6 +40,7 @@ import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.ShadowPreviewlessCamera;
 import com.xlythe.view.camera.shadow.ShadowRecordingCamera;
+import com.xlythe.view.camera.shadow.ShadowUnlockedCamera;
 
 import org.junit.After;
 import org.junit.Before;
@@ -50,7 +53,10 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaCodecList;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowMediaActionSound;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 import org.robolectric.shadows.ShadowSystemClock;
@@ -59,6 +65,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -179,6 +186,149 @@ public class LegacyCaptureTest {
         assertEquals("the recording asks for nothing of its own",
                 2, FakeLocation.listeners(context));
         cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * A steady frame rate the camera lists holds the camera to it while it records, and the
+     * recorder writes at it; the camera's own range comes back once the recording ends.
+     */
+    @Test
+    @Config(shadows = ShadowUnlockedCamera.class)
+    public void aSteadyRateHoldsTheCameraWhileItRecords() throws IOException {
+        module.open();
+        idle();
+        List<Integer> rates = module.getSupportedVideoFrameRates();
+        assertFalse("the shadowed camera lists a fixed range", rates.isEmpty());
+        int rate = rates.get(0);
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        int[] own = new int[2];
+        camera.getParameters().getPreviewFpsRange(own);
+        module.setVideoFrameRate(rate);
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        int[] held = new int[2];
+        camera.getParameters().getPreviewFpsRange(held);
+        assertEquals(rate * 1000, held[0]);
+        assertEquals(rate * 1000, held[1]);
+        ShadowMediaRecorder recorder = Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(rate, recorder.getVideoFrameRate());
+
+        module.stopRecording();
+        idle();
+        int[] after = new int[2];
+        camera.getParameters().getPreviewFpsRange(after);
+        assertEquals(own[0], after[0]);
+        assertEquals(own[1], after[1]);
+    }
+
+    /** A codec and a bit rate reach the recorder, with the profile's audio and container. */
+    @Test
+    public void aCodecAndBitRateReachTheRecorder() throws IOException {
+        ShadowMediaCodecList.reset();
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        try {
+            module.open();
+            idle();
+            module.setVideoCodec(CameraView.VideoCodec.HEVC);
+            module.setVideoBitRate(6_000_000);
+            File file = File.createTempFile("legacy", ".mp4");
+            file.deleteOnExit();
+
+            module.startRecording(file);
+            idle();
+            ShadowMediaRecorder recorder = Shadows.shadowOf(
+                    ShadowGeotaggingMediaRecorder.getLastRecorder());
+            assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
+            assertEquals(6_000_000, recorder.getVideoEncodingBitRate());
+            assertEquals(MediaRecorder.AudioEncoder.AAC, recorder.getAudioEncoder());
+            module.stopRecording();
+            idle();
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /**
+     * A time-lapse takes the codec asked for, as any recording does, and keeps the profile's frame
+     * rate, which the recorder's capture rate is worked out from.
+     */
+    @Test
+    public void aTimeLapseTakesTheCodecAndKeepsItsFrameRate() throws IOException {
+        ShadowMediaCodecList.reset();
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        try {
+            module.setTimeLapseSpeed(10);
+            module.open();
+            idle();
+            module.setVideoCodec(CameraView.VideoCodec.HEVC);
+            File file = File.createTempFile("legacy-time-lapse", ".mp4");
+            file.deleteOnExit();
+
+            module.startRecording(file);
+            idle();
+            ShadowMediaRecorder recorder = Shadows.shadowOf(
+                    ShadowGeotaggingMediaRecorder.getLastRecorder());
+            assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
+            Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+            assertNotNull(captureRate);
+            assertEquals("its own frame rate over the speed", 3.0, captureRate, 1e-9);
+            module.stopRecording();
+            idle();
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /** With no encoder for a codec, the recording keeps the profile's own. */
+    @Test
+    public void aCodecWithNoEncoderKeepsTheProfiles() throws IOException {
+        ShadowMediaCodecList.reset();
+        module.open();
+        idle();
+        module.setVideoCodec(CameraView.VideoCodec.AV1);
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+
+        module.startRecording(file);
+        idle();
+        assertEquals(MediaRecorder.VideoEncoder.H264, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoEncoder());
+        module.stopRecording();
         idle();
     }
 

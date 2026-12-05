@@ -26,6 +26,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -148,6 +149,25 @@ public abstract class ICameraModule {
      * normally. Read once when a recording starts. See {@link CameraView#setSlowMotionFrameRate}.
      */
     private int mSlowMotionFrameRate;
+    /**
+     * How many frames a second the next recording is taken at, or 0 for the camera's own. Read
+     * once when a recording starts. See {@link CameraView#setVideoFrameRate}.
+     */
+    private int mVideoFrameRate = CameraView.VIDEO_FRAME_RATE_AUTO;
+    /** The codec the next recording is encoded with. See {@link CameraView#setVideoCodec}. */
+    @NonNull private CameraView.VideoCodec mVideoCodec = CameraView.VideoCodec.AUTO;
+    /**
+     * The bit rate the next recording is encoded at, in bits a second, or 0 for the encoder's
+     * own. See {@link CameraView#setVideoBitRate}.
+     */
+    private int mVideoBitRate = CameraView.VIDEO_BIT_RATE_AUTO;
+    /** Whether recordings carry a timecode. See {@link CameraView#setTimecodeEnabled}. */
+    private boolean mTimecodeEnabled;
+    /**
+     * The time of day the running recording's recorder started, in milliseconds since local
+     * midnight, or -1 for none. Set on the thread that starts the recorder, read on the main.
+     */
+    private volatile long mRecorderStartedMillisOfDay = -1;
     /** Whether the camera's sounds are wanted. Set from any thread, read on the camera's. */
     private volatile boolean mShutterSoundEnabled = true;
     /** The click and recording tones, for a backend the platform plays none for. */
@@ -1061,9 +1081,23 @@ public abstract class ICameraModule {
                 ? null : recorder.takeLensShifts();
         boolean hasMotion = (motion != null && !motion.isEmpty())
                 || (shifts != null && !shifts.isEmpty());
+        long startedMillisOfDay = mRecorderStartedMillisOfDay;
+        mRecorderStartedMillisOfDay = -1;
+        int timecodeFrameRate = getVideoFrameRate();
+        boolean timecode = file != null && isTimecodeEnabled() && startedMillisOfDay >= 0;
         if ((!hasMotion && sound == null) || recorder == null || file == null) {
             if (sound != null && Build.VERSION.SDK_INT >= 16) {
                 sound.discard();
+            }
+            if (timecode) {
+                // Written off the thread the recording ended on, and the view hears of the video
+                // once its file is finished.
+                Runnable confirmation = videoConfirmation(file);
+                MOTION_WRITER.execute(() -> {
+                    VideoFormats.writeTimecodeQuietly(file, timecodeFrameRate, startedMillisOfDay);
+                    onMainThread(confirmation);
+                });
+                return;
             }
             videoConfirmation(file).run();
             return;
@@ -1084,6 +1118,10 @@ public abstract class ICameraModule {
                     MotionRecorder.writeQuietly(file, motion == null
                             ? Collections.emptyList() : motion, shifts == null
                             ? Collections.emptyList() : shifts, anchors);
+                }
+                if (timecode) {
+                    VideoFormats.writeTimecodeQuietly(file, timecodeFrameRate,
+                            startedMillisOfDay);
                 }
                 onMainThread(confirmation);
             });
@@ -1251,6 +1289,12 @@ public abstract class ICameraModule {
     /** Where every module writes a finished recording's motion track, one at a time. */
     private static final Executor MOTION_WRITER = Executors.newSingleThreadExecutor();
 
+    /** Runs a task once every recording queued for writing so far is written. */
+    @VisibleForTesting
+    static void afterWriter(@NonNull Runnable task) {
+        MOTION_WRITER.execute(task);
+    }
+
     /**
      * The camera the video starting now is recorded through, which it says in its metadata:
      * whether it faces the same way as the screen, or null before the first video.
@@ -1349,6 +1393,7 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread
     public final void onRecorderStarted() {
+        mRecorderStartedMillisOfDay = VideoFormats.millisOfDay(System.currentTimeMillis());
         MotionRecorder motion = mMotion;
         if (motion != null) {
             motion.onRecorderStarted();
@@ -2598,6 +2643,93 @@ public abstract class ICameraModule {
      */
     public boolean isSnapshotWhileRecordingSupported() {
         return false;
+    }
+
+    /** See {@link CameraView#setVideoFrameRate}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setVideoFrameRate(@IntRange(from = 0) int framesPerSecond) {
+        if (framesPerSecond < 0) {
+            throw new IllegalArgumentException(
+                    "Video frame rate cannot be negative: " + framesPerSecond);
+        }
+        mVideoFrameRate = framesPerSecond;
+    }
+
+    /** The frame rate the next recording is taken at, or 0 for the camera's own. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 0)
+    public synchronized int getVideoFrameRate() {
+        return mVideoFrameRate;
+    }
+
+    /**
+     * The fixed frame rates the active camera records at, slowest first; empty for a backend or
+     * a camera that lists none, or before one opens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public List<Integer> getSupportedVideoFrameRates() {
+        return Collections.emptyList();
+    }
+
+    /** See {@link CameraView#setVideoCodec}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setVideoCodec(@NonNull CameraView.VideoCodec codec) {
+        mVideoCodec = codec;
+    }
+
+    /** The codec the next recording is encoded with. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @NonNull
+    public synchronized CameraView.VideoCodec getVideoCodec() {
+        return mVideoCodec;
+    }
+
+    /**
+     * The codecs this backend records with on this device: always {@link
+     * CameraView.VideoCodec#AUTO}, and each one it has an encoder for.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    public Set<CameraView.VideoCodec> getSupportedVideoCodecs() {
+        return VideoFormats.recordableCodecs();
+    }
+
+    /** See {@link CameraView#setVideoBitRate}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setVideoBitRate(@IntRange(from = 0) int bitsPerSecond) {
+        if (bitsPerSecond < 0) {
+            throw new IllegalArgumentException(
+                    "Video bit rate cannot be negative: " + bitsPerSecond);
+        }
+        mVideoBitRate = bitsPerSecond;
+    }
+
+    /** The bit rate the next recording is encoded at, or 0 for the encoder's own. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @IntRange(from = 0)
+    public synchronized int getVideoBitRate() {
+        return mVideoBitRate;
+    }
+
+    /** See {@link CameraView#setTimecodeEnabled}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized void setTimecodeEnabled(boolean enabled) {
+        mTimecodeEnabled = enabled;
+    }
+
+    /** Whether recordings carry a timecode. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isTimecodeEnabled() {
+        return mTimecodeEnabled;
     }
 
     /** See {@link CameraView#setSlowMotionFrameRate}. */

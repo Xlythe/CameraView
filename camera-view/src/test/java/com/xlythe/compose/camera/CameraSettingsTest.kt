@@ -136,6 +136,10 @@ class CameraSettingsTest {
             zebraThreshold = 0.7f
             zebraColor = Color(0xFF00FF00)
             falseColorEnabled = true
+            videoFrameRate = 24
+            videoCodec = VideoCodec.HEVC
+            videoBitRate = 20_000_000
+            timecodeEnabled = true
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -182,6 +186,10 @@ class CameraSettingsTest {
         assertEquals(0.7f, after.zebraThreshold)
         assertEquals(Color(0xFF00FF00), after.zebraColor)
         assertEquals(true, after.falseColorEnabled)
+        assertEquals(24, after.videoFrameRate)
+        assertEquals(VideoCodec.HEVC, after.videoCodec)
+        assertEquals(20_000_000, after.videoBitRate)
+        assertEquals(true, after.timecodeEnabled)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
@@ -340,6 +348,10 @@ class CameraSettingsTest {
         assertEquals("zebras use the theme's colour unless given one", Color.Unspecified,
             settings!!.zebraColor)
         assertEquals(CameraSettings.DEFAULT_ZEBRA_THRESHOLD, settings!!.zebraThreshold)
+        assertEquals("the camera's own frame rate", 0, settings!!.videoFrameRate)
+        assertEquals(VideoCodec.AUTO, settings!!.videoCodec)
+        assertEquals("the camera's own bit rate", 0, settings!!.videoBitRate)
+        assertFalse("no timecode unless asked for", settings!!.timecodeEnabled)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
@@ -465,6 +477,40 @@ class CameraSettingsTest {
 
         assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
         assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+    }
+
+    /** The video format reaches the camera when it changes, and back to its own again. */
+    @Test
+    fun theVideoFormatReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.VIDEO_FRAME_RATE_AUTO, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
+        assertFalse(requireCameraView().isTimecodeEnabled)
+
+        settings.videoFrameRate = 60
+        settings.videoCodec = VideoCodec.AV1
+        settings.videoBitRate = 40_000_000
+        settings.timecodeEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(60, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AV1, requireCameraView().videoCodec)
+        assertEquals(40_000_000, requireCameraView().videoBitRate)
+        assertTrue(requireCameraView().isTimecodeEnabled)
+
+        settings.videoFrameRate = 0
+        settings.videoCodec = VideoCodec.AUTO
+        settings.videoBitRate = 0
+        settings.timecodeEnabled = false
+        compose.waitForIdle()
+
+        assertEquals(CameraView.VIDEO_FRAME_RATE_AUTO, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
+        assertFalse(requireCameraView().isTimecodeEnabled)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
