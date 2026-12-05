@@ -77,6 +77,8 @@ public class VideoRecorder {
   static final int MIN_FRAME_RATE = 5;
   /** How long the first session counts frames for, to learn the camera's own rate. */
   private static final long FRAME_RATE_MEASURE_MILLIS = 2000;
+  /** How long the key frame asked for after a camera starts afresh is waited for. */
+  static final long KEY_FRAME_RETRY_MILLIS = 500;
 
   /** The stream to write to. */
   private final OutputStream mOutputStream;
@@ -143,6 +145,8 @@ public class VideoRecorder {
   @Nullable private volatile Geometry mStreamShape;
   /** Set when a camera starts afresh on the encoder, so it sends a key frame next. */
   private final AtomicBoolean mKeyFrameWanted = new AtomicBoolean();
+  /** When a key frame was last asked for, or -1 while none is waited for. Recorder thread only. */
+  private long mKeyFrameAskedMillis = -1;
   /** Starts the bridges that draw a camera's frames into the encoder, or null for none. */
   @Nullable private volatile BridgeFactory mBridgeFactory =
           Build.VERSION.SDK_INT >= 21 ? StreamBridge.FACTORY : null;
@@ -437,7 +441,7 @@ public class VideoRecorder {
             write(data, info.presentationTimeUs, info.flags);
             encoder.releaseOutputBuffer(index, false);
             requestSyncFrameIfNeeded(encoder);
-            requestKeyFrameForNewCamera(encoder);
+            requestKeyFrameForNewCamera(encoder, info.flags);
             if (first) {
               measureFrameRate(info.flags);
             }
@@ -816,12 +820,28 @@ public class VideoRecorder {
    * Asks for a key frame once a camera has started afresh on the encoder, as after a lens switch:
    * the frames after it are of another picture, and a receiver that lost one before it has
    * nothing to pick the new picture up from until the next.
+   *
+   * <p>Asked again every {@link #KEY_FRAME_RETRY_MILLIS} until one comes out: an encoder whose
+   * input stops while the camera switches can let a request made then go.</p>
+   *
+   * @param flags the flags of the frame the encoder has just put out
    */
   @WorkerThread
-  private void requestKeyFrameForNewCamera(MediaCodec encoder) {
-    if (Build.VERSION.SDK_INT < 19 || !mKeyFrameWanted.getAndSet(false)) {
+  private void requestKeyFrameForNewCamera(MediaCodec encoder, int flags) {
+    if (Build.VERSION.SDK_INT < 19 || !mKeyFrameWanted.get()) {
       return;
     }
+    if (mKeyFrameAskedMillis >= 0 && (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+            && (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+      mKeyFrameWanted.set(false);
+      mKeyFrameAskedMillis = -1;
+      return;
+    }
+    long now = SystemClock.elapsedRealtime();
+    if (mKeyFrameAskedMillis >= 0 && now - mKeyFrameAskedMillis < KEY_FRAME_RETRY_MILLIS) {
+      return;
+    }
+    mKeyFrameAskedMillis = now;
     Bundle parameters = new Bundle();
     parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
     try {
