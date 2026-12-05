@@ -229,6 +229,101 @@ public class Camera2QuirksTest {
                 Camera2Quirks.recordsWithPreviewIntent(back));
     }
 
+    @Test
+    public void autoFlashIsPlainAutoExposureOnThePhonesCameraXNames() throws Exception {
+        for (String model : new String[] {"SM-A300F", "SM-A300FU", "SM-A3009", "SM-J510FN"}) {
+            phone("samsung", "samsung", model);
+            assertTrue(model, Camera2Quirks.AUTO_FLASH_CRASHES.matches(back));
+            assertTrue(model + " on any camera", Camera2Quirks.disablesAutoFlash(front()));
+        }
+        phone("TCL", "Alcatel", "5059X");
+        assertTrue("the Alcatel 1X", Camera2Quirks.disablesAutoFlash(back));
+        phone("samsung", "samsung", "SM-J700F");
+        assertTrue("the Galaxy J7's front camera", Camera2Quirks.disablesAutoFlash(front()));
+        assertFalse("and not its back camera", Camera2Quirks.disablesAutoFlash(back));
+        phone("samsung", "samsung", "SM-A310F");
+        assertFalse("the Galaxy A3 (2016)", Camera2Quirks.disablesAutoFlash(back));
+        phone("samsung", "samsung", "SM-J510F");
+        assertFalse("a J5 (2016) model CameraX doesn't name",
+                Camera2Quirks.disablesAutoFlash(back));
+    }
+
+    @Test
+    public void thePreviewStopsForAFlashPictureOnlyOnTheGalaxyA715G() {
+        phone("samsung", "samsung", "SM-A716B");
+        assertTrue(Camera2Quirks.FLASH_STILL_NEEDS_PREVIEW_STOPPED.matches(back));
+        phone("samsung", "samsung", "SM-A716U1");
+        assertTrue("in each region", Camera2Quirks.FLASH_STILL_NEEDS_PREVIEW_STOPPED.matches(back));
+        phone("samsung", "samsung", "SM-A715F");
+        assertFalse("the Galaxy A71 (4G)",
+                Camera2Quirks.FLASH_STILL_NEEDS_PREVIEW_STOPPED.matches(back));
+    }
+
+    @Test
+    public void theTorchLightsFlashPicturesOnTheBackCamerasCameraXNames() throws Exception {
+        String[][] phones = {
+                {"Google", "google", "Pixel 3a"}, {"Google", "google", "Pixel 3a XL"},
+                {"Google", "google", "Pixel 4"}, {"Google", "google", "Pixel 4 XL"},
+                {"Google", "google", "Pixel 4a"}, {"Google", "google", "Pixel 4a (5G)"},
+                {"Google", "google", "Pixel 5"}, {"Google", "google", "Pixel 5a"},
+                {"samsung", "samsung", "SM-A320FL"}, {"motorola", "motorola", "moto g(20)"},
+                {"itel", "Itel", "itel L6006"}, {"realme", "realme", "RMX3231"},
+                {"samsung", "samsung", "SM-N920C"}, {"vivo", "vivo", "vivo 1610"},
+                {"samsung", "samsung", "SM-G930V"}, {"samsung", "samsung", "SM-G935T"},
+                {"samsung", "samsung", "SM-J530F"}, {"samsung", "samsung", "SM-G610F"},
+                {"itel", "Itel", "itel W6004"}, {"samsung", "samsung", "SM-J700M"},
+        };
+        for (String[] phone : phones) {
+            phone(phone[0], phone[1], phone[2]);
+            assertTrue(phone[2], Camera2Quirks.usesTorchAsFlash(back));
+        }
+        phone("samsung", "samsung", "SM-G935F");
+        assertFalse("the S7 edge sold in Europe, which CameraX doesn't name",
+                Camera2Quirks.usesTorchAsFlash(back));
+    }
+
+    @Test
+    public void theTorchLightsOnlyTheCamerasEachQuirkNames() throws Exception {
+        phone("Google", "google", "Pixel 4a");
+        assertFalse("a Pixel 4a's front camera", Camera2Quirks.usesTorchAsFlash(front()));
+        phone("samsung", "samsung", "SM-J700F");
+        assertTrue("a Galaxy J7's front camera", Camera2Quirks.usesTorchAsFlash(front()));
+        assertFalse("and not its back camera", Camera2Quirks.usesTorchAsFlash(back));
+        phone("samsung", "samsung", "SM-J700M");
+        assertTrue("the J7 (SM-J700M) on either camera",
+                Camera2Quirks.usesTorchAsFlash(front()) && Camera2Quirks.usesTorchAsFlash(back));
+        phone("Google", "google", "Pixel 6");
+        assertFalse("the Pixel 6", Camera2Quirks.usesTorchAsFlash(back));
+        phone("samsung", "samsung", "SM-A325F");
+        assertFalse("the Galaxy A32", Camera2Quirks.usesTorchAsFlash(back));
+        phone("samsung", "samsung", "SM-N950F");
+        assertFalse("the Note 8", Camera2Quirks.usesTorchAsFlash(back));
+        phone("Google", "google", "Pixel 4a");
+        assertFalse("without the camera, which it depends on",
+                Camera2Quirks.usesTorchAsFlash(null));
+    }
+
+    @Test
+    public void theUltraWideQuirkNamesOnlyTheGalaxyS24sBackCamera() throws Exception {
+        phone("samsung", "samsung", "SM-S921B");
+        assertTrue(Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(back));
+        assertFalse("not its front camera",
+                Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(front()));
+        assertFalse("nor among the quirks that always light the torch",
+                Camera2Quirks.usesTorchAsFlash(back));
+        phone("samsung", "samsung", "SM-S926B");
+        assertFalse("the Galaxy S24+", Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(back));
+        phone("samsung", "samsung", "SM-S938B");
+        assertFalse("the Galaxy S25 Ultra",
+                Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(back));
+    }
+
+    /** The front camera's characteristics. */
+    private static CameraCharacteristics front() throws Exception {
+        return RuntimeEnvironment.getApplication().getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.FRONT_ID);
+    }
+
     /** Has Build describe a phone, under a device name no quirk names. */
     private static void phone(String manufacturer, String brand, String model) {
         phone(manufacturer, brand, model, "generic");
