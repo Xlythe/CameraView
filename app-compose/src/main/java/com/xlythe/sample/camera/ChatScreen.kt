@@ -234,7 +234,8 @@ private fun Bubble(message: Message, onView: (Uri) -> Unit) {
         val capture = message.capture
         if (capture != null) {
             val context = LocalContext.current
-            val size = with(LocalDensity.current) { 200.dp.roundToPx() }
+            // The longer side, so the thumbnail fills the bubble without being stretched.
+            val size = with(LocalDensity.current) { 267.dp.roundToPx() }
             val thumbnail by produceState<ImageBitmap?>(null, capture) {
                 value = withContext(Dispatchers.IO) { loadThumbnail(context, capture, size) }
                     ?.asImageBitmap()
