@@ -3,7 +3,6 @@ package com.xlythe.view.camera;
 import android.graphics.Matrix;
 import android.media.Image;
 import android.util.Log;
-import android.util.Size;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -11,7 +10,6 @@ import androidx.annotation.RestrictTo;
 import androidx.camera.core.ExperimentalGetImage;
 import androidx.camera.core.ImageProxy;
 
-import com.google.mlkit.vision.common.InputImage;
 import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.util.concurrent.Executor;
@@ -29,6 +27,8 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
     private static final String TAG = CameraView.class.getSimpleName();
     /** ML Kit's recogniser for the chosen script. */
     private final com.google.mlkit.vision.text.TextRecognizer mClient;
+    /** Reads frames turned so that the recogniser boxes their text where it is. */
+    private final TextReader mReader;
     /** Told what the camera can read. */
     private final CameraView.TextRecognitionListener mListener;
     /** Executor serializing listener and image completion callbacks: the main thread. */
@@ -50,6 +50,7 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
         mCallbackExecutor = callbackExecutor;
         mCameraView = cameraView;
         mClient = MlKitText.client(script);
+        mReader = new TextReader(mClient);
     }
 
     @MainThread
@@ -69,22 +70,17 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
             return;
         }
         int rotation = imageProxy.getImageInfo().getRotationDegrees();
-        int width = imageProxy.getWidth();
-        int height = imageProxy.getHeight();
-        Size upright = TransformMath.rotateSize(new Size(width, height), rotation);
         boolean mirrored = mMirrored;
-        InputImage image = InputImage.fromMediaImage(mediaImage, rotation);
         try {
-            mClient.process(image)
-                    .addOnSuccessListener(mCallbackExecutor, text -> {
+            mReader.read(mediaImage, rotation)
+                    .addOnSuccessListener(mCallbackExecutor, read -> {
                         if (mClosed.get()) return;
                         // CameraX turns analysis frames for the display already, so the upright
-                        // frame needs no further turn to match the preview.
-                        Matrix toView = TextRecognizer.uprightToView(upright.getWidth(),
-                                upright.getHeight(), 0, mirrored, mCameraView.getWidth(),
+                        // frame needs only the turn its text needed undone to match the preview.
+                        Matrix toView = TextRecognizer.uprightToView(read.width, read.height,
+                                read.turn, mirrored, mCameraView.getWidth(),
                                 mCameraView.getHeight());
-                        mListener.onTextRecognized(
-                                MlKitText.map(text, rotation, width, height, toView));
+                        mListener.onTextRecognized(MlKitText.map(read.text, toView));
                     })
                     .addOnFailureListener(mCallbackExecutor,
                             error -> Log.w(TAG, "CameraX text recognition failed", error))
