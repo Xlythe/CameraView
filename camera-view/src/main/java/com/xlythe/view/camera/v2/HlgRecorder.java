@@ -35,6 +35,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -54,6 +56,11 @@ import java.util.concurrent.TimeUnit;
  * the effect drew before it, and each track ends at the first sample from the stop on. Every
  * method other than the listener's is called on the main thread; the encoders are drained on
  * threads of their own.</p>
+ *
+ * <p>Paused, as MediaRecorder pauses, it keeps nothing captured from the {@link #pause} to the
+ * {@link #resume}, and writes what comes after as early as the pauses add up to, so the file
+ * plays straight through, sound and picture together. The encoder's input surface is suspended
+ * for the pause, so the frames after it follow on from the last before it.</p>
  */
 @RequiresApi(34)
 final class HlgRecorder {
@@ -215,6 +222,16 @@ final class HlgRecorder {
      * is finished, and a drain thread that stopping could not wait for may still be encoding.
      */
     @GuardedBy("mMuxerLock") private boolean mStopped;
+    /**
+     * When each pause began, in microseconds on the monotonic clock, in order. A sample
+     * captured from one up to its end in {@link #mPauseEnds} is dropped.
+     */
+    @GuardedBy("mMuxerLock") private final List<Long> mPauseStarts = new ArrayList<>();
+    /**
+     * When each pause ended, likewise, one short of {@link #mPauseStarts} while paused. A sample
+     * captured after a pause is written as much earlier as the pauses before it lasted.
+     */
+    @GuardedBy("mMuxerLock") private final List<Long> mPauseEnds = new ArrayList<>();
     /** The last video timestamp written, in microseconds, or -1. */
     @GuardedBy("mMuxerLock") private long mLastVideoTimeUs = -1;
     /** The first video timestamp written, in microseconds, or -1. */
@@ -402,17 +419,88 @@ final class HlgRecorder {
     }
 
     /**
-     * Ends the recording and finishes the file.
+     * Pauses the recording: nothing captured from now until {@link #resume} is kept. Does
+     * nothing while paused.
+     *
+     * @throws IllegalStateException if not started
+     */
+    @MainThread
+    void pause() {
+        MediaCodec video = mVideoEncoder;
+        if (video == null || !mRunning) {
+            throw new IllegalStateException("Not started");
+        }
+        long pausedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        synchronized (mMuxerLock) {
+            if (isPausedLocked()) {
+                return;
+            }
+            mPauseStarts.add(pausedUs);
+        }
+        suspendVideo(video, true, pausedUs);
+    }
+
+    /**
+     * Carries a paused recording on: what is captured from now is kept, written straight after
+     * what came before the pause. Does nothing unless paused.
+     */
+    @MainThread
+    void resume() {
+        MediaCodec video = mVideoEncoder;
+        if (video == null) {
+            return;
+        }
+        long resumedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        synchronized (mMuxerLock) {
+            if (!isPausedLocked()) {
+                return;
+            }
+            mPauseEnds.add(resumedUs);
+        }
+        suspendVideo(video, false, resumedUs);
+    }
+
+    /**
+     * Suspends the video encoder's input from a moment, which drops the frames drawn from then
+     * on, or takes it back from a moment, which drops those drawn before.
+     */
+    @MainThread
+    private static void suspendVideo(@NonNull MediaCodec video, boolean suspended, long fromUs) {
+        Bundle parameters = new Bundle();
+        parameters.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, suspended ? 1 : 0);
+        parameters.putLong(MediaCodec.PARAMETER_KEY_SUSPEND_TIME, fromUs);
+        video.setParameters(parameters);
+    }
+
+    /** Whether the recording is paused. */
+    @GuardedBy("mMuxerLock")
+    private boolean isPausedLocked() {
+        return mPauseStarts.size() > mPauseEnds.size();
+    }
+
+    /**
+     * Ends the recording and finishes the file. Stopped while paused, the file ends where the
+     * pause began.
      *
      * @throws IllegalStateException if nothing was recorded, or it failed: the file is not a
      *     recording, as MediaRecorder says by failing to stop
      */
     @MainThread
     void stop() {
-        if (mVideoEncoder == null) {
+        MediaCodec video = mVideoEncoder;
+        if (video == null) {
             throw new IllegalStateException("Not prepared");
         }
         mStopUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
+        boolean paused;
+        synchronized (mMuxerLock) {
+            paused = isPausedLocked();
+        }
+        if (paused && mRunning) {
+            // Taken back from the stop, so the first frame from it on ends the video at once
+            // rather than after the wait for one; the pause still drops it.
+            suspendVideo(video, false, mStopUs);
+        }
         // A thread that hasn't finished by then is kept, for release() to end.
         join(mVideoThread);
         join(mAudioThread);
@@ -672,9 +760,14 @@ final class HlgRecorder {
      */
     @WorkerThread
     private void write(boolean video, @NonNull ByteBuffer data,
-            @NonNull MediaCodec.BufferInfo info) {
+            @NonNull MediaCodec.BufferInfo captured) {
         synchronized (mMuxerLock) {
             if (mMuxer == null || mStopped) {
+                return;
+            }
+            MediaCodec.BufferInfo info = withoutPausesLocked(captured);
+            if (info == null) {
+                // Captured while paused.
                 return;
             }
             if (!video) {
@@ -694,6 +787,32 @@ final class HlgRecorder {
                 dropVideoPastLimitLocked();
             }
         }
+    }
+
+    /**
+     * A sample's size, flags and time with the pauses before it taken out of its time, or null
+     * for a sample captured during a pause.
+     */
+    @GuardedBy("mMuxerLock")
+    @Nullable
+    private MediaCodec.BufferInfo withoutPausesLocked(@NonNull MediaCodec.BufferInfo captured) {
+        long capturedUs = captured.presentationTimeUs;
+        long pausedUs = 0;
+        for (int i = 0; i < mPauseStarts.size(); i++) {
+            long start = mPauseStarts.get(i);
+            long end = i < mPauseEnds.size() ? mPauseEnds.get(i) : Long.MAX_VALUE;
+            if (capturedUs >= end) {
+                pausedUs += end - start;
+            } else if (capturedUs >= start) {
+                return null;
+            }
+        }
+        if (pausedUs == 0) {
+            return captured;
+        }
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        info.set(captured.offset, captured.size, capturedUs - pausedUs, captured.flags);
+        return info;
     }
 
     /** Whether an encoded frame is a key frame, which decodes without the frames before it. */
