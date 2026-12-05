@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.PointF
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CropFree
@@ -37,6 +39,8 @@ import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.FlipToFront
+import androidx.compose.material.icons.filled.HighlightAlt
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
@@ -56,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +83,7 @@ import com.xlythe.compose.camera.BrushPanel
 import com.xlythe.compose.camera.Crop
 import com.xlythe.compose.camera.DrawingSurface
 import com.xlythe.compose.camera.FilterStrip
+import com.xlythe.compose.camera.ObjectSelection
 import com.xlythe.compose.camera.Overlays
 import com.xlythe.compose.camera.editPicture
 import com.xlythe.view.camera.edit.Brush
@@ -86,14 +92,19 @@ import com.xlythe.view.camera.edit.Drawing
 import com.xlythe.view.camera.edit.DrawingView
 import com.xlythe.view.camera.edit.EditHistory
 import com.xlythe.view.camera.edit.FilterStripView
+import com.xlythe.view.camera.edit.ObjectSelector
 import com.xlythe.view.camera.edit.Overlay
 import com.xlythe.view.camera.edit.OverlayView
 import com.xlythe.view.camera.edit.PictureEditor
 import com.xlythe.view.camera.edit.PictureEdits
+import com.xlythe.view.camera.edit.Selection
 import com.xlythe.view.camera.gl.ColorMatrix
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -103,6 +114,7 @@ private enum class Tool(val label: String, val icon: ImageVector) {
     FILTER("Filter", Icons.Default.Tune),
     DRAW("Draw", Icons.Default.Brush),
     STICKERS("Stickers", Icons.Default.EmojiEmotions),
+    SELECT("Select", Icons.Default.HighlightAlt),
 }
 
 /** The proportions a crop can be held to, by name: 0 is free, and -1 the picture's own. */
@@ -131,8 +143,9 @@ private const val MAX_OVERLAY_SIDE = 2048
 /**
  * Edits a picture the viewer opened, with the library's pieces laid out as an app would: [Crop]
  * to crop, turn and square up, [FilterStrip] for filters, [DrawingSurface] and [BrushPanel] to
- * draw, [Overlays] for stickers and text, and one [EditHistory] to undo across them.
- * [editPicture] writes the result, which is filed in the gallery and handed to [onSaved].
+ * draw, [Overlays] for stickers and text, [ObjectSelection] and [ObjectSelector] to pick an object
+ * out and lift it onto a sticker, and one [EditHistory] to undo across them. [editPicture] writes
+ * the result, which is filed in the gallery and handed to [onSaved].
  *
  * The drawing and the stickers lie over the whole picture, as [PictureEdits] lays an overlay,
  * so cropping crops them with it.
@@ -159,6 +172,18 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
     var overlayView by remember { mutableStateOf<OverlayView?>(null) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
+    var selection by remember(uri) { mutableStateOf<Selection?>(null) }
+    // The selector blocks, so it runs on a thread of its own, one selection at a time, and is
+    // made there on the first one.
+    val selectingThread = remember { Executors.newSingleThreadExecutor() }
+    val selecting = remember { selectingThread.asCoroutineDispatcher() }
+    val selector = remember { AtomicReference<ObjectSelector?>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            selectingThread.execute { selector.getAndSet(null)?.close() }
+            selectingThread.shutdown()
+        }
+    }
     // One undo across every tool, in the order things were done.
     val history = remember {
         EditHistory().apply {
@@ -217,6 +242,53 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
             .setColorMatrix(filter)
             .setOverlay(overlayView!!.toBitmap(overlayWidth, overlayHeight, 0, drawing))
             .build()
+
+    /**
+     * Picks something out off the main thread, and shows it: any object where the app has
+     * MediaPipe's interactive segmenter and its model, every subject where it has ML Kit's
+     * subject segmentation, and people otherwise.
+     */
+    fun select(pick: (ObjectSelector) -> Selection?) {
+        val picture = preview ?: return
+        scope.launch {
+            val picked = withContext(selecting) {
+                val each = selector.get() ?: ObjectSelector(context, picture).also {
+                    selector.set(it)
+                }
+                pick(each)
+            }
+            selection = picked
+            if (picked == null) {
+                Toast.makeText(context, "Nothing to select there", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /**
+     * Lifts what was picked onto a sticker where it lies, and moves to the stickers to place it.
+     * What it leaves behind stays in the picture: filling that is a job for the app's own tools.
+     */
+    fun lift() {
+        val picked = selection ?: return
+        val overlays = overlayView ?: return
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                File(context.cacheDir, "lifted-${System.currentTimeMillis()}.png").also { file ->
+                    file.outputStream().use {
+                        picked.cutout.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                }
+            }
+            val bounds = picked.bounds
+            val sticker = overlays.addImage(Uri.fromFile(file), "image/png",
+                PointF(bounds.exactCenterX(), bounds.exactCenterY()))
+            overlays.updateOverlay(Overlay.Builder(sticker)
+                .setSize(bounds.width().toFloat(), bounds.height().toFloat()).build())
+            overlays.select(sticker.id)
+            selection = null
+            tool = Tool.STICKERS
+        }
+    }
 
     /** Writes the edited picture, files it in the gallery, and hands it on. */
     fun save() {
@@ -315,6 +387,16 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                         history.attach(it)
                     },
                 )
+                if (tool == Tool.SELECT) {
+                    ObjectSelection(
+                        modifier = Modifier.fillMaxSize(),
+                        canvasWidth = shown.width.toFloat(),
+                        canvasHeight = shown.height.toFloat(),
+                        selection = selection,
+                        onTap = { x, y -> select { it.selectAt(x, y) } },
+                        onLoop = { loop -> select { it.selectWithin(loop) } },
+                    )
+                }
             }
             if (shown == null || saving) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -409,6 +491,17 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                         Icon(Icons.Default.TextFields, contentDescription = "Add text")
                     }
                 }
+                Tool.SELECT -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { select { it.selectSubjects() } }) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "Select every subject")
+                    }
+                    IconButton(enabled = selection != null, onClick = { lift() }) {
+                        Icon(Icons.Default.FlipToFront, contentDescription = "Lift onto a sticker")
+                    }
+                }
             }
         }
         TabRow(selectedTabIndex = tool.ordinal) {
@@ -424,6 +517,9 @@ fun EditorDemoScreen(uri: Uri, onSaved: (Uri) -> Unit, onClose: () -> Unit) {
                             // the drawing and stickers over the picture, keeping its steps to
                             // undo, and finds a page beneath them.
                             crop.edits = edits(crop, picture.width, picture.height)
+                        }
+                        if (each != Tool.SELECT) {
+                            selection = null
                         }
                         tool = each
                     },

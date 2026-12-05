@@ -66,6 +66,22 @@
         <item name="iconGravity">textStart</item>
         <item name="iconPadding">0dp</item>
         <item name="iconTint">#FFFFFF</item>
+
+    <!-- Controls laid over the camera's preview, on a dark scrim whatever the day/night theme:
+         light text and outlines, and the theme's accent filling whatever is chosen, so they read
+         over a bright scene as well as a dark one. -->
+    <style name="ThemeOverlay.App.OverPreview" parent="ThemeOverlay.MaterialComponents.Dark">
+        <item name="colorPrimary">?attr/colorAccent</item>
+        <item name="colorOnPrimary">?attr/colorOnSurface</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.App.Button.OverPreview</item>
+    </style>
+
+    <!-- An outlined button over the preview, filled with the accent while it's the one chosen. -->
+    <style name="Widget.App.Button.OverPreview" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:textColor">@color/over_preview_button_text</item>
+        <item name="iconTint">@color/over_preview_button_text</item>
+        <item name="backgroundTint">@color/over_preview_button_background</item>
+        <item name="strokeColor">@color/over_preview_button_stroke</item>
     </style>
 
     <!-- One of the viewer's choices along its bottom bar. -->

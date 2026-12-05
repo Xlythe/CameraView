@@ -150,6 +150,15 @@ public final class PauseRecordingDeviceTest {
      */
     private static final long[] FRAME_TOLERANCES_NS = {30_000, 300_000};
 
+    /**
+     * How far the motion may start from the video's first frame, as a share of the frame
+     * interval: a quarter. A track timed from another frame starts a whole frame out. One timed
+     * from the right frame sits within a millisecond or two of it: on an API 28 emulator whose
+     * camera HAL stalled, one measured 1.4 ms out, with only 14 of the movie's first 24 frames
+     * landing within 30 us of a capture.
+     */
+    private static final double MAX_START_FRAMES = 0.25;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -357,8 +366,9 @@ public final class PauseRecordingDeviceTest {
      * frames against the captures, gives how far the motion sits from the frames before the
      * pause and after it. A pause the track kept would put them two seconds apart. Where the
      * motion starts against the frames, the same on both sides, is the track's matching of its
-     * first frame, which a pause leaves as it was; that is logged, not asserted. Frames that come
-     * too evenly to place leave only the samples to check.</p>
+     * first frame, which a pause leaves as it was; it is checked wherever the first frames can
+     * be placed, as {@link #assertTheMotionStartsWithTheFirstFrame} says. Frames that come too
+     * evenly to place leave only the samples to check.</p>
      *
      * <p>Frames come unevenly enough that their times alone match. An emulator's gyroscope
      * events come exactly evenly, so a sample is matched by what it read as well: how fast the
@@ -405,22 +415,10 @@ public final class PauseRecordingDeviceTest {
         assertNotNull(backend + " reported a failure for a paused recording", saved);
         keep(saved, "motion");
 
-        long[] frameNs = toArray(Tracks.of(saved).video);
-        for (int i = 0; i < frameNs.length; i++) {
-            frameNs[i] *= 1000;
-        }
-        List<MediaTags.MotionSample> gyro = new ArrayList<>();
-        for (MediaTags.MotionSample sample : MediaTags.open(saved).getMotionSamples()) {
-            if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
-                gyro.add(sample);
-            }
-        }
-        long[] sampleNs = new long[gyro.size()];
-        double[] sampleSpeeds = new double[gyro.size()];
-        for (int i = 0; i < sampleNs.length; i++) {
-            sampleNs[i] = gyro.get(i).getTimeUs() * 1000;
-            sampleSpeeds[i] = length(gyro.get(i).getValues());
-        }
+        MotionFile motion = MotionFile.of(saved);
+        long[] frameNs = motion.frameNs;
+        long[] sampleNs = motion.sampleNs;
+        double[] sampleSpeeds = motion.sampleSpeeds;
         Log.i(TAG, String.format(Locale.US, "%s: %d frames, %d gyroscope samples, %d frames"
                         + " heard, %d gyroscope events; paused by %d ns, resumed from %d ns",
                 backend, frameNs.length, sampleNs.length, heard.length, events.size(), paused,
@@ -473,6 +471,9 @@ public final class PauseRecordingDeviceTest {
         samplesBefore.assertClear(backend + "'s first gyroscope samples");
         samplesAfter.assertClear(backend + "'s last gyroscope samples");
         assertEquals(backend + " kept motion read while paused", 0, duringPause);
+        if (framesBefore.isClear()) {
+            assertTheMotionStartsWithTheFirstFrame(before, frameIntervalNs);
+        }
         // A camera that holds its frame time captures so evenly that its frames fit every offset
         // alike, and then where the movie's frames came from cannot be told.
         Assume.assumeTrue(backend + " kept no motion from the pause, but its frames come too"
@@ -481,6 +482,132 @@ public final class PauseRecordingDeviceTest {
         assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
                         + " pause", backend, (after - before) / 1e6),
                 Math.abs(after - before) <= frameIntervalNs);
+    }
+
+    /**
+     * The camera's motion starts with the video's first frame in a recording that never pauses:
+     * the track's first readings sit where the movie's first frames sit, to well within a frame.
+     *
+     * <p>Measured as {@link #theMotionLinesUpWithTheFramesOnBothSidesOfAPause} measures the start
+     * of a paused one: the track's first second of samples matched against the gyroscope events a
+     * listener of the test's own heard, and the movie's first second of frames against the
+     * captures the backend heard. CameraX's recorder can take frames captured before it says it
+     * started. This takes motion too: on an emulator, turn the virtual device over the emulator's
+     * controls while this runs.</p>
+     */
+    @Test
+    public void theMotionStartsWithTheFirstFrameWithoutAPause() throws Exception {
+        SensorManager sensors = (SensorManager) ApplicationProvider.getApplicationContext()
+                .getSystemService(Context.SENSOR_SERVICE);
+        Sensor gyroscope = sensors == null ? null
+                : sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        Assume.assumeTrue("this device has no gyroscope", gyroscope != null);
+        GyroscopeLog events = new GyroscopeLog(sensors, gyroscope);
+        File file = newFile();
+        Recording recording = new Recording();
+        long[] heard;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            events.start();
+            startRecording(camera, file);
+            hold(MOTION_RECORD_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the recording never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            heard = onMain(() -> MotionAccess.framesHeard(camera));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        } finally {
+            events.stop();
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a recording", saved);
+        keep(saved, "motion-start");
+
+        MotionFile motion = MotionFile.of(saved);
+        Log.i(TAG, String.format(Locale.US, "%s: %d frames, %d gyroscope samples, %d frames"
+                        + " heard, %d gyroscope events, unpaused", backend,
+                motion.frameNs.length, motion.sampleNs.length, heard.length, events.size()));
+        assertTrue(backend + " wrote too few frames", motion.frameNs.length > 4);
+        assertTrue(backend + " wrote too few gyroscope samples", motion.sampleNs.length > 4);
+
+        Match samples = Match.of(motion.sampleNs, motion.sampleSpeeds, true, 0, events.timesNs,
+                events.speeds, SAMPLE_TOLERANCE_NS);
+        Match frames = Match.clearest(motion.frameNs, true, MIN_STRETCH_FRAMES, heard,
+                FRAME_TOLERANCES_NS);
+        // How much later each sample was read than the frame the movie shows with it was
+        // captured.
+        long start = samples.offsetNs - frames.offsetNs;
+        Log.i(TAG, String.format(Locale.US, "%s: the motion starts %+.1f ms from the first frame"
+                        + " (a frame is %.1f ms); samples %s, frames %s", backend, start / 1e6,
+                medianInterval(motion.frameNs) / 1e6, samples, frames));
+
+        Assume.assumeTrue("the gyroscope read too little motion to tell its events apart: turn"
+                        + " the device while this records", samples.of >= MIN_TELLING);
+        samples.assertClear(backend + "'s first gyroscope samples");
+        Assume.assumeTrue(backend + "'s frames come too evenly to place: " + frames,
+                frames.isClear());
+        assertTheMotionStartsWithTheFirstFrame(start, medianInterval(motion.frameNs));
+    }
+
+    /**
+     * Fails unless CameraX's motion starts within {@link #MAX_START_FRAMES} of a frame of the
+     * video's first frame. The other backends' starts are logged only: each can start a frame early on an
+     * emulator, for reasons of its own. The old camera API hears frames only as the preview shows
+     * them, so its first frame is counted along the frame interval rather than matched. Camera2's
+     * count lands a frame early where its movie holds a frame captured just after the recorder
+     * was told to stop, and its frames come within the matching's tolerance of evenly, so every
+     * start fits them alike.
+     *
+     * @param startNs how much later each sample was read than the frame the movie shows with it
+     *     was captured, over the first second
+     * @param frameIntervalNs the movie's median frame interval, in nanoseconds
+     */
+    private void assertTheMotionStartsWithTheFirstFrame(long startNs, long frameIntervalNs) {
+        if (backend != CameraView.Backend.CAMERA_X) {
+            return;
+        }
+        assertTrue(String.format(Locale.US, "%s's motion starts %.1f ms from its first frame (a"
+                        + " frame is %.1f ms)", backend, startNs / 1e6, frameIntervalNs / 1e6),
+                Math.abs(startNs) <= MAX_START_FRAMES * frameIntervalNs);
+    }
+
+    /** A recording's frame times and gyroscope samples, as its file holds them. */
+    private static final class MotionFile {
+        /** Where the movie shows each frame, in nanoseconds, rising. */
+        final long[] frameNs;
+        /** Where the track holds each gyroscope sample, in nanoseconds, rising. */
+        final long[] sampleNs;
+        /** How fast each gyroscope sample says the device turned, in radians a second. */
+        final double[] sampleSpeeds;
+
+        private MotionFile(@NonNull long[] frameNs, @NonNull long[] sampleNs,
+                @NonNull double[] sampleSpeeds) {
+            this.frameNs = frameNs;
+            this.sampleNs = sampleNs;
+            this.sampleSpeeds = sampleSpeeds;
+        }
+
+        /** Reads the frames and the gyroscope samples a recording holds. */
+        @NonNull
+        static MotionFile of(@NonNull File saved) throws Exception {
+            long[] frameNs = toArray(Tracks.of(saved).video);
+            for (int i = 0; i < frameNs.length; i++) {
+                frameNs[i] *= 1000;
+            }
+            List<MediaTags.MotionSample> gyro = new ArrayList<>();
+            for (MediaTags.MotionSample sample : MediaTags.open(saved).getMotionSamples()) {
+                if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+                    gyro.add(sample);
+                }
+            }
+            long[] sampleNs = new long[gyro.size()];
+            double[] sampleSpeeds = new double[gyro.size()];
+            for (int i = 0; i < sampleNs.length; i++) {
+                sampleNs[i] = gyro.get(i).getTime(TimeUnit.NANOSECONDS);
+                sampleSpeeds[i] = length(gyro.get(i).getValues());
+            }
+            return new MotionFile(frameNs, sampleNs, sampleSpeeds);
+        }
     }
 
     /** How long a vector is. */

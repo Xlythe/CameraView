@@ -44,6 +44,8 @@ android {
 
 dependencies {
     implementation project(':camera-view')
+    // Every subject for the editor's select tool.
+    implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:+'
     implementation 'androidx.core:core-ktx:+'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:+'
     implementation 'androidx.activity:activity-compose:+'
@@ -57,6 +59,9 @@ dependencies {
     implementation 'androidx.compose.ui:ui-tooling-preview'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
+    // MediaPipe finds the faces the sample's mask is drawn on, as the Java sample's palm timer
+    // finds hands.
+    implementation 'com.google.mediapipe:tasks-vision:+'
     testImplementation 'junit:junit:+'
     testImplementation 'org.robolectric:robolectric:+'
     androidTestImplementation 'androidx.test.ext:junit:+'

@@ -100,21 +100,16 @@ final class ImageSources {
 
         /** How to develop it, for a linear raw; null otherwise. */
         @Nullable
-        final float[] recipe;
-
-        /** A linear raw's LinearizationTable as the add-on follows it, or null. */
-        @Nullable
-        final float[] linearization;
+        final LinearRaws.Recipe recipe;
 
         /** How to develop it, for a CFA raw; null otherwise. */
         @Nullable
         final CfaRaws.Recipe cfaRecipe;
 
-        Chosen(@NonNull RawPreview.Found found, @Nullable float[] recipe,
-                @Nullable float[] linearization, @Nullable CfaRaws.Recipe cfaRecipe) {
+        Chosen(@NonNull RawPreview.Found found, @Nullable LinearRaws.Recipe recipe,
+                @Nullable CfaRaws.Recipe cfaRecipe) {
             this.found = found;
             this.recipe = recipe;
-            this.linearization = linearization;
             this.cfaRecipe = cfaRecipe;
         }
     }
@@ -275,7 +270,7 @@ final class ImageSources {
                 }
                 kept = true;
                 return new Opened(new RawRegionSource(descriptor, input, raw, chosen.recipe,
-                        chosen.linearization, chosen.cfaRecipe, scaled, sampleSize),
+                        chosen.cfaRecipe, scaled, sampleSize),
                         orientation, null);
             }
             return null;
@@ -401,12 +396,11 @@ final class ImageSources {
                 jpegXl && JpegXl.canDevelopLinearRaws(), jpegXl && JpegXl.canDevelopCfaRaws())) {
             try {
                 if (found.cfaRaw) {
-                    choices.add(new Chosen(found, null, null, CfaRaws.recipe(channel, found)));
+                    choices.add(new Chosen(found, null, CfaRaws.recipe(channel, found)));
                 } else if (found.linearRaw) {
-                    choices.add(new Chosen(found, LinearRaws.recipe(channel, found),
-                            LinearRaws.linearization(channel, found), null));
+                    choices.add(new Chosen(found, LinearRaws.of(channel, found), null));
                 } else {
-                    choices.add(new Chosen(found, null, null, null));
+                    choices.add(new Chosen(found, null, null));
                 }
             } catch (IOException e) {
                 Log.d(TAG, "A raw isn't developed, so the next largest image stands in", e);
@@ -527,8 +521,7 @@ final class ImageSources {
                 if (chosen.cfaRecipe != null) {
                     whole = JxlTiles.developCfa(channel, preview, chosen.cfaRecipe, sampleSize);
                 } else if (chosen.recipe != null) {
-                    whole = JxlTiles.develop(channel, preview, chosen.recipe,
-                            chosen.linearization, sampleSize);
+                    whole = JxlTiles.develop(channel, preview, chosen.recipe, sampleSize);
                 } else {
                     whole = JxlTiles.decode(channel, preview, sampleSize);
                 }

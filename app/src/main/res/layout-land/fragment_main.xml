@@ -42,7 +42,8 @@
                 android:id="@id/camera"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                camera:quality="high" />
+                camera:quality="high"
+                camera:zebraThreshold="90%" />
 
             <!-- Around the subject a tap on the preview follows -->
             <com.xlythe.sample.camera.SubjectBox
@@ -50,43 +51,17 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
-            <!-- Feature toggles, each shown by MainFragment where the camera can do it -->
-            <LinearLayout
-                android:id="@+id/feature_bar"
+            <!-- RAW, shown by MainFragment where the camera can write a DNG beside the JPEG -->
+            <CheckBox
+                android:id="@+id/raw"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|end"
-                android:layout_margin="12dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/hdr"
-                    style="@style/CameraChip"
-                    android:text="@string/hdr"
-                    android:visibility="gone" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/raw"
-                    style="@style/CameraChip"
-                    android:text="@string/raw"
-                    android:visibility="gone" />
-
-                <CheckBox
-                    android:id="@+id/motion_photo"
-                    style="@style/CameraToggle"
-                    android:button="@drawable/motion_photo_toggle"
-                    android:contentDescription="@string/motion_photo"
-                    android:visibility="gone" />
-
-                <CheckBox
-                    android:id="@+id/palm_timer"
-                    style="@style/CameraToggle"
-                    android:button="@drawable/palm_timer_toggle"
-                    android:contentDescription="@string/palm_timer"
-                    android:visibility="gone" />
-
-            </LinearLayout>
+                android:layout_margin="16dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/raw"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
 
             <!-- The speed of the next recording, stepped by MainFragment on a tap -->
             <com.google.android.material.button.MaterialButton
@@ -102,7 +77,196 @@
                 app:cornerRadius="20dp"
                 tools:text="1x" />
 
+            <!-- Below the speed, each shown by MainFragment where the camera offers it -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_marginStart="16dp"
+                android:layout_marginTop="72dp"
+                android:orientation="vertical">
+
+                <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/aspect_ratio"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/aspect_ratio_description"
+                    android:text="@string/aspect_ratio_auto"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
+                <!-- The next recording's frame rate, codec, bit rate and timecode, in a menu -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/video_format"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/video_format_description"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
+                <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/exposure_tool"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/exposure_tool_off"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
+                <!-- The stabilization mode, where the camera has one to pick -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/stabilization"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:visibility="gone"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
+                <!-- No noise reduction or sharpening, where the camera can turn either off -->
+                <CheckBox
+                    android:id="@+id/natural"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/control_scrim"
+                    android:buttonTint="#FFFFFF"
+                    android:paddingEnd="16dp"
+                    android:text="@string/natural"
+                    android:textColor="#FFFFFF"
+                    android:visibility="gone" />
+
+                <!-- The histogram or waveform CameraView reports, drawn by the sample -->
+                <com.xlythe.sample.camera.ScopeView
+                    android:id="@+id/scope"
+                    android:layout_width="160dp"
+                    android:layout_height="96dp"
+                    android:layout_marginTop="4dp"
+                    android:visibility="gone" />
+
+            </LinearLayout>
+
+            <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or
+                 record HDR video -->
+            <CheckBox
+                android:id="@+id/hdr"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="56dp"
+                android:layout_marginEnd="16dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/hdr"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
+            <!-- Log video, shown by MainFragment where the camera can record it -->
+            <CheckBox
+                android:id="@+id/log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="96dp"
+                android:layout_marginEnd="88dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/log"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
+            <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR -->
+            <CheckBox
+                android:id="@+id/palm_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="96dp"
+                android:layout_marginEnd="16dp"
+                android:button="@drawable/palm_timer_toggle"
+                android:contentDescription="@string/palm_timer"
+                android:visibility="gone" />
+
+            <!-- HEIF, shown by MainFragment where the device can encode HEIF pictures -->
+            <CheckBox
+                android:id="@+id/heif"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="144dp"
+                android:layout_marginEnd="16dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/heif"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
+            <!-- The recording's sound: its input, gain, mute and wind reduction, and its level
+                 while recording -->
+            <LinearLayout
+                android:id="@+id/audio_controls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="192dp"
+                android:layout_marginEnd="16dp"
+                android:gravity="end"
+                android:orientation="vertical">
+
+                <include layout="@layout/audio_controls" />
+
+            </LinearLayout>
+
+            <!-- Manual focus, shown by MainFragment where the lens can be told where to focus -->
+            <LinearLayout
+                android:id="@+id/focus_control"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="120dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <!-- Focuses by hand, with peaking marking what is in focus -->
+                <CheckBox
+                    android:id="@+id/manual_focus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="#FFFFFF"
+                    android:text="@string/manual_focus"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <!-- From infinity at the left to the closest the lens focuses at the right -->
+                <SeekBar
+                    android:id="@+id/focus_slider"
+                    android:layout_width="200dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/focus_distance_description"
+                    android:max="100"
+                    android:visibility="gone" />
+
+            </LinearLayout>
+
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
+            <!-- Photo modes, filled in by MainFragment with the ones the camera has -->
+            <LinearLayout
+                android:id="@+id/photo_modes"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/photo_mode_row_background"
+                android:orientation="horizontal"
+                android:paddingHorizontal="4dp"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/exposure_control"
                 android:layout_width="wrap_content"
@@ -128,6 +292,16 @@
                     android:layout_height="48dp"
                     android:contentDescription="@string/exposure_compensation_description" />
 
+                <!-- Steps through how the camera meters: the whole frame, the middle, a spot -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/metering"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
                 <!-- Steps through white balance: auto, the camera's presets, then a few temperatures -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/white_balance"
@@ -135,6 +309,16 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <!-- Holds exposure, white balance and focus, as a camera app's AE/AF lock does -->
+                <CheckBox
+                    android:id="@+id/lock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="#FFD54F"
+                    android:text="@string/lock"
                     android:textColor="#FFFFFF"
                     android:textSize="12sp" />
 
@@ -172,15 +356,26 @@
 
         </FrameLayout>
 
-        <!-- Side control bar: the last capture, a burst, the shutter and the lens -->
+        <!-- Side Control Bar -->
         <LinearLayout
-            android:layout_width="112dp"
+            android:layout_width="140dp"
             android:layout_height="match_parent"
             android:background="#40000000"
             android:gravity="center"
             android:orientation="vertical"
             android:paddingVertical="16dp"
             android:paddingHorizontal="12dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@id/confirm"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="8dp"
+                android:layout_weight="1"
+                android:text="@string/btn_confirm"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#388E3C"
+                app:cornerRadius="20dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@id/cancel"
@@ -193,54 +388,57 @@
                 app:backgroundTint="#D32F2F"
                 app:cornerRadius="20dp" />
 
+            <!-- Motion photos, shown by MainFragment where the camera can take them -->
+            <CheckBox
+                android:id="@+id/motion_photo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="8dp"
+                android:button="@drawable/motion_photo_toggle"
+                android:contentDescription="@string/motion_photo"
+                android:visibility="gone" />
+
             <com.google.android.material.button.MaterialButton
-                android:id="@id/confirm"
+                android:id="@+id/view_last"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
                 android:layout_weight="1"
-                android:text="@string/btn_confirm"
+                android:enabled="false"
+                android:text="@string/btn_view"
                 android:textColor="#FFFFFF"
-                app:backgroundTint="#388E3C"
                 app:cornerRadius="20dp" />
 
-            <!-- The last capture, in the viewer -->
-            <ImageButton
-                android:id="@+id/view_last"
-                style="@style/CameraControl"
-                android:contentDescription="@string/btn_view"
-                android:enabled="false"
-                android:src="@drawable/ic_viewer" />
-
-            <Space
-                android:layout_width="wrap_content"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <!-- Pictures for as long as it's held; the count shows while it runs -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/burst"
-                style="@style/CameraControl.Burst"
-                android:contentDescription="@string/btn_burst" />
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="8dp"
+                android:layout_weight="1"
+                android:text="@string/btn_burst"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#455A64"
+                app:cornerRadius="24dp"
+                app:elevation="4dp" />
 
-            <!-- The shutter: a tap takes a picture -->
             <com.google.android.material.button.MaterialButton
                 android:id="@id/capture"
-                style="@style/CameraShutter"
-                android:contentDescription="@string/btn_capture" />
-
-            <Space
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1" />
+                android:layout_weight="2"
+                android:text="@string/btn_capture"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#1976D2"
+                app:cornerRadius="24dp"
+                app:elevation="4dp" />
 
-            <!-- Front or back lens -->
             <CheckBox
                 android:id="@id/toggle"
-                style="@style/CameraControl"
-                android:button="@drawable/ic_switch_camera"
-                android:buttonTint="#FFFFFF"
-                android:contentDescription="@string/btn_switch_lens" />
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:layout_marginTop="16dp"
+                android:buttonTint="#FFFFFF" />
 
         </LinearLayout>
 
