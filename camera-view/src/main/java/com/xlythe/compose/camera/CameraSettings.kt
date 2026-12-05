@@ -257,22 +257,23 @@ class CameraSettings {
     var exposureTime by mutableStateOf<Duration?>(null)
 
     /**
-     * The sound input recordings are made from, one of [CameraState.audioInputs], or null for the
-     * microphone the camera chooses. Read as each recording starts. It is saved by its id, which
-     * finds it again after a rotation while it stays connected.
+     * The sound input recordings and streams are made from, one of [CameraState.audioInputs], or
+     * null for the microphone the camera chooses. Read as each recording and stream starts. It is
+     * saved by its id, which finds it again after a rotation while it stays connected.
      */
     var audioInput by mutableStateOf<AudioDeviceInfo?>(null)
 
     /**
-     * The level recordings are made at, in dB from -60 to 30; 0 records the sound as the
-     * microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
-     * callback each reach a recording already running if one of them was in use as it started.
+     * The level recordings and streams are made at, in dB from -60 to 30; 0 records the sound as
+     * the microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
+     * callback each reach a stream already running, and a recording if one of them was in use as
+     * it started.
      */
     @get:FloatRange(from = -60.0, to = 30.0)
     @setparam:FloatRange(from = -60.0, to = 30.0)
     var audioGain by mutableFloatStateOf(0f)
 
-    /** Whether recordings are silenced, keeping their sound track. */
+    /** Whether recordings and streams are silenced, keeping their sound. */
     var audioMuted by mutableStateOf(false)
 
     /**
@@ -298,6 +299,16 @@ class CameraSettings {
     @get:FloatRange(from = 0.5, to = 2.0)
     @setparam:FloatRange(from = 0.5, to = 2.0)
     var pitch by mutableFloatStateOf(1f)
+
+    /**
+     * Which way the microphone listens for recordings and streams:
+     * [CameraView.MICROPHONE_DIRECTION_CAMERA] the way the camera faces, or towards or away from
+     * the user, on a camera with [CameraState.isMicrophoneDirectionSupported]. Read as each
+     * recording and stream starts.
+     */
+    @get:CameraView.MicrophoneDirection
+    @setparam:CameraView.MicrophoneDirection
+    var microphoneDirection by mutableIntStateOf(CameraView.MICROPHONE_DIRECTION_CAMERA)
 
     /** The id of the input saved with the settings, found again once a camera shows them. */
     private var restoredAudioInputId: Int? = null
@@ -440,6 +451,7 @@ class CameraSettings {
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                     it.voice, it.pitch,
+                    it.microphoneDirection,
                 )
             },
             restore = { saved ->
@@ -506,6 +518,7 @@ class CameraSettings {
                     focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
                     voice = saved[59] as Int
                     pitch = saved[60] as Float
+                    microphoneDirection = saved[61] as Int
                 }
             },
         )

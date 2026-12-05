@@ -426,7 +426,9 @@ data class CameraState(
      * Whether this camera's focus distances are in diopters. Where it is false they are only
      * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
      */
-    val isFocusDistanceCalibrated: Boolean = false
+    val isFocusDistanceCalibrated: Boolean = false,
+    /** Whether [CameraSettings.microphoneDirection] can choose which way the microphone hears. */
+    val isMicrophoneDirectionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -1444,7 +1446,8 @@ private fun CameraView.readCameraState(): CameraState {
         },
         isManualFocusSupported = isManualFocusSupported,
         minimumFocusDistance = minimumFocusDistance,
-        isFocusDistanceCalibrated = isFocusDistanceCalibrated
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated,
+        isMicrophoneDirectionSupported = isMicrophoneDirectionSupported
     )
 }
 
@@ -1753,6 +1756,7 @@ fun Camera(
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
         voice = settings.voice,
         pitch = settings.pitch,
+        microphoneDirection = settings.microphoneDirection,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
@@ -2673,6 +2677,8 @@ private fun CameraImpl(
     windNoiseReductionEnabled: Boolean = false,
     @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
     pitch: Float = 1f,
+    @CameraView.MicrophoneDirection microphoneDirection: Int =
+        CameraView.MICROPHONE_DIRECTION_CAMERA,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
@@ -3013,6 +3019,7 @@ private fun CameraImpl(
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
         view.voice = voice
         view.pitch = pitch
+        view.microphoneDirection = microphoneDirection
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked

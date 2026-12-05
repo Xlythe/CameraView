@@ -102,11 +102,12 @@ for autofocus], focusPeakingEnabled [boolean], focusPeakingColor [a colour, or C
 the theme's accent], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked [boolean],
 metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or null for the camera's
 microphone], audioGain [-60 to 30 dB], audioMuted [boolean], windNoiseReductionEnabled [boolean],
-zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified
-for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
-supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
-the camera's own] and timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO,
-exposure time, focus distance and colour temperature, for a pro readout], frameRenderer
+microphoneDirection [one of CameraView's MICROPHONE_DIRECTION_ constants], zebraEnabled [boolean],
+zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified for the theme's],
+falseColorEnabled [boolean], videoFrameRate [0, or one of supportedVideoFrameRates], videoCodec
+[auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for the camera's own] and
+timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus
+distance and colour temperature, for a pro readout], frameRenderer
 [FrameRenderer, see Filters and masks below], cameraTextureProvider [CameraTextureProvider],
 onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
 camera can do all of these, so CameraState below says which this one supports.
@@ -191,7 +192,8 @@ cameraController.stopRecording()
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
 doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
-sound takes a gain, a mute, wind reduction, a level listener, a voice or a pitch.
+sound takes a gain, a mute, wind reduction, a level listener, a voice, a pitch or a microphone
+direction.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -560,7 +562,7 @@ mCameraView.stopRecording();
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
 on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
-mute, wind reduction, a level listener, a voice or a pitch.
+mute, wind reduction, a level listener, a voice, a pitch or a microphone direction.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -840,7 +842,16 @@ mCameraView.startRecording();
 mCameraView.setAudioMuted(true);
 ```
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
-in use, changes to the others reach the recording at once.
+in use, changes to the others reach the recording at once. Streams take the same input, gain, mute,
+wind reduction and listener, and a running stream hears each change at once, so a call mutes
+without starting over.
+
+setMicrophoneDirection points the microphone towards the user or away from them, whichever lens
+records: a vlogger filming with the back camera keeps the microphone on their own voice. By default
+it listens the way the camera faces. isMicrophoneDirectionSupported says whether the device can.
+```java
+mCameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+```
 
 setVoice changes the voice as it is spoken, into a robot, an echo or a phone call, and setPitch
 raises or lowers it up to an octave, keeping its pace. They're set once, for the camera's one
@@ -1272,8 +1283,9 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
-A stream sends the voice and pitch the camera is set to as it starts (see
-[setVoice](#sound)), as a recording does. It keeps its timing, so it stays in step with
+A stream sends the voice and pitch the camera is set to as it starts, from the input and in the
+direction it is set to, and takes its gain, mute, wind reduction and level listener as they change
+(see [Sound](#sound)), as a recording does. It keeps its timing, so it stays in step with
 the picture.
 
 In Compose, pass the same parameters to `cameraController.stream(params)`.

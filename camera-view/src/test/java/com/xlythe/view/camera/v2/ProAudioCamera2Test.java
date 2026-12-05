@@ -12,6 +12,7 @@ import android.media.CamcorderProfile;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaRecorder;
+import android.media.MicrophoneDirection;
 import android.view.ViewGroup;
 
 import com.xlythe.view.camera.CameraView;
@@ -27,6 +28,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowAudioRecord;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
@@ -294,6 +296,62 @@ public class ProAudioCamera2Test {
 
     private static CamcorderProfile profile() {
         return CamcorderProfile.get(0, CamcorderProfile.QUALITY_1080P);
+    }
+
+    /**
+     * A microphone direction is MediaRecorder's own from Android 10, so the sound stays with
+     * it, pointed that way; the camera's own direction asks it nothing, as before.
+     */
+    @Test
+    public void aDirectionPointsMediaRecordersMicrophone() {
+        cameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+        assertFalse(module.recordsOwnSound());
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, lastRecorder().getAudioSource());
+        assertEquals(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER, lastDirection());
+        module.stopRecording();
+        settle();
+
+        cameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER);
+        module.startRecording(output);
+        settle();
+        assertEquals(MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER, lastDirection());
+        module.stopRecording();
+        settle();
+
+        cameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_CAMERA);
+        module.startRecording(output);
+        settle();
+        assertEquals("asked nothing", -1, lastDirection());
+        module.stopRecording();
+        settle();
+    }
+
+    /** Below Android 10 no direction can be asked, so the recording is made as before. */
+    @Test
+    @Config(sdk = 28)
+    public void belowAndroid10ADirectionChangesNothing() {
+        cameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+        assertFalse(module.recordsOwnSound());
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, lastRecorder().getAudioSource());
+        assertEquals(-1, lastDirection());
+        module.stopRecording();
+        settle();
+    }
+
+    /** The direction the last recorder was asked for, or -1 for none. */
+    private static int lastDirection() {
+        return ((ShadowGeotaggingMediaRecorder) Shadow.extract(
+                ShadowGeotaggingMediaRecorder.getLastRecorder())).getMicrophoneDirection();
     }
 
     private ShadowMediaRecorder lastRecorder() {

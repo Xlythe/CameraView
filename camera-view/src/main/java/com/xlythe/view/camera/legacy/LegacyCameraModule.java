@@ -36,6 +36,7 @@ import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.MeteringAreas;
+import com.xlythe.view.camera.MicrophoneDirections;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
@@ -1274,6 +1275,9 @@ public class LegacyCameraModule extends ICameraModule {
             }
             if (Build.VERSION.SDK_INT >= 28) {
                 Inputs.choose(mVideoRecorder, this);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                MicrophoneDirections.choose(mVideoRecorder, getMicrophoneDirection());
             }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);

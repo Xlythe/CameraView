@@ -147,6 +147,7 @@ class CameraSettingsTest {
             focusPeakingColor = Color(0xFFFF00FF)
             voice = CameraView.VOICE_ECHO
             pitch = 0.75f
+            microphoneDirection = CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -213,6 +214,25 @@ class CameraSettingsTest {
         assertEquals(8.milliseconds, after.exposureTime)
         assertEquals(CameraView.VOICE_ECHO, after.voice)
         assertEquals(0.75f, after.pitch)
+        assertEquals(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER, after.microphoneDirection)
+    }
+
+    /** The microphone direction reaches the camera when it changes, and back again. */
+    @Test
+    fun theMicrophoneDirectionReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(CameraView.MICROPHONE_DIRECTION_CAMERA, camera.microphoneDirection)
+
+        settings.microphoneDirection = CameraView.MICROPHONE_DIRECTION_TOWARDS_USER
+        compose.waitForIdle()
+        assertEquals(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER, camera.microphoneDirection)
+
+        settings.microphoneDirection = CameraView.MICROPHONE_DIRECTION_CAMERA
+        compose.waitForIdle()
+        assertEquals(CameraView.MICROPHONE_DIRECTION_CAMERA, camera.microphoneDirection)
     }
 
     /** The voice and pitch reach the camera when they change. */
