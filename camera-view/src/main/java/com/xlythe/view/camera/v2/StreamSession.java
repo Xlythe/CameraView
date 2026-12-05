@@ -135,12 +135,14 @@ class StreamSession extends PictureSession {
         // takes the record template. Beside the record template a camera may take its pictures
         // as video snapshots rather than from the frames it already holds: a Pixel 6 Pro took
         // them 120 ms later, which frames for analysis have no reason to cost.
-        boolean frames = carriesFrames();
-        CaptureRequest.Builder builder = device.createCaptureRequest(
-                frames ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
-        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, frames
-                ? CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
-                : CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        CaptureRequest.Builder builder;
+        if (carriesFrames()) {
+            builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW);
+        } else {
+            builder = newRecordingRequestBuilder(device, true /* namesRecordIntent */);
+        }
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         applyManualExposure(builder, THIRTIETH_NANOS);

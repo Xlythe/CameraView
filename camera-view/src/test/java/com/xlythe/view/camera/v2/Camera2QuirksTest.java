@@ -100,16 +100,152 @@ public class Camera2QuirksTest {
         assertFalse("the Poco X3 NFC", Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(back));
     }
 
+    @Test
+    public void aStillFailsBesideARecordingOnThePhonesCameraXNames() {
+        Camera2Quirks quirk = Camera2Quirks.STILL_FAILS_BESIDE_RECORDING;
+        phone("BLU", "BLU", "Studio X10");
+        assertTrue("the Blu Studio X10", quirk.matches(back));
+        phone("itel", "Itel", "itel W6004");
+        assertTrue("the Itel W6004", quirk.matches(back));
+        phone("vivo", "vivo", "vivo 1805");
+        assertTrue("the Vivo 1805", quirk.matches(back));
+        phone("Positivo", "Positivo", "Twist 2 Pro");
+        assertTrue("the Positivo Twist 2 Pro", quirk.matches(back));
+        phone("motorola", "motorola", "moto e13");
+        assertTrue("the Moto E13", quirk.matches(back));
+        phone("samsung", "samsung", "SM-X200", "gta8wifi");
+        assertTrue("the Galaxy Tab A8", quirk.matches(back));
+        phone("samsung", "samsung", "SM-A536B");
+        assertTrue("the Galaxy A53", quirk.matches(back));
+        phone("samsung", "samsung", "SM-A536U1");
+        assertTrue("in each region", quirk.matches(back));
+        phone("samsung", "samsung", "SM-A035M", "a03", "ums9230_4h10");
+        assertTrue("a phone on a UniSoc chip, by its hardware", quirk.matches(back));
+        phone("itel", "Itel", "itel A70", "itel-A70", "sp9863a");
+        assertTrue("an Itel on a UniSoc chip", quirk.matches(back));
+        assertTrue("whatever the camera", quirk.matches(null));
+    }
+
+    @Test
+    @Config(sdk = 29)
+    public void andOnThePixel4XLOnApi29() {
+        phone("Google", "google", "Pixel 4 XL");
+        assertTrue(Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(back));
+    }
+
+    @Test
+    @Config(sdk = 31)
+    public void andOnAPhoneWhoseChipSaysUniSoc() {
+        phone("Nokia", "Nokia", "Nokia C21");
+        ShadowBuild.setSystemOnChipManufacturer("Spreadtrum");
+        assertTrue(Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(back));
+    }
+
+    @Test
+    public void aStillKeepsWorkingBesideARecordingOnThePhonesBesideThem() {
+        Camera2Quirks quirk = Camera2Quirks.STILL_FAILS_BESIDE_RECORDING;
+        phone("Google", "google", "Pixel 4 XL");
+        assertFalse("the Pixel 4 XL after API 29", quirk.matches(back));
+        phone("samsung", "samsung", "SM-A546B");
+        assertFalse("the Galaxy A54", quirk.matches(back));
+        phone("motorola", "motorola", "moto e14");
+        assertFalse("the Moto E14", quirk.matches(back));
+        phone("samsung", "samsung", "SM-S911B", "dm1q", "qcom");
+        assertFalse("a Qualcomm phone", quirk.matches(back));
+        phone("samsung", "samsung", "SM-A057F", "a05s", "sp9863a");
+        assertFalse("a hardware name UniSoc uses only on an Itel", quirk.matches(back));
+    }
+
+    @Test
+    public void aStillFailsBesideAFrontRecordingOnlyOnTheFrontCamera() throws Exception {
+        Camera2Quirks quirk = Camera2Quirks.STILL_FAILS_BESIDE_FRONT_RECORDING;
+        CameraCharacteristics front = RuntimeEnvironment.getApplication()
+                .getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.FRONT_ID);
+        for (String model : new String[] {"Pixel 4a", "Pixel 4a (5G)", "Pixel 5", "Pixel 5a"}) {
+            phone("Google", "google", model);
+            assertTrue(model + "'s front camera", quirk.matches(front));
+            assertFalse(model + "'s back camera", quirk.matches(back));
+            assertFalse(model + " without its camera", quirk.matches(null));
+        }
+        phone("OnePlus", "OnePlus", "CPH2583");
+        assertTrue("the OnePlus 12's front camera", quirk.matches(front));
+        assertFalse("and not its back camera", quirk.matches(back));
+        phone("Google", "google", "Pixel 6");
+        assertFalse("the Pixel 6", quirk.matches(front));
+        phone("OnePlus", "OnePlus", "CPH2581");
+        assertFalse("the OnePlus 12R", quirk.matches(front));
+    }
+
+    @Test
+    public void recordingsCarryThePreviewIntentOnThePhonesCameraXNames() throws Exception {
+        CameraCharacteristics front = RuntimeEnvironment.getApplication()
+                .getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.FRONT_ID);
+        phone("samsung", "samsung", "SM-M556B", "m55xq");
+        assertTrue("the Galaxy M55",
+                Camera2Quirks.RECORD_TEMPLATE_STALLS_OTHER_STREAMS.matches(back));
+        phone("HUAWEI", "HUAWEI", "ELS-NX9");
+        assertTrue("any Huawei", Camera2Quirks.PREVIEW_LAGS_WHILE_RECORDING.matches(back));
+        phone("HUAWEI", "HUAWEI", "HUAWEI ALE-L04");
+        assertTrue("the Huawei P8 Lite",
+                Camera2Quirks.PREVIEW_STRETCHES_WHILE_RECORDING.matches(back));
+        for (String model : new String[] {"SM-J320F", "SM-J510FN", "SM-J700F", "SM-J111F"}) {
+            phone("samsung", "samsung", model);
+            assertTrue(model, Camera2Quirks.PREVIEW_STRETCHES_WHILE_RECORDING.matches(back));
+            assertTrue(model, Camera2Quirks.recordsWithPreviewIntent(back));
+        }
+        phone("OPPO", "OPPO", "A37f");
+        assertTrue("the Oppo A37F",
+                Camera2Quirks.PREVIEW_STRETCHES_WHILE_RECORDING.matches(back));
+        phone("Google", "google", "Pixel 8");
+        assertTrue("the Pixel 8's front camera",
+                Camera2Quirks.FRONT_RECORDING_IS_NOISY.matches(front));
+        assertTrue(Camera2Quirks.recordsWithPreviewIntent(front));
+        assertFalse("and not its back camera",
+                Camera2Quirks.FRONT_RECORDING_IS_NOISY.matches(back));
+        assertFalse(Camera2Quirks.recordsWithPreviewIntent(back));
+        phone("TCL", "TCL", "T790Y");
+        assertTrue("any TCL", Camera2Quirks.RECORD_TEMPLATE_UNDEREXPOSES.matches(back));
+        assertTrue("whose template carries the preview intent",
+                Camera2Quirks.recordsWithPreviewIntent(back));
+    }
+
+    @Test
+    public void recordingsKeepTheRecordIntentOnThePhonesBesideThem() throws Exception {
+        CameraCharacteristics front = RuntimeEnvironment.getApplication()
+                .getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.FRONT_ID);
+        phone("samsung", "samsung", "SM-M546B", "m54x");
+        assertFalse("the Galaxy M54", Camera2Quirks.recordsWithPreviewIntent(back));
+        phone("HONOR", "HONOR", "REA-NX9");
+        assertFalse("an Honor, no longer a Huawei", Camera2Quirks.recordsWithPreviewIntent(back));
+        phone("samsung", "samsung", "SM-J330F");
+        assertFalse("the Galaxy J3 (2017)", Camera2Quirks.recordsWithPreviewIntent(back));
+        phone("Google", "google", "Pixel 8 Pro");
+        assertFalse("the Pixel 8 Pro", Camera2Quirks.recordsWithPreviewIntent(front));
+        phone("TCL", "Alcatel", "5059X");
+        assertFalse("an Alcatel that TCL makes, which CameraX doesn't name",
+                Camera2Quirks.recordsWithPreviewIntent(back));
+    }
+
     /** Has Build describe a phone, under a device name no quirk names. */
     private static void phone(String manufacturer, String brand, String model) {
         phone(manufacturer, brand, model, "generic");
     }
 
-    /** Has Build describe a phone. */
+    /** Has Build describe a phone, on hardware no quirk names. */
     private static void phone(String manufacturer, String brand, String model, String device) {
+        phone(manufacturer, brand, model, device, "generic");
+    }
+
+    /** Has Build describe a phone. */
+    private static void phone(String manufacturer, String brand, String model, String device,
+            String hardware) {
         ShadowBuild.setManufacturer(manufacturer);
         ShadowBuild.setBrand(brand);
         ShadowBuild.setModel(model);
         ShadowBuild.setDevice(device);
+        ShadowBuild.setHardware(hardware);
     }
 }
