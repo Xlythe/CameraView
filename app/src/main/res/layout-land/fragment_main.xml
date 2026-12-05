@@ -76,6 +76,20 @@
                 app:cornerRadius="20dp"
                 tools:text="1x" />
 
+            <!-- The next recording's frame rate, codec, bit rate and timecode, in a menu -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/video_format"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_marginStart="16dp"
+                android:layout_marginTop="72dp"
+                android:contentDescription="@string/video_format_description"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
             <!-- HDR, shown by MainFragment where the camera can take Ultra HDR pictures or
                  record HDR video -->
             <CheckBox
