@@ -14,6 +14,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -29,6 +30,8 @@ import androidx.test.rule.GrantPermissionRule;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MotionAccess;
+import com.xlythe.view.camera.gl.ColorFilter;
+import com.xlythe.view.camera.gl.ColorMatrix;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -107,6 +110,22 @@ public final class PauseRecordingDeviceTest {
      * that ran on through a pause would be a pause longer.
      */
     private static final long MAX_DRIFT_US = 300_000;
+
+    /** How many times faster than it happened the time-lapse plays. */
+    private static final int TIME_LAPSE_SPEED = 10;
+
+    /** How long each stretch of the time-lapse runs. */
+    private static final long TIME_LAPSE_STRETCH_MILLIS = 4_000;
+
+    /** How long the time-lapse is paused for. */
+    private static final long TIME_LAPSE_PAUSE_MILLIS = 4_000;
+
+    /**
+     * The longest gap allowed between two of the time-lapse's frames, in microseconds. Its frames
+     * play a frame apart, 33 ms at 30 frames a second, and a camera that stalls leaves a gap of a
+     * few; the pause left in would be a gap of the pause at the time-lapse's speed, 400 ms.
+     */
+    private static final long MAX_TIME_LAPSE_GAP_US = 150_000;
 
     /** How long the recording runs on either side of the pause the motion is measured across. */
     private static final long MOTION_RECORD_MILLIS = 4_000;
@@ -277,6 +296,125 @@ public final class PauseRecordingDeviceTest {
         assertTrue(backend + " is " + durationMillis + " ms long after starting in " + startMillis
                         + " ms, " + recordedMillis + " ms recorded and " + pausedMillis
                         + " ms paused",
+                durationMillis < startMillis + recordedMillis + PAUSE_MILLIS / 2
+                        && durationMillis > recordedMillis - RECORD_MILLIS);
+    }
+
+    /**
+     * A paused time-lapse plays straight through, as long as the time recorded at its speed,
+     * with nothing of the pause in it: its frames are a frame apart either side of the pause.
+     */
+    @Test
+    public void aPausedTimeLapsePlaysStraightThrough() throws Exception {
+        File file = newFile();
+        Recording recording = new Recording();
+        long startMillis;
+        long recordedMillis = 0;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            onMain(() -> camera.setTimeLapseSpeed(TIME_LAPSE_SPEED));
+            Assume.assumeTrue(backend + " cannot pause a time-lapse on this device",
+                    onMain(camera::isRecordingPauseSupported));
+            startMillis = startRecording(camera, file);
+            recordedMillis += hold(TIME_LAPSE_STRETCH_MILLIS);
+            onMain(camera::pauseRecording);
+            assertTrue("the time-lapse did not pause on " + backend,
+                    onMain(camera::isRecordingPaused));
+            hold(TIME_LAPSE_PAUSE_MILLIS);
+            onMain(camera::resumeRecording);
+            assertFalse(onMain(camera::isRecordingPaused));
+            recordedMillis += hold(TIME_LAPSE_STRETCH_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the time-lapse never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            onMain(() -> camera.setTimeLapseSpeed(1));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a paused time-lapse", saved);
+        keep(saved, "time-lapse");
+
+        Tracks tracks = Tracks.of(saved);
+        Log.i(TAG, String.format(Locale.US, "%s time-lapse: started in %d ms, recorded %d ms,"
+                + " paused %d ms; %s", backend, startMillis, recordedMillis,
+                TIME_LAPSE_PAUSE_MILLIS, tracks));
+        assertTrue(backend + " kept no frames of the time-lapse", tracks.video.size() > 2);
+        assertTrue("a time-lapse has no sound", tracks.audio.isEmpty());
+        assertTrue(backend + " left the pause in the time-lapse: " + tracks,
+                tracks.largestGap(tracks.video) <= MAX_TIME_LAPSE_GAP_US);
+        // The time recorded at ten times the speed, give or take the start: no longer than the
+        // pause would make it, and no shorter than losing a stretch would.
+        long durationUs = tracks.end(tracks.video) - tracks.video.get(0);
+        long longestUs = (startMillis + recordedMillis + TIME_LAPSE_PAUSE_MILLIS / 2) * 1_000
+                / TIME_LAPSE_SPEED;
+        long shortestUs = (recordedMillis - TIME_LAPSE_STRETCH_MILLIS / 2) * 1_000
+                / TIME_LAPSE_SPEED;
+        assertTrue(backend + "'s time-lapse plays " + durationUs + " us after starting in "
+                        + startMillis + " ms and recording " + recordedMillis + " ms",
+                durationUs < longestUs && durationUs > shortestUs);
+    }
+
+    /**
+     * A paused HDR recording drawn through a filter, which Camera2 writes through its own HLG
+     * recorder, plays straight through with its sound in time, as an SDR one does. Only a camera
+     * that streams HLG beside an 8-bit stream records one, from Android 14: none of the
+     * emulators.
+     */
+    @Test
+    public void aPausedHdrRecordingThroughAFilterPlaysStraightThrough() throws Exception {
+        Assume.assumeTrue("an HDR recording through a filter is Android 14 and up",
+                Build.VERSION.SDK_INT >= 34);
+        File file = newFile();
+        Recording recording = new Recording();
+        long startMillis;
+        long recordedMillis = 0;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            onMain(() -> {
+                camera.setFrameRenderer(new ColorFilter(ColorMatrix.identity()));
+                camera.setDynamicRange(CameraView.DynamicRange.HDR);
+            });
+            Thread.sleep(2_000);
+            Assume.assumeTrue("no HDR recording through a filter on " + backend,
+                    onMain(() -> camera.isDynamicRangeSupported(CameraView.DynamicRange.HDR)));
+            Assume.assumeTrue(backend + " cannot pause a recording on this device",
+                    onMain(camera::isRecordingPauseSupported));
+            startMillis = startRecording(camera, file);
+            for (int i = 0; i < 2; i++) {
+                recordedMillis += hold(RECORD_MILLIS);
+                onMain(camera::pauseRecording);
+                assertTrue("pause " + (i + 1) + " did not take on " + backend,
+                        onMain(camera::isRecordingPaused));
+                hold(PAUSE_MILLIS);
+                onMain(camera::resumeRecording);
+            }
+            recordedMillis += hold(RECORD_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the recording never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            onMain(() -> {
+                camera.setDynamicRange(CameraView.DynamicRange.SDR);
+                camera.setFrameRenderer(null);
+            });
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a paused HDR recording", saved);
+
+        Tracks tracks = Tracks.of(saved);
+        Log.i(TAG, String.format(Locale.US, "%s HDR: started in %d ms, recorded %d ms, paused"
+                + " %d ms; %s", backend, startMillis, recordedMillis, 2 * PAUSE_MILLIS, tracks));
+        assertTrue(backend + " recorded no frames", tracks.video.size() > 1);
+        assertTrue(backend + " recorded no sound", tracks.audio.size() > 1);
+        assertTrue(backend + " left a hole in the picture: " + tracks,
+                tracks.largestGap(tracks.video) <= MAX_GAP_US);
+        assertTrue(backend + " left a hole in the sound: " + tracks,
+                tracks.largestGap(tracks.audio) <= MAX_GAP_US);
+        assertTrue(backend + " picture and sound drifted apart: " + tracks,
+                Math.abs(tracks.end(tracks.video) - tracks.end(tracks.audio)) <= MAX_DRIFT_US);
+        long durationMillis = tracks.end(tracks.video) / 1000;
+        assertTrue(backend + " is " + durationMillis + " ms long after starting in " + startMillis
+                        + " ms and recording " + recordedMillis + " ms",
                 durationMillis < startMillis + recordedMillis + PAUSE_MILLIS / 2
                         && durationMillis > recordedMillis - RECORD_MILLIS);
     }
