@@ -61,7 +61,7 @@ public final class DeviceState {
      *   compressor in five seconds, which also fails the camera device;</li>
      *   <li>by cameraserver, the HAL not handing back the requests in flight before a new
      *   session, which fails the camera device. The HAL's own line for that stall can come only
-     *   after the test has failed.</li>
+     *   after the test has failed. The newer emulated HAL stalls this way too.</li>
      * </ul>
      */
     private static final String[] CAMERA_HAL_STALLS = {
@@ -230,7 +230,12 @@ public final class DeviceState {
      * camera device fails, and cameraserver then takes seconds to close it. Whichever test had the
      * camera fails, and so can the next one, whose open collides with that close. A failing test is
      * skipped only when that stall was logged while it or the test before it ran; every other
-     * failure still fails, and on a phone or a newer emulator the rule does nothing.</p>
+     * failure still fails, and on a phone the rule does nothing.</p>
+     *
+     * <p>The emulated HAL in newer images does the same when a frame reader falls behind for half
+     * a second: it gives up on finding a buffer for a request ("waiting for refill timeout"),
+     * never completes that request, even through a flush, and cameraserver fails the device
+     * waiting for it to drain, with the same line.</p>
      */
     @NonNull
     public static TestRule skipWhenTheEmulatorCameraHalStalls() {
@@ -261,9 +266,9 @@ public final class DeviceState {
         };
     }
 
-    /** Whether this is an emulator whose camera HAL is the one that stalls. */
+    /** Whether this is an emulator, whose camera HAL stalls. */
     private static boolean hasTheStallingCameraHal() {
-        return isEmulator() && Build.VERSION.SDK_INT < 29;
+        return isEmulator();
     }
 
     private static void enlargeTheLogBuffer() throws IOException {

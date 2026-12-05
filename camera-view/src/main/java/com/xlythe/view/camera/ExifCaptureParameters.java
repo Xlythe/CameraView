@@ -162,6 +162,13 @@ public final class ExifCaptureParameters {
     private boolean mFocusDistanceCalibrated;
 
     /**
+     * The scene a photo mode was taken for, which stands over the one the frame reports, or null
+     * for none.
+     */
+    @Nullable
+    private String mPhotoModeScene;
+
+    /**
      * Starts from what every capture the library asks for has in common: exposure and white
      * balance left to the camera, in its standard scene mode.
      */
@@ -422,20 +429,24 @@ public final class ExifCaptureParameters {
         return this;
     }
 
-    /** The vendor extension the picture was taken through, which can be a scene mode. */
+    /**
+     * The photo mode the picture was taken in, as the scene it was taken for: a night scene, a
+     * portrait for background blur, and a standard scene for the rest, which Exif has no name for.
+     */
     @NonNull
-    public ExifCaptureParameters setExtension(@NonNull CameraView.Extension extension) {
-        switch (extension) {
-            case NIGHT:
-                putScene(SCENE_NIGHT);
+    public ExifCaptureParameters setPhotoMode(@CameraView.PhotoMode int photoMode) {
+        switch (photoMode) {
+            case CameraView.PhotoMode.NIGHT:
+                mPhotoModeScene = SCENE_NIGHT;
                 break;
-            case BOKEH:
-                putScene(SCENE_PORTRAIT);
+            case CameraView.PhotoMode.BACKGROUND_BLUR:
+                mPhotoModeScene = SCENE_PORTRAIT;
                 break;
             default:
-                putScene(SCENE_STANDARD);
+                mPhotoModeScene = null;
                 break;
         }
+        putScene(mPhotoModeScene == null ? SCENE_STANDARD : mPhotoModeScene);
         return this;
     }
 
@@ -515,7 +526,9 @@ public final class ExifCaptureParameters {
             setZoomRatio(zoom);
         }
         Integer controlMode = result.get(CaptureResult.CONTROL_MODE);
-        if (controlMode != null) {
+        // A photo mode's scene stands: the frame a picture is drawn from reports the camera's
+        // ordinary scene, knowing nothing of the processing done to it after.
+        if (controlMode != null && mPhotoModeScene == null) {
             putScene(controlMode == CameraMetadata.CONTROL_MODE_USE_SCENE_MODE
                     ? sceneOf(result.get(CaptureResult.CONTROL_SCENE_MODE)) : SCENE_STANDARD);
         }
