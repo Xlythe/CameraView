@@ -2657,6 +2657,33 @@ public class Camera2Module extends ICameraModule {
         return Collections.emptySet();
     }
 
+    /**
+     * Whether the active camera may be streaming from its ultra-wide lens: a physical camera that
+     * sits below 1 on the logical camera's zoom scale. Anything that can't be told, which includes
+     * a camera that hasn't said which lens it streams from, counts as may be, as CameraX counts
+     * it, since the answer only decides whether a workaround applies.
+     *
+     * @param physicalCameraId the lens the preview last said it streamed from, or null
+     */
+    boolean mayBeOnUltraWide(@Nullable String physicalCameraId) {
+        if (physicalCameraId == null) {
+            return true;
+        }
+        try {
+            CameraCharacteristics logical =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraCharacteristics physical =
+                    mCameraManager.getCameraCharacteristics(physicalCameraId);
+            float stop = ZoomMath.lensStop(defaultFocalLength(physical), sensorWidth(physical),
+                    defaultFocalLength(logical), sensorWidth(logical));
+            // A lens that publishes no optics sits at 0, which counts too.
+            return stop < 1f;
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lens " + physicalCameraId, e);
+            return true;
+        }
+    }
+
     /** The lens a zoom ratio of 1 means, which is the first a camera lists. See fieldOfView. */
     private static float defaultFocalLength(@NonNull CameraCharacteristics characteristics) {
         float[] focalLengths =

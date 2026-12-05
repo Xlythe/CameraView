@@ -171,6 +171,144 @@ enum Camera2Quirks {
         boolean matches(@Nullable CameraCharacteristics characteristics) {
             return brandIs("TCL");
         }
+    },
+
+    /**
+     * Auto flash crashes the camera once the picture is taken.
+     *
+     * <p>CameraX's CrashWhenTakingPhotoWithAutoFlashAEModeQuirk (b/157535165, b/161730578,
+     * b/194046401): the Galaxy A3 (2015), the Galaxy J5 (2016) and the Alcatel 1X. Auto flash is
+     * plain auto-exposure there, which never fires the flash.</p>
+     */
+    AUTO_FLASH_CRASHES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("SM-A3000", "SM-A3009", "SM-A300F", "SM-A300FU", "SM-A300G",
+                    "SM-A300H", "SM-A300M", "SM-A300X", "SM-A300XU", "SM-A300XZ", "SM-A300Y",
+                    "SM-A300YZ", "SM-J510FN", "5059X");
+        }
+    },
+
+    /**
+     * A picture taken with auto flash fails on the front camera.
+     *
+     * <p>CameraX's ImageCaptureFailWithAutoFlashQuirk (b/228800360, b/443619467): the Galaxy J7's
+     * front camera. Auto flash is plain auto-exposure there.</p>
+     */
+    AUTO_FLASH_FAILS_ON_FRONT {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("sm-j700f", "sm-j710f", "sm-j700m") && isFront(characteristics);
+        }
+    },
+
+    /**
+     * A picture that fires the flash in the dark never completes while the preview repeats.
+     *
+     * <p>CameraX's StillCaptureFlashStopRepeatingQuirk (b/172036589): the Galaxy A71 5G. The
+     * preview stops for the picture there, and starts again once it is taken.</p>
+     */
+    FLASH_STILL_NEEDS_PREVIEW_STOPPED {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return isFrom("Samsung") && modelStartsWith("SM-A716");
+        }
+    },
+
+    /**
+     * Auto flash takes over a second to fire, and its pictures come out blurred, dark or
+     * overexposed.
+     *
+     * <p>CameraX's FlashTooSlowQuirk (b/211474332, b/286190938, b/280221967, b/296814664,
+     * b/296816175): the Pixel 3a and 3a XL, every Pixel 4 and 5, the Galaxy A3 (2017), the Moto
+     * G20, the Itel A48 and the Realme C11 (2021), on the back camera. The torch lights the
+     * picture there instead.</p>
+     */
+    FLASH_TOO_SLOW {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelStartsWithAnyOf("PIXEL 3A", "PIXEL 4", "PIXEL 5", "SM-A320",
+                    "MOTO G(20)", "ITEL L6006", "RMX3231") && isBack(characteristics);
+        }
+    },
+
+    /**
+     * The camera stops responding when it fires the flash for a picture in the dark.
+     *
+     * <p>CameraX's CameraNoResponseWhenEnablingFlashQuirk (b/193336562, b/194046401): every
+     * Galaxy Note 5, the Galaxy J5 (2016) and the Vivo 1610, on the back camera. The torch lights
+     * the picture there instead.</p>
+     */
+    FLASH_HANGS_THE_CAMERA {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("SM-N9200", "SM-N9208", "SAMSUNG-SM-N920A", "SM-N920C",
+                    "SM-N920F", "SM-N920G", "SM-N920I", "SM-N920K", "SM-N920L", "SM-N920P",
+                    "SM-N920R4", "SM-N920R6", "SM-N920R7", "SM-N920S", "SM-N920T", "SM-N920V",
+                    "SM-N920W8", "SM-N920X", "SM-J510FN", "VIVO 1610")
+                    && isBack(characteristics);
+        }
+    },
+
+    /**
+     * Pictures the flash fires for come out washed out.
+     *
+     * <p>CameraX's ImageCaptureWashedOutImageQuirk (b/176399765, b/181966663): the Galaxy S7 and
+     * S7 edge, on the back camera. The torch lights the picture there instead.</p>
+     */
+    FLASH_WASHES_OUT {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("SM-G9300", "SM-G930R", "SM-G930A", "SM-G930V", "SM-G930T",
+                    "SM-G930U", "SM-G930P", "SM-SC02H", "SM-SCV33", "SM-G9350", "SM-G935R",
+                    "SM-G935A", "SM-G935V", "SM-G935T", "SM-G935U", "SM-G935P")
+                    && isBack(characteristics);
+        }
+    },
+
+    /**
+     * Pictures the flash fires for come out underexposed, from the second one on.
+     *
+     * <p>CameraX's ImageCaptureWithFlashUnderexposureQuirk (b/228800282): the Galaxy A2 Core, J5
+     * (2017), J6, J7 Neo, J7 Prime and J7 (2016), on the back camera. The torch lights the
+     * picture there instead.</p>
+     */
+    FLASH_UNDEREXPOSES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("sm-a260f", "sm-j530f", "sm-j600g", "sm-j701f", "sm-g610f",
+                    "sm-j710mn") && isBack(characteristics);
+        }
+    },
+
+    /**
+     * The flash never fires.
+     *
+     * <p>CameraX's ImageCaptureFlashNotFireQuirk (b/228800360, b/443619467): the Itel W6004 and
+     * the Galaxy J7 (SM-J700M), and the front camera of the Galaxy J7 (SM-J700F, SM-J710F). The
+     * torch lights the picture there instead.</p>
+     */
+    FLASH_DOES_NOT_FIRE {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelIsAnyOf("itel w6004", "sm-j700m")
+                    || (modelIsAnyOf("sm-j700f", "sm-j710f") && isFront(characteristics));
+        }
+    },
+
+    /**
+     * Pictures the flash fires for come out underexposed through the ultra-wide lens.
+     *
+     * <p>CameraX's UltraWideFlashCaptureUnderexposureQuirk (b/444590340): the Galaxy S24, on the
+     * back camera. The torch lights the picture there instead, but only while the ultra-wide is
+     * the lens in use, which the camera's results say; and unlike the older quirks, auto-exposure
+     * still meters for the picture, with the torch lit.</p>
+     */
+    ULTRA_WIDE_FLASH_UNDEREXPOSES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return modelStartsWith("sm-s921") && isBack(characteristics);
+        }
     };
 
     /**
@@ -198,6 +336,33 @@ enum Camera2Quirks {
     }
 
     /**
+     * Whether auto flash is plain auto-exposure on this phone and camera, since the flash firing
+     * on its own breaks the picture.
+     */
+    @AnyThread
+    static boolean disablesAutoFlash(@Nullable CameraCharacteristics characteristics) {
+        return AUTO_FLASH_CRASHES.matches(characteristics)
+                || AUTO_FLASH_FAILS_ON_FRONT.matches(characteristics);
+    }
+
+    /**
+     * Whether the torch lights a flash picture on this phone and camera instead of the flash,
+     * without auto-exposure metering for it first.
+     *
+     * <p>CameraX turns metering off for these older quirks because it was never tested on their
+     * phones. The ultra-wide quirk, which keeps it, is asked separately, since it depends on the
+     * lens in use as well.</p>
+     */
+    @AnyThread
+    static boolean usesTorchAsFlash(@Nullable CameraCharacteristics characteristics) {
+        return FLASH_TOO_SLOW.matches(characteristics)
+                || FLASH_HANGS_THE_CAMERA.matches(characteristics)
+                || FLASH_WASHES_OUT.matches(characteristics)
+                || FLASH_UNDEREXPOSES.matches(characteristics)
+                || FLASH_DOES_NOT_FIRE.matches(characteristics);
+    }
+
+    /**
      * Whether the phone comes from a maker, by its manufacturer or its brand, as CameraX's Device
      * asks: a phone sold under a sub-brand, such as a Poco made by Xiaomi, names one in each.
      */
@@ -219,6 +384,28 @@ enum Camera2Quirks {
     @AnyThread
     private static boolean modelIs(@NonNull String model) {
         return model.equalsIgnoreCase(Build.MODEL);
+    }
+
+    /** Whether the phone's model is any of these, ignoring case. */
+    @AnyThread
+    private static boolean modelIsAnyOf(@NonNull String... models) {
+        for (String model : models) {
+            if (modelIs(model)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the phone's model starts with any of these, ignoring case. */
+    @AnyThread
+    private static boolean modelStartsWithAnyOf(@NonNull String... prefixes) {
+        for (String prefix : prefixes) {
+            if (modelStartsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -255,6 +442,16 @@ enum Camera2Quirks {
     private static boolean hardwareStartsWith(@NonNull String prefix) {
         String hardware = Build.HARDWARE;
         return hardware != null && hardware.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+
+    /** Whether these characteristics describe a back camera. */
+    @AnyThread
+    private static boolean isBack(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null) {
+            return false;
+        }
+        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+        return facing != null && facing == CameraCharacteristics.LENS_FACING_BACK;
     }
 
     /** Whether these characteristics describe a front camera. */
