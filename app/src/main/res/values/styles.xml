@@ -1,30 +1,294 @@
 <resources>
 
-    <!-- Base application theme. -->
-    <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#1E1E1E</item>
-        <item name="colorPrimaryDark">#121212</item>
-        <item name="colorAccent">#388E3C</item>
-        <item name="android:windowBackground">#121212</item>
-        <item name="textAppearanceHeadline6">@style/TextAppearance.App.Headline6</item>
-        <item name="textAppearanceBody2">@style/TextAppearance.App.Body2</item>
+    <!-- Material 3, light by day and dark at night; MainActivity adds the wallpaper's colours. -->
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <!-- The camera's screen, dark in either theme as camera apps are -->
+    <style name="ThemeOverlay.App.Camera" parent="ThemeOverlay.Material3.Dark" />
+
+    <style name="ShapeAppearance.App.Circle" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
     </style>
 
-    <!-- Controls laid over the camera's preview, on a dark scrim whatever the day/night theme:
-         light text and outlines, and the theme's accent filling whatever is chosen, so they read
-         over a bright scene as well as a dark one. -->
-    <style name="ThemeOverlay.App.OverPreview" parent="ThemeOverlay.MaterialComponents.Dark">
-        <item name="colorPrimary">?attr/colorAccent</item>
-        <item name="colorOnPrimary">?attr/colorOnSurface</item>
-        <item name="materialButtonOutlinedStyle">@style/Widget.App.Button.OverPreview</item>
+    <!-- The camera's top bar: its settings, flash, timer and pro buttons -->
+    <style name="CameraTopBar">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_gravity">top</item>
+        <item name="android:background">@drawable/scrim_top</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">32dp</item>
     </style>
 
-    <!-- An outlined button over the preview, filled with the accent while it's the one chosen. -->
-    <style name="Widget.App.Button.OverPreview" parent="Widget.MaterialComponents.Button.OutlinedButton">
-        <item name="android:textColor">@color/over_preview_button_text</item>
-        <item name="iconTint">@color/over_preview_button_text</item>
-        <item name="backgroundTint">@color/over_preview_button_background</item>
-        <item name="strokeColor">@color/over_preview_button_stroke</item>
+    <!-- The top bar in landscape, as a column along the start -->
+    <style name="CameraTopBar.Side">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_gravity">start</item>
+        <item name="android:background">@drawable/scrim_start</item>
+        <item name="android:gravity">center_horizontal</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+    </style>
+
+    <!-- The pro panel, the zoom presets, the modes and the shutter, along the bottom -->
+    <style name="CameraBottomControls">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_gravity">bottom</item>
+        <item name="android:background">@drawable/scrim_bottom</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingTop">32dp</item>
+    </style>
+
+    <!-- The same in landscape, as a column along the end -->
+    <style name="CameraBottomControls.Side">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_gravity">end</item>
+        <item name="android:background">@drawable/scrim_end</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingStart">32dp</item>
+        <item name="android:paddingTop">0dp</item>
+    </style>
+
+    <!-- An icon button on the camera's bars -->
+    <style name="CameraBarButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:background">@drawable/camera_bar_button_background</item>
+        <item name="android:scaleType">center</item>
+        <item name="tint">@color/camera_bar_icon</item>
+    </style>
+
+    <!-- The shutter and the record button, which share its place -->
+    <style name="CameraShutter">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:foreground">?attr/selectableItemBackgroundBorderless</item>
+    </style>
+
+    <!-- The lens toggle, a CheckBox because CameraFragment shows the lens in its checked state -->
+    <style name="CameraLensToggle">
+        <item name="android:layout_width">56dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:background">@drawable/lens_toggle</item>
+        <item name="android:button">@null</item>
+        <item name="android:contentDescription">@string/camera_switch_lens</item>
+    </style>
+
+    <!-- Holds the recording's time clear of the bars -->
+    <style name="RecordingBar">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_gravity">top</item>
+    </style>
+
+    <style name="RecordingTime">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">28dp</item>
+        <item name="android:layout_gravity">center_horizontal</item>
+        <item name="android:background">@drawable/recording_time_background</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:visibility">gone</item>
+    </style>
+
+    <!-- The pill the zoom presets sit in -->
+    <style name="ZoomPresets">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_gravity">center_horizontal</item>
+        <item name="android:background">@drawable/zoom_presets_background</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:padding">4dp</item>
+    </style>
+
+    <style name="ZoomPresets.Vertical">
+        <item name="android:layout_gravity">center_vertical</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+
+    <style name="ZoomPreset">
+        <item name="android:layout_width">40dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:background">@drawable/zoom_preset_background</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/zoom_preset_text</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- A camera mode's name; the chosen one sits in a white pill -->
+    <style name="ModeTab">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">32dp</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:background">@drawable/mode_tab_background</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
+        <item name="android:textColor">@color/mode_tab_text</item>
+    </style>
+
+    <!-- The pro panel, over the preview above the zoom presets -->
+    <style name="ProPanel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">16dp</item>
+        <item name="android:layout_marginEnd">16dp</item>
+        <item name="android:layout_marginBottom">12dp</item>
+        <item name="android:background">@drawable/pro_panel_background</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:padding">8dp</item>
+        <item name="android:visibility">gone</item>
+    </style>
+
+    <!-- A pro control's tab: its icon over its value -->
+    <style name="ProTab">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">2dp</item>
+        <item name="android:layout_marginEnd">2dp</item>
+        <item name="android:background">@drawable/pro_tab_background</item>
+        <item name="android:drawablePadding">2dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelMedium</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="drawableTint">@android:color/white</item>
+    </style>
+
+    <!-- Hands the chosen control back to the camera; checked while the camera has it -->
+    <style name="ProAuto" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:checkable">true</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:textColor">@color/pro_auto_text</item>
+        <item name="backgroundTint">@color/pro_auto_background</item>
+        <item name="strokeColor">@android:color/white</item>
+    </style>
+
+    <!-- A row of the home screen: a use case's icon, name and summary -->
+    <style name="HomeItem">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">?attr/selectableItemBackground</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">72dp</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+    </style>
+
+    <style name="HomeItemIcon">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/home_icon_background</item>
+        <item name="android:backgroundTint">?attr/colorSecondaryContainer</item>
+        <item name="android:scaleType">center</item>
+        <item name="tint">?attr/colorOnSecondaryContainer</item>
+    </style>
+
+    <style name="HomeItemText">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">16dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+
+    <style name="HomeItemTitle">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleMedium</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="HomeItemSummary">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyMedium</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <!-- A row of the camera's settings sheet: an icon, a name, and a switch or a choice -->
+    <style name="SettingsRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+    </style>
+
+    <style name="SettingsIcon">
+        <item name="android:layout_width">24dp</item>
+        <item name="android:layout_height">24dp</item>
+        <item name="android:layout_marginEnd">16dp</item>
+        <item name="tint">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <!-- A setting that's on or off, its name as the switch's text -->
+    <style name="SettingsSwitch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="SettingsTitle">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <!-- A setting with a few choices, as a segmented row under its name -->
+    <style name="SettingsChoices">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">64dp</item>
+        <item name="android:layout_marginEnd">24dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="selectionRequired">true</item>
+        <item name="singleSelection">true</item>
+    </style>
+
+    <style name="SettingsChoice" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
     </style>
 
     <!-- One of the viewer's choices along its bottom bar. -->
@@ -48,14 +312,6 @@
     <!-- A tool that stays on, shown in the theme's activated colour while it is. -->
     <style name="EditorTool.Toggle">
         <item name="tint">@color/editor_tool_tint</item>
-    </style>
-
-    <style name="TextAppearance.App.Headline6" parent="TextAppearance.MaterialComponents.Subtitle1">
-        <item name="android:textColor">#FFFFFF</item>
-    </style>
-
-    <style name="TextAppearance.App.Body2" parent="TextAppearance.MaterialComponents.Subtitle1">
-        <item name="android:textColor">#B0B0B0</item>
     </style>
 
 </resources>

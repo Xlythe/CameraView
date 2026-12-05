@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The pro panel, shown by the camera's Pro button: a tab for each control the lens has, showing
+    its value, and one slider for the chosen tab. ProControls binds it.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/pro_controls"
+    style="@style/ProPanel">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/pro_ev"
+            style="@style/ProTab"
+            android:contentDescription="@string/pro_ev"
+            app:drawableTopCompat="@drawable/ic_exposure" />
+
+        <TextView
+            android:id="@+id/pro_iso"
+            style="@style/ProTab"
+            android:contentDescription="@string/pro_iso"
+            app:drawableTopCompat="@drawable/ic_iso" />
+
+        <TextView
+            android:id="@+id/pro_shutter"
+            style="@style/ProTab"
+            android:contentDescription="@string/pro_shutter"
+            app:drawableTopCompat="@drawable/ic_shutter_speed" />
+
+        <TextView
+            android:id="@+id/pro_wb"
+            style="@style/ProTab"
+            android:contentDescription="@string/pro_wb"
+            app:drawableTopCompat="@drawable/ic_wb_auto" />
+
+        <TextView
+            android:id="@+id/pro_focus"
+            style="@style/ProTab"
+            android:contentDescription="@string/pro_focus"
+            app:drawableTopCompat="@drawable/ic_center_focus" />
+
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/pro_auto"
+            style="@style/ProAuto"
+            android:text="@string/pro_auto" />
+
+        <com.google.android.material.slider.Slider
+            android:id="@+id/pro_slider"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:contentDescription="@string/pro_slider"
+            app:labelBehavior="gone"
+            app:thumbColor="@android:color/white"
+            app:trackColorActive="@android:color/white"
+            app:trackColorInactive="@color/camera_highlight"
+            app:tickVisible="false" />
+
+    </LinearLayout>
+
+</LinearLayout>

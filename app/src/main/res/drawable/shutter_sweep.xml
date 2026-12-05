@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The panorama's shutter: the photo shutter, which becomes a red square to finish while activated -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/shutter_record" android:state_activated="true" />
+    <item android:drawable="@drawable/shutter_photo" />
+</selector>
