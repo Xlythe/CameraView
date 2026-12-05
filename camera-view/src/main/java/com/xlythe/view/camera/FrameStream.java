@@ -419,8 +419,43 @@ public final class FrameStream implements Closeable {
             Log.e(TAG, "Exception with the frame analysis stream", error);
         } finally {
             mIsAlive.set(false);
-            mCanvas.detachSurface(provider);
+            detachWhileDraining(provider, readers);
             readers.closeAll();
+        }
+    }
+
+    /**
+     * Tells the backend the surface is going, and lets go of every frame that reaches it until
+     * the backend says the camera has. The camera writes into the reader until its session
+     * without it is up, and a reader nobody empties runs out of buffers, which holds up the
+     * camera's requests, the preview's frames among them. A camera that never completes a
+     * request it found no buffer for, as the API 37 emulator's does, then fails the next session.
+     */
+    @RequiresApi(19)
+    @WorkerThread
+    private void detachWhileDraining(@NonNull VideoRecorder.SurfaceProvider provider,
+            @NonNull Readers readers) {
+        // A stream closing interrupts this thread, which the wait below would take as its own.
+        boolean interrupted = Thread.interrupted();
+        Thread detaching = new Thread(() -> {
+            try {
+                mCanvas.detachSurface(provider);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "Unable to give the frame analysis surface back", error);
+            }
+        }, "CameraView-FrameDetach");
+        detaching.setDaemon(true);
+        detaching.start();
+        while (detaching.isAlive()) {
+            readers.drain();
+            try {
+                detaching.join(IDLE_POLL_MILLIS);
+            } catch (InterruptedException error) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -577,6 +612,38 @@ public final class FrameStream implements Closeable {
         synchronized void closeRetiredOnFrameFrom(@NonNull ImageReader reader) {
             if (mCurrent != null && mCurrent.reader == reader) {
                 closeRetired();
+            }
+        }
+
+        /** Lets go, unread, of the newest frame in each reader and of a frame handed over. */
+        @WorkerThread
+        void drain() {
+            Offered offered;
+            synchronized (this) {
+                offered = mOffered;
+                mOffered = null;
+                if (mCurrent != null) {
+                    closeLatest(mCurrent.reader);
+                }
+                for (ImageReader reader : mRetired) {
+                    closeLatest(reader);
+                }
+            }
+            if (offered != null) {
+                offered.release.run();
+            }
+        }
+
+        /** Closes the newest frame waiting in a reader, and with it every older one. */
+        private static void closeLatest(@NonNull ImageReader reader) {
+            Image image;
+            try {
+                image = reader.acquireLatestImage();
+            } catch (IllegalStateException closed) {
+                return;
+            }
+            if (image != null) {
+                image.close();
             }
         }
 

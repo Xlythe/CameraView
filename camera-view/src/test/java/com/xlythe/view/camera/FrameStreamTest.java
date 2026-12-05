@@ -74,7 +74,14 @@ public class FrameStreamTest {
         private final boolean mFlipped;
 
         final CountDownLatch attached = new CountDownLatch(1);
+        /** Counted down as the stream starts to give the surface back. */
+        final CountDownLatch detaching = new CountDownLatch(1);
         final CountDownLatch detached = new CountDownLatch(1);
+        /**
+         * Held until counted down, as a camera that takes a while to let go of the surface, or
+         * null to let go at once.
+         */
+        @Nullable CountDownLatch letGo;
         final AtomicReference<Size> requestedMaxSize = new AtomicReference<>();
         /** The stream's provider, once attached. */
         final AtomicReference<VideoRecorder.SurfaceProvider> provider = new AtomicReference<>();
@@ -102,6 +109,10 @@ public class FrameStreamTest {
 
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            detaching.countDown();
+            if (letGo != null) {
+                awaitQuietly(letGo);
+            }
             detached.countDown();
         }
 
@@ -409,6 +420,34 @@ public class FrameStreamTest {
         finish.countDown();
         assertTrue("the image goes once the analyzer returns", awaitClosed(image));
         assertTrue("and every reader with it", awaitOpenReaders(0));
+    }
+
+    /**
+     * A frame that reaches the reader while the camera lets go of the surface is let go too,
+     * unread: the camera writes there until its session without the reader is up, and a reader
+     * nobody empties holds up the camera's other streams.
+     */
+    @Test
+    public void framesArrivingWhileTheSurfaceGoesAreLetGo() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        canvas.letGo = new CountDownLatch(1);
+        FrameCollector frames = new FrameCollector();
+        FrameStream stream = start(canvas, frames, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+
+        Thread closer = new Thread(stream::close, "closer");
+        closer.start();
+        assertTrue(canvas.detaching.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        FakeImage image = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, image);
+
+        assertTrue("the frame is let go while the surface goes", awaitClosed(image));
+        assertEquals("unread", 0, frames.count());
+        assertEquals("from a reader still open", 1, ShadowInjectableImageReader.openReaderCount());
+        canvas.letGo.countDown();
+        assertTrue(canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("the reader closes once the camera has let go", awaitOpenReaders(0));
+        closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
     }
 
     /** Ending the stream closes every reader it made, including one the camera never reached. */
