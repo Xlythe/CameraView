@@ -121,6 +121,16 @@ public abstract class ICameraModule {
     private int mColorTint;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
+    /** Whether the app holds auto-exposure. See {@link CameraView#setExposureLocked}. */
+    private boolean mAppExposureLocked;
+    /** Whether the app holds auto white balance. See {@link CameraView#setWhiteBalanceLocked}. */
+    private boolean mAppWhiteBalanceLocked;
+    /** Whether the app holds focus. See {@link CameraView#setFocusLocked}. */
+    private boolean mAppFocusLocked;
+    /** Whether a long press holds exposure and focus until the next tap. */
+    private boolean mLongPressLocked;
+    /** How auto-exposure meters the scene. See {@link CameraView#setMetering}. */
+    @NonNull private CameraView.Metering mMetering = CameraView.Metering.MATRIX;
     /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
     private int mIso = ManualExposure.AUTO_ISO;
     /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
@@ -2142,8 +2152,14 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public synchronized void setExposureLocked(boolean locked) {
-        mExposureLocked = locked;
+    public final void setExposureLocked(boolean locked) {
+        synchronized (this) {
+            if (mExposureLocked == locked) {
+                return;
+            }
+            mExposureLocked = locked;
+        }
+        onLocksChanged();
     }
 
     /** Whether auto-exposure and auto white balance are being held. */
@@ -2151,6 +2167,160 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /** Holds auto-exposure for the app, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppExposureLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppExposureLocked == locked) {
+                return;
+            }
+            mAppExposureLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds auto-exposure. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppExposureLocked() {
+        return mAppExposureLocked;
+    }
+
+    /** Holds auto white balance for the app, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppWhiteBalanceLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppWhiteBalanceLocked == locked) {
+                return;
+            }
+            mAppWhiteBalanceLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds auto white balance. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppWhiteBalanceLocked() {
+        return mAppWhiteBalanceLocked;
+    }
+
+    /** Holds focus for the app where it is, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppFocusLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppFocusLocked == locked) {
+                return;
+            }
+            mAppFocusLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds focus. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppFocusLocked() {
+        return mAppFocusLocked;
+    }
+
+    /**
+     * Holds exposure and focus for a long press on the preview, or lets them go at the next tap.
+     * Kept apart from the app's own locks, which a tap leaves alone.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setLongPressLocked(boolean locked) {
+        synchronized (this) {
+            if (mLongPressLocked == locked) {
+                return;
+            }
+            mLongPressLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether a long press holds exposure and focus. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isLongPressLocked() {
+        return mLongPressLocked;
+    }
+
+    /** Whether auto-exposure is held, for a sweep, the app or a long press. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsAutoExposure() {
+        return mExposureLocked || mAppExposureLocked || mLongPressLocked;
+    }
+
+    /** Whether auto white balance is held, for a sweep or the app. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsAutoWhiteBalance() {
+        return mExposureLocked || mAppWhiteBalanceLocked;
+    }
+
+    /** Whether focus is held, for the app or a long press. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsFocus() {
+        return mAppFocusLocked || mLongPressLocked;
+    }
+
+    /**
+     * Called on the main thread when what is held changes, for the backend to apply to the open
+     * camera. A camera that opens later applies whatever is held then.
+     */
+    @MainThread
+    protected void onLocksChanged() {}
+
+    /** Whether the open camera can hold auto white balance. False when no camera is open. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean canLockWhiteBalance() {
+        return false;
+    }
+
+    /** Meters auto-exposure this way. See {@link CameraView#setMetering}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setMetering(@NonNull CameraView.Metering metering) {
+        synchronized (this) {
+            if (mMetering == metering) {
+                return;
+            }
+            mMetering = metering;
+        }
+        onMeteringChanged();
+    }
+
+    /** How auto-exposure meters the scene. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @NonNull
+    public synchronized CameraView.Metering getMetering() {
+        return mMetering;
+    }
+
+    /** Called on the main thread when the metering changes, for the backend to apply. */
+    @MainThread
+    protected void onMeteringChanged() {}
+
+    /**
+     * The ways the open camera can meter: {@link CameraView.Metering#MATRIX} always, and the
+     * others where it takes metering regions.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @NonNull
+    public Set<CameraView.Metering> getSupportedMetering() {
+        return Collections.singleton(CameraView.Metering.MATRIX);
     }
 
     /** Exposes at this ISO, or as worked out for {@link ManualExposure#AUTO_ISO}. */

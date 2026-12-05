@@ -125,6 +125,10 @@ class CameraSettingsTest {
             stabilizationMode = StabilizationMode.OPTICAL
             noiseReduction = ProcessingLevel.OFF
             sharpening = ProcessingLevel.FAST
+            exposureLocked = true
+            whiteBalanceLocked = true
+            focusLocked = true
+            metering = Metering.SPOT
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -163,6 +167,10 @@ class CameraSettingsTest {
         assertEquals(-6f, after.audioGain)
         assertEquals(true, after.audioMuted)
         assertEquals(true, after.windNoiseReductionEnabled)
+        assertEquals(true, after.exposureLocked)
+        assertEquals(true, after.whiteBalanceLocked)
+        assertEquals(true, after.focusLocked)
+        assertEquals(Metering.SPOT, after.metering)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
@@ -269,6 +277,36 @@ class CameraSettingsTest {
         compose.waitForIdle()
         assertNull(ReflectionHelpers.getField<Any?>(
             ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+    }
+
+    /** The locks and the metering reach the camera when they change, and let go again. */
+    @Test
+    fun theLocksAndMeteringReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isExposureLocked)
+        assertEquals(CameraView.Metering.MATRIX, requireCameraView().metering)
+
+        settings.exposureLocked = true
+        settings.whiteBalanceLocked = true
+        settings.focusLocked = true
+        settings.metering = Metering.CENTER_WEIGHTED
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isExposureLocked)
+        assertTrue(requireCameraView().isWhiteBalanceLocked)
+        assertTrue(requireCameraView().isFocusLocked)
+        assertEquals(CameraView.Metering.CENTER_WEIGHTED, requireCameraView().metering)
+
+        settings.exposureLocked = false
+        settings.whiteBalanceLocked = false
+        settings.focusLocked = false
+        compose.waitForIdle()
+
+        assertFalse(requireCameraView().isExposureLocked)
+        assertFalse(requireCameraView().isWhiteBalanceLocked)
+        assertFalse(requireCameraView().isFocusLocked)
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */

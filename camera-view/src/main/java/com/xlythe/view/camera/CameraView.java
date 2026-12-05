@@ -298,6 +298,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_ISO = "iso";
     /** Saved-state key for the app's exposure time, in nanoseconds. */
     private static final String EXTRA_EXPOSURE_TIME = "exposure_time";
+    /** Saved-state key for how exposure is metered. */
+    private static final String EXTRA_METERING = "metering";
     /** Saved-state key for torch state. */
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
@@ -390,6 +392,33 @@ public class CameraView extends FrameLayout {
         static Quality fromId(int id) {
             for (Quality q : values()) {
                 if (q.id == id) return q;
+            }
+            throw new IllegalArgumentException();
+        }
+    }
+
+    /** How the camera meters the scene to set its exposure. See {@link #setMetering}. */
+    public enum Metering {
+        /** The whole frame, as the camera weighs it itself. */
+        MATRIX(0),
+        /** The whole frame, weighted towards the middle. */
+        CENTER_WEIGHTED(1),
+        /**
+         * A small spot: where the preview was last tapped or focused on, or the middle before
+         * that.
+         */
+        SPOT(2);
+
+        /** Stable saved-state identifier. */
+        private final int id;
+
+        Metering(int id) {
+            this.id = id;
+        }
+
+        static Metering fromId(int id) {
+            for (Metering metering : values()) {
+                if (metering.id == id) return metering;
             }
             throw new IllegalArgumentException();
         }
@@ -681,7 +710,16 @@ public class CameraView extends FrameLayout {
             performLongClick();
         }
         mIsLongPressMotionEvent = true;
+        if (isGestureEnabled(Gesture.LONG_PRESS_LOCK)) {
+            lockAt(mInitialMotionEventX, mInitialMotionEventY);
+        }
     };
+
+    /**
+     * Whether a long press is waiting for its focus request to finish before it holds focus and
+     * exposure there.
+     */
+    private boolean mLongPressLockPending;
 
     // For tap-to-focus
     @Nullable
@@ -1225,6 +1263,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_COLOR_TINT, getColorTint());
         state.putInt(EXTRA_ISO, getIso());
         state.putLong(EXTRA_EXPOSURE_TIME, getExposureTime(TimeUnit.NANOSECONDS));
+        state.putInt(EXTRA_METERING, getMetering().id);
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
@@ -1298,6 +1337,7 @@ public class CameraView extends FrameLayout {
             setIso(state.getInt(EXTRA_ISO, ISO_AUTO));
             setExposureTime(state.getLong(EXTRA_EXPOSURE_TIME, EXPOSURE_TIME_AUTO),
                     TimeUnit.NANOSECONDS);
+            setMetering(Metering.fromId(state.getInt(EXTRA_METERING, Metering.MATRIX.id)));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
@@ -2251,6 +2291,8 @@ public class CameraView extends FrameLayout {
         exitBarcodeScanner();
         exitTextRecognizer();
         stopFrameAnalysis();
+        // What a long press held belongs to the scene it was pressed on.
+        releaseLongPressLock();
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
@@ -4253,6 +4295,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         cancelZoomAnimation();
+        releaseLongPressLock();
         mRequestedLensFacing = null;
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
@@ -4278,6 +4321,7 @@ public class CameraView extends FrameLayout {
         }
 
         cancelZoomAnimation();
+        releaseLongPressLock();
         mSubjectTracking.release();
         mCameraModule.setLensFacing(lensFacing);
     }
@@ -4447,6 +4491,9 @@ public class CameraView extends FrameLayout {
         }
         if (mFocusListener != null) {
             mFocusListener.onFocusCompleted(area, locked);
+        }
+        if (mLongPressLockPending) {
+            holdLongPressLock();
         }
     }
 
@@ -5349,6 +5396,128 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Holds the camera's automatic exposure where it has settled, or lets it follow the scene
+     * again. Off by default.
+     *
+     * <p>While held, the exposure stays put as the scene brightens or darkens, as a camera app's
+     * AE lock does; {@link #setExposureCompensation} still shifts it. It takes a camera that can
+     * hold its exposure ({@link #isExposureLockSupported()}); on one that cannot, the request is
+     * kept and does nothing. A request made before the camera opens is kept, and so is one across
+     * a lens switch: the camera that opens holds whatever exposure it settles on first.</p>
+     */
+    @MainThread
+    public void setExposureLocked(boolean locked) {
+        if (postedToMainThread("setExposureLocked", () -> setExposureLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppExposureLocked(locked);
+    }
+
+    /**
+     * Returns whether {@link #setExposureLocked} holds the exposure. It reports the request, so a
+     * long press holding the exposure ({@link Gesture#LONG_PRESS_LOCK}) leaves it false.
+     */
+    @MainThread
+    public boolean isExposureLocked() {
+        return mCameraModule.isAppExposureLocked();
+    }
+
+    /** Returns whether the active camera can hold its automatic exposure. */
+    @MainThread
+    public boolean isExposureLockSupported() {
+        return mCameraModule.canLockExposure();
+    }
+
+    /**
+     * Holds the camera's automatic white balance where it has settled, or lets it follow the
+     * light again. Off by default.
+     *
+     * <p>While held, colours stay as they are when the light changes, so a scene lit by mixed
+     * light does not drift as the camera moves. It takes a camera that can hold its white balance
+     * ({@link #isWhiteBalanceLockSupported()}); on one that cannot, the request is kept and does
+     * nothing. It is kept before the camera opens and across a lens switch, as
+     * {@link #setExposureLocked} is.</p>
+     */
+    @MainThread
+    public void setWhiteBalanceLocked(boolean locked) {
+        if (postedToMainThread("setWhiteBalanceLocked", () -> setWhiteBalanceLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppWhiteBalanceLocked(locked);
+    }
+
+    /** Returns whether {@link #setWhiteBalanceLocked} holds the white balance. */
+    @MainThread
+    public boolean isWhiteBalanceLocked() {
+        return mCameraModule.isAppWhiteBalanceLocked();
+    }
+
+    /** Returns whether the active camera can hold its automatic white balance. */
+    @MainThread
+    public boolean isWhiteBalanceLockSupported() {
+        return mCameraModule.canLockWhiteBalance();
+    }
+
+    /**
+     * Holds the focus where it is, or lets the camera focus continuously again. Off by default.
+     *
+     * <p>While held, the camera stops refocusing as the scene moves; {@link #focus(Rect, Rect)}
+     * and a tap on the preview still focus on a point, and the focus is then held there. It
+     * takes a camera that can focus ({@link #isFocusSupported()}); on one that cannot, the request
+     * is kept and does nothing. It is kept before the camera opens and across a lens switch, as
+     * {@link #setExposureLocked} is.</p>
+     */
+    @MainThread
+    public void setFocusLocked(boolean locked) {
+        if (postedToMainThread("setFocusLocked", () -> setFocusLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppFocusLocked(locked);
+    }
+
+    /**
+     * Returns whether {@link #setFocusLocked} holds the focus. It reports the request, so a long
+     * press holding the focus ({@link Gesture#LONG_PRESS_LOCK}) leaves it false.
+     */
+    @MainThread
+    public boolean isFocusLocked() {
+        return mCameraModule.isAppFocusLocked();
+    }
+
+    /**
+     * Chooses how the camera meters the scene to set its exposure. {@link Metering#MATRIX} by
+     * default.
+     *
+     * <p>A camera that cannot meter the way asked ({@link #getSupportedMetering()}) keeps metering
+     * the whole frame, and the choice is kept for the next camera that can. It is kept before the
+     * camera opens and across a lens switch, and saved with the view's state.</p>
+     */
+    @MainThread
+    public void setMetering(@NonNull Metering metering) {
+        if (postedToMainThread("setMetering", () -> setMetering(metering))) {
+            return;
+        }
+        mCameraModule.setMetering(metering);
+    }
+
+    /** Returns how the camera meters the scene. See {@link #setMetering}. */
+    @MainThread
+    @NonNull
+    public Metering getMetering() {
+        return mCameraModule.getMetering();
+    }
+
+    /**
+     * Returns the ways the active camera can meter: always {@link Metering#MATRIX}, and the
+     * others on a camera that can be told where to meter.
+     */
+    @MainThread
+    @NonNull
+    public Set<Metering> getSupportedMetering() {
+        return mCameraModule.getSupportedMetering();
+    }
+
+    /**
      * Balances white for a kind of light, or with {@link WhiteBalance#AUTO}, the default, leaves
      * it to the camera. It applies to the preview, to pictures and to recordings alike.
      *
@@ -6092,6 +6261,8 @@ public class CameraView extends FrameLayout {
                         // A tap on a code, or beside a lifted one, is the highlight's.
                         break;
                     }
+                    // A tap lets go of what a long press held.
+                    releaseLongPressLock();
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
@@ -6106,6 +6277,47 @@ public class CameraView extends FrameLayout {
             dispatchGesture(gesture);
         }
         return true;
+    }
+
+    /**
+     * Focuses and meters at a point on the preview, then holds both there once the focus has
+     * finished, for {@link Gesture#LONG_PRESS_LOCK}.
+     */
+    @MainThread
+    private void lockAt(float x, float y) {
+        releaseLongPressLock();
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (!isFocusSupported() || area(focusArea) == 0 || area(meteringArea) == 0) {
+            // Nothing to focus, so the exposure is held where it is.
+            holdLongPressLock();
+            return;
+        }
+        mLongPressLockPending = true;
+        focus(focusArea, meteringArea);
+    }
+
+    /** Holds what a long press asked for, and tells the app. */
+    @MainThread
+    private void holdLongPressLock() {
+        mLongPressLockPending = false;
+        mCameraModule.setLongPressLocked(true);
+        if (mFocusReticleEnabled && mFocusReticle != null) {
+            mFocusReticle.hold();
+        }
+        dispatchGesture(Gesture.LONG_PRESS_LOCK);
+    }
+
+    /** Lets go of what a long press held, or was about to. */
+    @MainThread
+    private void releaseLongPressLock() {
+        mLongPressLockPending = false;
+        if (mCameraModule.isLongPressLocked()) {
+            mCameraModule.setLongPressLocked(false);
+            if (mFocusReticle != null) {
+                mFocusReticle.release();
+            }
+        }
     }
 
     /** Tells the app's listener about a gesture it turned on. */
@@ -6171,7 +6383,18 @@ public class CameraView extends FrameLayout {
          * cameras on it. The first tap still focuses, or clicks, as a tap does; the second only
          * reports the gesture.
          */
-        DOUBLE_TAP(1);
+        DOUBLE_TAP(1),
+        /**
+         * A finger held still on the preview past the long-press timeout. Samsung's and Pixel's
+         * cameras lock exposure and focus on it, and so does this view while it is turned on: it
+         * focuses and meters where the finger is, then holds both there, with the reticle kept
+         * up in its locked colour, until the next tap. It is reported once both are held.
+         *
+         * <p>The hold is the gesture's own, beside {@link #setExposureLocked} and
+         * {@link #setFocusLocked}, which it leaves as they are; an app with its own lock UI turns
+         * this off and uses those.</p>
+         */
+        LONG_PRESS_LOCK(2);
 
         /** Stable saved-state identifier, a bit in the mask {@link #toMask} makes. */
         private final int id;

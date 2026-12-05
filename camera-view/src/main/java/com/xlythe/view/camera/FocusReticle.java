@@ -82,6 +82,9 @@ public class FocusReticle extends View {
     /** The running animation, cancelled when a new one starts. */
     @Nullable private ValueAnimator mAnimator;
 
+    /** Whether the reticle stays up in the locked colour until let go: a long press held there. */
+    private boolean mHeld;
+
     public FocusReticle(@NonNull Context context) {
         super(context);
         mPaint.setStyle(Paint.Style.STROKE);
@@ -112,6 +115,7 @@ public class FocusReticle extends View {
         mSize = Math.max(dp(MIN_SIZE_DP),
                 Math.min(Math.min(area.width(), area.height()), dp(MAX_SIZE_DP)));
         mColor = mFocusingColor;
+        mHeld = false;
         // Restarted rather than continued: a new request is aimed somewhere else.
         animate(converging(), CONVERGE_MILLIS, 0, null);
     }
@@ -123,7 +127,7 @@ public class FocusReticle extends View {
      */
     @UiThread
     public void settle(boolean locked) {
-        if (mAlpha <= 0f && mConvergence <= 0f) {
+        if (mHeld || (mAlpha <= 0f && mConvergence <= 0f)) {
             return;
         }
         mColor = locked ? mLockedColor : mFocusingColor;
@@ -131,6 +135,39 @@ public class FocusReticle extends View {
         mConvergence = 1f;
         mAlpha = 1f;
         animate(fadingOut(), FADE_MILLIS, locked ? HOLD_MILLIS : 0, () -> mConvergence = 0f);
+    }
+
+    /**
+     * Keeps the reticle up, at rest in the locked colour, where the focus and exposure are held,
+     * until {@link #release()}. A request shown meanwhile replaces it.
+     */
+    @UiThread
+    public void hold() {
+        mHeld = true;
+        if (mAnimator != null) {
+            mAnimator.cancel();
+            mAnimator = null;
+        }
+        mColor = mLockedColor;
+        mConvergence = 1f;
+        mAlpha = 1f;
+        invalidate();
+    }
+
+    /** Takes a held reticle away. */
+    @UiThread
+    public void release() {
+        if (!mHeld) {
+            return;
+        }
+        mHeld = false;
+        animate(fadingOut(), FADE_MILLIS, 0, () -> mConvergence = 0f);
+    }
+
+    /** Whether the reticle is held up. */
+    @VisibleForTesting
+    boolean isHeld() {
+        return mHeld;
     }
 
     /**

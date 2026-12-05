@@ -119,6 +119,13 @@ class StreamSession extends PictureSession {
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
+        return newRepeatingRequestBuilder(device).build();
+    }
+
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
         // Frames for analysis repeat as the preview alone would, and only an encoder's stream
         // takes the record template. Beside the record template a camera may take its pictures
         // as video snapshots rather than from the frames it already holds: a Pixel 6 Pro took
@@ -135,17 +142,14 @@ class StreamSession extends PictureSession {
         applyExposureCompensation(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
         applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
-        return builder.build();
+        return builder;
     }
 
     @Override

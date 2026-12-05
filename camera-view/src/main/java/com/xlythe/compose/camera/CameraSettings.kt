@@ -264,6 +264,24 @@ class CameraSettings {
         audioInput = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
     }
 
+    /**
+     * Whether auto-exposure holds where it has settled, on a camera with
+     * [CameraState.isExposureLockSupported]. Exposure compensation still shifts a held exposure.
+     */
+    var exposureLocked by mutableStateOf(false)
+
+    /**
+     * Whether auto white balance holds where it has settled, on a camera with
+     * [CameraState.isWhiteBalanceLockSupported].
+     */
+    var whiteBalanceLocked by mutableStateOf(false)
+
+    /** Whether focus holds where it is, or on the last place focused on. */
+    var focusLocked by mutableStateOf(false)
+
+    /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
+    var metering by mutableStateOf(Metering.MATRIX)
+
     companion object {
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
@@ -291,6 +309,7 @@ class CameraSettings {
                     it.stabilizationMode?.name,
                     it.noiseReduction.name,
                     it.sharpening.name,
+                    it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
                 )
             },
             restore = { saved ->
@@ -338,6 +357,10 @@ class CameraSettings {
                     stabilizationMode = (saved[39] as String?)?.let { StabilizationMode.valueOf(it) }
                     noiseReduction = ProcessingLevel.valueOf(saved[40] as String)
                     sharpening = ProcessingLevel.valueOf(saved[41] as String)
+                    exposureLocked = saved[42] as Boolean
+                    whiteBalanceLocked = saved[43] as Boolean
+                    focusLocked = saved[44] as Boolean
+                    metering = Metering.valueOf(saved[45] as String)
                 }
             },
         )

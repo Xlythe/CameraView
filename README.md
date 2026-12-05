@@ -88,12 +88,13 @@ cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boole
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
 [kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
 50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
-maxExposureTime, or null for auto], audioInput [one of audioInputs, or null for the camera's
-microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and windNoiseReductionEnabled
-[boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
-colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
-cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound below]. Not every camera
-can do all of these, so CameraState below says which this one supports.
+maxExposureTime, or null for auto], exposureLocked [boolean], whiteBalanceLocked [boolean],
+focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
+null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and
+windNoiseReductionEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure
+time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
+Filters and masks below], cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound
+below]. Not every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -363,6 +364,20 @@ if (cameraView.getSupportedNoiseReductions().contains(CameraView.ProcessingLevel
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
+
+Holds exposure, white balance or focus where they have settled, as a camera app's AE/AF lock
+does, and chooses how the scene is metered: the whole frame (the default), the middle, or a spot
+where the preview was last tapped.
+```java
+if (mCameraView.isExposureLockSupported()) {
+  mCameraView.setExposureLocked(true);
+}
+mCameraView.setWhiteBalanceLocked(true);
+mCameraView.setFocusLocked(true);
+if (mCameraView.getSupportedMetering().contains(CameraView.Metering.SPOT)) {
+  mCameraView.setMetering(CameraView.Metering.SPOT);
+}
+```
 
 Balances white for a kind of light, or for a colour temperature in kelvin with an optional
 green-magenta tint, as a pro camera does. A temperature takes the place of the preset while it is
@@ -726,11 +741,17 @@ Gestures
 CameraView reports the gestures people know from other camera apps once you turn them on: a swipe
 up or down across the preview (Samsung's camera switches lenses on it) and a double tap (Instagram
 and Snapchat do). Each is off by default, and one left off leaves tap-to-focus, clicks and
-pinch-to-zoom exactly as they were. The view does nothing with a gesture itself.
+pinch-to-zoom exactly as they were. The view does nothing with these two itself.
 ```java
 mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
 mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
 mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
+```
+A long press, once turned on, locks exposure and focus where the finger is, with the focus reticle
+kept up until the next tap lets go, as Samsung's and Pixel's cameras do. The listener hears it
+once both are held.
+```java
+mCameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
 ```
 In Compose, put the gestures in the settings and pass onGesture to Camera.
 ```kotlin
