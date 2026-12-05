@@ -145,6 +145,8 @@ class CameraSettingsTest {
             focusDistance = 2.5f
             focusPeakingEnabled = true
             focusPeakingColor = Color(0xFFFF00FF)
+            voice = CameraView.VOICE_ECHO
+            pitch = 0.75f
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -209,6 +211,26 @@ class CameraSettingsTest {
         assertEquals(-12, after.colorTint)
         assertEquals(800, after.iso)
         assertEquals(8.milliseconds, after.exposureTime)
+        assertEquals(CameraView.VOICE_ECHO, after.voice)
+        assertEquals(0.75f, after.pitch)
+    }
+
+    /** The voice and pitch reach the camera when they change. */
+    @Test
+    fun theVoiceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(CameraView.VOICE_NONE, camera.voice)
+        assertEquals(1f, camera.pitch)
+
+        settings.voice = CameraView.VOICE_ROBOT
+        settings.pitch = 1.5f
+        compose.waitForIdle()
+
+        assertEquals(CameraView.VOICE_ROBOT, camera.voice)
+        assertEquals(1.5f, camera.pitch)
     }
 
     /** The white balance reaches the camera, and a null temperature hands it back to the preset. */

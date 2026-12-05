@@ -281,6 +281,24 @@ class CameraSettings {
      */
     var windNoiseReductionEnabled by mutableStateOf(false)
 
+    /**
+     * The voice the camera's microphone feeds: [CameraView.VOICE_NONE] for the voice as spoken,
+     * or a robot, an echo or a phone line, the same voices a video export gives. Read as each
+     * recording and each stream from [CameraController.stream] starts.
+     */
+    @get:CameraView.Voice
+    @setparam:CameraView.Voice
+    var voice by mutableIntStateOf(CameraView.VOICE_NONE)
+
+    /**
+     * The pitch of the voice the camera's microphone feeds, from [CameraView.MIN_PITCH] to
+     * [CameraView.MAX_PITCH]: 2 is an octave up, 0.5 an octave down, 1 the voice as spoken.
+     * [voice] is applied to the pitched sound. Read as each recording and each stream starts.
+     */
+    @get:FloatRange(from = 0.5, to = 2.0)
+    @setparam:FloatRange(from = 0.5, to = 2.0)
+    var pitch by mutableFloatStateOf(1f)
+
     /** The id of the input saved with the settings, found again once a camera shows them. */
     private var restoredAudioInputId: Int? = null
 
@@ -421,6 +439,7 @@ class CameraSettings {
                     it.photoMode.name,
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
+                    it.voice, it.pitch,
                 )
             },
             restore = { saved ->
@@ -485,6 +504,8 @@ class CameraSettings {
                     focusDistance = saved[56] as Float?
                     focusPeakingEnabled = saved[57] as Boolean
                     focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    voice = saved[59] as Int
+                    pitch = saved[60] as Float
                 }
             },
         )

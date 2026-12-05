@@ -205,6 +205,28 @@ public class CameraView extends FrameLayout {
     /** Leaves the exposure time to the camera. See {@link #setExposureTime}. */
     public static final long EXPOSURE_TIME_AUTO = 0;
 
+    /**
+     * An effect on the voice the camera's microphone records and streams, or a video export
+     * gives a recording: one of the {@code VOICE_} constants. See {@link #setVoice}.
+     */
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef({VOICE_NONE, VOICE_ROBOT, VOICE_ECHO, VOICE_PHONE})
+    public @interface Voice {}
+
+    /** The voice as the microphone hears it. The default. */
+    public static final int VOICE_NONE = 0;
+    /** A metallic robot, the voice ring modulated by a low hum. */
+    public static final int VOICE_ROBOT = 1;
+    /** The voice coming back a quarter of a second later, fainter each time. */
+    public static final int VOICE_ECHO = 2;
+    /** The narrow band of a phone call, without the voice's lows and highs. */
+    public static final int VOICE_PHONE = 3;
+
+    /** The lowest {@link #setPitch pitch}: an octave down. */
+    public static final float MIN_PITCH = 0.5f;
+    /** The highest {@link #setPitch pitch}: an octave up. */
+    public static final float MAX_PITCH = 2f;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -384,6 +406,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_FOCUS_DISTANCE = "focus_distance";
     /** Saved-state key for whether focus peaking shows. */
     private static final String EXTRA_FOCUS_PEAKING = "focus_peaking";
+    /** Saved-state key for the voice recordings are made with. */
+    private static final String EXTRA_VOICE = "voice";
+    /** Saved-state key for the pitch recordings are made at. */
+    private static final String EXTRA_PITCH = "pitch";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -1068,6 +1094,13 @@ public class CameraView extends FrameLayout {
      * backend reads as each recording starts.
      */
     private final ProAudio mProAudio = new ProAudio();
+
+    /**
+     * Changes the voice of recordings that start from now, one of the processors {@link
+     * #mProAudio} runs; null for the voice as spoken. Streams take its voice and pitch as they
+     * start, which may be off the main thread.
+     */
+    @Nullable private volatile RecordingVoice mRecordingVoice;
     /**
      * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
      * did; hidden while nothing waits.
@@ -1505,6 +1538,8 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_FALSE_COLOR, isFalseColorEnabled());
         state.putFloat(EXTRA_FOCUS_DISTANCE, getFocusDistance());
         state.putBoolean(EXTRA_FOCUS_PEAKING, isFocusPeakingEnabled());
+        state.putInt(EXTRA_VOICE, getVoice());
+        state.putFloat(EXTRA_PITCH, getPitch());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1593,6 +1628,8 @@ public class CameraView extends FrameLayout {
             setFalseColorEnabled(state.getBoolean(EXTRA_FALSE_COLOR));
             setFocusDistance(state.getFloat(EXTRA_FOCUS_DISTANCE, FOCUS_DISTANCE_AUTO));
             setFocusPeakingEnabled(state.getBoolean(EXTRA_FOCUS_PEAKING));
+            setVoice(state.getInt(EXTRA_VOICE, VOICE_NONE));
+            setPitch(state.getFloat(EXTRA_PITCH, 1f));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -3200,9 +3237,10 @@ public class CameraView extends FrameLayout {
      *
      * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
      * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
-     * reduction or a level listener. While one of those records this is false, and
-     * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
-     * nothing records, this answers for a recording started with the settings as they stand.</p>
+     * reduction, a level listener, a voice or a pitch. While one of those records this is false,
+     * and {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false.
+     * While nothing records, this answers for a recording started with the settings as they
+     * stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {
@@ -3273,6 +3311,7 @@ public class CameraView extends FrameLayout {
 
     /**
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
+     * Its sound takes the {@link #setVoice voice} and {@link #setPitch pitch} set as it starts.
      *
      * @return A stream that can be shared to a remote device.
      * @throws IllegalStateException if the stream has video and the camera is not open, or a
@@ -3297,7 +3336,12 @@ public class CameraView extends FrameLayout {
             warnOffMainThread(mWarnedOffMainThread, "stream");
         }
 
-        return new VideoStream.Builder().attach(mCameraModule).setParams(params).build();
+        // Read once, so the voice and the pitch are the ones set together.
+        RecordingVoice voice = mRecordingVoice;
+        return new VideoStream.Builder().attach(mCameraModule).setParams(params)
+                .setVoice(voice == null ? VOICE_NONE : voice.getVoice(),
+                        voice == null ? 1f : voice.getPitch())
+                .build();
     }
 
     public interface BarcodeDetectorListener {
@@ -5720,6 +5764,82 @@ public class CameraView extends FrameLayout {
             return;
         }
         mProAudio.setLevelListener(listener);
+    }
+
+    /**
+     * Changes the voice the camera's microphone feeds as it is spoken: a robot, an echo or a
+     * phone line, the same voices a video export gives a recording. {@link #VOICE_NONE}, the
+     * default, keeps the voice as it is. It goes with {@link #setPitch}, and applies to
+     * everything that starts from now: recordings, and streams from {@link #stream}.
+     *
+     * <p>The sound keeps its length, so it stays in step with the picture. Like
+     * {@link #setAudioGain}, a voice records the sound apart from the picture on every backend,
+     * and joins it to the movie as the recording finishes.</p>
+     */
+    @MainThread
+    public void setVoice(@Voice int voice) {
+        if (voice < VOICE_NONE || voice > VOICE_PHONE) {
+            throw new IllegalArgumentException("No such voice: " + voice);
+        }
+        if (postedToMainThread("setVoice", () -> setVoice(voice))) {
+            return;
+        }
+        applyRecordingVoice(voice, getPitch());
+    }
+
+    /** Returns the voice recordings and streams are made with. See {@link #setVoice}. */
+    @MainThread
+    @Voice
+    public int getVoice() {
+        RecordingVoice voice = mRecordingVoice;
+        return voice == null ? VOICE_NONE : voice.getVoice();
+    }
+
+    /**
+     * Raises or lowers the voice the camera's microphone feeds as it is spoken, keeping its
+     * pace, from {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave
+     * down, and 1, the default, the voice as spoken. A {@link #setVoice voice} is applied to the
+     * pitched sound. It applies to everything that starts from now: recordings, recorded apart
+     * as a voice is, and streams from {@link #stream}. It puts their sound a few tens of
+     * milliseconds behind the picture, which the change of pitch needs to hear before it can
+     * shift it.
+     */
+    @MainThread
+    public void setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
+        if (!(pitch >= MIN_PITCH && pitch <= MAX_PITCH)) {
+            throw new IllegalArgumentException("Pitch must be " + MIN_PITCH + " to "
+                    + MAX_PITCH + ", not " + pitch);
+        }
+        if (postedToMainThread("setPitch", () -> setPitch(pitch))) {
+            return;
+        }
+        applyRecordingVoice(getVoice(), pitch);
+    }
+
+    /** Returns the pitch recordings and streams are made at. See {@link #setPitch}. */
+    @MainThread
+    public float getPitch() {
+        RecordingVoice voice = mRecordingVoice;
+        return voice == null ? 1f : voice.getPitch();
+    }
+
+    /**
+     * Swaps the processor that changes recordings' voice for one with this voice and pitch, or
+     * none for the voice as spoken, which leaves recordings on their usual path.
+     */
+    @MainThread
+    private void applyRecordingVoice(@Voice int voice, float pitch) {
+        RecordingVoice old = mRecordingVoice;
+        if (old != null && old.getVoice() == voice && old.getPitch() == pitch) {
+            return;
+        }
+        if (old != null) {
+            mProAudio.removeProcessor(old);
+        }
+        mRecordingVoice = RecordingVoice.of(voice, pitch);
+        if (mRecordingVoice != null) {
+            mProAudio.addProcessor(mRecordingVoice);
+        }
     }
 
     /** What the app asks of recordings' sound beyond what the camera does on its own. */
