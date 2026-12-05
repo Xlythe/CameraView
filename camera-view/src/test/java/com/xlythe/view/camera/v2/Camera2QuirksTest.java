@@ -629,6 +629,82 @@ public class Camera2QuirksTest {
         return jpeg;
     }
 
+    @Test
+    public void aNewSessionNeedsTheCameraReopenedOnThePhonesCameraXNames() {
+        Camera2Quirks quirk = Camera2Quirks.NEW_SESSION_NEEDS_REOPEN;
+        phone("samsung", "samsung", "SM-J730F", "j7y17lte", "samsungexynos7870");
+        assertTrue("an Exynos 7870 Samsung", quirk.matches(back));
+        phone("samsung", "samsung", "SM-J260F", "j2corelte", "generic");
+        ShadowBuild.setBoard("universal7570");
+        assertTrue("an Exynos 7570 one, by its board", quirk.matches(back));
+        ShadowBuild.setBoard("generic");
+        phone("samsung", "samsung", "SM-G960U", "starqlteue", "qcom");
+        assertTrue("the Snapdragon Galaxy S9", quirk.matches(back));
+        phone("samsung", "samsung", "SM-G965U1", "generic", "qcom");
+        assertTrue("the Snapdragon S9+, by its model", quirk.matches(back));
+        phone("Sony", "Sony", "XQ-DQ72", "XQ-DQ72");
+        assertTrue("the Xperia 1 V", quirk.matches(back));
+        phone("Sony", "docomo", "SO-51D", "SO-51D");
+        assertTrue("its carrier model", quirk.matches(back));
+        assertTrue("on any camera", Camera2Quirks.reopensForNewSession(null, false));
+    }
+
+    @Test
+    public void aNewSessionKeepsTheCameraOpenOnThePhonesBesideThem() {
+        Camera2Quirks quirk = Camera2Quirks.NEW_SESSION_NEEDS_REOPEN;
+        phone("samsung", "samsung", "SM-G960F", "starlte", "samsungexynos9810");
+        assertFalse("the Exynos Galaxy S9", quirk.matches(back));
+        phone("Google", "google", "Pixel 6", "oriole", "oriole");
+        assertFalse("the Pixel 6", quirk.matches(back));
+        assertFalse(Camera2Quirks.reopensForNewSession(back, true));
+    }
+
+    @Test
+    @Config(sdk = 34)
+    public void aPhotoModeSwitchNeedsTheCameraReopenedOnASamsungToApi34() {
+        phone("samsung", "samsung", "SM-S928B", "e3q");
+        assertTrue(Camera2Quirks.PHOTO_MODE_SWITCH_NEEDS_REOPEN.matches(back));
+        assertTrue(Camera2Quirks.reopensForNewSession(back, true));
+        assertFalse("not for a session without one",
+                Camera2Quirks.reopensForNewSession(back, false));
+        phone("Xiaomi", "Xiaomi", "23116PN5BC", "houji");
+        assertTrue("the Xiaomi 14", Camera2Quirks.reopensForNewSession(back, true));
+        phone("Xiaomi", "Xiaomi", "24030PN60G", "aurora");
+        assertTrue("the Xiaomi 14 Ultra", Camera2Quirks.reopensForNewSession(back, true));
+    }
+
+    @Test
+    public void aPhotoModeSwitchKeepsTheCameraOpenOnASamsungFromApi35() {
+        phone("samsung", "samsung", "SM-S938B", "pa3q");
+        assertFalse(Camera2Quirks.reopensForNewSession(back, true));
+    }
+
+    @Test
+    @Config(sdk = 29)
+    public void aLegacyCameraIsReopenedForANewSessionUpToApi32() throws Exception {
+        assertFalse("not at the FULL level", Camera2Quirks.reopensForNewSession(back, false));
+        legacy(FakeCamera2.BACK_ID);
+        assertTrue(Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(back));
+        phone("motorola", "motorola", "moto e20");
+        assertTrue("the Moto E20's front camera",
+                Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(front()));
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void aLegacyCameraKeepsItsCameraOpenFromApi33() throws Exception {
+        legacy(FakeCamera2.BACK_ID);
+        assertFalse(Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(back));
+        phone("motorola", "motorola", "moto e20");
+        assertTrue("the Moto E20's front camera on any API",
+                Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(front()));
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL,
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL);
+        assertFalse("and not its back camera",
+                Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(back));
+    }
+
     /** Has a camera report the LEGACY hardware level. */
     private static void legacy(String cameraId) {
         FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), cameraId,
