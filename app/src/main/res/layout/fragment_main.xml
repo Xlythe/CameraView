@@ -59,20 +59,52 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- The speed of the next recording, stepped by MainFragment on a tap -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/speed"
+        <!-- The top left column, each shown by MainFragment where the camera offers it -->
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentTop="true"
             android:layout_alignParentStart="true"
             android:layout_margin="16dp"
-            android:contentDescription="@string/speed_description"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            app:backgroundTint="#80000000"
-            app:cornerRadius="20dp"
-            tools:text="1x" />
+            android:orientation="vertical">
+
+            <!-- The speed of the next recording, stepped by MainFragment on a tap -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/speed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/speed_description"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp"
+                tools:text="1x" />
+
+            <!-- The stabilization mode, where the camera has one to pick -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/stabilization"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:visibility="gone"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
+            <!-- No noise reduction or sharpening, where the camera can turn either off -->
+            <CheckBox
+                android:id="@+id/natural"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/control_scrim"
+                android:buttonTint="#FFFFFF"
+                android:paddingEnd="16dp"
+                android:text="@string/natural"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
+        </LinearLayout>
 
         <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
         <com.google.android.material.button.MaterialButton
@@ -115,13 +147,41 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR or in their
-             place where they are hidden -->
+        <!-- HEIF, shown by MainFragment where the device can encode HEIF pictures -->
+        <CheckBox
+            android:id="@+id/heif"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/hdr"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginEnd="16dp"
+            android:buttonTint="#FFFFFF"
+            android:text="@string/heif"
+            android:textColor="#FFFFFF"
+            android:visibility="gone" />
+
+        <!-- Log video, shown by MainFragment where the camera can record it -->
+        <CheckBox
+            android:id="@+id/log"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/heif"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginEnd="16dp"
+            android:buttonTint="#FFFFFF"
+            android:text="@string/log"
+            android:textColor="#FFFFFF"
+            android:visibility="gone" />
+
+        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR, HEIF and log
+             or in their place where they are hidden -->
         <CheckBox
             android:id="@+id/palm_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_below="@+id/hdr"
+            android:layout_below="@+id/log"
             android:layout_alignParentEnd="true"
             android:layout_alignWithParentIfMissing="true"
             android:layout_marginTop="8dp"
@@ -129,6 +189,24 @@
             android:button="@drawable/palm_timer_toggle"
             android:contentDescription="@string/palm_timer"
             android:visibility="gone" />
+
+        <!-- The recording's sound: its input, gain, mute and wind reduction, and its level while
+             recording -->
+        <LinearLayout
+            android:id="@+id/audio_controls"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/palm_timer"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:gravity="end"
+            android:orientation="vertical">
+
+            <include layout="@layout/audio_controls" />
+
+        </LinearLayout>
 
         <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
         <LinearLayout
@@ -157,6 +235,16 @@
                 android:layout_height="48dp"
                 android:contentDescription="@string/exposure_compensation_description" />
 
+            <!-- Steps through how the camera meters: the whole frame, the middle, a spot -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/metering"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
             <!-- Steps through white balance: auto, the camera's presets, then a few temperatures -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/white_balance"
@@ -164,6 +252,16 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:minWidth="0dp"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <!-- Holds exposure, white balance and focus, as a camera app's AE/AF lock does -->
+            <CheckBox
+                android:id="@+id/lock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="#FFD54F"
+                android:text="@string/lock"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
 

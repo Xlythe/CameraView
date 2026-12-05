@@ -32,6 +32,7 @@
         <attr name="dynamicRange" format="enum">
             <enum name="sdr" value="0"/>
             <enum name="hdr" value="1"/>
+            <enum name="log" value="2"/>
         </attr>
         <attr name="extension" format="enum">
             <enum name="none" value="0"/>

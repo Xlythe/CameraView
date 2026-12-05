@@ -23,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Paints a texture onto every face the camera sees, following the face as it turns, in the
@@ -46,6 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Faces are found slower than frames arrive, so the newest faces are drawn with the newest
  * frame, and the mask trails a face that moves quickly. A picture is drawn with the faces found
  * nearest to it instead.</p>
+ *
+ * <p>A mask can change with the face's expression: {@link #setExpressionTexture} gives a blink,
+ * a smile, an open mouth or raised brows a texture of their own, laid out as the mask's is, which
+ * fades in over it as far as the face makes that expression.</p>
  */
 public final class FaceMask implements FrameRenderer {
     /** Where the model is looked for in the app's assets unless {@link #setModel} says. */
@@ -65,6 +70,23 @@ public final class FaceMask implements FrameRenderer {
     @IntDef({BLEND_NORMAL, BLEND_MULTIPLY, BLEND_SCREEN})
     @Retention(RetentionPolicy.SOURCE)
     public @interface BlendMode {}
+
+    /** Both eyes closed. A wink, one eye closed, isn't a blink. */
+    public static final int EXPRESSION_BLINK = 0;
+    /** A smile, with both corners of the mouth drawn up. */
+    public static final int EXPRESSION_SMILE = 1;
+    /** The mouth open, the jaw dropped. */
+    public static final int EXPRESSION_MOUTH_OPEN = 2;
+    /** The eyebrows raised. */
+    public static final int EXPRESSION_BROWS_RAISED = 3;
+
+    /** An expression a face makes, which can show a texture of its own. */
+    @IntDef({EXPRESSION_BLINK, EXPRESSION_SMILE, EXPRESSION_MOUTH_OPEN, EXPRESSION_BROWS_RAISED})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface Expression {}
+
+    /** How many expressions there are, each with a strength in every face found. */
+    public static final int EXPRESSION_COUNT = 4;
 
     /** The tag this logs under. */
     private static final String TAG = "FaceMask";
@@ -95,20 +117,44 @@ public final class FaceMask implements FrameRenderer {
             + "  vTextureCoordinate = aTextureCoordinate.xy;\n"
             + "}\n";
 
-    /** Reads the texture, which the blend function then combines with the frame beneath. */
+    /**
+     * Reads the texture, faded into each expression's as far as the face makes it, which the
+     * blend function then combines with the frame beneath. The textures are premultiplied, so
+     * mixing them fades their colour and coverage together.
+     */
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n"
             + "uniform sampler2D uTexture;\n"
+            + "uniform sampler2D uExpression0;\n"
+            + "uniform sampler2D uExpression1;\n"
+            + "uniform sampler2D uExpression2;\n"
+            + "uniform sampler2D uExpression3;\n"
+            // how far the face makes each expression that has a texture, from 0 to 1
+            + "uniform vec4 uStrengths;\n"
             + "uniform float uOpacity;\n"
             + "varying vec2 vTextureCoordinate;\n"
             + "void main() {\n"
-            + "  gl_FragColor = texture2D(uTexture, vTextureCoordinate) * uOpacity;\n"
+            + "  vec2 at = vTextureCoordinate;\n"
+            + "  vec4 colour = texture2D(uTexture, at);\n"
+            + "  colour = mix(colour, texture2D(uExpression0, at), uStrengths.x);\n"
+            + "  colour = mix(colour, texture2D(uExpression1, at), uStrengths.y);\n"
+            + "  colour = mix(colour, texture2D(uExpression2, at), uStrengths.z);\n"
+            + "  colour = mix(colour, texture2D(uExpression3, at), uStrengths.w);\n"
+            + "  gl_FragColor = colour * uOpacity;\n"
             + "}\n";
 
     /** The texture set, kept so a renderer that starts again uploads it again. */
     @NonNull private volatile Bitmap mTexture;
     /** The newest texture, waiting to be uploaded at the next frame, or null. */
     private final AtomicReference<Bitmap> mPendingTexture = new AtomicReference<>();
+    /** Each expression's texture, by {@link Expression}, or null for none. */
+    private final AtomicReferenceArray<Bitmap> mExpressionTextures =
+            new AtomicReferenceArray<>(EXPRESSION_COUNT);
+    /** Each expression's texture that changed since the last frame, kept until it's uploaded. */
+    private final AtomicReferenceArray<Bitmap> mPendingExpressions =
+            new AtomicReferenceArray<>(EXPRESSION_COUNT);
+    /** Each expression whose texture was taken away since the last frame. */
+    private final boolean[] mExpressionCleared = new boolean[EXPRESSION_COUNT];
     /** How the texture is combined with the face. */
     @BlendMode private volatile int mBlendMode = BLEND_NORMAL;
     /** The model's path in the app's assets, or null when {@link #mModelFile} names it. */
@@ -133,6 +179,12 @@ public final class FaceMask implements FrameRenderer {
     private int mTextureHandle;
     /** The shader's opacity, premultiplied into the texture, as the mask comes and goes. */
     private int mOpacityHandle;
+    /** The location of each expression's sampler. */
+    private final int[] mExpressionHandles = new int[EXPRESSION_COUNT];
+    /** The location of the expressions' strengths. */
+    private int mStrengthsHandle;
+    /** The 2D texture each expression's texture is uploaded into, or 0 for none. */
+    private final int[] mExpressionNames = new int[EXPRESSION_COUNT];
     /** The 2D texture the mask's texture is uploaded into. */
     private int mTextureName;
     /** Whether {@link #mTextureName} holds the texture yet. */
@@ -174,6 +226,28 @@ public final class FaceMask implements FrameRenderer {
     @NonNull
     public Bitmap getTexture() {
         return mTexture;
+    }
+
+    /**
+     * Shows another texture as a face makes an expression, faded in over the mask's own as far
+     * as the face makes it: half a smile shows a smile's texture half. Laid out as the mask's
+     * texture is, and kept valid while it's set, as that is. Each face is drawn with its own
+     * expressions.
+     *
+     * @param texture the expression's texture, or null to take it away
+     */
+    public void setExpressionTexture(@Expression int expression, @Nullable Bitmap texture) {
+        synchronized (mExpressionCleared) {
+            mExpressionTextures.set(expression, texture);
+            mPendingExpressions.set(expression, texture);
+            mExpressionCleared[expression] = texture == null;
+        }
+    }
+
+    /** The texture an expression shows, or null for none. */
+    @Nullable
+    public Bitmap getExpressionTexture(@Expression int expression) {
+        return mExpressionTextures.get(expression);
     }
 
     /** How the texture is combined with the face beneath it, {@link #BLEND_NORMAL} by default. */
@@ -304,6 +378,10 @@ public final class FaceMask implements FrameRenderer {
             mTextureCoordinateHandle = GLES20.glGetAttribLocation(mProgram, "aTextureCoordinate");
             mTextureHandle = GLES20.glGetUniformLocation(mProgram, "uTexture");
             mOpacityHandle = GLES20.glGetUniformLocation(mProgram, "uOpacity");
+            for (int i = 0; i < EXPRESSION_COUNT; i++) {
+                mExpressionHandles[i] = GLES20.glGetUniformLocation(mProgram, "uExpression" + i);
+            }
+            mStrengthsHandle = GLES20.glGetUniformLocation(mProgram, "uStrengths");
             mTextureName = createTexture();
             mFailed = false;
         } catch (RuntimeException error) {
@@ -321,6 +399,7 @@ public final class FaceMask implements FrameRenderer {
         }
         frame.drawCameraFrame();
         uploadPendingTexture();
+        uploadPendingExpressions();
         TrackedFaces found = facesFor(frame.getTimestampNanos());
         boolean anyFound = found != null && !found.getFaces().isEmpty();
         if (anyFound) {
@@ -348,16 +427,28 @@ public final class FaceMask implements FrameRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mTextureName);
         GLES20.glUniform1i(mTextureHandle, 0);
+        for (int i = 0; i < EXPRESSION_COUNT; i++) {
+            // An expression with no texture reads the mask's own, which its strength of 0
+            // leaves unmixed, so no sampler is left without a texture.
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1 + i);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,
+                    mExpressionNames[i] != 0 ? mExpressionNames[i] : mTextureName);
+            GLES20.glUniform1i(mExpressionHandles[i], 1 + i);
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUniform1f(mOpacityHandle, mMotion.getOpacity());
         GLES20.glEnable(GLES20.GL_BLEND);
         applyBlendMode(mBlendMode);
 
         FaceTopology topology = faces.getTopology();
-        for (float[] face : faces.getFaces()) {
+        List<float[]> expressions = faces.getExpressions();
+        for (int f = 0; f < faces.getFaces().size(); f++) {
+            float[] face = faces.getFaces().get(f);
             geometry.layOut(faces, face, frame.getWidth(), frame.getHeight());
             if (geometry.getIndexCount() == 0) {
                 continue;
             }
+            GLES20.glUniform4fv(mStrengthsHandle, 1, strengths(expressions.get(f)), 0);
             fillVertices(vertices, topology, geometry.getPoints(), mMotion.getScale());
             indices.clear();
             indices.put(geometry.getIndices(), 0, geometry.getIndexCount());
@@ -379,9 +470,27 @@ public final class FaceMask implements FrameRenderer {
         GLES20.glDisableVertexAttribArray(mPositionHandle);
         GLES20.glDisableVertexAttribArray(mTextureCoordinateHandle);
         GLES20.glDisable(GLES20.GL_BLEND);
+        for (int i = EXPRESSION_COUNT; i >= 1; i--) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + i);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glUseProgram(0);
         return true;
+    }
+
+    /**
+     * How strongly each expression shows on a face: as far as the face makes it, where it has a
+     * texture, and not at all where it hasn't.
+     */
+    @NonNull
+    float[] strengths(@NonNull float[] expressions) {
+        float[] strengths = new float[EXPRESSION_COUNT];
+        for (int i = 0; i < EXPRESSION_COUNT; i++) {
+            strengths[i] = mExpressionNames[i] != 0 && i < expressions.length ? expressions[i] : 0f;
+        }
+        return strengths;
     }
 
     @Override
@@ -393,6 +502,16 @@ public final class FaceMask implements FrameRenderer {
         if (mTextureName != 0) {
             GLES20.glDeleteTextures(1, new int[] {mTextureName}, 0);
             mTextureName = 0;
+        }
+        for (int i = 0; i < EXPRESSION_COUNT; i++) {
+            if (mExpressionNames[i] != 0) {
+                GLES20.glDeleteTextures(1, new int[] {mExpressionNames[i]}, 0);
+                mExpressionNames[i] = 0;
+            }
+            // Gone with the context: the next renderer uploads each again.
+            synchronized (mExpressionCleared) {
+                mPendingExpressions.compareAndSet(i, null, mExpressionTextures.get(i));
+            }
         }
         mTextureUploaded = false;
         mVertices = null;
@@ -510,6 +629,33 @@ public final class FaceMask implements FrameRenderer {
         mTextureUploaded = true;
     }
 
+    /** Uploads each expression's texture that changed since the last frame, or deletes it. */
+    private void uploadPendingExpressions() {
+        for (int i = 0; i < EXPRESSION_COUNT; i++) {
+            Bitmap texture;
+            boolean cleared;
+            synchronized (mExpressionCleared) {
+                texture = mPendingExpressions.getAndSet(i, null);
+                cleared = mExpressionCleared[i];
+                mExpressionCleared[i] = false;
+            }
+            if (cleared && mExpressionNames[i] != 0) {
+                GLES20.glDeleteTextures(1, new int[] {mExpressionNames[i]}, 0);
+                mExpressionNames[i] = 0;
+            }
+            if (texture == null || texture.isRecycled()) {
+                continue;
+            }
+            if (mExpressionNames[i] == 0) {
+                mExpressionNames[i] = createTexture();
+            }
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mExpressionNames[i]);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, texture, 0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        }
+    }
+
     /** A 2D texture clamped and linear. */
     private static int createTexture() {
         int[] names = new int[1];
@@ -542,6 +688,12 @@ public final class FaceMask implements FrameRenderer {
             throw new IllegalStateException("Face mask shader would not compile: " + log);
         }
         return shader;
+    }
+
+    /** The GL texture an expression's texture is uploaded into, or 0 for none yet. */
+    @VisibleForTesting
+    int expressionTextureName(@Expression int expression) {
+        return mExpressionNames[expression];
     }
 
     /** The faces kept for pictures, newest last. */

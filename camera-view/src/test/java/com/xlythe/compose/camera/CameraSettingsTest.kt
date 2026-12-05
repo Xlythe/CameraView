@@ -122,6 +122,16 @@ class CameraSettingsTest {
             colorTint = -12
             iso = 800
             exposureTime = 8.milliseconds
+            audioGain = -6f
+            audioMuted = true
+            windNoiseReductionEnabled = true
+            stabilizationMode = StabilizationMode.OPTICAL
+            noiseReduction = ProcessingLevel.OFF
+            sharpening = ProcessingLevel.FAST
+            exposureLocked = true
+            whiteBalanceLocked = true
+            focusLocked = true
+            metering = Metering.SPOT
             zebraEnabled = true
             zebraThreshold = 0.7f
             zebraColor = Color(0xFF00FF00)
@@ -161,12 +171,22 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(-6f, after.audioGain)
+        assertEquals(true, after.audioMuted)
+        assertEquals(true, after.windNoiseReductionEnabled)
+        assertEquals(true, after.exposureLocked)
+        assertEquals(true, after.whiteBalanceLocked)
+        assertEquals(true, after.focusLocked)
+        assertEquals(Metering.SPOT, after.metering)
         assertEquals(true, after.zebraEnabled)
         assertEquals(0.7f, after.zebraThreshold)
         assertEquals(Color(0xFF00FF00), after.zebraColor)
         assertEquals(true, after.falseColorEnabled)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
+        assertEquals(ProcessingLevel.OFF, after.noiseReduction)
+        assertEquals(ProcessingLevel.FAST, after.sharpening)
         assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
         assertEquals(5600, after.colorTemperature)
         assertEquals(-12, after.colorTint)
@@ -221,6 +241,85 @@ class CameraSettingsTest {
         assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
+    /** HEIF, added after the other formats, is saved by name and comes back as HEIF. */
+    @Test
+    fun aHeifPictureFormatSurvivesRestoration() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent { settings = rememberCameraSettings() }
+        settings!!.pictureFormat = PictureFormat.HEIF
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(PictureFormat.HEIF, settings!!.pictureFormat)
+    }
+
+    /**
+     * The sound settings reach the camera when they change, and an onAudioLevel callback
+     * installs the view's level listener, which a null one takes away again.
+     */
+    @Test
+    fun theSoundSettingsReachTheCamera() {
+        val settings = CameraSettings()
+        val metering = mutableStateOf(false)
+        compose.setContent {
+            Camera(settings = settings,
+                onAudioLevel = if (metering.value) ({ _: Float, _: Float -> }) else null)
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(0f, camera.audioGain)
+        assertFalse(camera.isAudioMuted)
+        assertFalse(camera.isWindNoiseReductionEnabled)
+
+        settings.audioGain = 12f
+        settings.audioMuted = true
+        settings.windNoiseReductionEnabled = true
+        metering.value = true
+        compose.waitForIdle()
+
+        assertEquals(12f, camera.audioGain)
+        assertTrue(camera.isAudioMuted)
+        assertTrue(camera.isWindNoiseReductionEnabled)
+        assertNotNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+
+        metering.value = false
+        compose.waitForIdle()
+        assertNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+    }
+
+    /** The locks and the metering reach the camera when they change, and let go again. */
+    @Test
+    fun theLocksAndMeteringReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isExposureLocked)
+        assertEquals(CameraView.Metering.MATRIX, requireCameraView().metering)
+
+        settings.exposureLocked = true
+        settings.whiteBalanceLocked = true
+        settings.focusLocked = true
+        settings.metering = Metering.CENTER_WEIGHTED
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isExposureLocked)
+        assertTrue(requireCameraView().isWhiteBalanceLocked)
+        assertTrue(requireCameraView().isFocusLocked)
+        assertEquals(CameraView.Metering.CENTER_WEIGHTED, requireCameraView().metering)
+
+        settings.exposureLocked = false
+        settings.whiteBalanceLocked = false
+        settings.focusLocked = false
+        compose.waitForIdle()
+
+        assertFalse(requireCameraView().isExposureLocked)
+        assertFalse(requireCameraView().isWhiteBalanceLocked)
+        assertFalse(requireCameraView().isFocusLocked)
+    }
+
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
     @Test
     fun unsetSettingsStayUnset() {
@@ -235,6 +334,9 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull("stabilization follows its switch", settings!!.stabilizationMode)
+        assertEquals(ProcessingLevel.AUTO, settings!!.noiseReduction)
+        assertEquals(ProcessingLevel.AUTO, settings!!.sharpening)
         assertEquals("zebras use the theme's colour unless given one", Color.Unspecified,
             settings!!.zebraColor)
         assertEquals(CameraSettings.DEFAULT_ZEBRA_THRESHOLD, settings!!.zebraThreshold)
@@ -457,6 +559,43 @@ class CameraSettingsTest {
         settings.captureDelayMillis = 0L
         compose.waitForIdle()
         assertEquals(0L, requireCameraView().captureDelay)
+    }
+
+    /**
+     * The stabilization mode and the processing levels reach the camera, and a mode set back to
+     * null hands stabilization back to its switch, even where the switch itself is unchanged.
+     */
+    @Test
+    fun stabilizationModeAndProcessingReachTheCamera() {
+        val application = RuntimeEnvironment.getApplication()
+        FakeCamera2.addExposureAndStabilization(application, FakeCamera2.BACK_ID)
+        val every = intArrayOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+            CameraMetadata.NOISE_REDUCTION_MODE_FAST, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, every)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, every)
+        val settings = CameraSettings().apply { stabilizationEnabled = true }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.StabilizationMode.PREVIEW, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.AUTO, requireCameraView().noiseReduction)
+
+        settings.stabilizationMode = StabilizationMode.OPTICAL
+        settings.noiseReduction = ProcessingLevel.OFF
+        settings.sharpening = ProcessingLevel.HIGH_QUALITY
+        compose.waitForIdle()
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.OFF, requireCameraView().noiseReduction)
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, requireCameraView().sharpening)
+
+        settings.stabilizationMode = null
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isStabilizationEnabled)
+        assertEquals("back to the best available", CameraView.StabilizationMode.PREVIEW,
+            requireCameraView().stabilizationMode)
     }
 
     /** A setting changed after the camera shows reaches the camera. */

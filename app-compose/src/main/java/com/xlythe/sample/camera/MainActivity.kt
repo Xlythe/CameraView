@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,9 +40,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -90,9 +95,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
@@ -103,9 +112,12 @@ import com.xlythe.view.camera.Waveform
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
+import com.xlythe.compose.camera.DynamicRange
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
+import com.xlythe.compose.camera.ProcessingLevel
+import com.xlythe.compose.camera.StabilizationMode
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.VideoController
@@ -298,6 +310,32 @@ private fun describe(error: CameraError): String? = when (error) {
 /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
 private const val SLOW_MOTION_PLAYBACK_FRAME_RATE = 30
 
+/** The gains the gain button steps through, in dB. */
+private val GAINS = listOf(0f, 6f, 12f, -12f, -6f)
+
+/** The gain after this one, back to 0 after the last. */
+private fun nextGain(gain: Float): Float = GAINS[(GAINS.indexOf(gain) + 1) % GAINS.size]
+
+/** The quietest level the meter shows; anything below reads as empty. */
+private const val METER_FLOOR_DBFS = -60f
+
+/** A level meter for the sound being recorded: a bar for the RMS and a tick for the peak. */
+@Composable
+private fun LevelMeter(peakDbfs: Float, rmsDbfs: Float, modifier: Modifier = Modifier) {
+    fun fraction(dbfs: Float) =
+        if (dbfs.isInfinite() || dbfs <= METER_FLOOR_DBFS) 0f
+        else ((dbfs - METER_FLOOR_DBFS) / -METER_FLOOR_DBFS).coerceAtMost(1f)
+    Canvas(modifier.size(width = 160.dp, height = 8.dp)) {
+        drawRoundRect(Color(0x66000000), cornerRadius = CornerRadius(size.height / 2))
+        drawRoundRect(if (peakDbfs >= -3f) Color(0xFFFF5252) else Color(0xFF69F0AE),
+            size = Size(size.width * fraction(rmsDbfs), size.height),
+            cornerRadius = CornerRadius(size.height / 2))
+        val peak = size.width * fraction(peakDbfs)
+        drawRect(Color.White, topLeft = Offset((peak - 3.dp.toPx()).coerceAtLeast(0f), 0f),
+            size = Size(3.dp.toPx(), size.height))
+    }
+}
+
 @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
@@ -320,8 +358,12 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
     // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
     val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    // HEIF pictures, about half a JPEG's size, where the device can encode them.
+    val heifSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.HEIF) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
+    // Flat log video for grading, where the camera can record it, and the LUT that grades it.
+    val logSupported = cameraState?.supportedDynamicRanges?.contains(DynamicRange.LOG) == true
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
     val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
     // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
@@ -337,6 +379,30 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val recordingPaused = cameraState?.isRecordingPaused == true
     // Pausing keeps one file going, as Samsung's and Pixel's camera apps do.
     val canPauseRecording = recording && cameraState?.isRecordingPauseSupported == true
+    // The level of the sound being recorded, drawn as a meter: peak and RMS in dBFS.
+    var audioLevel by remember { mutableStateOf(Pair(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)) }
+    LaunchedEffect(recording) {
+        if (!recording) {
+            audioLevel = Pair(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        }
+    }
+    val audioInputs = cameraState?.audioInputs.orEmpty()
+    // The stabilization modes this lens has to pick from, beyond off.
+    val stabilizationModes = cameraState?.supportedStabilizationModes.orEmpty().sorted()
+    // No noise reduction or sharpening, for a picture to edit later, where the lens can turn
+    // either off. Saved apart from the levels, which follow it as far as each lens can.
+    var natural by rememberSaveable { mutableStateOf(false) }
+    val noiseReductions = cameraState?.supportedNoiseReductions
+    val sharpenings = cameraState?.supportedSharpenings
+    val naturalSupported = ProcessingLevel.OFF in noiseReductions.orEmpty()
+            || ProcessingLevel.OFF in sharpenings.orEmpty()
+    LaunchedEffect(natural, noiseReductions, sharpenings) {
+        if (noiseReductions == null || sharpenings == null) return@LaunchedEffect
+        settings.noiseReduction = if (natural && ProcessingLevel.OFF in noiseReductions)
+            ProcessingLevel.OFF else ProcessingLevel.AUTO
+        settings.sharpening = if (natural && ProcessingLevel.OFF in sharpenings)
+            ProcessingLevel.OFF else ProcessingLevel.AUTO
+    }
     // The exposure tool showing: the histogram or waveform drawn here from the camera's numbers,
     // or the camera's own zebras or false colour, which the settings turn on.
     var scopeMode by rememberSaveable { mutableStateOf(ScopeMode.OFF) }
@@ -429,11 +495,26 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     // The shutter button reports its own pictures; this also hears the ones the
                     // volume keys take, so the viewer opens the newest either way.
                     onImageSaved = { uri -> lastSaved = uri },
-                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
+                    onVideoSaved = { uri ->
+                        uiStatusText = "Saved: $uri"
+                        if (settings.dynamicRange == DynamicRange.LOG) {
+                            // The LUT goes to the editor with the footage.
+                            scope.launch {
+                                cameraController.getLogLut()?.let { lut ->
+                                    uiStatusText = "Saved: $uri\nGrade with $lut"
+                                }
+                            }
+                        }
+                    },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
+                    onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
                     onHistogram = if (scopeMode == ScopeMode.HISTOGRAM) ({ histogram = it }) else null,
                     onWaveform = if (scopeMode == ScopeMode.WAVEFORM) ({ waveform = it }) else null,
                 )
+                if (recording) {
+                    LevelMeter(audioLevel.first, audioLevel.second,
+                        Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                }
                 val scopeModifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(12.dp)
@@ -527,33 +608,65 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            // The picture formats, each turning the others off, and log video, on a row of their own
+            // so the controls below keep their room.
+            if (rawSupported || hdrSupported || heifSupported || logSupported) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (rawSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                                })
+                            Text("RAW", color = Color.White)
+                        }
+                    }
+                    if (hdrSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                                })
+                            Text("HDR", color = Color.White)
+                        }
+                    }
+                    if (heifSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.pictureFormat == PictureFormat.HEIF,
+                                onCheckedChange = {
+                                    settings.pictureFormat =
+                                        if (it) PictureFormat.HEIF else PictureFormat.JPEG
+                                })
+                            Text("HEIF", color = Color.White)
+                        }
+                    }
+                    if (logSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.dynamicRange == DynamicRange.LOG,
+                                onCheckedChange = {
+                                    settings.dynamicRange = if (it) DynamicRange.LOG else DynamicRange.SDR
+                                })
+                            Text("Log", color = Color.White)
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (rawSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.RAW_JPEG,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
-                            })
-                        Text("RAW", color = Color.White)
-                    }
-                }
-                if (hdrSupported) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
-                            onCheckedChange = {
-                                settings.pictureFormat =
-                                    if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
-                            })
-                        Text("HDR", color = Color.White)
-                    }
-                }
                 // One button for the speed of the next recording: up through the time-lapse
                 // speeds, then down through the slow-motion rates this lens has, then back to
                 // normal. It is read when a recording starts, so it is fixed while one is under way.
@@ -607,6 +720,81 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("View", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // The recording's sound: mute, wind reduction, gain and the input.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconToggleButton(
+                    checked = settings.audioMuted,
+                    onCheckedChange = { settings.audioMuted = it }) {
+                    Icon(
+                        if (settings.audioMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = "Mute",
+                        tint = Color.White
+                    )
+                }
+                if (cameraState?.isWindNoiseReductionSupported == true) {
+                    IconToggleButton(
+                        checked = settings.windNoiseReductionEnabled,
+                        onCheckedChange = { settings.windNoiseReductionEnabled = it }) {
+                        Icon(Icons.Default.Air, contentDescription = "Wind cut",
+                            tint = if (settings.windNoiseReductionEnabled) Color.White else Color.Gray)
+                    }
+                }
+                TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
+                    Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)
+                }
+                if (audioInputs.size > 1) {
+                    TextButton(onClick = {
+                        val next = audioInputs.indexOf(settings.audioInput) + 1
+                        settings.audioInput = audioInputs.getOrNull(next)
+                    }) {
+                        Text(settings.audioInput?.productName?.toString() ?: "Camera mic",
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (stabilizationModes.size > 1 || naturalSupported) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (stabilizationModes.size > 1) {
+                        // Steps through this lens's modes. The mode picked carries to the other
+                        // lens, which applies the best it has where it lacks it.
+                        val mode = settings.stabilizationMode ?: StabilizationMode.OFF
+                        TextButton(onClick = {
+                            val next = stabilizationModes.indexOf(mode) + 1
+                            settings.stabilizationMode =
+                                stabilizationModes.getOrElse(next) { stabilizationModes.first() }
+                        }) {
+                            Text(
+                                "Steady: ${mode.name.lowercase()}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (naturalSupported) {
+                        // The label toggles it too, as one control.
+                        Row(
+                            modifier = Modifier.toggleable(
+                                value = natural,
+                                onValueChange = { natural = it },
+                                role = Role.Checkbox
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = natural, onCheckedChange = null)
+                            Text("Natural", color = Color.White)
+                        }
+                    }
                 }
             }
         } else {
