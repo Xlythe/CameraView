@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -194,10 +195,8 @@ public class BurstPictureMotionTest {
     }
 
     @Test
-    public void onlyAPictureWithAnExposureAndReadingsIsFinished() throws IOException {
+    public void onlyAPictureWithReadingsIsFinished() throws IOException {
         File picture = copy("skia_grayscale.jpg");
-        assertNull("its exposure is not known", module.pictureMotionWriter(picture));
-
         module.onPictureExposed(picture, start, 1_000_000L, 0);
         assertNull("nothing has been read", module.pictureMotionWriter(picture));
 
@@ -206,6 +205,75 @@ public class BurstPictureMotionTest {
         assertNotNull(writer);
         writer.run();
         assertEquals(2, MediaTags.open(picture).getMotionSamples().size());
+    }
+
+    /**
+     * A picture written before the camera says how it was exposed, as the last of a burst can
+     * be, waits for its exposure and keeps the motion over it.
+     */
+    @Test
+    public void aPictureWrittenBeforeItsExposureWaitsForIt() throws Exception {
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, start, new float[] {1, 0, 0});
+        File picture = copy("skia_grayscale.jpg");
+        Runnable writer = module.pictureMotionWriter(picture);
+        assertNotNull("its exposure is still to come", writer);
+
+        Thread writing = new Thread(writer);
+        writing.start();
+        // Long enough for a writer that did not wait to have finished with nothing to write.
+        Thread.sleep(100);
+        module.onPictureExposed(picture, start, 1_000_000L, 0);
+        writing.join(ICameraModule.MOTION_WAIT_MILLIS * 5);
+
+        assertFalse(writing.isAlive());
+        assertEquals(2, MediaTags.open(picture).getMotionSamples().size());
+    }
+
+    /**
+     * A picture written before the end of its exposure has been read waits for those readings,
+     * which come in a little after they were read, and keeps them.
+     */
+    @Test
+    public void aPictureWrittenBeforeItsLastReadingsWaitsForThem() throws Exception {
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, start - 5_000_000L,
+                new float[] {1, 0, 0});
+        File picture = copy("skia_grayscale.jpg");
+        // A 1 ms exposure, whose readings run to 11 ms after its start.
+        module.onPictureExposed(picture, start, 1_000_000L, 0);
+        Runnable writer = module.pictureMotionWriter(picture);
+        assertNotNull(writer);
+
+        Thread writing = new Thread(writer);
+        writing.start();
+        Thread.sleep(100);
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, start + 5_000_000L,
+                new float[] {1, 0, 0});
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, start + 15_000_000L,
+                new float[] {1, 0, 0});
+        writing.join(ICameraModule.MOTION_WAIT_MILLIS * 5);
+
+        assertFalse(writing.isAlive());
+        List<MediaTags.MotionSample> samples = MediaTags.open(picture).getMotionSamples();
+        assertEquals("the exposure, and the readings 5 ms either side of its start",
+                3, samples.size());
+        assertEquals(5, samples.get(2).getTime(TimeUnit.MILLISECONDS));
+    }
+
+    /** A picture whose exposure never comes is left as it was written, once the wait is up. */
+    @Test
+    public void aPictureWhoseExposureNeverComesIsLeftAsItIs() throws IOException {
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, start, new float[] {1, 0, 0});
+        File picture = copy("skia_grayscale.jpg");
+        byte[] before = Files.readAllBytes(picture.toPath());
+        Runnable writer = module.pictureMotionWriter(picture);
+        assertNotNull(writer);
+
+        long started = System.nanoTime();
+        writer.run();
+
+        assertTrue("it waited for the exposure", System.nanoTime() - started
+                >= TimeUnit.MILLISECONDS.toNanos(ICameraModule.MOTION_WAIT_MILLIS));
+        assertArrayEquals(before, Files.readAllBytes(picture.toPath()));
     }
 
     private File copy(String name) throws IOException {

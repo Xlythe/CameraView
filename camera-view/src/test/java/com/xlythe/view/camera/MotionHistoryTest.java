@@ -23,6 +23,8 @@ import org.robolectric.shadows.ShadowSensorManager;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The last few seconds of motion, kept while anything holds the sensors, for pictures that come
@@ -174,5 +176,40 @@ public class MotionHistoryTest {
                 elapsedNow, monotonicNow));
         assertEquals("a camera on the sensors' own clock", 24_000_000_000L,
                 MotionHistory.toCameraClock(24_000_000_000L, true, elapsedNow, monotonicNow));
+    }
+
+    /** A wait for the readings up to a moment ends with the first reading at or after it. */
+    @Test
+    public void aWaitForAMomentEndsWithTheFirstReadingAtOrAfterIt() throws Exception {
+        history.hold();
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 1_000_000L, new float[] {1, 0, 0});
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        AtomicBoolean came = new AtomicBoolean();
+        Thread waiting = new Thread(
+                () -> came.set(history.awaitReadingSince(3_000_000L, deadline)));
+        waiting.start();
+
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 2_000_000L, new float[] {1, 0, 0});
+        waiting.join(100);
+        assertTrue("still before the moment", waiting.isAlive());
+        history.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 3_000_000L, new float[] {1, 0, 0});
+        waiting.join(TimeUnit.SECONDS.toMillis(5));
+
+        assertFalse(waiting.isAlive());
+        assertTrue(came.get());
+    }
+
+    /** A wait gives up at its deadline, and at once while nothing holds the sensors. */
+    @Test
+    public void aWaitGivesUpAtItsDeadlineOrWhenNothingHoldsTheSensors() {
+        long started = System.nanoTime();
+        assertFalse(history.awaitReadingSince(1L, started + TimeUnit.SECONDS.toNanos(5)));
+        assertTrue("nothing holds them, so nothing will be read",
+                System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1));
+
+        history.hold();
+        started = System.nanoTime();
+        assertFalse(history.awaitReadingSince(1L, started + TimeUnit.MILLISECONDS.toNanos(100)));
+        assertTrue(System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(100));
     }
 }
