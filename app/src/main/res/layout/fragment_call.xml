@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    A video call: the far side fills the screen, your own camera sits in a tile, and the call's
+    controls are along the bottom. CameraFragment binds @id/toggle, the lens switch.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:camera="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/camera_background"
+    android:theme="@style/ThemeOverlay.App.Camera"
+    tools:context=".CallFragment">
+
+    <include layout="@layout/camera_permissions" />
+
+    <FrameLayout
+        android:id="@id/layout_camera"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <!-- The far side of the call, playing the stream it sends -->
+        <com.xlythe.view.camera.VideoView
+            android:id="@+id/far_side"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Inset from the system bars by CallFragment -->
+        <FrameLayout
+            android:id="@+id/call_controls"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:padding="16dp">
+
+            <!-- You, on the front lens -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="108dp"
+                android:layout_height="144dp"
+                android:layout_gravity="top|end"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="4dp"
+                app:strokeWidth="0dp">
+
+                <com.xlythe.view.camera.CameraView
+                    android:id="@id/camera"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    camera:lensFacing="front"
+                    camera:quality="medium" />
+
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- What's being said, while captions are on -->
+            <TextView
+                android:id="@+id/captions"
+                style="@style/CallCaptions"
+                android:layout_gravity="bottom"
+                android:layout_marginBottom="96dp" />
+
+            <LinearLayout
+                android:id="@+id/call_bar"
+                style="@style/CallBar"
+                android:layout_gravity="bottom|center_horizontal">
+
+                <ImageButton
+                    android:id="@+id/mute"
+                    style="@style/CallButton"
+                    android:contentDescription="@string/call_mute"
+                    android:src="@drawable/ic_mic" />
+
+                <CheckBox
+                    android:id="@id/toggle"
+                    style="@style/CameraLensToggle"
+                    android:layout_marginHorizontal="8dp" />
+
+                <ImageButton
+                    android:id="@+id/captions_button"
+                    style="@style/CallButton"
+                    android:contentDescription="@string/call_captions_on"
+                    android:src="@drawable/ic_closed_caption_off" />
+
+                <ImageButton
+                    android:id="@+id/hang_up"
+                    style="@style/CallButton.HangUp"
+                    android:contentDescription="@string/call_hang_up"
+                    android:src="@drawable/ic_call_end" />
+
+            </LinearLayout>
+
+        </FrameLayout>
+
+    </FrameLayout>
+
+</FrameLayout>

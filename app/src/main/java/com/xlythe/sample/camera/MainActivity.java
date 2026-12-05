@@ -23,8 +23,9 @@ import java.util.Objects;
 /**
  * Hosts the sample's screens: a home list of use cases, each a screen an app would really have.
  *
- * <p>The camera fills the whole window, under the system bars, as camera apps do, so the toolbar
- * hides while it shows. Every other screen keeps the toolbar, with a way back home.</p>
+ * <p>The camera and the call fill the whole window, under the system bars, as camera and call
+ * apps do, so the toolbar hides while they show. Every other screen keeps the toolbar, with a
+ * way back home.</p>
  */
 public class MainActivity extends AppCompatActivity {
     static final String TAG = "CameraSample";
@@ -69,10 +70,11 @@ public class MainActivity extends AppCompatActivity {
             return insets;
         });
         navController.addOnDestinationChangedListener((controller, destination, arguments) -> {
-            boolean fullScreen = destination.getId() == R.id.main_fragment;
+            boolean fullScreen = destination.getId() == R.id.main_fragment
+                    || destination.getId() == R.id.call_fragment;
             appBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
             ViewCompat.requestApplyInsets(content);
-            // The camera is dark in either theme, so its status bar icons are light.
+            // The camera and the call are dark in either theme, so their status bar icons are light.
             boolean night = (getResources().getConfiguration().uiMode
                     & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
