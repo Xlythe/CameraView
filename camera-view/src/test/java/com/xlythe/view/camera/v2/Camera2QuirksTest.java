@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.v2;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -562,6 +563,70 @@ public class Camera2QuirksTest {
         assertFalse(Camera2Quirks.RAW_IS_BROKEN.matches(back));
         phone("OPPO", "OPPO", "CPH2531");
         assertFalse("the Reno10", Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(back));
+    }
+
+    @Test
+    public void anUnlistedPhonesJpegIsSavedAsTheCameraWroteIt() {
+        byte[] padded = padded(1000);
+        assertSame(padded, Camera2Quirks.repairJpeg(padded));
+        byte[] stray = withStrayBytes();
+        assertSame(stray, Camera2Quirks.repairJpeg(stray));
+    }
+
+    @Test
+    public void aGalaxyA52sPaddedJpegIsTrimmedAfterItsEnd() {
+        phone("samsung", "samsung", "SM-A525F");
+        assertArrayEquals(JPEG, Camera2Quirks.repairJpeg(padded(1000)));
+        phone("vivo", "vivo", "V2045");
+        assertArrayEquals("the Vivo X60", JPEG, Camera2Quirks.repairJpeg(padded(1000)));
+        byte[] unended = Arrays.copyOf(JPEG, JPEG.length - 2);
+        assertSame("one with no end marker is left as it is", unended,
+                Camera2Quirks.repairJpeg(unended));
+    }
+
+    @Test
+    public void anotherSamsungsJpegIsTrimmedOnlyPast10Megabytes() {
+        phone("samsung", "samsung", "SM-S911B");
+        byte[] small = padded(1000);
+        assertSame(small, Camera2Quirks.repairJpeg(small));
+        assertArrayEquals(JPEG, Camera2Quirks.repairJpeg(padded(10_000_000)));
+        phone("vivo", "vivo", "V2219");
+        byte[] large = padded(10_000_000);
+        assertSame("nor another Vivo's", large, Camera2Quirks.repairJpeg(large));
+    }
+
+    @Test
+    public void aGalaxyA24sJpegLosesTheBytesBeforeItsRealStart() {
+        phone("samsung", "samsung", "SM-A245F", "a24");
+        assertArrayEquals(JPEG, Camera2Quirks.repairJpeg(withStrayBytes()));
+        byte[] clean = JPEG.clone();
+        assertSame("one whose segments lead to its image is left alone", clean,
+                Camera2Quirks.repairJpeg(clean));
+        phone("samsung", "samsung", "SM-G973F", "beyond1");
+        byte[] stray = withStrayBytes();
+        assertSame("the Galaxy S10, which CameraX doesn't name", stray,
+                Camera2Quirks.repairJpeg(stray));
+    }
+
+    /** A JPEG: its start, a quantisation table segment, its scan, image data and its end. */
+    private static final byte[] JPEG = {
+            (byte) 0xFF, (byte) 0xD8,
+            (byte) 0xFF, (byte) 0xDB, 0x00, 0x04, 0x01, 0x02,
+            (byte) 0xFF, (byte) 0xDA, 0x00, 0x04, 0x03, 0x04,
+            0x12, 0x34, (byte) 0xFF, 0x00, 0x56,
+            (byte) 0xFF, (byte) 0xD9};
+
+    /** {@link #JPEG} followed by this many zeros, as a padding camera writes it. */
+    private static byte[] padded(int zeros) {
+        return Arrays.copyOf(JPEG, JPEG.length + zeros);
+    }
+
+    /** {@link #JPEG} behind a start marker and bytes that aren't a segment, as an A24 writes it. */
+    private static byte[] withStrayBytes() {
+        byte[] stray = {(byte) 0xFF, (byte) 0xD8, 0x00, 0x11, 0x22, 0x33};
+        byte[] jpeg = Arrays.copyOf(stray, stray.length + JPEG.length);
+        System.arraycopy(JPEG, 0, jpeg, stray.length, JPEG.length);
+        return jpeg;
     }
 
     /** Has a camera report the LEGACY hardware level. */
