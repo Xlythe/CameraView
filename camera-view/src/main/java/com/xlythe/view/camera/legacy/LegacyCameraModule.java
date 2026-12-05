@@ -154,9 +154,6 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
 
-    /** Whether {@link #mVideoRecorder} records a time-lapse, which does not pause. */
-    private boolean mRecordingTimeLapse;
-
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
 
@@ -673,6 +670,26 @@ public class LegacyCameraModule extends ICameraModule {
             }
         }
         return best;
+    }
+
+    /**
+     * The capture rate a time-lapse the camera hands straight to the recorder is given: a quarter
+     * of a frame quicker than one frame in every {@code speed} at the recording's frame rate.
+     *
+     * <p>The recorder keeps the first frame taken at least one capture interval after the last
+     * frame it kept. Given exactly {@code speed} frames' time, a camera whose frames come a whole
+     * number to the interval, as at 15, 24, 30 or 60 frames a second, has one land a hair short
+     * of it about as often as not, and the recorder keeps the one after: at 15 frames a second, a
+     * sixth frame rather than a fifth, which plays twelve times as fast for ten. The recorder also
+     * takes a pause off the frames after it on the scale of the rate it was given, which then
+     * puts the first frame after a pause almost on top of the last before it. The quarter frame
+     * takes in timestamps that jitter, and still leaves out the frame before for a camera up to
+     * twice the recording's frame rate.</p>
+     */
+    @AnyThread
+    @VisibleForTesting
+    static double timeLapseCaptureRate(int frameRate, int speed) {
+        return frameRate / (speed - 0.25);
     }
 
     /** Whether one preview frame rate range suits {@link #previewFpsRange} better than another. */
@@ -1254,7 +1271,6 @@ public class LegacyCameraModule extends ICameraModule {
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
-        mRecordingTimeLapse = timeLapseSpeed > 1;
         // A time-lapse has no sound, since sound sped up that far is noise.
         sound &= timeLapseSpeed == 1;
         if (sound) {
@@ -1284,7 +1300,9 @@ public class LegacyCameraModule extends ICameraModule {
         if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed, encoder);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
+            mVideoRecorder.setCaptureRate(
+                    timeLapseCaptureRate(profile.videoFrameRate, timeLapseSpeed));
         } else if (codec != CameraView.VideoCodec.AUTO || frameRate > 0 || !sound) {
             // setProfile sets the sound up too, which MediaRecorder refuses without a source, and
             // allows no other encoder or frame rate after it.
@@ -1541,14 +1559,13 @@ public class LegacyCameraModule extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse does not pause on any camera, so it doesn't here either: the speed it was
-     * started at answers while it records, and the speed the next recording takes otherwise.</p>
+     * <p>A time-lapse pauses as any recording does: MediaRecorder keeps its frames itself, and
+     * takes the time paused off them on the time-lapse's own scale.</p>
      */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
     public boolean isRecordingPauseSupported() {
-        boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return Build.VERSION.SDK_INT >= 30 && !timeLapse;
+        return Build.VERSION.SDK_INT >= 30;
     }
 
     @MainThread
@@ -1603,12 +1620,18 @@ public class LegacyCameraModule extends ICameraModule {
         if (DEBUG) {
             Log.d(TAG, String.format("Focus: focus=%s, metering=%s", focus, metering));
         }
-        if (mCamera != null) {
+        if (mCamera == null) {
+            Log.w(TAG, "Attempted to set focus but no camera found");
+            return;
+        }
+        Rect focusedArea = mFocusedArea;
+        boolean focusable = false;
+        try {
             Camera.Parameters parameters = mCamera.getParameters();
             // A fixed-focus camera, as many front cameras are, still meters where it is asked.
             // Only the focus is left out, and with it the report, since no focus will answer it.
             List<String> focusModes = parameters.getSupportedFocusModes();
-            boolean focusable = focusModes != null
+            focusable = focusModes != null
                     && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
             boolean meterable = parameters.getMaxNumMeteringAreas() > 0;
             if (!focusable && !meterable) {
@@ -1632,10 +1655,10 @@ public class LegacyCameraModule extends ICameraModule {
             } else if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
-            // The scan below ends with the focus held there, in this mode.
-            mFocusHeld = holdsFocus() && mSettled;
 
             mCamera.setParameters(parameters);
+            // The scan below ends with the focus held there, in this mode.
+            mFocusHeld = holdsFocus() && mSettled;
             if (!focusable) {
                 return;
             }
@@ -1645,10 +1668,23 @@ public class LegacyCameraModule extends ICameraModule {
                 }
                 onFocusCompleted(success);
             });
+        } catch (RuntimeException e) {
+            // The camera service turns down parameters and autofocus while it is busy, as it can
+            // be under load, so the camera keeps the point it had.
+            Log.w(TAG, "The camera would not focus or meter there", e);
+            mFocusedArea = focusedArea;
+            if (!focusable) {
+                return;
+            }
+            // The scan cancelled above took any held focus with it.
+            mFocusHeld = false;
+            // Reported as a focus that came to nothing, as CameraX reports one its camera fails,
+            // so a reticle lets go now rather than wait out its timeout.
             onFocusRequested(focus);
-        } else {
-            Log.w(TAG, "Attempted to set focus but no camera found");
+            onFocusCompleted(false);
+            return;
         }
+        onFocusRequested(focus);
     }
 
     @Override
@@ -1656,8 +1692,13 @@ public class LegacyCameraModule extends ICameraModule {
         if (mCamera == null) {
             return false;
         }
-        List<String> modes = mCamera.getParameters().getSupportedFocusModes();
-        return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        try {
+            List<String> modes = mCamera.getParameters().getSupportedFocusModes();
+            return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera can focus", e);
+            return false;
+        }
     }
 
     /** Frames come from the preview callback, and the subject needs an area to focus or meter. */

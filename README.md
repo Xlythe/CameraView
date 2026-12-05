@@ -192,8 +192,8 @@ cameraController.stopRecording()
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
-doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
-sound takes a gain, a mute, wind reduction, a level listener, a voice or a pitch.
+pauses too, and plays straight through. On some cameras, a recording whose sound takes a gain, a
+mute, wind reduction, a level listener, a voice or a pitch doesn't pause.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -451,6 +451,21 @@ mCameraView.setFocusPeakingEnabled(true);
 mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
 ```
 
+takeBracket takes one picture per step of a Bracket: an exposure bracket, a number of stops
+from what the camera meters, for an HDR merge, or a focus bracket, in diopters, for a focus stack.
+Each step is set and settles before its picture, and each picture is reported with what it was
+taken at, which can differ from the step where the camera's range runs out. The exposure is
+stepped through the ISO and exposure time where the camera exposes by hand, and otherwise
+through exposure compensation. A focus bracket needs isManualFocusSupported(). The settings the
+bracket stepped are put back once it ends. Like startBurst, it files into the gallery, or into a
+directory given as the first argument.
+```java
+mCameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+  @Override public void onBracketImageSaved(Uri uri, float ev) { merge.add(uri, ev); }
+  @Override public void onBracketFinished(int count) { merge.run(); }
+});
+```
+
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
@@ -560,9 +575,9 @@ Stops recording
 mCameraView.stopRecording();
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
-stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
-mute, wind reduction, a level listener, a voice or a pitch.
+stopRecording() finishes a paused recording as it does any other. A time-lapse pauses too, and
+plays straight through. On some cameras, a recording whose sound takes a gain, a mute, wind
+reduction, a level listener, a voice or a pitch doesn't pause.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -1069,12 +1084,14 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
-A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
-then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
-setIntensity takes it from none to full.
+A Look is a finished filter: halation, the warm glow film shows around bright lights, then a
+colour grade from a matrix, tone curves and a .cube lookup table, then a vignette and film grain.
+LookFilter draws one live, and the grain moves as film's does. setIntensity takes it from none to
+full.
 ```java
 ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
 Look look = new Look.Builder()
+    .setHalation(0.6f, 0.02f)
     .setToneCurve(ToneCurve.fade(0.3f))
     .setLut(lut)
     .setVignette(0.4f, 0.5f)
@@ -1647,11 +1664,17 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
-A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
-is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+A video can be steadied: the shake is taken out and the intended movement kept, with each frame
+cropped by 5% on every side.
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
+A recording from CameraView is steadied from the camera's motion recorded with it. A video
+without that motion, such as one from another camera app, is steadied from its own frames
+instead. The motion between frames is measured in the picture, which is less exact: a subject
+moving across most of the frame is taken for the camera. The clip is read through once before
+the export starts, so the export takes a few times as long.
+
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java

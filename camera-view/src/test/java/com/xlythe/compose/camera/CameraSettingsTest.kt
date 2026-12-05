@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
@@ -913,6 +914,27 @@ class CameraSettingsTest {
         assertEquals("a burst that cannot start finishes with none", 0, finished)
         assertTrue("a picture that cannot start is called off, not left waiting",
             (picture as CaptureResult.Failure).error is CameraError.Cancelled)
+
+        var bracketed = -1
+        controller.takeBracket(Bracket.exposure(-1f, 1f), onFinished = { bracketed = it })
+        assertEquals("so does a bracket", 0, bracketed)
+    }
+
+    /** A bracket asked of the controller reaches the camera showing it, which takes its steps. */
+    @Test
+    fun aBracketReachesTheCamera() {
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        awaitUntil { requireCameraView().isOpen }
+        var finished = -1
+
+        controller.takeBracket(Bracket.focus(1f), onFinished = { finished = it })
+        compose.waitForIdle()
+
+        assertEquals("the fake camera does not focus by hand, and says so", 0, finished)
     }
 
     /** The controller answers for the camera showing it, and promises nothing before one does. */

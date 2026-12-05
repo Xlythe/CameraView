@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
@@ -378,8 +379,8 @@ data class CameraState(
     val isRecordingPaused: Boolean = false,
     /**
      * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
-     * running, or else one started with the settings as they stand. A time-lapse doesn't pause on
-     * any camera, nor, on some, does an HDR recording while frames are drawn.
+     * running, or else one started with the settings as they stand. Every camera can from API 30,
+     * and pause a time-lapse drawn through GL from API 24.
      */
     val isRecordingPauseSupported: Boolean = false,
     /**
@@ -498,6 +499,30 @@ interface CameraController {
 
     /** Ends a burst before its count. Pictures already being taken still arrive. */
     fun stopBurst()
+
+    /**
+     * Takes one picture per step of [bracket], each a step apart in exposure or focus, and files
+     * each where the gallery looks, reporting it to [onImageSaved] with what it was taken at, then
+     * how many there were to [onFinished]. See [CameraView.takeBracket]. A bracket that can't
+     * start finishes at once with 0, as does one asked of a controller written before this.
+     */
+    fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
+
+    /** Takes a bracket into [directory] instead, reporting each picture's file to [onImageCaptured]. */
+    fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
 
     /**
      * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
@@ -900,6 +925,51 @@ private class CameraControllerImpl(
     override fun stopBurst() {
         getView()?.stopBurst()
             ?: Log.e(TAG, "View not available for stopBurst")
+    }
+
+    override fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(bracket, object : Bracket.Callback {
+            override fun onBracketImageSaved(uri: Uri, step: Float) {
+                onImageSaved(uri, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
+    override fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(directory, bracket, object : Bracket.Callback {
+            override fun onBracketImageCaptured(file: File, step: Float) {
+                onImageCaptured(file, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
     }
 
     override suspend fun capturePicture(file: File?): CaptureResult {
@@ -1830,7 +1900,9 @@ fun Camera(
  * @param maxVideoSize The maximum video size in bytes.
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
- * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio.
+ * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API a recording
+ *  keeps the size the camera writes, because the camera feeds the recorder directly.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an

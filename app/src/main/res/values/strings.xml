@@ -20,7 +20,6 @@
     <string name="qr_action_copy">Copy</string>
     <string name="qr_action_share">Share</string>
     <string name="qr_copied">Copied</string>
-    <string name="qr_joining_wifi">Joining %1$s</string>
     <string name="app_name_wear">Wear Companion</string>
     <string name="app_name_panorama">Panorama Demo</string>
     <string name="panorama_mode_flat">Panorama</string>
@@ -163,6 +162,7 @@
     <string name="video_editor_playhead">Playhead</string>
     <!-- How a sticker arrives at its keyframe under the playhead -->
     <string name="video_editor_ease_linear">Move evenly</string>
+    <string name="video_editor_stabilize">Steady the video</string>
     <string name="video_editor_ease_in_out">Ease in and out</string>
     <string name="video_editor_ease_spring">Spring into place</string>
     <!-- When a video could not be opened or saved -->
@@ -201,6 +201,10 @@
     <string name="iso_auto">ISO auto</string>
     <string name="iso_value">ISO %1$d</string>
     <string name="shutter_auto">Shutter auto</string>
+    <!-- Takes three pictures two stops apart in exposure, for an HDR merge -->
+    <string name="bracket">±2 EV</string>
+    <!-- How many pictures a bracket filed in the gallery -->
+    <string name="bracket_taken">Bracketed %1$d pictures</string>
     <string name="shutter_value">1/%1$d s</string>
     <string name="iso_auto_reading">Auto ISO %1$d</string>
     <string name="shutter_auto_reading">Auto 1/%1$d s</string>
