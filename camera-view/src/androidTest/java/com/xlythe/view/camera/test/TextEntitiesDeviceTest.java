@@ -64,8 +64,16 @@ public final class TextEntitiesDeviceTest {
     private static final long EXTRACTION_SECONDS = 120;
     /** What this test logs under. */
     private static final String TAG = "TextEntitiesTest";
-    /** How long another app is given to show what it was opened on. */
-    private static final long APP_SECONDS = 15;
+    /**
+     * How long another app is given to show what it was opened on. A cold start of the API 28
+     * emulator's contacts app on a busy host took 19 seconds.
+     */
+    private static final long APP_SECONDS = 30;
+    /**
+     * What the platform's own contacts app shows, in place of its editor, on a device with no
+     * account to keep contacts in.
+     */
+    private static final String ACCOUNT_PROMPT = "add an account";
 
     /** The card's name, printed largest. */
     private static final String NAME = "Robin Castellane";
@@ -164,8 +172,12 @@ public final class TextEntitiesDeviceTest {
 
         open(context, contact, "no contacts app");
 
-        // Contacts apps split the name into first and last.
-        assertNotNull("the contacts app should show the name", awaitText("Castellane"));
+        // Contacts apps split the name into first and last. The platform's own asks for an
+        // account first where the device has none, and this test adds none.
+        AccessibilityNodeInfo shown = awaitText("Castellane", ACCOUNT_PROMPT);
+        Assume.assumeFalse("the contacts app asks for an account before it edits",
+                shown != null && shown.getText().toString().contains(ACCOUNT_PROMPT));
+        assertNotNull("the contacts app should show the name", shown);
         assertNotNull("the contacts app should show the number", awaitText("555-0142"));
     }
 
@@ -279,9 +291,9 @@ public final class TextEntitiesDeviceTest {
         return card;
     }
 
-    /** Waits for a node in any window whose text holds the given text. */
+    /** Waits for a node in any window whose text holds any of the given texts. */
     @Nullable
-    private static AccessibilityNodeInfo awaitText(@NonNull String text) {
+    private static AccessibilityNodeInfo awaitText(@NonNull String... texts) {
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
         AccessibilityServiceInfo info = automation.getServiceInfo();
         info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
@@ -293,9 +305,11 @@ public final class TextEntitiesDeviceTest {
                 roots.add(window.getRoot());
             }
             for (AccessibilityNodeInfo root : roots) {
-                AccessibilityNodeInfo found = find(root, text);
-                if (found != null) {
-                    return found;
+                for (String text : texts) {
+                    AccessibilityNodeInfo found = find(root, text);
+                    if (found != null) {
+                        return found;
+                    }
                 }
             }
             SystemClock.sleep(250);
