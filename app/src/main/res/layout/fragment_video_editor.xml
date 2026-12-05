@@ -103,7 +103,7 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- The tools: stickers and text to add over the video. -->
+    <!-- The tools: stickers and text to add over the video, and steadying it. -->
     <LinearLayout
         android:id="@+id/video_editor_tools"
         android:layout_width="match_parent"
@@ -130,6 +130,12 @@
             style="@style/EditorTool"
             android:contentDescription="@string/editor_text"
             android:src="@drawable/ic_text_fields" />
+
+        <ImageButton
+            android:id="@+id/video_editor_stabilize"
+            style="@style/EditorTool.Toggle"
+            android:contentDescription="@string/video_editor_stabilize"
+            android:src="@drawable/ic_video_stable" />
 
         <!-- How the chosen sticker arrives at the keyframe under the playhead. -->
         <LinearLayout
