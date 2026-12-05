@@ -1,85 +1,45 @@
 package com.xlythe.sample.camera;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
-
-import android.content.Context;
 
 import com.xlythe.view.camera.CameraView;
 
+import org.junit.Test;
+
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
 
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.RuntimeEnvironment;
-import org.robolectric.annotation.Config;
-
-@RunWith(RobolectricTestRunner.class)
-@Config(minSdk = 33, qualifiers = "en")
+/** The camera's modes and its self-timer. */
 public class MainFragmentTest {
-
-    /** The exposure label is the index times the camera's step, in EV, to one decimal place. */
+    /** Photo, Video and Panorama are on every lens; Night and Portrait where it has them. */
     @Test
-    public void theExposureLabelIsInEv() {
-        Context context = RuntimeEnvironment.getApplication();
-
-        assertEquals("+0.7 EV", MainFragment.formatExposure(context, 4, 1 / 6f));
-        assertEquals("+1.0 EV", MainFragment.formatExposure(context, 6, 1 / 6f));
-        assertEquals("-0.7 EV", MainFragment.formatExposure(context, -2, 1 / 3f));
-        assertEquals("0 EV", MainFragment.formatExposure(context, 0, 1 / 3f));
+    public void eachLensOffersTheModesItHas() {
+        assertEquals(Arrays.asList(MainFragment.Mode.PHOTO, MainFragment.Mode.VIDEO,
+                        MainFragment.Mode.PANORAMA),
+                MainFragment.offeredModes(Collections.singletonList(CameraView.PhotoMode.NONE)));
+        assertEquals(Arrays.asList(MainFragment.Mode.NIGHT, MainFragment.Mode.PORTRAIT,
+                        MainFragment.Mode.PHOTO, MainFragment.Mode.VIDEO,
+                        MainFragment.Mode.PANORAMA),
+                MainFragment.offeredModes(Arrays.asList(CameraView.PhotoMode.NONE,
+                        CameraView.PhotoMode.BACKGROUND_BLUR, CameraView.PhotoMode.NIGHT,
+                        CameraView.PhotoMode.HDR)));
     }
 
-    /**
-     * Each photo mode in the row has an icon and a description of its own. HDR has no button: it
-     * is part of the HDR switch.
-     */
+    /** Only the shutter's modes take pictures; Video records and Panorama sweeps. */
     @Test
-    public void everyPhotoModeHasItsOwnIconAndDescription() {
-        int[] modes = {
-                CameraView.PhotoMode.BACKGROUND_BLUR,
-                CameraView.PhotoMode.NIGHT,
-                CameraView.PhotoMode.FACE_RETOUCH,
-                CameraView.PhotoMode.AUTO,
-        };
-        Set<Integer> icons = new HashSet<>();
-        Set<Integer> descriptions = new HashSet<>();
-        for (int mode : modes) {
-            icons.add(MainFragment.photoModeIcon(mode));
-            descriptions.add(MainFragment.photoModeDescription(mode));
-        }
-        assertEquals(modes.length, icons.size());
-        assertEquals(modes.length, descriptions.size());
-        assertEquals("Night", RuntimeEnvironment.getApplication().getString(
-                MainFragment.photoModeDescription(CameraView.PhotoMode.NIGHT)));
+    public void videoAndPanoramaDoNotTakePictures() {
+        assertEquals(Arrays.asList(true, true, true, false, false), Arrays.asList(
+                MainFragment.Mode.NIGHT.takesPictures(), MainFragment.Mode.PORTRAIT.takesPictures(),
+                MainFragment.Mode.PHOTO.takesPictures(), MainFragment.Mode.VIDEO.takesPictures(),
+                MainFragment.Mode.PANORAMA.takesPictures()));
     }
 
-    /**
-     * The speed button steps up through the time-lapse speeds, down through the slow-motion rates
-     * the lens has, and back to normal, never asking for both at once.
-     */
+    /** The timer steps off, 3 seconds, 10 seconds and round to off, and anything else to off. */
     @Test
-    public void theSpeedStepsThroughTimeLapseThenSlowMotion() {
-        List<Integer> rates = Arrays.asList(120, 240);
-
-        assertArrayEquals(new int[] {10, 0}, MainFragment.nextSpeed(1, 0, rates));
-        assertArrayEquals(new int[] {30, 0}, MainFragment.nextSpeed(10, 0, rates));
-        assertArrayEquals(new int[] {120, 0}, MainFragment.nextSpeed(30, 0, rates));
-        assertArrayEquals(new int[] {1, 120}, MainFragment.nextSpeed(120, 0, rates));
-        assertArrayEquals(new int[] {1, 240}, MainFragment.nextSpeed(1, 120, rates));
-        assertArrayEquals(new int[] {1, 0}, MainFragment.nextSpeed(1, 240, rates));
-    }
-
-    /** A lens without slow motion goes from the fastest time-lapse back to normal. */
-    @Test
-    public void withoutSlowMotionTheSpeedWrapsToNormal() {
-        assertArrayEquals(new int[] {1, 0},
-                MainFragment.nextSpeed(120, 0, Collections.emptyList()));
-        assertArrayEquals(new int[] {1, 0},
-                MainFragment.nextSpeed(1, 240, Collections.emptyList()));
+    public void theTimerStepsThroughItsDelays() {
+        assertEquals(3000, MainFragment.nextTimerDelay(0));
+        assertEquals(10000, MainFragment.nextTimerDelay(3000));
+        assertEquals(0, MainFragment.nextTimerDelay(10000));
+        assertEquals(0, MainFragment.nextTimerDelay(5000));
     }
 }

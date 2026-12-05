@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The camera's settings; CameraSettingsSheet shows each row only where the camera can do it. -->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    tools:context=".CameraSettingsSheet">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingBottom="16dp">
+
+        <com.google.android.material.bottomsheet.BottomSheetDragHandleView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="24dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/camera_settings"
+            android:textAppearance="?attr/textAppearanceTitleLarge" />
+
+        <LinearLayout
+            android:id="@+id/settings_aspect_ratio_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_aspect_ratio" />
+
+            <TextView
+                style="@style/SettingsTitle"
+                android:text="@string/settings_aspect_ratio" />
+
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/settings_aspect_ratio"
+            style="@style/SettingsChoices">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/settings_ratio_4_3"
+                style="@style/SettingsChoice"
+                android:text="@string/settings_ratio_4_3" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/settings_ratio_16_9"
+                style="@style/SettingsChoice"
+                android:text="@string/settings_ratio_16_9" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/settings_ratio_full"
+                style="@style/SettingsChoice"
+                android:text="@string/settings_ratio_full" />
+
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <LinearLayout
+            android:id="@+id/settings_hdr_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_hdr" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_hdr"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_hdr" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settings_raw_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_raw" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_raw"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_raw" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settings_motion_photo_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_motion_photos" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_motion_photo"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_motion_photo" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settings_frame_rate_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_frame_rate" />
+
+            <TextView
+                style="@style/SettingsTitle"
+                android:text="@string/settings_frame_rate" />
+
+        </LinearLayout>
+
+        <!-- Auto, then a button for each rate the camera records at; CameraSettingsSheet adds them -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/settings_frame_rate"
+            style="@style/SettingsChoices" />
+
+        <LinearLayout
+            android:id="@+id/settings_stabilization_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_stabilization" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_stabilization"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_stabilization" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settings_grid_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_grid" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_grid"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_grid" />
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+</androidx.core.widget.NestedScrollView>

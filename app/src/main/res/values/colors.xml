@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The app's colours by day; values-night has them by night. -->
-    <color name="app_primary">#1976D2</color>
-    <color name="app_primary_dark">#115293</color>
-    <color name="app_accent">#388E3C</color>
-    <color name="app_background">#FAFAFA</color>
+    <!-- The camera's screen, dark in either theme as camera apps are -->
+    <color name="camera_background">#000000</color>
+    <!-- Fades the preview darker towards the camera's bars -->
+    <color name="camera_scrim">#99000000</color>
+    <!--
+        Behind each control over the preview: a round button, the zoom and mode pills, the pro
+        panel. Dark enough that white reads over a white scene (CameraContrastTest).
+    -->
+    <color name="camera_control">#8C000000</color>
+    <!-- A lit tab, and a slider's empty track, on the dark pro panel -->
+    <color name="camera_highlight">#40FFFFFF</color>
+    <!-- The recording's time, and the record button -->
+    <color name="camera_record">#E53935</color>
 </resources>
