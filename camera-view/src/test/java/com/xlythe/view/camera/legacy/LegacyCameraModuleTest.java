@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.Matrix;
@@ -13,6 +14,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.os.Looper;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -35,6 +37,7 @@ import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -387,8 +390,8 @@ public class LegacyCameraModuleTest {
     }
 
     /**
-     * Holding exposure for a sweep reaches the camera's parameters, for whichever of the two
-     * locks the camera has, and so does letting go.
+     * Holding exposure for a sweep reaches the camera's parameters once a newly opened camera has
+     * had time to settle, for whichever of the two locks the camera has, and so does letting go.
      */
     @Test
     public void exposureLockReachesTheCamera_whereItCanHold() throws Exception {
@@ -401,6 +404,10 @@ public class LegacyCameraModuleTest {
         ShadowLog.reset();
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
+        assertFalse("not held before the camera has settled",
+                openCamera().getParameters().getAutoExposureLock());
+        shadowOf(Looper.getMainLooper())
+                .idleFor(Duration.ofMillis(LegacyCameraModule.SETTLE_MILLIS));
         assertTrue(openCamera().getParameters().getAutoExposureLock());
         boolean said = false;
         for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
@@ -500,6 +507,33 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isLowLightBoostSupported());
         module.setLowLightBoostEnabled(true);
         assertFalse(module.isLowLightBoostEnabled());
+    }
+
+    /**
+     * The old API offers no stabilization mode beyond OFF and no processing level beyond AUTO,
+     * and refuses the others while open, as the other backends refuse what a camera lacks.
+     */
+    @Test
+    public void onlyOffAndAutoAreOfferedAndTheRestRefusedWhileOpen() {
+        assertEquals(EnumSet.of(CameraView.StabilizationMode.OFF),
+                module.getSupportedStabilizationModes());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedNoiseReductions());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedSharpenings());
+        module.open();
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        module.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        module.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        assertFalse(module.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getSharpening());
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OFF);
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
     }
 
     /** A picture's Exif reports the index the camera took, times its step. */
