@@ -1,10 +1,16 @@
 package com.xlythe.compose.camera
 
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import androidx.annotation.FloatRange
 import androidx.annotation.IntRange
 import androidx.annotation.RawRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +18,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 import kotlin.time.Duration
@@ -74,6 +83,12 @@ class CameraSettings {
     var matchPreviewAspectRatioEnabled by mutableStateOf(true)
 
     /**
+     * The shape pictures and recordings are taken in, apart from the preview's. [AspectRatio.AUTO]
+     * leaves it to [matchPreviewAspectRatioEnabled]. See [CameraView.AspectRatio].
+     */
+    var aspectRatio by mutableStateOf(AspectRatio.AUTO)
+
+    /**
      * The zoom in the camera's own terms, where 1 is the main lens, from
      * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
      * A pinch writes the ratio it reaches here.
@@ -101,7 +116,29 @@ class CameraSettings {
     /** The dynamic range videos are recorded in. */
     var dynamicRange by mutableStateOf(DynamicRange.SDR)
 
-    /** An optional vendor photo-processing extension. */
+    /**
+     * A photo mode, such as night, on a camera that lists it in [CameraState.supportedPhotoModes]:
+     * through the phone maker's own processing where the camera has it, and the library's where
+     * it does not, as CameraView.setPhotoMode describes. While one is on, the camera shows a
+     * preview and takes pictures and does nothing else: a recording fails, frame analysis,
+     * barcode scanning, background replacement, face masks and sweeps are refused, a stream
+     * throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
+     * stabilization stay off, [Camera]'s frameRenderer and cameraTextureProvider are kept but not
+     * called, and pictures are JPEGs, but for the camera's own HDR with [PictureFormat.ULTRA_HDR]
+     * where it writes it. A mode set while one of those is running is refused. A mode can take a
+     * second or more to capture.
+     */
+    var photoMode by mutableStateOf(PhotoMode.NONE)
+
+    /**
+     * One of the phone maker's own photo modes, which runs only through the camera's own
+     * processing: a camera without it takes ordinary pictures. A [photoMode] other than
+     * [PhotoMode.NONE] takes its place.
+     */
+    @Deprecated("Use photoMode, where Extension.BOKEH is PhotoMode.BACKGROUND_BLUR and each " +
+        "other value keeps its name, and which runs through the library's processing where the " +
+        "camera has none.")
+    @Suppress("DEPRECATION")
     var extension by mutableStateOf(Extension.NONE)
 
     /** How hard a still is compressed, from 1 to 100. */
@@ -109,6 +146,25 @@ class CameraSettings {
 
     /** Whether the preview and video are steadied, on a camera that can. */
     var stabilizationEnabled by mutableStateOf(false)
+
+    /**
+     * One kind of stabilization picked over the best available, or null to follow
+     * [stabilizationEnabled]. See [StabilizationMode] and
+     * [CameraState.supportedStabilizationModes].
+     */
+    var stabilizationMode by mutableStateOf<StabilizationMode?>(null)
+
+    /**
+     * How much the camera reduces noise. See [ProcessingLevel] and
+     * [CameraState.supportedNoiseReductions].
+     */
+    var noiseReduction by mutableStateOf(ProcessingLevel.AUTO)
+
+    /**
+     * How much the camera sharpens edges. See [ProcessingLevel] and
+     * [CameraState.supportedSharpenings].
+     */
+    var sharpening by mutableStateOf(ProcessingLevel.AUTO)
 
     /** Whether the preview and recordings are brightened in the dark, on a camera that can. */
     var lowLightBoostEnabled by mutableStateOf(false)
@@ -200,11 +256,124 @@ class CameraSettings {
      */
     var exposureTime by mutableStateOf<Duration?>(null)
 
+    /**
+     * The sound input recordings are made from, one of [CameraState.audioInputs], or null for the
+     * microphone the camera chooses. Read as each recording starts. It is saved by its id, which
+     * finds it again after a rotation while it stays connected.
+     */
+    var audioInput by mutableStateOf<AudioDeviceInfo?>(null)
+
+    /**
+     * The level recordings are made at, in dB from -60 to 30; 0 records the sound as the
+     * microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
+     * callback each reach a recording already running if one of them was in use as it started.
+     */
+    @get:FloatRange(from = -60.0, to = 30.0)
+    @setparam:FloatRange(from = -60.0, to = 30.0)
+    var audioGain by mutableFloatStateOf(0f)
+
+    /** Whether recordings are silenced, keeping their sound track. */
+    var audioMuted by mutableStateOf(false)
+
+    /**
+     * Whether the rumble wind makes on the microphone is cut, on a camera with
+     * [CameraState.isWindNoiseReductionSupported].
+     */
+    var windNoiseReductionEnabled by mutableStateOf(false)
+
+    /** The id of the input saved with the settings, found again once a camera shows them. */
+    private var restoredAudioInputId: Int? = null
+
+    /** Finds the input the settings were saved with among those connected, once. */
+    internal fun restoreAudioInput(context: Context) {
+        val id = restoredAudioInputId ?: return
+        if (Build.VERSION.SDK_INT < 23) {
+            return
+        }
+        restoredAudioInputId = null
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        audioInput = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
+    }
+
+    /**
+     * Whether auto-exposure holds where it has settled, on a camera with
+     * [CameraState.isExposureLockSupported]. Exposure compensation still shifts a held exposure.
+     */
+    var exposureLocked by mutableStateOf(false)
+
+    /**
+     * Whether auto white balance holds where it has settled, on a camera with
+     * [CameraState.isWhiteBalanceLockSupported].
+     */
+    var whiteBalanceLocked by mutableStateOf(false)
+
+    /** Whether focus holds where it is, or on the last place focused on. */
+    var focusLocked by mutableStateOf(false)
+
+    /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
+    var metering by mutableStateOf(Metering.MATRIX)
+
+    /**
+     * Whether zebra stripes mark the parts of the preview at or above [zebraThreshold]. They
+     * never reach a picture or a recording.
+     */
+    var zebraEnabled by mutableStateOf(false)
+
+    /**
+     * Where zebra stripes start, as a fraction of white from 0 to 1: 0.95, the default, marks
+     * highlights about to clip, and 0.7 marks where skin sits.
+     */
+    @get:FloatRange(from = 0.0, to = 1.0)
+    @setparam:FloatRange(from = 0.0, to = 1.0)
+    var zebraThreshold by mutableFloatStateOf(DEFAULT_ZEBRA_THRESHOLD)
+
+    /**
+     * The colour of the zebra stripes, or [Color.Unspecified] for the theme's `colorAccent`, or
+     * the `zebraColor` the view's style names.
+     */
+    var zebraColor by mutableStateOf(Color.Unspecified)
+
+    /**
+     * Whether the preview shows in false colour: grey, with the levels pros expose by in the
+     * usual scale's colours. It never reaches a picture or a recording.
+     */
+    var falseColorEnabled by mutableStateOf(false)
+
+    /**
+     * The steady frame rate recordings are taken at, one of
+     * [CameraState.supportedVideoFrameRates], or [CameraView.VIDEO_FRAME_RATE_AUTO] for the
+     * camera's own. A slow-motion recording takes its own rate instead.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoFrameRate by mutableIntStateOf(CameraView.VIDEO_FRAME_RATE_AUTO)
+
+    /** The codec recordings are encoded with, one of [CameraState.supportedVideoCodecs]. */
+    var videoCodec by mutableStateOf(VideoCodec.AUTO)
+
+    /**
+     * The bit rate recordings are encoded at, in bits a second, held to the encoder's range, or
+     * [CameraView.VIDEO_BIT_RATE_AUTO] for the camera's own.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoBitRate by mutableIntStateOf(CameraView.VIDEO_BIT_RATE_AUTO)
+
+    /**
+     * Whether each recording carries a timecode, the time of day of its first frame, which
+     * editors show as the clip's start.
+     */
+    var timecodeEnabled by mutableStateOf(false)
+
     companion object {
+        /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
+        const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
+
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
          * process death. Enums are saved by name, which outlasts a change in their order.
          */
+        @Suppress("DEPRECATION")
         val Saver: Saver<CameraSettings, *> = listSaver(
             save = {
                 listOf(
@@ -222,6 +391,18 @@ class CameraSettings {
                     it.barcodeHighlightEnabled,
                     it.whiteBalance.name, it.colorTemperature, it.colorTint,
                     it.iso, it.exposureTime?.inWholeNanoseconds,
+                    if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
+                    it.audioMuted, it.windNoiseReductionEnabled,
+                    it.stabilizationMode?.name,
+                    it.noiseReduction.name,
+                    it.sharpening.name,
+                    it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
+                    it.zebraEnabled, it.zebraThreshold,
+                    if (it.zebraColor.isSpecified) it.zebraColor.toArgb() else null,
+                    it.falseColorEnabled,
+                    it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
+                    it.aspectRatio.name,
+                    it.photoMode.name,
                 )
             },
             restore = { saved ->
@@ -262,6 +443,27 @@ class CameraSettings {
                     colorTint = saved[32] as Int
                     iso = saved[33] as Int
                     exposureTime = (saved[34] as Long?)?.nanoseconds
+                    restoredAudioInputId = saved[35] as Int?
+                    audioGain = saved[36] as Float
+                    audioMuted = saved[37] as Boolean
+                    windNoiseReductionEnabled = saved[38] as Boolean
+                    stabilizationMode = (saved[39] as String?)?.let { StabilizationMode.valueOf(it) }
+                    noiseReduction = ProcessingLevel.valueOf(saved[40] as String)
+                    sharpening = ProcessingLevel.valueOf(saved[41] as String)
+                    exposureLocked = saved[42] as Boolean
+                    whiteBalanceLocked = saved[43] as Boolean
+                    focusLocked = saved[44] as Boolean
+                    metering = Metering.valueOf(saved[45] as String)
+                    zebraEnabled = saved[46] as Boolean
+                    zebraThreshold = saved[47] as Float
+                    zebraColor = (saved[48] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    falseColorEnabled = saved[49] as Boolean
+                    videoFrameRate = saved[50] as Int
+                    videoCodec = VideoCodec.valueOf(saved[51] as String)
+                    videoBitRate = saved[52] as Int
+                    timecodeEnabled = saved[53] as Boolean
+                    aspectRatio = AspectRatio.valueOf(saved[54] as String)
+                    photoMode = PhotoMode.valueOf(saved[55] as String)
                 }
             },
         )

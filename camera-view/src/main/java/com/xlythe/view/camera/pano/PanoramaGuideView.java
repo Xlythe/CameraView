@@ -3,6 +3,7 @@ package com.xlythe.view.camera.pano;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -23,6 +24,10 @@ import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.Motion;
+import com.xlythe.view.camera.ui.Palette;
+import com.xlythe.view.camera.ui.Scrim;
 
 /**
  * The guide {@link com.xlythe.view.camera.CameraView} draws over its preview while a panorama or
@@ -48,6 +53,12 @@ import com.xlythe.view.camera.TransformMath;
  *       reticle, and when it is full the frame is taken with a flash and the next dot lights.
  *       A small map of the sphere along the top shows what is taken and the dots left.</li>
  * </ul>
+ *
+ * <p>It moves in the library's visual language: the reticle snaps onto a target on the shared
+ * spring, a photosphere's frame being taken ticks, as does a panorama coming all the way round,
+ * and the maps sit on the shared scrim. Its strokes stay crisp,
+ * each over a soft shade so it reads on a bright scene, without the glow a finding has. With the
+ * system's animations off, nothing spins or pulses.</p>
  */
 @RequiresApi(19)
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -79,8 +90,8 @@ public class PanoramaGuideView extends View {
     /** Drawn under the white strokes so they read over a bright scene as well as a dark one. */
     @ColorInt private static final int SHADOW = 0x59000000;
 
-    /** Behind the map. */
-    @ColorInt private static final int MAP_BACKGROUND = 0x73000000;
+    /** How much larger the reticle is as it starts to snap onto a target. */
+    private static final float SNAP_SCALE = 1.15f;
 
     /** The reticle's radius. */
     private static final float RETICLE_DP = 30f;
@@ -186,12 +197,25 @@ public class PanoramaGuideView extends View {
     /** Lines, chevrons and the tick. */
     private final Path mPath = new Path();
 
+    /** Behind the maps: the shared scrim's dim. */
+    @ColorInt private final int mMapBackground;
+
+    /** When the reticle came onto the next target, for its snap; -1 while it is off it. */
+    private long mAlignedAt = -1;
+
+    /** The system's animator duration scale, as of the sweep starting. */
+    private float mScale = 1f;
+
+    /** Whether this sweep has ticked for a panorama coming all the way round. */
+    private boolean mCompleteTicked;
+
     public PanoramaGuideView(@NonNull Context context) {
         super(context);
         mStroke.setStyle(Paint.Style.STROKE);
         mStroke.setStrokeCap(Paint.Cap.ROUND);
         mStroke.setStrokeJoin(Paint.Join.ROUND);
         mFill.setStyle(Paint.Style.FILL);
+        mMapBackground = Palette.withAlpha(Color.BLACK, new Scrim(context).dim());
         setWillNotDraw(false);
         setClickable(false);
         setFocusable(false);
@@ -211,6 +235,9 @@ public class PanoramaGuideView extends View {
         mStripCentre = Float.NaN;
         mFlashStart = -1;
         mFlashVersion = -1;
+        mAlignedAt = -1;
+        mCompleteTicked = false;
+        mScale = Motion.durationScale(getContext());
         invalidate();
     }
 
@@ -253,6 +280,7 @@ public class PanoramaGuideView extends View {
             drawSphereMap(canvas, state, pose);
         } else {
             drawStrip(canvas, state, pose, now);
+            tickIfComplete(state);
         }
         boolean aligned = false;
         if (pose != null && sweeping) {
@@ -266,6 +294,32 @@ public class PanoramaGuideView extends View {
         if (state.photosphere) {
             drawFlash(canvas, state, now);
         }
+    }
+
+    /**
+     * Ticks once as a panorama comes all the way round, when its strip's outline turns to the
+     * accent. A photosphere's last frame has its own tick, so its completion has none.
+     */
+    private void tickIfComplete(@NonNull GuideState state) {
+        if (state.status != GuideState.COMPLETE || mCompleteTicked) {
+            return;
+        }
+        mCompleteTicked = true;
+        if (mFrozenTime < 0) {
+            Haptics.found(this);
+        }
+    }
+
+    /**
+     * How far through its cycle something repeating is, from 0 to 1: the chevrons' ripple, the
+     * target's pulse and the spin. Still with animations off.
+     */
+    private float phase(long now) {
+        if (mScale <= 0f && mFrozenTime < 0) {
+            return 0f;
+        }
+        long cycle = Math.max(1, Math.round(CYCLE_MILLIS * (mFrozenTime >= 0 ? 1f : mScale)));
+        return (now % cycle) / (float) cycle;
     }
 
     /**
@@ -304,7 +358,7 @@ public class PanoramaGuideView extends View {
      */
     private void drawLevel(@NonNull Canvas canvas, @NonNull CameraPose pose,
             @NonNull Matrix frameToView, @NonNull GuideState state, long now) {
-        float phase = (now % CYCLE_MILLIS) / (float) CYCLE_MILLIS;
+        float phase = phase(now);
         float pulse = 0.5f + 0.5f * (float) Math.sin(2 * Math.PI * phase);
         boolean offLevel =
                 Math.abs(pose.pitch() - state.bandPitch) > LEVEL_TOLERANCE_DEGREES;
@@ -397,7 +451,7 @@ public class PanoramaGuideView extends View {
         float centreY = getHeight() / 2f;
         boolean visible = toView(pose, frameToView, state.targetYaws[next],
                 state.targetPitches[next], mPoint) && isOnScreen(mPoint, dp(TARGET_DP));
-        float phase = (now % CYCLE_MILLIS) / (float) CYCLE_MILLIS;
+        float phase = phase(now);
         if (visible) {
             float pulse = 1f + 0.15f * (float) Math.sin(2 * Math.PI * phase);
             float radius = dp(TARGET_DP) * pulse;
@@ -450,7 +504,16 @@ public class PanoramaGuideView extends View {
             boolean aligned, long now) {
         float centreX = getWidth() / 2f;
         float centreY = getHeight() / 2f;
-        float radius = dp(RETICLE_DP);
+        // Onto a target, it snaps on the shared spring from a little larger.
+        if (!aligned) {
+            mAlignedAt = -1;
+        } else if (mAlignedAt < 0) {
+            mAlignedAt = now;
+        }
+        float snap = !aligned || mFrozenTime >= 0 ? 1f
+                : Motion.spring(Math.min(1f,
+                        Motion.elapsed(now, mAlignedAt, mScale) / Motion.MORPH_MILLIS));
+        float radius = dp(RETICLE_DP) * Motion.lerp(SNAP_SCALE, 1f, snap);
         boolean finished = state.status == GuideState.COMPLETE
                 || state.status == GuideState.SAVING;
         int colour = state.status == GuideState.TOO_FAST ? WARNING
@@ -486,7 +549,7 @@ public class PanoramaGuideView extends View {
         if (state.status == GuideState.SAVING || state.status == GuideState.SETTLING) {
             // Spinning: the picture is being written, or nothing can be taken yet and the phone
             // should be held still.
-            float spin = (now % CYCLE_MILLIS) * 360f / CYCLE_MILLIS;
+            float spin = phase(now) * 360f;
             if (state.status == GuideState.SETTLING) {
                 mStroke.setColor(WHITE);
             }
@@ -505,7 +568,10 @@ public class PanoramaGuideView extends View {
         }
     }
 
-    /** A ring flying out of the reticle and fading as a photosphere's frame is taken. */
+    /**
+     * A ring flying out of the reticle and fading as a photosphere's frame is taken, with one tick
+     * for each frame after the first.
+     */
     private void drawFlash(@NonNull Canvas canvas, @NonNull GuideState state, long now) {
         if (state.thumbnail == null) {
             return;
@@ -513,17 +579,26 @@ public class PanoramaGuideView extends View {
         if (mFlashVersion != state.thumbnailVersion) {
             // A new frame was taken; the first one is the sweep's start rather than a capture
             // anyone needs told about, but it is flashed too, as the cue that holding works.
+            if (mFlashVersion >= 0 && mFrozenTime < 0) {
+                Haptics.found(this);
+            }
             mFlashVersion = state.thumbnailVersion;
             mFlashStart = now;
         }
-        if (mFlashStart < 0 || now - mFlashStart > FLASH_MILLIS) {
+        if (mFlashStart < 0) {
             return;
         }
-        float t = (now - mFlashStart) / (float) FLASH_MILLIS;
-        float radius = dp(RETICLE_DP) * (1f + 1.5f * t);
+        float elapsed = mFrozenTime >= 0 ? now - mFlashStart
+                : Motion.elapsed(now, mFlashStart, mScale);
+        if (elapsed > FLASH_MILLIS) {
+            return;
+        }
+        float t = elapsed / FLASH_MILLIS;
+        float fade = 1f - Motion.easeOut(t);
+        float radius = dp(RETICLE_DP) * (1f + 1.5f * Motion.easeOut(t));
         mStroke.setStrokeWidth(dp(4f) * (1f - t) + dp(1f));
         mStroke.setColor(WHITE);
-        mStroke.setAlpha((int) (0xFF * (1f - t)));
+        mStroke.setAlpha(Math.round(0xFF * fade));
         canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, radius, mStroke);
     }
 
@@ -565,7 +640,7 @@ public class PanoramaGuideView extends View {
             // The preview of a front lens is mirrored, and so is the picture it saves.
             canvas.scale(-1f, 1f, mMap.centerX(), mMap.centerY());
         }
-        mFill.setColor(MAP_BACKGROUND);
+        mFill.setColor(mMapBackground);
         canvas.drawRoundRect(mMap, corner, corner, mFill);
         canvas.save();
         mPath.reset();
@@ -665,7 +740,7 @@ public class PanoramaGuideView extends View {
             // The preview of a front lens is mirrored, and so is the picture it saves.
             canvas.scale(-1f, 1f, mMap.centerX(), mMap.centerY());
         }
-        mFill.setColor(MAP_BACKGROUND);
+        mFill.setColor(mMapBackground);
         canvas.drawRoundRect(mMap, corner, corner, mFill);
         canvas.save();
         mPath.reset();
