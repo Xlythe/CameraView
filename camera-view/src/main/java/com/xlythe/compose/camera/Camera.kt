@@ -98,7 +98,23 @@ enum class Gesture {
      * Two taps in quick succession at about the same place, on which Instagram and Snapchat switch
      * cameras. The first tap still focuses; the second only reports the gesture.
      */
-    DOUBLE_TAP
+    DOUBLE_TAP,
+    /**
+     * A finger held still on the preview, on which Samsung's and Pixel's cameras lock exposure and
+     * focus. The camera focuses and meters there and holds both, with the reticle kept up in its
+     * locked colour, until the next tap; it is reported once both are held.
+     */
+    LONG_PRESS_LOCK
+}
+
+/** How the camera meters the scene to set its exposure. See [CameraState.supportedMetering]. */
+enum class Metering {
+    /** The whole frame, as the camera weighs it itself. */
+    MATRIX,
+    /** The whole frame, weighted towards the middle. */
+    CENTER_WEIGHTED,
+    /** A small spot where the preview was last tapped or focused on, or the middle before that. */
+    SPOT
 }
 
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
@@ -321,7 +337,16 @@ data class CameraState(
     /** The levels [CameraSettings.sharpening] takes on this camera, always with AUTO. */
     val supportedSharpenings: Set<ProcessingLevel> = setOf(ProcessingLevel.AUTO),
     /** The modes [CameraSettings.stabilizationMode] takes on this camera, always with OFF. */
-    val supportedStabilizationModes: Set<StabilizationMode> = setOf(StabilizationMode.OFF)
+    val supportedStabilizationModes: Set<StabilizationMode> = setOf(StabilizationMode.OFF),
+    /** Whether this camera can hold its automatic exposure where it has settled. */
+    val isExposureLockSupported: Boolean = false,
+    /** Whether this camera can hold its automatic white balance where it has settled. */
+    val isWhiteBalanceLockSupported: Boolean = false,
+    /**
+     * The ways this camera can meter: always [Metering.MATRIX], and the others on a camera that
+     * can be told where to meter.
+     */
+    val supportedMetering: Set<Metering> = emptySet()
 )
 
 interface CameraController {
@@ -1279,7 +1304,12 @@ private fun CameraView.readCameraState(): CameraState {
         supportedNoiseReductions = supportedNoiseReductions.mapTo(mutableSetOf()) { it.toCompose() },
         supportedSharpenings = supportedSharpenings.mapTo(mutableSetOf()) { it.toCompose() },
         supportedStabilizationModes =
-            supportedStabilizationModes.mapTo(mutableSetOf()) { it.toCompose() }
+            supportedStabilizationModes.mapTo(mutableSetOf()) { it.toCompose() },
+        isExposureLockSupported = isExposureLockSupported,
+        isWhiteBalanceLockSupported = isWhiteBalanceLockSupported,
+        supportedMetering = supported(Metering.entries) {
+            getSupportedMetering().contains(it.toCameraView())
+        }
     )
 }
 
@@ -1292,6 +1322,12 @@ private fun WhiteBalance.toCameraView() = when (this) {
     WhiteBalance.TUNGSTEN -> CameraView.WhiteBalance.TUNGSTEN
     WhiteBalance.FLUORESCENT -> CameraView.WhiteBalance.FLUORESCENT
     WhiteBalance.WARM_FLUORESCENT -> CameraView.WhiteBalance.WARM_FLUORESCENT
+}
+
+private fun Metering.toCameraView() = when (this) {
+    Metering.MATRIX -> CameraView.Metering.MATRIX
+    Metering.CENTER_WEIGHTED -> CameraView.Metering.CENTER_WEIGHTED
+    Metering.SPOT -> CameraView.Metering.SPOT
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1316,11 +1352,13 @@ private fun LensFacing.toCameraView() = when (this) {
 private fun Gesture.toCameraView() = when (this) {
     Gesture.SWIPE_VERTICAL -> CameraView.Gesture.SWIPE_VERTICAL
     Gesture.DOUBLE_TAP -> CameraView.Gesture.DOUBLE_TAP
+    Gesture.LONG_PRESS_LOCK -> CameraView.Gesture.LONG_PRESS_LOCK
 }
 
 private fun CameraView.Gesture.toCompose() = when (this) {
     CameraView.Gesture.SWIPE_VERTICAL -> Gesture.SWIPE_VERTICAL
     CameraView.Gesture.DOUBLE_TAP -> Gesture.DOUBLE_TAP
+    CameraView.Gesture.LONG_PRESS_LOCK -> Gesture.LONG_PRESS_LOCK
 }
 
 private fun ColorSpace.toCameraView() = when (this) {
@@ -1515,6 +1553,10 @@ fun Camera(
         audioMuted = settings.audioMuted,
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
         onAudioLevel = onAudioLevel,
+        exposureLocked = settings.exposureLocked,
+        whiteBalanceLocked = settings.whiteBalanceLocked,
+        focusLocked = settings.focusLocked,
+        metering = settings.metering,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -2379,6 +2421,10 @@ private fun CameraImpl(
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
+    exposureLocked: Boolean = false,
+    whiteBalanceLocked: Boolean = false,
+    focusLocked: Boolean = false,
+    metering: Metering = Metering.MATRIX,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2719,6 +2765,18 @@ private fun CameraImpl(
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
+        if (view.isExposureLocked != exposureLocked) {
+            view.isExposureLocked = exposureLocked
+        }
+        if (view.isWhiteBalanceLocked != whiteBalanceLocked) {
+            view.isWhiteBalanceLocked = whiteBalanceLocked
+        }
+        if (view.isFocusLocked != focusLocked) {
+            view.isFocusLocked = focusLocked
+        }
+        if (view.metering != metering.toCameraView()) {
+            view.metering = metering.toCameraView()
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

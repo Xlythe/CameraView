@@ -192,6 +192,16 @@
                     android:layout_height="48dp"
                     android:contentDescription="@string/exposure_compensation_description" />
 
+                <!-- Steps through how the camera meters: the whole frame, the middle, a spot -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/metering"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
                 <!-- Steps through white balance: auto, the camera's presets, then a few temperatures -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/white_balance"
@@ -199,6 +209,16 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:minWidth="0dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <!-- Holds exposure, white balance and focus, as a camera app's AE/AF lock does -->
+                <CheckBox
+                    android:id="@+id/lock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="#FFD54F"
+                    android:text="@string/lock"
                     android:textColor="#FFFFFF"
                     android:textSize="12sp" />
 
