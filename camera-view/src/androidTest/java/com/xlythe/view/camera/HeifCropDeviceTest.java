@@ -331,7 +331,10 @@ public final class HeifCropDeviceTest {
         assertTrue("the cut's " + picture.length() + " bytes against the " + viaJpeg.length()
                         + " of a HEIF made from a JPEG of it",
                 picture.length() <= viaJpeg.length() * 3 / 2);
-        File[] left = picture.getParentFile().listFiles((dir, name) -> name.startsWith("crop-"));
+        // The crop names its scratch file after the picture; the cache holds other tests' files.
+        String scratchEnd = "-" + picture.getName();
+        File[] left = picture.getParentFile().listFiles(
+                (dir, name) -> name.startsWith("crop-") && name.endsWith(scratchEnd));
         assertFalse("no scratch file is left beside it", left != null && left.length > 0);
     }
 
