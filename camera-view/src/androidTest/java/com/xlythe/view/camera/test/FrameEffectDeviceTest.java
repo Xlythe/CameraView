@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -51,6 +52,9 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -1039,6 +1043,80 @@ public final class FrameEffectDeviceTest {
         } finally {
             unfiltered.recycle();
             grey.recycle();
+        }
+    }
+
+    /**
+     * A look's halation reaches the saved picture: where the scene has highlights, a warm glow
+     * spreads round them, so the picture comes out redder against its blue than without it.
+     * Both pictures are kept in the test app's files, under halation-out, for the proof.
+     */
+    @Test
+    public void aLooksHalationWarmsTheSavedPicture() throws Exception {
+        Bitmap plain = captureThrough(null, temporaryFile(".jpg"));
+        Bitmap glowing = captureThrough(new LookFilter(new Look.Builder()
+                .setHalation(1f, 0.05f).build()), temporaryFile(".jpg"));
+        try {
+            keepForProof(plain, "plain.jpg");
+            keepForProof(glowing, "halation.jpg");
+            float highlights = shareBrighterThan(plain, 0.85f);
+            float warmth = warmth(glowing) - warmth(plain);
+            Log.i(FILTER_TAG, String.format(Locale.US,
+                    "halation: %.2f%% of the scene is highlight; red over blue rose by %.2f",
+                    highlights * 100, warmth));
+            if (highlights > 0.001f) {
+                assertTrue("a glow round the highlights should warm the picture, and moved red"
+                        + " over blue by " + warmth, warmth > 0.5f);
+            } else {
+                Log.i(FILTER_TAG, "the scene had no highlights to glow, so this proves little");
+            }
+        } finally {
+            plain.recycle();
+            glowing.recycle();
+        }
+    }
+
+    /** The share of a picture's pixels brighter than a luma, from 0 to 1. */
+    private static float shareBrighterThan(@NonNull Bitmap bitmap, float luma) {
+        int count = 0;
+        int total = 0;
+        for (int y = 0; y < bitmap.getHeight(); y += 4) {
+            for (int x = 0; x < bitmap.getWidth(); x += 4) {
+                int pixel = bitmap.getPixel(x, y);
+                float l = (0.299f * Color.red(pixel) + 0.587f * Color.green(pixel)
+                        + 0.114f * Color.blue(pixel)) / 255f;
+                if (l > luma) {
+                    count++;
+                }
+                total++;
+            }
+        }
+        return count / (float) total;
+    }
+
+    /** How much redder than blue a picture is on average, in 8-bit levels. */
+    private static float warmth(@NonNull Bitmap bitmap) {
+        double sum = 0;
+        int total = 0;
+        for (int y = 0; y < bitmap.getHeight(); y += 4) {
+            for (int x = 0; x < bitmap.getWidth(); x += 4) {
+                int pixel = bitmap.getPixel(x, y);
+                sum += Color.red(pixel) - Color.blue(pixel);
+                total++;
+            }
+        }
+        return (float) (sum / total);
+    }
+
+    /** Keeps a picture in the test app's files, for a proof to pull off the device. */
+    private static void keepForProof(@NonNull Bitmap bitmap, @NonNull String name) {
+        Context context = ApplicationProvider.getApplicationContext();
+        File directory = new File(context.getExternalFilesDir(null), "halation-out");
+        directory.mkdirs();
+        try (OutputStream out = new FileOutputStream(new File(directory, name))) {
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out);
+        } catch (IOException error) {
+            Log.w(FILTER_TAG, "Couldn't keep " + name, error);
         }
     }
 
