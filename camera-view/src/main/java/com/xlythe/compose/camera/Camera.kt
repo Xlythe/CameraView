@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.Bracket
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -427,7 +428,12 @@ data class CameraState(
      * Whether this camera's focus distances are in diopters. Where it is false they are only
      * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
      */
-    val isFocusDistanceCalibrated: Boolean = false
+    val isFocusDistanceCalibrated: Boolean = false,
+    /**
+     * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
+     * where there is no choice. See [CameraView.getLenses].
+     */
+    val lenses: List<CameraLens> = emptyList()
 )
 
 interface CameraController {
@@ -1514,7 +1520,8 @@ private fun CameraView.readCameraState(): CameraState {
         },
         isManualFocusSupported = isManualFocusSupported,
         minimumFocusDistance = minimumFocusDistance,
-        isFocusDistanceCalibrated = isFocusDistanceCalibrated
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated,
+        lenses = lenses
     )
 }
 
@@ -1841,6 +1848,7 @@ fun Camera(
         focusDistance = settings.focusDistance,
         focusPeakingEnabled = settings.focusPeakingEnabled,
         focusPeakingColor = settings.focusPeakingColor,
+        lens = settings.lens,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -2763,6 +2771,7 @@ private fun CameraImpl(
     focusDistance: Float? = null,
     focusPeakingEnabled: Boolean = false,
     focusPeakingColor: Color = Color.Unspecified,
+    lens: CameraLens? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -3115,6 +3124,10 @@ private fun CameraImpl(
         view.isFocusPeakingEnabled = focusPeakingEnabled
         view.applyFocusPeakingColor(
             if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
+        // Picking one reconfigures the camera, so only a change reaches the view.
+        if (view.lens != lens) {
+            view.lens = lens
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, a photo
         // mode and a zoom each change the answers - so the snapshot is taken after the settings

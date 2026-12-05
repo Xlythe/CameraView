@@ -45,6 +45,7 @@ import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.OpenCameras;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -321,7 +322,8 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     StreamConfigurationMap getMaximumResolutionMap() {
-        if (Build.VERSION.SDK_INT < 31) {
+        // A lens picked streams binned, as its camera's unbinned sizes are the logical camera's.
+        if (Build.VERSION.SDK_INT < 31 || activeLens() != null) {
             return null;
         }
         try {
@@ -1354,7 +1356,10 @@ public class Camera2Module extends ICameraModule {
             // Assume this is a brand new session that's never been set up. Claim ownership before
             // initialization so any failure can clean up this exact session.
             mRegisteringSession = session;
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(getActiveCamera());
+            // A lens picked streams the sizes it lists, which can differ from its camera's.
+            CameraLens lens = activeLens();
+            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(
+                    lens == null ? getActiveCamera() : lens.getPhysicalCameraId());
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
                 throw new IllegalStateException("Camera has no stream configuration map");
@@ -1715,6 +1720,11 @@ public class Camera2Module extends ICameraModule {
             HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
             return;
         }
+        CameraLens lens = activeLens();
+        if (lens != null && Build.VERSION.SDK_INT >= 28) {
+            createLensSession(device, session, surfaces, lens.getPhysicalCameraId(), callback);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces)) {
             createTenBitSession(device, session, surfaces, callback);
             return;
@@ -1736,6 +1746,36 @@ public class Camera2Module extends ICameraModule {
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
         configuration.setColorSpace(named);
+        device.createCaptureSession(configuration);
+    }
+
+    /**
+     * Builds a session every output of which streams from one physical lens, in the colour space
+     * and dynamic range the other paths here would give it.
+     */
+    @RequiresApi(28)
+    private void createLensSession(@NonNull CameraDevice device, @NonNull Session session,
+            @NonNull List<Surface> surfaces, @NonNull String physicalCameraId,
+            @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
+        boolean tenBit = Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces);
+        List<OutputConfiguration> outputs = new ArrayList<>(surfaces.size());
+        for (Surface surface : surfaces) {
+            OutputConfiguration output = new OutputConfiguration(surface);
+            output.setPhysicalCameraId(physicalCameraId);
+            if (tenBit && Build.VERSION.SDK_INT >= 33) {
+                setProfile(output, session.getDynamicRangeProfile(surface));
+            }
+            outputs.add(output);
+        }
+        SessionConfiguration configuration = new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
+        if (!tenBit && Build.VERSION.SDK_INT >= 34
+                && getColorSpace() != CameraView.ColorSpace.SRGB) {
+            ColorSpace.Named named = namedColorSpace(getColorSpace());
+            if (named != null) {
+                configuration.setColorSpace(named);
+            }
+        }
         device.createCaptureSession(configuration);
     }
 
@@ -2557,6 +2597,10 @@ public class Camera2Module extends ICameraModule {
     @NonNull
     @Override
     public float[] getZoomPresets() {
+        CameraLens lens = activeLens();
+        if (lens != null) {
+            return new float[] {lens.getZoomRatio()};
+        }
         Range<Float> range = zoomRange();
         try {
             return zoomPresets(mCameraManager, getActiveCamera(),
@@ -2624,6 +2668,78 @@ public class Camera2Module extends ICameraModule {
                 largestSensorWidth(characteristics), largestPictureWidth(characteristics)));
     }
 
+    @NonNull
+    @Override
+    public List<CameraLens> getLenses() {
+        try {
+            return lenses(mCameraManager, getActiveCamera());
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lenses", e);
+            return Collections.emptyList();
+        }
+    }
+
+    @Override
+    public void setLens(@Nullable CameraLens lens) {
+        CameraLens before = activeLens();
+        super.setLens(lens);
+        CameraLens after = activeLens();
+        if (before == null ? after == null : before.equals(after)) {
+            return;
+        }
+        // Every stream changes lens, which takes a new session; it applies the zoom anew.
+        restartActiveSession();
+    }
+
+    /**
+     * The physical lenses behind a camera, widest first, or none where there is no choice: a
+     * camera with one lens, or one before API 28, which cannot stream from a lens of its own.
+     * Only lenses that can stream as the camera does count.
+     *
+     * <p>Public for the CameraX backend, which reaches the same characteristics through the camera
+     * id underneath it.</p>
+     */
+    @NonNull
+    public static List<CameraLens> lenses(@NonNull CameraManager cameraManager,
+            @NonNull String cameraId) throws CameraAccessException {
+        if (Build.VERSION.SDK_INT < 28) {
+            return Collections.emptyList();
+        }
+        CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(cameraId);
+        float focalLength = defaultFocalLength(characteristics);
+        float sensorWidth = sensorWidth(characteristics);
+        List<CameraLens> lenses = new ArrayList<>();
+        for (String physicalId : physicalCameraIds(characteristics)) {
+            CameraCharacteristics lens;
+            try {
+                lens = cameraManager.getCameraCharacteristics(physicalId);
+            } catch (CameraAccessException | IllegalArgumentException e) {
+                Log.w(TAG, "Unable to inspect physical camera " + physicalId, e);
+                continue;
+            }
+            if (!contains(lens.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                    CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+                // A depth or monochrome camera behind the logical one, not a lens to frame with.
+                continue;
+            }
+            float lensFocalLength = defaultFocalLength(lens);
+            float ratio = ZoomMath.lensStop(
+                    lensFocalLength, sensorWidth(lens), focalLength, sensorWidth);
+            if (ratio <= 0f) {
+                continue;
+            }
+            SizeF sensor = lens.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            float diagonal = sensor == null ? 0f : (float) Math.hypot(
+                    sensor.getWidth(), sensor.getHeight());
+            lenses.add(CameraLens.of(cameraId, physicalId, ratio, lensFocalLength, diagonal));
+        }
+        if (lenses.size() < 2) {
+            return Collections.emptyList();
+        }
+        Collections.sort(lenses, (a, b) -> Float.compare(a.getZoomRatio(), b.getZoomRatio()));
+        return Collections.unmodifiableList(lenses);
+    }
+
     /**
      * The physical cameras behind a logical one, which is how a phone with several lenses on one
      * side publishes them.
@@ -2688,11 +2804,16 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The active camera's zoom range, or the narrower one a photo mode's session lists; 1 to 1
-     * when it cannot zoom or cannot be read.
+     * The active camera's zoom range: held at the lens picked, or else the narrower one a photo
+     * mode's session lists; 1 to 1 when it cannot zoom or cannot be read.
      */
     @NonNull
     private Range<Float> zoomRange() {
+        CameraLens lens = activeLens();
+        if (lens != null) {
+            // Held at the lens picked, which the camera would otherwise leave as it zooms.
+            return new Range<>(lens.getZoomRatio(), lens.getZoomRatio());
+        }
         Session session = mActiveSession;
         Range<Float> sessionRange = session == null ? null : session.getZoomRatioRange();
         if (sessionRange != null) {
@@ -2746,6 +2867,13 @@ public class Camera2Module extends ICameraModule {
      * from one to the next. A crop region could only ever zoom within one lens.</p>
      */
     private void applyZoom(@NonNull Session session) throws CameraAccessException {
+        if (activeLens() != null) {
+            // A stream drawn from one lens shows all of it, which the logical camera's zoom
+            // controls would otherwise crop or switch away from.
+            session.setZoomRatio(null);
+            session.setCropRegion(null);
+            return;
+        }
         CameraCharacteristics characteristics =
                 mCameraManager.getCameraCharacteristics(getActiveCamera());
         if (zoomRatioRange(characteristics) != null) {

@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 import kotlin.time.Duration
@@ -399,6 +400,12 @@ class CameraSettings {
      */
     var focusPeakingColor by mutableStateOf(Color.Unspecified)
 
+    /**
+     * The lens every stream comes from, one of [CameraState.lenses], or null for the camera to
+     * switch lenses as it zooms. See [CameraView.setLens].
+     */
+    var lens by mutableStateOf<CameraLens?>(null)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -440,6 +447,7 @@ class CameraSettings {
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                     it.voice, it.pitch,
+                    it.lens,
                 )
             },
             restore = { saved ->
@@ -506,6 +514,7 @@ class CameraSettings {
                     focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
                     voice = saved[59] as Int
                     pitch = saved[60] as Float
+                    lens = saved[61] as CameraLens?
                 }
             },
         )

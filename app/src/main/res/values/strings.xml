@@ -252,5 +252,11 @@
     <string name="aspect_ratio_16_9">16:9</string>
     <string name="aspect_ratio_description">Aspect ratio</string>
     <string name="robot_recording_voice">Robot</string>
+    <!-- The lens button while the camera switches lenses as it zooms -->
+    <string name="lens_auto">Lens: auto</string>
+    <!-- The lens button naming a lens by its 35 mm-equivalent focal length, such as 24 mm -->
+    <string name="lens_equivalent">Lens: %1$d mm</string>
+    <!-- The lens button naming a lens by its zoom ratio, where its focal length is unknown -->
+    <string name="lens_ratio">Lens: %1$.1fx</string>
 
 </resources>

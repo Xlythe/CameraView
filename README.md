@@ -105,11 +105,12 @@ microphone], audioGain [-60 to 30 dB], audioMuted [boolean], windNoiseReductionE
 zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified
 for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
 supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
-the camera's own] and timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO,
-exposure time, focus distance and colour temperature, for a pro readout], frameRenderer
-[FrameRenderer, see Filters and masks below], cameraTextureProvider [CameraTextureProvider],
-onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
-camera can do all of these, so CameraState below says which this one supports.
+the camera's own], timecodeEnabled [boolean] and lens [one of lenses, or null to switch lenses with
+the zoom]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
+colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and
+onWaveform [see Exposure tools below]. Not every camera can do all of these, so CameraState below
+says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -139,7 +140,8 @@ supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupport
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
 minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
 isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported, supportedStabilizationModes,
-supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates and supportedVideoCodecs.
+supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates, supportedVideoCodecs and
+lenses.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -1033,6 +1035,20 @@ wherever it has got to.
 
 setZoomLevel and getZoomLevel cover the same range as a position from 0 to getMaxZoomLevel, on a
 log scale, for a slider.
+
+getLenses lists the physical lenses behind the camera in use, widest first, from Android 9: its
+ultra-wide, main lens and telephoto, each with its zoom ratio, its focal length and its 35
+mm-equivalent focal length. It is empty where there is no choice. setLens draws the preview,
+pictures and recordings from that lens alone, and the zoom stays at the lens's own ratio until
+setLens(null) lets the camera switch lenses as it zooms again.
+```java
+for (CameraLens lens : mCameraView.getLenses()) {
+  Button button = new Button(context);
+  button.setText(lens.getEquivalentFocalLength() + " mm");
+  button.setOnClickListener(v -> mCameraView.setLens(lens));
+  lensBar.addView(button);
+}
+```
 
 Field of view
 -----------------
