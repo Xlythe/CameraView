@@ -33,15 +33,15 @@ import com.xlythe.sample.camera.ui.theme.CameraViewTheme
 enum class Screen(val title: String) {
     HOME("CameraView"),
     CAMERA("Camera"),
-    STREAM("Stream"),
+    CALL("Video call"),
     SCAN("Scan"),
     VIEWER(""),
     EDITOR("Edit"),
 }
 
 /**
- * Hosts the sample's screens. The camera fills the whole window, under the system bars, as camera
- * apps do; every other screen has a top bar with a way back.
+ * Hosts the sample's screens. The camera and the call fill the whole window, under the system
+ * bars, as camera and call apps do; every other screen has a top bar with a way back.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,13 +68,14 @@ fun SampleApp() {
     val open: (Screen) -> Unit = { stack = stack + it }
     val back: () -> Unit = { stack = stack.dropLast(1) }
     BackHandler(enabled = stack.size > 1, onBack = back)
-    // The camera is dark in either theme, so its status bar icons are light.
+    // The camera and the call are dark in either theme, so their status bar icons are light.
     val window = LocalActivity.current?.window
     val dark = isSystemInDarkTheme()
     SideEffect {
         if (window != null) {
             WindowCompat.getInsetsController(window, window.decorView)
                 .isAppearanceLightStatusBars = !dark && screen != Screen.CAMERA
+                && screen != Screen.CALL
         }
     }
 
@@ -83,6 +84,10 @@ fun SampleApp() {
             viewerUri = uri
             open(Screen.VIEWER)
         })
+        return
+    }
+    if (screen == Screen.CALL) {
+        CallScreen(onHangUp = back)
         return
     }
     if (screen == Screen.EDITOR) {
@@ -129,13 +134,12 @@ fun SampleApp() {
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (screen) {
                 Screen.HOME -> HomeScreen(onOpen = open)
-                Screen.STREAM -> StreamDemoScreen()
                 Screen.SCAN -> QrCodeDemoScreen()
                 Screen.VIEWER -> ViewerDemoScreen(
                     initialUri = viewerUri,
                     onEditable = { editableUri = it },
                 )
-                Screen.CAMERA, Screen.EDITOR -> {}
+                Screen.CAMERA, Screen.CALL, Screen.EDITOR -> {}
             }
         }
     }
