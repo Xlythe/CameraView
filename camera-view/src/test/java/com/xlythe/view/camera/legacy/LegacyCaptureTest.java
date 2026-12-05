@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.location.Location;
@@ -58,6 +59,7 @@ import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodecList;
 import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowMediaActionSound;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
@@ -65,6 +67,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -935,6 +938,59 @@ public class LegacyCaptureTest {
      * <p>The shadow camera hands its listener an empty frame, which leaves nothing to write EXIF
      * into, so this hands it a real one as the driver would.</p>
      */
+    /** A ratio asked for keeps its shape whatever it costs; matching the preview gives way. */
+    @Test
+    public void aRatioKeepsItsShapeWhateverItCosts() {
+        List<Point> sizes = Arrays.asList(
+                new Point(1920, 1080), new Point(640, 480));
+        Point fourByThree = new Point(4000, 3000);
+
+        assertEquals(new Point(640, 480), LegacyCameraModule.choosePictureSize(
+                sizes, CameraView.Quality.HIGH, fourByThree, true, true /* strict */));
+        assertEquals("matching the preview gives way when it costs over half the pixels",
+                new Point(1920, 1080), LegacyCameraModule.choosePictureSize(
+                        sizes, CameraView.Quality.HIGH, fourByThree, true));
+    }
+
+    /** The picture and the recording take the ratio asked for, from what the camera lists. */
+    @Test
+    public void aRatioReachesThePictureAndTheRecording() throws IOException {
+        module.open();
+        idle();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        Camera.Size picture = camera.getParameters().getPictureSize();
+        assertEquals(4f / 3, (float) picture.width / picture.height, 0.01f);
+
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        module.startRecording(file);
+        idle();
+        ShadowMediaRecorder recorder = Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(4f / 3, (float) recorder.getVideoWidth() / recorder.getVideoHeight(), 0.01f);
+        module.stopRecording();
+        idle();
+    }
+
+    /**
+     * A recording's shape is kept within the profile's size, which its encoder is set up for:
+     * a 4:3 size taller than a 720p profile would fail to start, as 1024x768 did on an emulator.
+     */
+    @Test
+    public void aShapedRecordingFitsTheProfile() {
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        List<Point> sizes = Arrays.asList(new Point(1024, 768), new Point(960, 720),
+                new Point(640, 480), new Point(1280, 720));
+
+        assertEquals(new Point(960, 720), module.shapedVideoSize(sizes, 1280, 720));
+        assertNull("no 4:3 size fits a QCIF profile",
+                module.shapedVideoSize(sizes, 176, 144));
+        module.setAspectRatio(CameraView.AspectRatio.AUTO);
+        assertNull("nothing asked for keeps the profile's",
+                module.shapedVideoSize(sizes, 1280, 720));
+    }
+
     private File savePicture() throws IOException {
         return savePicture(EMPTY_JPEG);
     }

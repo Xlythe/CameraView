@@ -3636,6 +3636,17 @@ public class Camera2Module extends ICameraModule {
     }
 
     @Override
+    public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        CameraView.AspectRatio before = getAspectRatio();
+        super.setAspectRatio(aspectRatio);
+        if (aspectRatio != before) {
+            // The outputs' sizes belong to the session, so a new one is built around the shape.
+            mAwaitingStillSession = true;
+            restartActiveSession();
+        }
+    }
+
+    @Override
     public void setPictureFormat(CameraView.PictureFormat format) {
         CameraView.PictureFormat before = getPictureFormat();
         boolean ownHeicBefore = writesOwnHeic();

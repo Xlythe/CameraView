@@ -188,6 +188,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mNatural;
 
+    /** Shows the shape pictures and recordings are taken in, and steps it on a tap. */
+    @Nullable
+    private Button mAspectRatio;
+
     /** Opens the last picture filed in the viewer. */
     @Nullable
     private View mViewLast;
@@ -291,6 +295,18 @@ public class MainFragment extends CameraFragment {
         mNatural = view.findViewById(R.id.natural);
         mVideoFormat = view.findViewById(R.id.video_format);
         mVideoFormat.setOnClickListener(this::showVideoFormatMenu);
+        mAspectRatio = view.findViewById(R.id.aspect_ratio);
+        if (mAspectRatio != null) {
+            mAspectRatio.setOnClickListener(button -> {
+                CameraView cameraView = mCameraView;
+                if (cameraView != null) {
+                    CameraView.AspectRatio[] ratios = CameraView.AspectRatio.values();
+                    cameraView.setAspectRatio(
+                            ratios[(cameraView.getAspectRatio().ordinal() + 1) % ratios.length]);
+                    showAspectRatio();
+                }
+            });
+        }
         mViewLast = view.findViewById(R.id.view_last);
         mAudioInput = view.findViewById(R.id.audio_input);
         mAudioGain = view.findViewById(R.id.audio_gain);
@@ -654,6 +670,7 @@ public class MainFragment extends CameraFragment {
         mStabilization = null;
         mNatural = null;
         mVideoFormat = null;
+        mAspectRatio = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -671,6 +688,7 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showHeif();
         showLog();
+        showAspectRatio();
         showMotionPhoto();
         showSpeed();
         // A microphone may have been plugged in or paired since.
@@ -692,6 +710,7 @@ public class MainFragment extends CameraFragment {
         showHdr();
         showHeif();
         showLog();
+        showAspectRatio();
         showMotionPhoto();
         showSpeed();
         showStabilization();
@@ -711,6 +730,29 @@ public class MainFragment extends CameraFragment {
         }
         cameraView.takePicture();
         onTakePicture();
+    }
+
+    /** Names the shape pictures and recordings are taken in on its button. */
+    @MainThread
+    private void showAspectRatio() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mAspectRatio == null) {
+            return;
+        }
+        switch (cameraView.getAspectRatio()) {
+            case VIEW:
+                mAspectRatio.setText(R.string.aspect_ratio_view);
+                break;
+            case RATIO_4_3:
+                mAspectRatio.setText(R.string.aspect_ratio_4_3);
+                break;
+            case RATIO_16_9:
+                mAspectRatio.setText(R.string.aspect_ratio_16_9);
+                break;
+            default:
+                mAspectRatio.setText(R.string.aspect_ratio_auto);
+                break;
+        }
     }
 
     /**

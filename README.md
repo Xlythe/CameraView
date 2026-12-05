@@ -80,7 +80,8 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
 [back, front, external], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
 gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
-videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
+videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], aspectRatio [auto,
+view, ratio4_3, ratio16_9], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
 [srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
@@ -373,6 +374,11 @@ if (cameraView.getSupportedNoiseReductions().contains(CameraView.ProcessingLevel
     cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
 }
 ```
+
+setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,
+which keeps filling the view. AUTO, the default, leaves it to matchPreviewAspectRatio as before;
+VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of that shape the
+quality allows, on every backend.
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth

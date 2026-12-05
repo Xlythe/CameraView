@@ -797,12 +797,19 @@ abstract class SessionImpl implements Camera2Module.Session {
             }
             Comparator<Size> comparator = new CompareSizesByArea();
             List<Size> availableSizes;
+            // The shape to take: the ratio asked for, which is kept to whatever it costs, or the
+            // preview's where that is matched, unless it costs too much.
+            float ratio = mCameraView.outputRatio();
+            boolean strict = ratio > 0;
+            Size shape = strict ? new Size(Math.round(ratio * 1000), 1000)
+                    : mCameraView.matchesViewShape() ? recommendedSize : null;
             switch (getQuality()) {
                 case LOW:
-                    if (isMatchPreviewAspectRatioEnabled()) {
-                        availableSizes = getSizes(choices, CameraView.Quality.LOW, recommendedSize);
+                    if (shape != null) {
+                        availableSizes = getSizes(choices, CameraView.Quality.LOW, shape);
                         if (!availableSizes.isEmpty()) {
-                            return chooseLargestMatching(availableSizes,
+                            return strict ? Collections.max(availableSizes, comparator)
+                                    : chooseLargestMatching(availableSizes,
                                     getSizes(choices, CameraView.Quality.LOW), comparator);
                         }
                         if (DEBUG)
@@ -815,10 +822,11 @@ abstract class SessionImpl implements Camera2Module.Session {
                     if (DEBUG) Log.e(TAG, "Couldn't find a low quality size");
                     // Fall-through
                 case MEDIUM:
-                    if (isMatchPreviewAspectRatioEnabled()) {
-                        availableSizes = getSizes(choices, CameraView.Quality.MEDIUM, recommendedSize);
+                    if (shape != null) {
+                        availableSizes = getSizes(choices, CameraView.Quality.MEDIUM, shape);
                         if (!availableSizes.isEmpty()) {
-                            return chooseLargestMatching(availableSizes,
+                            return strict ? Collections.max(availableSizes, comparator)
+                                    : chooseLargestMatching(availableSizes,
                                     getSizes(choices, CameraView.Quality.MEDIUM), comparator);
                         }
                         if (DEBUG)
@@ -831,10 +839,11 @@ abstract class SessionImpl implements Camera2Module.Session {
                     if (DEBUG) Log.e(TAG, "Couldn't find a medium quality size");
                     // Fall-through
                 case HIGH:
-                    if (isMatchPreviewAspectRatioEnabled()) {
-                        availableSizes = getSizes(choices, CameraView.Quality.HIGH, recommendedSize);
+                    if (shape != null) {
+                        availableSizes = getSizes(choices, CameraView.Quality.HIGH, shape);
                         if (!availableSizes.isEmpty()) {
-                            return chooseLargestMatching(availableSizes,
+                            return strict ? Collections.max(availableSizes, comparator)
+                                    : chooseLargestMatching(availableSizes,
                                     getSizes(choices, CameraView.Quality.HIGH), comparator);
                         }
                         if (DEBUG)
@@ -847,10 +856,11 @@ abstract class SessionImpl implements Camera2Module.Session {
                     if (DEBUG) Log.e(TAG, "Couldn't find a high quality size");
                     // Fall-through
                 case MAX:
-                    if (isMatchPreviewAspectRatioEnabled()) {
-                        availableSizes = getSizes(choices, CameraView.Quality.MAX, recommendedSize);
+                    if (shape != null) {
+                        availableSizes = getSizes(choices, CameraView.Quality.MAX, shape);
                         if (!availableSizes.isEmpty()) {
-                            return chooseLargestMatching(availableSizes,
+                            return strict ? Collections.max(availableSizes, comparator)
+                                    : chooseLargestMatching(availableSizes,
                                     getSizes(choices, CameraView.Quality.MAX), comparator);
                         }
                         if (DEBUG)
