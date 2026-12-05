@@ -618,7 +618,7 @@ class PictureSession extends PreviewSession {
         try {
             CaptureRequest.Builder builder = newStillRequest(device, fromBuffer);
             if (burst) {
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
             } else {
                 applyStillAeMode(builder);
             }
@@ -765,6 +765,20 @@ class PictureSession extends PreviewSession {
     }
 
     /**
+     * Sets up a still request for a picture of a burst: the burst's auto-exposure mode, and the
+     * preview's intent rather than a still's. A camera may take a still from its zero-shutter-lag
+     * buffer though the request turns that off, as a Pixel 6 Pro does once a burst is under way.
+     * There it hands a picture a frame an earlier one already took, and that picture never
+     * arrives. The buffer is for still captures only, so a picture asked for with the preview's
+     * intent is a frame captured after it was asked for.
+     */
+    private void applyBurstSettings(@NonNull CaptureRequest.Builder builder) {
+        applyBurstAeMode(builder);
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
+    }
+
+    /**
      * How a picture of a burst was taken, for its Exif: as any picture is, except that the flash
      * never fires for one.
      */
@@ -908,13 +922,14 @@ class PictureSession extends PreviewSession {
          * cannot be read out in that mode, and the readout holds it up anyway.
          *
          * <p>Never from the zero-shutter-lag buffer: pictures asked for back to back could be
-         * handed the same buffered frame, or frames from before the burst began.</p>
+         * handed the same buffered frame, or frames from before the burst began. See
+         * {@link #applyBurstSettings}.</p>
          */
         private void requestFrame(@NonNull File file) {
             mPictureSurface.expectBurstPicture(file, burstExifParameters());
             try {
                 CaptureRequest.Builder builder = newStillRequest(mDevice, false /* fromBuffer */);
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
                 applyManualExposure(builder, PREVIEW_FRAME_NANOS);
                 builder.addTarget(mPictureSurface.getSurface());
                 if (!mPictureSurface.isMaximumResolution()) {
