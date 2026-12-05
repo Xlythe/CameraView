@@ -117,6 +117,30 @@ public class MediaPipeFaceLandmarkerTest {
         assertNull(MediaPipeFaceLandmarker.toExpressions(result()));
     }
 
+    /** Each face's head pose comes through as MediaPipe gives it, a 4x4 matrix. */
+    @Test
+    public void eachFacesPoseComesThrough() {
+        float[] pose = new float[16];
+        for (int i = 0; i < 16; i++) {
+            pose[i] = i;
+        }
+        FaceLandmarkerResult result = result();
+        when(result.facialTransformationMatrixes()).thenReturn(
+                Optional.of(Arrays.asList(pose, new float[9])));
+
+        List<float[]> transforms = MediaPipeFaceLandmarker.toTransforms(result);
+
+        assertEquals(2, transforms.size());
+        assertArrayEquals(pose, transforms.get(0), 0f);
+        assertNull("a matrix of the wrong size is none", transforms.get(1));
+    }
+
+    /** A result with no poses says nothing of them. */
+    @Test
+    public void noPosesNoTransforms() {
+        assertNull(MediaPipeFaceLandmarker.toTransforms(result()));
+    }
+
     @Test
     public void closingReleasesTheModel() {
         RecordingDetector detector = new RecordingDetector(result());

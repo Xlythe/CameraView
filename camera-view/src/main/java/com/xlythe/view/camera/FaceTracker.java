@@ -72,10 +72,21 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
          * {@link #landmarks}, or null where the landmarker doesn't say.
          */
         @Nullable final List<float[]> expressions;
+        /**
+         * Each face's head pose, a 4x4 column-major matrix, in the order of {@link #landmarks},
+         * or null where the landmarker doesn't say.
+         */
+        @Nullable final List<float[]> transforms;
 
         Found(@NonNull List<float[]> landmarks, @Nullable List<float[]> expressions) {
+            this(landmarks, expressions, null);
+        }
+
+        Found(@NonNull List<float[]> landmarks, @Nullable List<float[]> expressions,
+                @Nullable List<float[]> transforms) {
             this.landmarks = landmarks;
             this.expressions = expressions;
+            this.transforms = transforms;
         }
     }
 
@@ -193,7 +204,7 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
         Listener listener = mListener;
         if (listener != null) {
             listener.onFaces(new TrackedFaces(mTopology, found.landmarks, found.expressions,
-                    width, height, mirrored, timestampNanos));
+                    found.transforms, width, height, mirrored, timestampNanos));
         }
     }
 
@@ -209,7 +220,8 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
         Found found = mClosed.get() ? null : detect(upright, 0);
         return new TrackedFaces(mTopology,
                 found == null ? Collections.<float[]>emptyList() : found.landmarks,
-                found == null ? null : found.expressions, upright.getWidth(),
+                found == null ? null : found.expressions,
+                found == null ? null : found.transforms, upright.getWidth(),
                 upright.getHeight(), false /* mirrored */, 0);
     }
 
