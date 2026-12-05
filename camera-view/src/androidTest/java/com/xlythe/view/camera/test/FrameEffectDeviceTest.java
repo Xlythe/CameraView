@@ -1060,7 +1060,9 @@ public final class FrameEffectDeviceTest {
      * The camera's own JPEG is not the same colour as a frame the renderer draws, and on an
      * emulator the two differ by more than the glow adds. The warmth is measured outside the
      * highlights: a highlight's red is already at the top, so a glow over it adds only green and
-     * blue, and the emulators' scenes are more than half highlight.</p>
+     * blue, and the emulators' scenes are more than half highlight. Each picture is measured over
+     * its own pixels outside them, since the emulators' scenes shift a little between the two
+     * pictures, and a pixel of one is not quite the same point of the scene in the other.</p>
      */
     @Test
     public void aLooksHalationWarmsTheSavedPicture() throws Exception {
@@ -1072,7 +1074,8 @@ public final class FrameEffectDeviceTest {
             keepForProof(plain, "plain.jpg");
             keepForProof(glowing, "halation.jpg");
             float highlights = shareBrighterThan(plain, 0.85f);
-            float warmth = warmthGained(plain, glowing, HALATION_THRESHOLD);
+            float warmth = warmthOutside(glowing, HALATION_THRESHOLD)
+                    - warmthOutside(plain, HALATION_THRESHOLD);
             Log.i(FILTER_TAG, String.format(Locale.US,
                     "halation: %.2f%% of the scene is highlight; red over blue rose by %.2f"
                             + " round it", highlights * 100, warmth));
@@ -1107,27 +1110,21 @@ public final class FrameEffectDeviceTest {
     }
 
     /**
-     * How much redder than blue a picture came out than the same scene without an effect, on
-     * average in 8-bit levels, over the pixels the plain picture has no brighter than a luma.
+     * How much redder than blue a picture is on average, in 8-bit levels, over its pixels no
+     * brighter than a luma.
      */
-    private static float warmthGained(@NonNull Bitmap plain, @NonNull Bitmap glowing,
-            float luma) {
+    private static float warmthOutside(@NonNull Bitmap bitmap, float luma) {
         double sum = 0;
         int total = 0;
-        int width = Math.min(plain.getWidth(), glowing.getWidth());
-        int height = Math.min(plain.getHeight(), glowing.getHeight());
-        for (int y = 0; y < height; y += 4) {
-            for (int x = 0; x < width; x += 4) {
-                int before = plain.getPixel(x, y);
-                float l = (0.299f * Color.red(before) + 0.587f * Color.green(before)
-                        + 0.114f * Color.blue(before)) / 255f;
-                if (l > luma) {
-                    continue;
+        for (int y = 0; y < bitmap.getHeight(); y += 4) {
+            for (int x = 0; x < bitmap.getWidth(); x += 4) {
+                int pixel = bitmap.getPixel(x, y);
+                float l = (0.299f * Color.red(pixel) + 0.587f * Color.green(pixel)
+                        + 0.114f * Color.blue(pixel)) / 255f;
+                if (l <= luma) {
+                    sum += Color.red(pixel) - Color.blue(pixel);
+                    total++;
                 }
-                int after = glowing.getPixel(x, y);
-                sum += (Color.red(after) - Color.blue(after))
-                        - (Color.red(before) - Color.blue(before));
-                total++;
             }
         }
         return total == 0 ? 0 : (float) (sum / total);
