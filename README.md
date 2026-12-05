@@ -21,6 +21,10 @@ dependencies {
 A few features use a library only if you add it, and report that they're unsupported without it:
 - **Object selection beyond people, and the palm timer:** `com.google.mediapipe:tasks-vision`, with
   Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
+- **Every subject in a picture, not only people:**
+  `com.google.android.gms:play-services-mlkit-subject-segmentation`, with this in your manifest's
+  `<application>` so Google Play services downloads its model as the app installs:
+  `<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment"/>`.
 - **The smile shutter:** `com.google.mlkit:face-detection`.
 - **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under JPEG XL below.
 
@@ -1335,6 +1339,14 @@ listed under Where to Download, or pass the model's file. Then build the selecto
 MediaPipe or the model it selects people as above.
 ```java
 ObjectSelector selector = new ObjectSelector(context, picture);
+```
+To find every subject rather than people (pets, things and people, each apart even where they
+touch), add ML Kit's subject segmentation, as listed under Where to Download. `selectSubjects()`
+takes them all with no tap or loop, so the app can show them and let the user tap the one they
+want, which `selectAt` then picks out. Until Google Play services has its model, the subjects are
+the people the background segmenter finds.
+```java
+executor.execute(() -> show(selector.selectSubjects()));
 ```
 
 VideoEditor
