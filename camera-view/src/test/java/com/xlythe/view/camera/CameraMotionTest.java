@@ -1026,6 +1026,143 @@ public class CameraMotionTest {
     }
 
     /**
+     * A recorder that says only later that it started can take frames captured before it said
+     * so, as CameraX's does while the main thread is busy. Frames are heard of from when it was
+     * asked to start, so the movie's first frame is among them and is matched, while the first
+     * frame that stands in is still the first captured once it said so.
+     */
+    @Test
+    public void aFirstFrameCapturedBeforeTheRecorderSaidItStartedIsMatched() throws IOException {
+        File video = copy("androidx_h265_bframes.mp4");
+        long[] movieUs = Mp4Container.videoFrameTimesUs(video);
+        assertNotNull(movieUs);
+        assertEquals(30, movieUs.length);
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(19 * SECOND_NS);
+        long asked = 20 * SECOND_NS;
+        long now = 40 * SECOND_NS;
+        recorder.onRecorderStarting(asked);
+        // Captured before the ask, and so never the recorder's.
+        recorder.onFrame(asked - 10_000_000L, now, now, false);
+        // Captured after it, before the encoder started.
+        long preview = asked + 10_000_000L;
+        recorder.onFrame(preview, now, now, false);
+        long[] captured = new long[movieUs.length];
+        for (int i = 0; i < captured.length; i++) {
+            captured[i] = asked + 60_000_000L + (movieUs[i] - movieUs[0]) * 1000;
+        }
+        // The recorder says it started only after the movie's fourth frame.
+        for (int i = 0; i <= 3; i++) {
+            recorder.onFrame(captured[i], now, now, false);
+        }
+        recorder.onRecorderStarted(captured[3] + 5_000_000L);
+        for (int i = 4; i < captured.length; i++) {
+            recorder.onFrame(captured[i], now, now, false);
+        }
+        recorder.onRecorderStopping(captured[29] + 5_000_000L);
+        recorder.onFrame(captured[29] + 33_333_333L, now, now, false);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[0], new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[2] + 10_000_000L,
+                new float[3]);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, captured[20], new float[3]);
+
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
+        assertEquals(captured[4], anchors.firstFrameNs);
+        assertEquals(captured[29], anchors.lastFrameNs);
+        // Every frame since the ask, the one after the stop among them.
+        assertEquals(32, anchors.frames.length);
+        assertEquals(preview, anchors.frames[0]);
+        assertEquals(captured[0], anchors.frames[1]);
+        assertTrue(MotionRecorder.writeQuietly(video, recorder.takeReadings(), anchors));
+
+        List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
+        assertEquals(3, samples.size());
+        assertEquals(0, samples.get(0).getTimeUs());
+        assertEquals(movieUs[2] - movieUs[0] + 10_000, samples.get(1).getTimeUs());
+        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTimeUs());
+
+        // A recorder that says it started as it starts keeps no frame from before then.
+        recorder.start(0, false, 1, 0);
+        recorder.onRecorderStarted(50 * SECOND_NS);
+        recorder.onFrame(50 * SECOND_NS - 10_000_000L, now + 20 * SECOND_NS,
+                now + 20 * SECOND_NS, false);
+        assertEquals(0, recorder.getAnchors(false).frames.length);
+    }
+
+    /**
+     * Frames that come unevenly, as an emulator's do, fit only the movie's real first frame, so
+     * a recorder that said it started a few frames late is still matched to it once those frames
+     * are heard of, though the count is a few milliseconds out.
+     */
+    @Test
+    public void unevenFramesFromBeforeTheRecorderSaidItStartedPlaceItsFirst() {
+        java.util.Random random = new java.util.Random(405);
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(9 * SECOND_NS);
+        long asked = 10 * SECOND_NS;
+        long now = 30 * SECOND_NS;
+        recorder.onRecorderStarting(asked);
+        long[] captured = new long[150];
+        captured[0] = asked + 15_000_000L;
+        for (int i = 1; i < captured.length; i++) {
+            captured[i] = captured[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        // The movie starts at the third frame captured since the ask, and the recorder says it
+        // started at the tenth, a quarter of a second late.
+        int first = 2;
+        long[] movieUs = new long[140];
+        int last = first + movieUs.length - 1;
+        for (int i = 0; i < captured.length; i++) {
+            if (i == 9) {
+                recorder.onRecorderStarted(captured[9] - 1_000_000L);
+            }
+            recorder.onFrame(captured[i], now, now, false);
+            if (i == last) {
+                recorder.onRecorderStopping(captured[last] + 1_000_000L);
+            }
+        }
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (captured[first + i] - captured[first]) / 1000;
+        }
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
+        assertEquals(captured[9], anchors.firstFrameNs);
+        assertEquals(captured[last], anchors.lastFrameNs);
+        assertEquals(captured.length, anchors.frames.length);
+
+        long spanUs = MotionRecorder.spanUs(movieUs);
+        long counted = MotionRecorder.firstFrameNs(anchors, spanUs, -1) + 8_000_000L;
+        assertEquals(captured[first],
+                MotionRecorder.matchFrames(counted, counted + SECOND_NS, anchors.frames,
+                        movieUs, 1));
+    }
+
+    /**
+     * A recorder asked to start that is paused by the time it says it started keeps no frame
+     * from before then: it starts paused, and its first frame is the first after the resume.
+     */
+    @Test
+    public void aRecorderAskedToStartThatStartsPausedKeepsNoEarlierFrame() {
+        MotionRecorder recorder = new MotionRecorder(ApplicationProvider.getApplicationContext());
+        recorder.start(0, false, 1, 0);
+        recorder.setStartNs(10 * SECOND_NS);
+        long now = 20 * SECOND_NS;
+        recorder.onRecorderStarting(10 * SECOND_NS + 50_000_000L);
+        recorder.onFrame(10 * SECOND_NS + 60_000_000L, now, now, false);
+        recorder.onRecorderPaused(10 * SECOND_NS + 100_000_000L);
+        recorder.onFrame(10 * SECOND_NS + 130_000_000L, now, now, false);
+        recorder.onRecorderStarted(11 * SECOND_NS);
+        recorder.onFrame(11 * SECOND_NS + 10_000_000L, now, now, false);
+        recorder.onRecorderResumed(12 * SECOND_NS, 0);
+        recorder.onFrame(12 * SECOND_NS + 20_000_000L, now, now, false);
+
+        MotionRecorder.Anchors anchors = recorder.getAnchors(false);
+        assertArrayEquals(new long[] {11 * SECOND_NS + 20_000_000L}, anchors.frames);
+        assertEquals(11 * SECOND_NS + 20_000_000L, anchors.firstFrameNs);
+    }
+
+    /**
      * A time-lapse that pauses leaves the pause out of the time it took, and only then shows that
      * time at its speed: its frames after the pause follow on from those before.
      */
