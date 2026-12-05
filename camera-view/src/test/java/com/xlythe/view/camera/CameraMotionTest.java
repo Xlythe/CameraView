@@ -670,6 +670,33 @@ public class CameraMotionTest {
         assertEquals(heard[3], MotionRecorder.matchFrames(counted, heard, movieUs, 1));
     }
 
+    /**
+     * Camera2's recorder on API 28 stamps the movie's first frame some milliseconds from when it
+     * was captured, while it keeps the rest to their capture times. Measured from the first
+     * frame, no start lands the rest, and the start that lands the most by chance was up to a
+     * second off. The start the rest put the movie's clock at still stands out, and it is where
+     * the motion is timed from.
+     */
+    @Test
+    public void aFirstFrameStampedOffItsCaptureLeavesTheStartWhereTheRestPutIt() {
+        Random random = new Random(409);
+        long[] heard = new long[130];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 30_000_000L + random.nextInt(10_000_000);
+        }
+        // The movie holds frames 2 to 101. Its clock starts 15.7 ms before frame 2 was captured,
+        // where it shows frame 2.
+        long origin = heard[2] - 15_700_000L;
+        long[] movieUs = new long[100];
+        for (int i = 1; i < movieUs.length; i++) {
+            movieUs[i] = (heard[2 + i] - origin) / 1000;
+        }
+
+        assertEquals(origin, MotionRecorder.matchFrames(origin + 2_000_000L, heard, movieUs, 1),
+                1_000);
+    }
+
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
     @Test
     public void aDroppedFrameLeavesTheFrameIntervalAsItIs() {

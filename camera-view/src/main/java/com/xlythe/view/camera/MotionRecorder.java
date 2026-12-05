@@ -148,6 +148,13 @@ final class MotionRecorder implements SensorEventListener {
     /** The fewest of a movie's frames a clear match lands. */
     private static final int MIN_CLEAR_FRAMES = 6;
 
+    /**
+     * How many of the movie's first frames each try every frame heard of near the count as
+     * theirs, for a clear match. Camera2's recorder on API 28 stamps the movie's first frame
+     * up to 16 ms from when it was captured, though it keeps the rest to their capture times.
+     */
+    private static final int MATCH_SEEDS = 8;
+
     /** The most of a movie's frames matched against those heard of, evenly picked. */
     private static final int MATCH_FRAMES = 2_000;
 
@@ -1319,11 +1326,11 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * When the movie's first frame was captured, by matching its frames against those heard of
-     * near where counting put it: the frame heard of, within {@link #MATCH_REACH_NS}, from which
-     * the most of the movie's frames land on frames heard of. The finest of
-     * {@link #CLEAR_TOLERANCES_NS} at which one start lands a third of them and twice as many as
-     * any other decides; otherwise, within {@link #MATCH_TOLERANCE_NS}, the start nearest the
-     * count of those that land the most. The count stands where no frame heard of is near it.
+     * near where counting put it. The finest of {@link #CLEAR_TOLERANCES_NS} at which one start
+     * clearly lands the most of them decides, as {@link #clearMatch} finds it. Otherwise it is
+     * the frame heard of, within {@link #MATCH_REACH_NS}, from which the most of the movie's
+     * frames land within {@link #MATCH_TOLERANCE_NS} on frames heard of, the nearest to the count
+     * where several do. The count stands where no frame heard of is near it.
      *
      * @param countedNs where counting put the first frame, on the elapsed-realtime clock
      * @param heardNs when each frame heard of was captured, rising
@@ -1372,10 +1379,14 @@ final class MotionRecorder implements SensorEventListener {
     private static final long NO_MATCH = Long.MIN_VALUE;
 
     /**
-     * The frame heard of, within {@link #MATCH_REACH_NS} of the count, from which the most of
-     * the movie's frames land within a tolerance of frames heard of, if it lands at least a third
-     * of them, and {@link #MIN_CLEAR_FRAMES}, and twice as many as any other start does; else
-     * {@link #NO_MATCH}.
+     * Where the movie's first frame stands on the clock if one start lands the most of its frames
+     * within a tolerance of frames heard of: at least a third of them, and
+     * {@link #MIN_CLEAR_FRAMES}, and twice as many as any other start. Each of the movie's first
+     * {@link #MATCH_SEEDS} frames tries every frame heard of within {@link #MATCH_REACH_NS} of
+     * where counting puts it. Where the first frame lands on a frame heard of, that is when it
+     * was captured; where its time was stamped off its capture, the start the others put it at,
+     * moved by how far, in the middle, they miss the frames heard of. {@link #NO_MATCH} where no
+     * start stands out.
      *
      * @param offsetsNs how long after the movie's first frame each of its frames was captured
      */
@@ -1384,24 +1395,51 @@ final class MotionRecorder implements SensorEventListener {
         long best = NO_MATCH;
         int bestScore = 0;
         int nextScore = 0;
-        int from = lowerBound(heardNs, countedNs - MATCH_REACH_NS);
-        for (int j = from; j < heardNs.length && heardNs[j] <= countedNs + MATCH_REACH_NS; j++) {
-            int score = 0;
-            for (long offsetNs : offsetsNs) {
-                if (isHeard(heardNs, heardNs[j] + offsetNs, toleranceNs)) {
-                    score++;
+        for (int seed = 0; seed < Math.min(offsetsNs.length, MATCH_SEEDS); seed++) {
+            long seedNs = countedNs + offsetsNs[seed];
+            int from = lowerBound(heardNs, seedNs - MATCH_REACH_NS);
+            for (int j = from; j < heardNs.length && heardNs[j] <= seedNs + MATCH_REACH_NS;
+                    j++) {
+                long startNs = heardNs[j] - offsetsNs[seed];
+                int score = 0;
+                for (long offsetNs : offsetsNs) {
+                    if (isHeard(heardNs, startNs + offsetNs, toleranceNs)) {
+                        score++;
+                    }
+                }
+                boolean nearBest = best != NO_MATCH
+                        && Math.abs(startNs - best) <= 2 * toleranceNs;
+                if (score > bestScore) {
+                    if (!nearBest) {
+                        nextScore = bestScore;
+                    }
+                    bestScore = score;
+                    best = startNs;
+                } else if (!nearBest && score > nextScore) {
+                    nextScore = score;
                 }
             }
-            if (score > bestScore) {
-                nextScore = bestScore;
-                bestScore = score;
-                best = heardNs[j];
-            } else if (score > nextScore) {
-                nextScore = score;
+        }
+        if (bestScore < MIN_CLEAR_FRAMES || 3 * bestScore < offsetsNs.length
+                || 2 * nextScore > bestScore) {
+            return NO_MATCH;
+        }
+        int first = lowerBound(heardNs, best - toleranceNs);
+        if (first < heardNs.length && heardNs[first] <= best + toleranceNs) {
+            return heardNs[first];
+        }
+        long[] missesNs = new long[bestScore];
+        int misses = 0;
+        for (long offsetNs : offsetsNs) {
+            long timeNs = best + offsetNs;
+            int at = lowerBound(heardNs, timeNs - toleranceNs);
+            if (misses < missesNs.length && at < heardNs.length
+                    && heardNs[at] <= timeNs + toleranceNs) {
+                missesNs[misses++] = heardNs[at] - timeNs;
             }
         }
-        return bestScore >= MIN_CLEAR_FRAMES && 3 * bestScore >= offsetsNs.length
-                && 2 * nextScore <= bestScore ? best : NO_MATCH;
+        Arrays.sort(missesNs, 0, misses);
+        return best + missesNs[misses / 2];
     }
 
     /**
