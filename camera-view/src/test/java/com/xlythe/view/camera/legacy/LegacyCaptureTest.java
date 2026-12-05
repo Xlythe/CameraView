@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
@@ -35,6 +36,7 @@ import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.MlKitForTests;
 import com.xlythe.view.camera.MotionRecorderAccess;
+import com.xlythe.view.camera.PictureCropTest;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -51,6 +53,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
@@ -69,6 +72,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -309,7 +313,9 @@ public class LegacyCaptureTest {
             assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
             Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
             assertNotNull(captureRate);
-            assertEquals("its own frame rate over the speed", 3.0, captureRate, 1e-9);
+            // A quarter frame short of the speed, so MediaRecorder keeps one frame in every ten.
+            assertEquals("its own frame rate over the speed",
+                    LegacyCameraModule.timeLapseCaptureRate(30, 10), captureRate, 1e-9);
             module.stopRecording();
             idle();
         } finally {
@@ -640,33 +646,37 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A time-lapse doesn't pause: asking leaves it recording, unpaused. The speed it started at
-     * answers while it records, not a speed set since.
+     * A time-lapse pauses its recorder, as any recording does: the recorder keeps its frames
+     * itself and takes the time paused off them on the time-lapse's own scale.
      */
     @Test
     @Config(sdk = 37)
-    public void aTimeLapseDoesNotPause() throws IOException {
+    public void aTimeLapsePauses() throws IOException {
         cameraView.setTimeLapseSpeed(10);
         cameraView.open();
         idle();
-        assertFalse("the next recording is a time-lapse", cameraView.isRecordingPauseSupported());
+        assertTrue("the next recording is a time-lapse, which pauses",
+                cameraView.isRecordingPauseSupported());
         File file = File.createTempFile("legacy-time-lapse", ".mp4");
         file.deleteOnExit();
         cameraView.startRecording(file);
         idle();
         cameraView.setTimeLapseSpeed(1);
-        assertFalse("the running time-lapse answers", cameraView.isRecordingPauseSupported());
+        assertTrue(cameraView.isRecordingPauseSupported());
         ShadowGeotaggingMediaRecorder recorder =
                 Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
 
         cameraView.pauseRecording();
 
-        assertFalse(cameraView.isRecordingPaused());
+        assertTrue(cameraView.isRecordingPaused());
         assertTrue(cameraView.isRecording());
-        assertEquals(0, recorder.getPauseCount());
+        assertEquals(1, recorder.getPauseCount());
+        cameraView.resumeRecording();
+        assertFalse(cameraView.isRecordingPaused());
+        assertEquals(1, recorder.getResumeCount());
         cameraView.stopRecording();
         idle();
-        assertTrue("the next recording, at normal speed, pauses",
+        assertTrue("so does the next recording, at normal speed",
                 cameraView.isRecordingPauseSupported());
     }
 
@@ -742,10 +752,38 @@ public class LegacyCaptureTest {
         assertTrue(module.isRecording());
         Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
         assertNotNull("the recorder is told to keep one frame in ten", captureRate);
-        assertEquals("three frames a second, played at thirty", 3.0, captureRate, 1e-9);
+        assertEquals("a quarter frame quicker than three frames a second, played at thirty",
+                30 / 9.75, captureRate, 1e-9);
         assertNull("a time-lapse has no sound", ShadowGeotaggingMediaRecorder.getLastAudioSource());
         module.stopRecording();
         idle();
+    }
+
+    /**
+     * The recorder keeps one frame in ten at ten times from a camera at any of the usual frame
+     * rates, though its frames' times jitter by up to a millisecond. It keeps the first frame
+     * taken at least one capture interval, rounded to the microsecond, after the last one it kept,
+     * as AOSP's CameraSourceTimeLapse does. Given exactly ten frames' time, a Galaxy S25 Ultra's
+     * old-API camera at 15 frames a second had every sixth frame kept, not every fifth.
+     */
+    @Test
+    public void theRecorderKeepsOneFrameInTenAtTheCamerasFrameRate() {
+        long intervalUs = Math.round(1e6 / LegacyCameraModule.timeLapseCaptureRate(30, 10));
+        Random jitter = new Random(42);
+        for (int fps : new int[] {15, 24, 30, 60}) {
+            double frameUs = 1e6 / fps;
+            int kept = 0;
+            long lastKeptUs = 0;
+            // Eight seconds, which ten times as fast at thirty frames a second is 24 frames.
+            for (int frame = 0; frame < 8 * fps; frame++) {
+                long takenUs = Math.round(frame * frameUs) + jitter.nextInt(2_001) - 1_000;
+                if (kept == 0 || takenUs >= lastKeptUs + intervalUs) {
+                    kept++;
+                    lastKeptUs = takenUs;
+                }
+            }
+            assertEquals("frames kept from a camera at " + fps + " fps", 24, kept);
+        }
     }
 
     /** A recording at normal speed keeps its sound and every frame. */
@@ -935,6 +973,45 @@ public class LegacyCaptureTest {
     }
 
     /**
+     * Through a landscape view with the device upright, as on a TV, a picture is the middle of
+     * the frame in the view's shape, as CameraX's view port cuts it, not the whole portrait frame.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureIsCutToTheViewsShape() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+
+        File file = savePicture(PictureCropTest.cameraJpeg(96, 54), 90);
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        assertEquals("the sensor's width is cut to the view's shape", 30, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+        assertEquals("and stands upright as landscape", 90,
+                new ExifInterface(file.getPath()).getRotationDegrees());
+        assertEquals("and keeps the exposure only the camera's Exif says", 0.2,
+                new ExifInterface(file.getPath()).getAttributeDouble(
+                        ExifInterface.TAG_EXPOSURE_TIME, 0), 1e-9);
+    }
+
+    /** A ratio asked for wins over the view's shape, so the picture is not cut to the view. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureAtARatioIsNotCutToTheView() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+
+        File file = savePicture(PictureCropTest.bands(96, 54), 90);
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        assertEquals(96, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+    }
+
+    /**
      * Hands the picture listener a frame and lets it save.
      *
      * <p>The shadow camera hands its listener an empty frame, which leaves nothing to write EXIF
@@ -999,13 +1076,18 @@ public class LegacyCaptureTest {
 
     /** Hands the picture listener the given frame and lets it save. */
     private File savePicture(byte[] frame) throws IOException {
+        return savePicture(frame, 0);
+    }
+
+    /** Hands the picture listener a frame turned from upright, and lets it save. */
+    private File savePicture(byte[] frame, int orientation) throws IOException {
         File file = File.createTempFile("legacy", ".jpg");
         file.deleteOnExit();
         ShadowPausedAsyncTask.overrideExecutor(Runnable::run);
         Camera camera = Camera.open(1);
         try {
-            new LegacyPictureListener(file, 0, false, new ExifCaptureParameters(), module)
-                    .onPictureTaken(frame, camera);
+            new LegacyPictureListener(file, orientation, false, new ExifCaptureParameters(),
+                    module).onPictureTaken(frame, camera);
             idle();
         } finally {
             camera.release();

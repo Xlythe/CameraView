@@ -9,6 +9,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.location.Location;
 import android.location.LocationManager;
 import android.media.FakeImage;
@@ -20,6 +21,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.PictureCropTest;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
@@ -33,6 +35,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowMediaActionSound;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
@@ -342,6 +345,76 @@ public class PictureCaptureTest {
     }
 
     /** Hands the reader a frame and runs the save through to its callbacks. */
+    /**
+     * Through a landscape view with the device upright, as on a TV, a picture is the middle of
+     * the frame in the view's shape, as CameraX's view port cuts it, not the whole portrait frame.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureIsCutToTheViewsShape() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        deliverFrame(FakeImage.jpeg(1920, 1080, PictureCropTest.cameraJpeg(96, 54)));
+
+        assertEquals(output, captured.get());
+        BitmapFactory.Options bounds = bounds(output);
+        assertEquals("the sensor's width is cut to the view's shape", 30, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+        assertEquals("and stands upright as landscape", 90,
+                new ExifInterface(output.getPath()).getRotationDegrees());
+        assertEquals("and keeps the exposure only the camera's Exif says", 0.2,
+                new ExifInterface(output.getPath()).getAttributeDouble(
+                        ExifInterface.TAG_EXPOSURE_TIME, 0), 1e-9);
+    }
+
+    /** A ratio asked for wins over the view's shape, so the picture is not cut to the view. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureAtARatioIsNotCutToTheView() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        deliverFrame(FakeImage.jpeg(1920, 1080, PictureCropTest.bands(96, 54)));
+
+        BitmapFactory.Options bounds = bounds(output);
+        assertEquals(96, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+    }
+
+    /** Without matching the preview's shape, the picture is the whole frame. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureNotMatchingThePreviewIsTheWholeFrame() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setMatchPreviewAspectRatio(false);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        deliverFrame(FakeImage.jpeg(1920, 1080, PictureCropTest.bands(96, 54)));
+
+        BitmapFactory.Options bounds = bounds(output);
+        assertEquals(96, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+    }
+
+    /** A picture's stored size, read from its header. */
+    private static BitmapFactory.Options bounds(File picture) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(picture.getPath(), bounds);
+        return bounds;
+    }
+
     private void deliverFrame(FakeImage image) {
         ImageReader reader = ShadowInjectableImageReader.latestReader();
         assertNotNull("the picture session should have made a reader", reader);

@@ -332,6 +332,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_NOISE_REDUCTION = "noise_reduction";
     /** Saved-state key for the sharpening level, by name. */
     private static final String EXTRA_SHARPENING = "sharpening";
+    /** Saved-state key for the lens picked, absent where none was. */
+    private static final String EXTRA_LENS = "lens";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
     /** Saved-state key for the white balance preset. */
@@ -748,12 +750,18 @@ public class CameraView extends FrameLayout {
      * {@link #VIEW} takes the view's shape, as matching the preview's aspect ratio does, whatever
      * that is set to. {@link #RATIO_4_3} and {@link #RATIO_16_9} take the largest size of that
      * shape the quality allows, on every backend.</p>
+     *
+     * <p>{@link #RATIO_1_1} takes a picture at 4:3 and crops it to its centre square, on every
+     * backend. A recording is taken at 4:3: no backend can crop one without drawing every frame.
+     * An Ultra HDR picture or a motion photo also keeps 4:3, since a crop would lose its gain map
+     * or its clip, and so does the DNG of a RAW picture.</p>
      */
     public enum AspectRatio {
         AUTO,
         VIEW,
         RATIO_4_3,
-        RATIO_16_9
+        RATIO_16_9,
+        RATIO_1_1
     }
 
     /**
@@ -1091,6 +1099,9 @@ public class CameraView extends FrameLayout {
     /** The burst being taken, or null when none is. Only one runs at a time. */
     @Nullable
     private Burst mBurst;
+    /** The bracket being taken, or null. Main thread. */
+    @Nullable
+    private BracketRun mBracketRun;
 
     private TextureView mCameraView;
     /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
@@ -1531,6 +1542,7 @@ public class CameraView extends FrameLayout {
         }
         state.putString(EXTRA_NOISE_REDUCTION, getNoiseReduction().name());
         state.putString(EXTRA_SHARPENING, getSharpening().name());
+        state.putParcelable(EXTRA_LENS, getLens());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
         state.putInt(EXTRA_COLOR_TEMPERATURE, getColorTemperature());
@@ -1584,6 +1596,9 @@ public class CameraView extends FrameLayout {
     protected void onRestoreInstanceState(Parcelable savedState) {
         if (savedState instanceof Bundle) {
             Bundle state = (Bundle) savedState;
+            // Before the first read: a lens is the library's own class, which the framework's
+            // loader may not know after the process was recreated.
+            state.setClassLoader(CameraLens.class.getClassLoader());
             super.onRestoreInstanceState(state.getParcelable(EXTRA_SUPER));
             mCameraModule.onRestoreInstanceState(state.getParcelable(EXTRA_MODULE));
             setQuality(Quality.fromId(state.getInt(EXTRA_QUALITY)));
@@ -1619,6 +1634,7 @@ public class CameraView extends FrameLayout {
                     state.getString(EXTRA_NOISE_REDUCTION), ProcessingLevel.AUTO));
             setSharpening(named(ProcessingLevel.class,
                     state.getString(EXTRA_SHARPENING), ProcessingLevel.AUTO));
+            setLens(state.getParcelable(EXTRA_LENS));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setWhiteBalance(WhiteBalance.fromId(
                     state.getInt(EXTRA_WHITE_BALANCE, WhiteBalance.AUTO.id)));
@@ -2119,8 +2135,26 @@ public class CameraView extends FrameLayout {
      */
     @MainThread
     void showImageConfirmation(File file, List<File> files) {
+        if (getAspectRatio() == AspectRatio.RATIO_1_1
+                && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
+            // Cropped off the main thread, and handed over once it is square.
+            SquareCrop.cropThen(file, getPictureQuality(), mHandler,
+                    () -> showFinishedImage(file, files));
+            return;
+        }
+        showFinishedImage(file, files);
+    }
+
+    /** Shows or hands over a picture in its final shape. See {@link #showImageConfirmation}. */
+    @MainThread
+    private void showFinishedImage(File file, List<File> files) {
         Log.d(TAG, "Saved the picture to " + file);
         releaseDetections();
+        if (mBracketRun != null && mBracketRun.isTaking()) {
+            // A bracket's pictures go to its callback, unconfirmed, as a burst's do.
+            mBracketRun.onTaken(file, reportedFirst(file, files));
+            return;
+        }
         List<File> written = reportedFirst(file, files);
         if (isImageConfirmationEnabled()) {
             mCameraModule.pause();
@@ -2271,6 +2305,10 @@ public class CameraView extends FrameLayout {
         releaseDetections();
         runOnMainThread(() -> {
             Log.d(TAG, "Failed to take a picture", error);
+            if (mBracketRun != null && mBracketRun.isTaking()) {
+                mBracketRun.onFailed();
+                return;
+            }
             if (isImageConfirmationEnabled()) {
                 mCameraModule.resume();
             }
@@ -2432,7 +2470,10 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Attempts to match image and video outputs to the preview aspect ratio.
+     * Attempts to match image and video outputs to the preview aspect ratio: each is cut to the
+     * part of the camera's frame the view shows. On the old camera API a recording keeps the
+     * size the camera writes, because the camera feeds the recorder directly; it matches only
+     * where the camera has a size of the view's shape.
      */
     @MainThread
     public void setMatchPreviewAspectRatio(boolean enabled) {
@@ -2786,10 +2827,10 @@ public class CameraView extends FrameLayout {
     @SuppressWarnings("deprecation")
     private void takePictureNow(@NonNull File file, @Nullable OnCaptureResultListener listener) {
         Log.v(TAG, "Taking a picture");
-        if (mBurst != null) {
-            Log.w(TAG, "Cannot take a picture while a burst is running");
-            fail(new CaptureRequests.Request(file, listener),
-                    new CameraError.Cancelled("A burst is running"));
+        if (mBurst != null || mBracketRun != null) {
+            Log.w(TAG, "Cannot take a picture while a burst or bracket is running");
+            fail(new CaptureRequests.Request(file, listener), new CameraError.Cancelled(
+                    mBurst != null ? "A burst is running" : "A bracket is running"));
             if (getOnImageCapturedListener() != null) {
                 getOnImageCapturedListener().onFailure();
             }
@@ -2874,7 +2915,8 @@ public class CameraView extends FrameLayout {
         // A burst writes JPEGs. Writing them where DNGs were asked for would leave the caller no
         // way to tell, so a RAW format refuses the burst instead.
         PictureFormat format = getPictureFormat();
-        if (mBurst != null || !isOpen() || isRecording() || isImageConfirmationPending()
+        if (mBurst != null || mBracketRun != null || !isOpen() || isRecording()
+                || isImageConfirmationPending()
                 || format == PictureFormat.RAW || format == PictureFormat.RAW_JPEG
                 || mCameraModule.isPhotoModeOn()) {
             Log.w(TAG, "Cannot start a burst in the camera's current state");
@@ -2897,6 +2939,310 @@ public class CameraView extends FrameLayout {
         // Framing analysis waits until the burst ends; each picture keeps it waiting.
         holdDetections(AnalysisPacer.MAX_HOLD_MILLIS);
         mCameraModule.takeBurst(burst);
+    }
+
+    /**
+     * Takes one picture per step of a bracket and files each where the gallery looks, as
+     * {@link #takePicture()} does, calling {@link Bracket.Callback#onBracketImageSaved} with what
+     * each was taken at, and then {@link Bracket.Callback#onBracketFinished} with how many there
+     * were. The settings the bracket steps are put back once it ends.
+     *
+     * <p>Each step is set and given time to settle before its picture: an exposure through the
+     * ISO and exposure time on a camera with {@link #isManualExposureSupported()}, and otherwise
+     * through exposure compensation; a focus distance with {@link #setFocusDistance}. A focus
+     * bracket needs {@link #isManualFocusSupported()}. Image confirmation does not apply, and no
+     * other picture, burst or bracket can start until it ends, and none starts while a
+     * {@link #setPhotoMode photo mode} is on, which takes pictures of its own.</p>
+     *
+     * <p>A bracket that can't start finishes at once with a count of 0. Below API 29, filing needs
+     * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, as it does for {@link #takePicture()}.</p>
+     */
+    @MainThread
+    public void takeBracket(@NonNull Bracket bracket, @NonNull Bracket.Callback callback) {
+        takeBracket(captureDirectory(getContext()), bracket, callback, true /* fileInGallery */);
+    }
+
+    /**
+     * Takes a bracket into {@code directory}, calling
+     * {@link Bracket.Callback#onBracketImageCaptured} as each picture lands. Each file is named
+     * for when the bracket started and its place in it. Otherwise this is
+     * {@link #takeBracket(Bracket, Bracket.Callback)}.
+     */
+    @MainThread
+    public void takeBracket(@NonNull File directory, @NonNull Bracket bracket,
+            @NonNull Bracket.Callback callback) {
+        takeBracket(directory, bracket, callback, false /* fileInGallery */);
+    }
+
+    @MainThread
+    private void takeBracket(@NonNull File directory, @NonNull Bracket bracket,
+            @NonNull Bracket.Callback callback, boolean fileInGallery) {
+        if (postedToMainThread("takeBracket",
+                () -> takeBracket(directory, bracket, callback, fileInGallery))) {
+            return;
+        }
+        if (mBracketRun != null || mBurst != null || !isOpen() || isRecording()
+                || isImageConfirmationPending() || mCameraModule.isPhotoModeOn()) {
+            Log.w(TAG, "Cannot take a bracket in the camera's current state");
+            callback.onBracketFinished(0);
+            return;
+        }
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            Log.w(TAG, "Could not create " + directory);
+            callback.onBracketFinished(0);
+            return;
+        }
+        String name = new SimpleDateFormat(CAPTURE_NAME, Locale.US).format(new Date());
+        BracketRun run = new BracketRun(bracket, callback, directory, name, fileInGallery);
+        if (!run.canStep()) {
+            Log.w(TAG, bracket.getKind() == Bracket.Kind.FOCUS
+                    ? "This camera does not focus by hand, so it takes no focus bracket"
+                    : "This camera has no exposure to step, so it takes no exposure bracket");
+            callback.onBracketFinished(0);
+            return;
+        }
+        Log.v(TAG, "Taking " + bracket);
+        mBracketRun = run;
+        run.next();
+    }
+
+    /**
+     * A bracket being taken: each step set, given time to settle, and its picture taken, one
+     * after another, and what the steps changed put back at the end. Main thread.
+     */
+    private final class BracketRun {
+        /** How long a manual exposure is given to reach the camera before its picture. */
+        private static final long EXPOSURE_SETTLE_MILLIS = 300;
+
+        /** How long the camera's metering is given to follow a compensation step. */
+        private static final long COMPENSATION_SETTLE_MILLIS = 1_000;
+
+        /** How long the lens is given to move to a focus step. */
+        private static final long FOCUS_SETTLE_MILLIS = 700;
+
+        /** How long a picture is waited on before the bracket gives up on the camera. */
+        private static final long STALL_TIMEOUT_MILLIS = 15_000;
+
+        /** What the steps change. */
+        private final Bracket.Kind mKind;
+
+        /** The steps, one picture each. */
+        private final float[] mSteps;
+
+        /** Hears each picture and the end. */
+        private final Bracket.Callback mCallback;
+
+        /** Where the pictures are written. */
+        private final File mDirectory;
+
+        /** What each file is named after, before its place in the bracket. */
+        private final String mName;
+
+        /** Whether pictures are filed in the gallery rather than left where they were written. */
+        private final boolean mFileInGallery;
+
+        /** The ISO the app had asked for, put back at the end. */
+        private final int mIso;
+
+        /** The exposure time the app had asked for, in nanoseconds, put back at the end. */
+        private final long mExposureTimeNanos;
+
+        /** The exposure compensation index the app had, put back at the end. */
+        private final int mCompensation;
+
+        /** The focus distance the app had asked for, put back at the end. */
+        private final float mFocusDistance;
+
+        /**
+         * The ISO an exposure step is worked out from: the app's, or the camera's own metering's.
+         * 0 where the bracket steps exposure compensation instead.
+         */
+        private final int mBaseIso;
+
+        /** The exposure time an exposure step is worked out from, in nanoseconds, or 0. */
+        private final long mBaseTimeNanos;
+
+        /** Runs each step's timers. */
+        private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+        /** Takes the picture for the step just set. */
+        private final Runnable mShoot = this::shoot;
+
+        /** Gives up on a picture the camera has stopped answering for. */
+        private final Runnable mStall = this::onStalled;
+
+        /** The step being taken, from 0. */
+        private int mIndex = -1;
+
+        /** What the step being taken was set to, as the camera could take it. */
+        private float mTakenAt;
+
+        /** Whether a picture has been asked for and not yet reported. */
+        private boolean mTaking;
+
+        /** How many pictures the callback has heard of. */
+        private int mDelivered;
+
+        /** How many pictures are still being filed. The end is reported after them. */
+        private int mFiling;
+
+        /** Whether no more pictures will be taken. */
+        private boolean mEnded;
+
+        /** Whether the callback has heard the end. */
+        private boolean mFinished;
+
+        BracketRun(@NonNull Bracket bracket, @NonNull Bracket.Callback callback,
+                @NonNull File directory, @NonNull String name, boolean fileInGallery) {
+            mKind = bracket.getKind();
+            mSteps = bracket.getSteps();
+            mCallback = callback;
+            mDirectory = directory;
+            mName = name;
+            mFileInGallery = fileInGallery;
+            mIso = mCameraModule.getIso();
+            mExposureTimeNanos = mCameraModule.getExposureTimeNanos();
+            mCompensation = getExposureCompensation();
+            mFocusDistance = getFocusDistance();
+            int iso = mIso != ISO_AUTO ? mIso : mCameraModule.getMeteredIso();
+            long time = mExposureTimeNanos != EXPOSURE_TIME_AUTO
+                    ? mExposureTimeNanos : mCameraModule.getMeteredExposureTimeNanos();
+            boolean manual = mKind == Bracket.Kind.EXPOSURE && isManualExposureSupported()
+                    && iso > 0 && time > 0;
+            mBaseIso = manual ? iso : 0;
+            mBaseTimeNanos = manual ? time : 0;
+        }
+
+        /** Whether this camera can take the bracket's steps at all. */
+        boolean canStep() {
+            if (mKind == Bracket.Kind.FOCUS) {
+                return isManualFocusSupported();
+            }
+            return mBaseIso > 0 || isExposureCompensationSupported();
+        }
+
+        /** Whether a picture has been asked for and not yet reported. */
+        boolean isTaking() {
+            return mTaking;
+        }
+
+        /** Sets the next step, or ends the bracket after the last. */
+        void next() {
+            mIndex++;
+            if (mIndex >= mSteps.length || !isOpen()) {
+                end();
+                return;
+            }
+            mHandler.postDelayed(mShoot, apply(mSteps[mIndex]));
+        }
+
+        /** Sets a step, noting what it came to, and says how long it takes to settle. */
+        private long apply(float step) {
+            if (mKind == Bracket.Kind.FOCUS) {
+                float diopters = Math.max(0f, Math.min(step, getMinimumFocusDistance()));
+                setFocusDistance(diopters);
+                mTakenAt = diopters;
+                return FOCUS_SETTLE_MILLIS;
+            }
+            if (mBaseIso > 0) {
+                // The light the step asks for, held at the ISO as long as the time allows.
+                double light = mBaseIso * (double) mBaseTimeNanos * Math.pow(2, step);
+                long time = Math.max(mCameraModule.getMinExposureTimeNanos(), Math.min(
+                        Math.round(mBaseTimeNanos * Math.pow(2, step)),
+                        mCameraModule.getMaxExposureTimeNanos()));
+                int iso = (int) Math.max(mCameraModule.getMinIso(), Math.min(
+                        Math.round(light / time), mCameraModule.getMaxIso()));
+                mCameraModule.setIso(iso);
+                mCameraModule.setExposureTimeNanos(time);
+                mTakenAt = (float) (Math.log(iso * (double) time
+                        / (mBaseIso * (double) mBaseTimeNanos)) / Math.log(2));
+                return EXPOSURE_SETTLE_MILLIS;
+            }
+            float stepEv = getExposureCompensationStep();
+            int index = Math.max(getMinExposureCompensation(), Math.min(
+                    Math.round(step / stepEv), getMaxExposureCompensation()));
+            setExposureCompensation(index);
+            mTakenAt = index * stepEv;
+            return COMPENSATION_SETTLE_MILLIS;
+        }
+
+        /** Takes the picture for the step just set. */
+        private void shoot() {
+            if (!isOpen()) {
+                end();
+                return;
+            }
+            mTaking = true;
+            mHandler.postDelayed(mStall, STALL_TIMEOUT_MILLIS);
+            mCameraModule.takePicture(new File(mDirectory,
+                    String.format(Locale.US, "%s_%02d.jpg", mName, mIndex + 1)));
+        }
+
+        /** A step's picture is written; it is handed over, and the next step set. */
+        void onTaken(@NonNull File file, @NonNull List<File> files) {
+            mTaking = false;
+            mHandler.removeCallbacks(mStall);
+            float step = mTakenAt;
+            if (mFileInGallery) {
+                mFiling++;
+                MediaStoreSaver.save(getContext(), files, false /* isVideo */, (uris, error) -> {
+                    mFiling--;
+                    if (uris != null) {
+                        mDelivered++;
+                        mCallback.onBracketImageSaved(uris.get(0), step);
+                    }
+                    reportIfDone();
+                });
+            } else {
+                mDelivered++;
+                mCallback.onBracketImageCaptured(file, step);
+            }
+            next();
+        }
+
+        /** A step's picture failed; the bracket goes on without it. */
+        void onFailed() {
+            mTaking = false;
+            mHandler.removeCallbacks(mStall);
+            next();
+        }
+
+        /** The camera stopped answering, so the bracket ends with what it has. */
+        private void onStalled() {
+            Log.w(TAG, "A bracket's picture never arrived");
+            mTaking = false;
+            end();
+        }
+
+        /** Takes no more pictures, puts back what the steps changed, and reports the end. */
+        private void end() {
+            if (mEnded) {
+                return;
+            }
+            mEnded = true;
+            mHandler.removeCallbacks(mShoot);
+            mHandler.removeCallbacks(mStall);
+            if (mKind == Bracket.Kind.FOCUS) {
+                setFocusDistance(mFocusDistance);
+            } else if (mBaseIso > 0) {
+                mCameraModule.setIso(mIso);
+                mCameraModule.setExposureTimeNanos(mExposureTimeNanos);
+            } else {
+                setExposureCompensation(mCompensation);
+            }
+            if (mBracketRun == this) {
+                mBracketRun = null;
+            }
+            reportIfDone();
+        }
+
+        /** Reports the end once every picture has been filed. */
+        private void reportIfDone() {
+            if (mEnded && mFiling == 0 && !mFinished) {
+                mFinished = true;
+                mCallback.onBracketFinished(mDelivered);
+            }
+        }
     }
 
     /** Ends a burst before it reaches its count. Pictures already being taken still arrive. */
@@ -2940,6 +3286,23 @@ public class CameraView extends FrameLayout {
         public void onPictureTaken(@NonNull File file) {
             holdDetections(AnalysisPacer.MAX_HOLD_MILLIS);
             releaseDetections();
+            if (getAspectRatio() == AspectRatio.RATIO_1_1
+                    && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
+                // Counted as filing, so the end waits for it, and handed over once square.
+                mFiling++;
+                SquareCrop.cropThen(file, getPictureQuality(), mHandler, () -> {
+                    mFiling--;
+                    deliverBurstPicture(file);
+                    reportIfDone();
+                });
+                return;
+            }
+            deliverBurstPicture(file);
+        }
+
+        /** Hands a burst's picture over in its final shape, filing it first where asked to. */
+        @MainThread
+        private void deliverBurstPicture(@NonNull File file) {
             if (!mFileInGallery) {
                 mDelivered++;
                 mListener.onBurstImageCaptured(file);
@@ -3274,12 +3637,16 @@ public class CameraView extends FrameLayout {
      * Every camera can from API 30. Before then some cannot, and one that cannot carries on
      * recording when asked to pause.
      *
-     * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
-     * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
-     * reduction, a level listener, a voice or a pitch. While one of those records this is false,
-     * and {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false.
-     * While nothing records, this answers for a recording started with the settings as they
-     * stand.</p>
+     * <p>A time-lapse, which has no sound, pauses from API 24 where {@link
+     * #isFrameEffectSupported()} is true, since its frames are drawn through GL there. Elsewhere
+     * the camera writes it straight to the recorder, and it pauses from API 30, as any recording
+     * does.</p>
+     *
+     * <p>On some cameras a recording whose sound takes a gain, a mute, wind reduction, a level
+     * listener, a voice or a pitch doesn't pause. While one of those records this is false, and
+     * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
+     * a recording runs this answers for it, and while nothing records, for a recording started
+     * with the settings as they stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {
@@ -5765,7 +6132,7 @@ public class CameraView extends FrameLayout {
     public void setLevelEnabled(boolean enabled) {
         mLevelEnabled = enabled;
         if (mLevel != null) {
-            mLevel.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            mLevel.setShown(enabled);
         }
     }
 
@@ -7971,6 +8338,41 @@ public class CameraView extends FrameLayout {
     @NonNull
     public List<ZoomPreset> getZoomPresets() {
         return ZoomPreset.of(mCameraModule.getZoomPresets(), Locale.getDefault());
+    }
+
+    /**
+     * The physical lenses behind the open camera, such as its ultra-wide, main and telephoto,
+     * widest first, for {@link #setLens}. Empty where there is no choice: a camera with one lens,
+     * one before Android 9, or the old camera API. They belong to the camera in use, so read them
+     * again after switching.
+     */
+    @MainThread
+    @NonNull
+    public List<CameraLens> getLenses() {
+        return mCameraModule.getLenses();
+    }
+
+    /**
+     * Draws the preview, pictures and recordings from one lens, or with null, the default, lets the
+     * camera switch lenses as it zooms. A lens picked stays put: the zoom is held at its
+     * {@link CameraLens#getZoomRatio()}, and {@link #isZoomSupported()} says false meanwhile.
+     *
+     * <p>Picking one reconfigures the camera. A lens of the other camera is kept, and applies when
+     * that camera is in use again; meanwhile this camera behaves as with null.</p>
+     */
+    @MainThread
+    public void setLens(@Nullable CameraLens lens) {
+        if (postedToMainThread("setLens", () -> setLens(lens))) {
+            return;
+        }
+        mCameraModule.setLens(lens);
+    }
+
+    /** The lens picked, whether or not it is the camera in use's, or null. */
+    @MainThread
+    @Nullable
+    public CameraLens getLens() {
+        return mCameraModule.getLens();
     }
 
     /**

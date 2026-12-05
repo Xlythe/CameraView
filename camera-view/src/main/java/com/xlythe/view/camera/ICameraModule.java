@@ -171,6 +171,9 @@ public abstract class ICameraModule {
      * See {@link CameraView.ProcessingLevel}.
      */
     private volatile CameraView.ProcessingLevel mSharpening = CameraView.ProcessingLevel.AUTO;
+    /** The lens picked, or null for the camera to switch lenses as it zooms. Guarded by this. */
+    @Nullable
+    private CameraLens mLens;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /**
@@ -2620,6 +2623,37 @@ public abstract class ICameraModule {
     public abstract float[] getZoomPresets();
 
     /**
+     * The physical lenses behind the open camera, widest first, or none where there is no choice:
+     * a camera with one lens, or a backend that cannot pick one.
+     */
+    @NonNull
+    public List<CameraLens> getLenses() {
+        return Collections.emptyList();
+    }
+
+    /**
+     * Picks the lens every stream comes from, or null for the camera to switch lenses as it zooms.
+     * A lens of another camera is kept, and applies once that camera is open again. Backends that
+     * apply it override this to reconfigure.
+     */
+    public synchronized void setLens(@Nullable CameraLens lens) {
+        mLens = lens;
+    }
+
+    /** The lens picked, whether or not it is the open camera's, or null. */
+    @Nullable
+    public synchronized CameraLens getLens() {
+        return mLens;
+    }
+
+    /** The lens picked, where it is one of the open camera's, which is when it applies. */
+    @Nullable
+    protected final CameraLens activeLens() {
+        CameraLens lens = getLens();
+        return lens != null && getLenses().contains(lens) ? lens : null;
+    }
+
+    /**
      * Zooms to a position in the camera's range, from 0 to {@link #getMaxZoomLevel}.
      *
      * <p>Worked out from the ratio here rather than by each backend, so that a level is the same
@@ -3637,6 +3671,23 @@ public abstract class ICameraModule {
     }
 
     /**
+     * The ISO the camera's own metering last chose, or 0 before it has or where the backend
+     * cannot say, which a bracket steps its exposure from.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMeteredIso() {
+        return 0;
+    }
+
+    /** The exposure time the camera's own metering last chose, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMeteredExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
      * Hands what the camera reports of a frame to the view's readings listener, at most four times
      * a second and only when something changed. Called on the main thread.
      */
@@ -4181,6 +4232,8 @@ public abstract class ICameraModule {
     public float outputRatio() {
         switch (mAspectRatio) {
             case RATIO_4_3:
+            case RATIO_1_1:
+                // A square is cropped from a 4:3 picture.
                 return 4f / 3;
             case RATIO_16_9:
                 return 16f / 9;
