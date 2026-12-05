@@ -120,7 +120,7 @@ import com.xlythe.compose.camera.ProcessingLevel
 import com.xlythe.compose.camera.StabilizationMode
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
-import com.xlythe.compose.camera.VideoController
+import com.xlythe.compose.camera.rememberVideoController
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.sample.camera.ui.theme.CameraViewTheme
 import kotlinx.coroutines.launch
@@ -812,7 +812,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 fun StreamDemoScreen() {
     val context = LocalContext.current
     val cameraController = rememberCameraController()
-    val videoController = remember { mutableStateOf<VideoController?>(null) }
+    val videoController = rememberVideoController()
     var videoStream by remember { mutableStateOf<VideoStream?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -823,9 +823,9 @@ fun StreamDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
 
-    LaunchedEffect(videoController.value, videoStream) {
-        if (videoStream != null && videoController.value != null) {
-            videoController.value?.play()
+    LaunchedEffect(videoStream) {
+        if (videoStream != null) {
+            videoController.play()
         }
     }
 
@@ -851,12 +851,19 @@ fun StreamDemoScreen() {
                 )
             }
 
-            // PIP Secondary Live Stream
+            // PIP Secondary Live Stream, paused and played again with a tap.
             Card(
                 modifier = Modifier
                     .size(width = 180.dp, height = 120.dp)
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
+                    .padding(16.dp)
+                    .clickable {
+                        if (videoController.isPlaying) {
+                            videoController.pause()
+                        } else {
+                            videoController.play()
+                        }
+                    },
                 shape = RoundedCornerShape(12.dp),
                 elevation = CardDefaults.cardElevation(8.dp)
             ) {
