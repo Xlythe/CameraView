@@ -25,6 +25,11 @@ public final class MediaTestFiles {
         JpegXl.setCodecForTesting(OldFakeJxlCodec.class);
     }
 
+    /** Stands in a fake for an add-on that renders a camera profile's look. */
+    public static void useLookFakeJpegXl() {
+        JpegXl.setCodecForTesting(LookFakeJxlCodec.class);
+    }
+
     /** Stands in a fake for an add-on that develops linear raws but doesn't demosaic. */
     public static void useLinearOnlyFakeJpegXl() {
         JpegXl.setCodecForTesting(LinearOnlyFakeJxlCodec.class);

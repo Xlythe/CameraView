@@ -34,6 +34,8 @@ import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
+import com.xlythe.view.camera.HeifPictures;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -52,6 +54,7 @@ import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -425,9 +428,12 @@ class PictureSession extends PreviewSession {
         }
     }
 
-    /** Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. */
+    /**
+     * Whether a flash picture may run auto-exposure's metering, with its pre-flash, first. Not
+     * under the app's own exposure, which turns auto-exposure, and its metering, off.
+     */
     protected boolean metersForFlash() {
-        return true;
+        return getModule().manualExposure(0) == null;
     }
 
     /**
@@ -615,10 +621,12 @@ class PictureSession extends PreviewSession {
         try {
             CaptureRequest.Builder builder = newStillRequest(device, fromBuffer);
             if (burst) {
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
             } else {
                 applyStillAeMode(builder);
             }
+            // A burst keeps to the preview's frame time; a single picture takes as long as asked.
+            applyManualExposure(builder, burst ? PREVIEW_FRAME_NANOS : 0);
             if (targets.mJpeg) {
                 builder.addTarget(mPictureSurface.getSurface());
             }
@@ -720,6 +728,8 @@ class PictureSession extends PreviewSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
+        applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;
         if (Build.VERSION.SDK_INT >= 31 && mPictureSurface.isMaximumResolution()) {
@@ -729,12 +739,22 @@ class PictureSession extends PreviewSession {
             cropRegion = toMaximumResolution(cropRegion);
         }
         if (metering != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{metering});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{metering});
+        }
+        MeteringRectangle[] exposure = getModule().meteringRegions(mMeteringRectangle);
+        if (exposure != null && Build.VERSION.SDK_INT >= 31
+                && mPictureSurface.isMaximumResolution()) {
+            exposure = toMaximumResolution(exposure);
+        }
+        if (exposure != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, exposure);
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
-        builder.set(CaptureRequest.JPEG_QUALITY, (byte) getPictureQuality());
+        applyProcessing(builder);
+        // The camera compresses its own HEIC at this quality too.
+        builder.set(CaptureRequest.JPEG_QUALITY, (byte) (mPictureSurface.isHeic()
+                ? getPictureQuality() : getModule().stillJpegQuality()));
         if (Build.VERSION.SDK_INT >= 26 && isZeroShutterLagSupported()) {
             // Set either way, since some still templates turn it on themselves. A RAW frame
             // taken from the buffer carries that frame's timestamp, and so does its result,
@@ -755,6 +775,20 @@ class PictureSession extends PreviewSession {
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
         applyAeMode(builder, false /* withFlashStrategy */);
+    }
+
+    /**
+     * Sets up a still request for a picture of a burst: the burst's auto-exposure mode, and the
+     * preview's intent rather than a still's. A camera may take a still from its zero-shutter-lag
+     * buffer though the request turns that off, as a Pixel 6 Pro does once a burst is under way.
+     * There it hands a picture a frame an earlier one already took, and that picture never
+     * arrives. The buffer is for still captures only, so a picture asked for with the preview's
+     * intent is a frame captured after it was asked for.
+     */
+    private void applyBurstSettings(@NonNull CaptureRequest.Builder builder) {
+        applyBurstAeMode(builder);
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
     }
 
     /**
@@ -852,6 +886,13 @@ class PictureSession extends PreviewSession {
                     }
 
                     @Override
+                    public void onCaptureCompleted(@NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request,
+                            @NonNull TotalCaptureResult result) {
+                        onPictureExposed(request, result);
+                    }
+
+                    @Override
                     public void onCaptureFailed(@NonNull CameraCaptureSession session,
                             @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
                         if (!failure.wasImageCaptured()) {
@@ -901,13 +942,15 @@ class PictureSession extends PreviewSession {
          * cannot be read out in that mode, and the readout holds it up anyway.
          *
          * <p>Never from the zero-shutter-lag buffer: pictures asked for back to back could be
-         * handed the same buffered frame, or frames from before the burst began.</p>
+         * handed the same buffered frame, or frames from before the burst began. See
+         * {@link #applyBurstSettings}.</p>
          */
         private void requestFrame(@NonNull File file) {
             mPictureSurface.expectBurstPicture(file, burstExifParameters());
             try {
                 CaptureRequest.Builder builder = newStillRequest(mDevice, false /* fromBuffer */);
-                applyBurstAeMode(builder);
+                applyBurstSettings(builder);
+                applyManualExposure(builder, PREVIEW_FRAME_NANOS);
                 builder.addTarget(mPictureSurface.getSurface());
                 if (!mPictureSurface.isMaximumResolution()) {
                     builder.addTarget(getPreviewSurface().getSurface());
@@ -944,8 +987,21 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
+            drawn.noteExposure();
             captureStill(mDevice, mSession, new Targets(drawn, picture, null /* shutter */),
                     false /* fromBuffer */, false /* metered */, true /* burst */);
+        }
+
+        /**
+         * Tells the module how a burst picture was exposed, so its motion over the exposure can be
+         * picked out once it is written.
+         */
+        private void onPictureExposed(@NonNull CaptureRequest request,
+                @NonNull TotalCaptureResult result) {
+            Object tag = request.getTag();
+            if (tag instanceof File) {
+                noteBurstExposure((File) tag, result);
+            }
         }
 
         /** A picture of the camera's own frames that the camera dropped. */
@@ -1147,6 +1203,21 @@ class PictureSession extends PreviewSession {
         return drawn;
     }
 
+    /**
+     * Tells the module how a burst picture was exposed, from its frame's capture result, so its
+     * motion over the exposure can be picked out once it is written.
+     */
+    @AnyThread
+    private void noteBurstExposure(@NonNull File file, @NonNull CaptureResult result) {
+        Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (timestamp == null || exposure == null) {
+            return;
+        }
+        Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+        getModule().onPictureExposed(file, timestamp, exposure, skew == null ? 0 : skew);
+    }
+
     /** Gives up the drawn picture on its way, if there is one. */
     private void abandonDrawnPicture(@NonNull CameraError error) {
         DrawnPicture drawn = mDrawnPicture;
@@ -1195,6 +1266,12 @@ class PictureSession extends PreviewSession {
         /** Whether the picture has gone to its writer or been given up. */
         private boolean mFinished;
 
+        /**
+         * Whether the module hears how the frame was exposed, for a burst picture's motion over
+         * its exposure.
+         */
+        private boolean mNotesExposure;
+
         DrawnPicture(@NonNull FrameRenderThread effect, @NonNull Surface input,
                 @NonNull SafeCloseImageReader reader, @NonNull File file,
                 @NonNull ExifCaptureParameters exifParameters, @NonNull PendingPicture picture) {
@@ -1239,10 +1316,19 @@ class PictureSession extends PreviewSession {
             saveWhenReady();
         }
 
+        /** Has the module hear how the frame was exposed, as a burst picture's is. */
+        @MainThread
+        void noteExposure() {
+            mNotesExposure = true;
+        }
+
         @MainThread
         void onCaptureCompleted(@NonNull TotalCaptureResult result) {
             mResult = result;
             mCaptured = true;
+            if (mNotesExposure) {
+                noteBurstExposure(mFile, result);
+            }
             saveWhenReady();
         }
 
@@ -1280,7 +1366,8 @@ class PictureSession extends PreviewSession {
             // Read now rather than on the writer's thread, because the camera can close before
             // the writer runs and the fix it was following goes with it.
             Location location = getModule().getLocation();
-            new DrawnImageSaver(getContext(), location, bitmap, file, getPictureQuality(),
+            new DrawnImageSaver(getContext(), location, bitmap, file,
+                    getModule().stillJpegQuality(),
                     mExifParameters) {
                 @UiThread
                 @Override
@@ -1349,6 +1436,20 @@ class PictureSession extends PreviewSession {
             return DrawnPictures.write(mContext, mBitmap, mFile, mQuality, mExifParameters,
                     mLocation);
         }
+    }
+
+    /** Metering regions moved onto the unbinned sensor, leaving out any that cannot be. */
+    @RequiresApi(31)
+    @NonNull
+    private MeteringRectangle[] toMaximumResolution(@NonNull MeteringRectangle[] regions) {
+        List<MeteringRectangle> converted = new ArrayList<>();
+        for (MeteringRectangle region : regions) {
+            MeteringRectangle maximum = toMaximumResolution(region);
+            if (maximum != null) {
+                converted.add(maximum);
+            }
+        }
+        return converted.toArray(new MeteringRectangle[0]);
     }
 
     /**
@@ -1461,19 +1562,15 @@ class PictureSession extends PreviewSession {
             }
 
             try {
-                Exif exif = new Exif(mFile);
-                exif.attachTimestamp();
-                exif.attachCaptureDevice(mContext);
-                exif.attachThumbnail();
-                mExifParameters.applyTo(exif);
-                exif.rotate(mOrientation);
-                if (mIsReversed) {
-                    exif.flipHorizontally();
+                if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
+                    // The camera's own HEIC, tagged as its JPEG would be. A HEIF's thumbnail is
+                    // an item of its own, which the camera writes or not.
+                    HeifPictures.editExif(mFile, exif -> tag(exif, false /* thumbnail */));
+                } else {
+                    Exif exif = new Exif(mFile);
+                    tag(exif, true /* thumbnail */);
+                    exif.save();
                 }
-                if (mLocation != null) {
-                    exif.attachLocation(mLocation);
-                }
-                exif.save();
             } catch (ExifNoRoomException e) {
                 // The picture keeps everything else, and is never failed over its metadata.
                 Log.w(TAG, "Saved the picture without some of its Exif tags", e);
@@ -1484,11 +1581,29 @@ class PictureSession extends PreviewSession {
             return true;
         }
 
+        /** Adds what the camera's own Exif leaves out. */
+        private void tag(@NonNull Exif exif, boolean thumbnail) {
+            exif.attachTimestamp();
+            exif.attachCaptureDevice(mContext);
+            if (thumbnail) {
+                exif.attachThumbnail();
+            }
+            mExifParameters.applyTo(exif);
+            exif.rotate(mOrientation);
+            if (mIsReversed) {
+                exif.flipHorizontally();
+            }
+            if (mLocation != null) {
+                exif.attachLocation(mLocation);
+            }
+        }
+
         @Nullable
         private static byte[] toByteArray(Image image) {
             byte[] data = null;
             if (image.getFormat() == ImageFormat.JPEG
-                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)) {
+                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)
+                    || (Build.VERSION.SDK_INT >= 29 && image.getFormat() == ImageFormat.HEIC)) {
                 Image.Plane[] planes = image.getPlanes();
                 ByteBuffer buffer = planes[0].getBuffer();
                 data = new byte[buffer.capacity()];
@@ -1713,7 +1828,10 @@ class PictureSession extends PreviewSession {
         @Nullable
         private Runnable mOnBurstFrame;
 
-        /** What {@link #mImageReader} was made for: JPEG, or JPEG_R for Ultra HDR. */
+        /**
+         * What {@link #mImageReader} was made for: JPEG, JPEG_R for Ultra HDR, or the camera's
+         * own HEIC for HEIF.
+         */
         private int mImageFormat = IMAGE_FORMAT_DEFAULT;
 
         /**
@@ -1759,8 +1877,9 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * JPEG_R where Ultra HDR is asked for and this camera writes it. Asked again each time,
-         * because a lens or colour space that changed since the request may not support it.
+         * JPEG_R where Ultra HDR is asked for and this camera writes it, and HEIC where HEIF is
+         * and this camera writes its own. Asked again each time, because a lens or colour space
+         * that changed since the request may not support it.
          */
         private int chooseImageFormat(boolean ultraHdrAllowed) {
             if (ultraHdrAllowed && Build.VERSION.SDK_INT >= 34
@@ -1768,7 +1887,15 @@ class PictureSession extends PreviewSession {
                     && mCameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)) {
                 return ImageFormat.JPEG_R;
             }
+            if (Build.VERSION.SDK_INT >= 29 && mCameraView.writesOwnHeic()) {
+                return ImageFormat.HEIC;
+            }
             return getImageFormat(getQuality());
+        }
+
+        /** Whether the reader takes the camera's own HEIC. */
+        boolean isHeic() {
+            return Build.VERSION.SDK_INT >= 29 && mImageFormat == ImageFormat.HEIC;
         }
 
         void initializePicture(File file, ExifCaptureParameters exifParameters,

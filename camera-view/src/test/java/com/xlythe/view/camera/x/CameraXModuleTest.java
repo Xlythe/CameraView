@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
+import android.media.MediaFormat;
 import android.util.Size;
 import android.view.Surface;
 
@@ -30,6 +31,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.video.Quality;
+import androidx.camera.video.Recorder;
 import androidx.exifinterface.media.ExifInterface;
 
 import androidx.annotation.NonNull;
@@ -954,5 +956,33 @@ public final class CameraXModuleTest {
         known.setScale(0.36f, 0.36f);
         assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), new Matrix(), known));
         assertNull(CameraXMath.cropInAnotherBuffer(new Rect(0, 0, 100, 100), known, new Matrix()));
+    }
+
+    /**
+     * A recording's sound is AAC wherever CameraX lists an AAC encoder, rather than whatever the
+     * camera's recording profile names, which CameraX would otherwise take.
+     */
+    @Test
+    public void recordingsAskForAacSoundWhereTheDeviceEncodesIt() {
+        FakeCameraXHost.forgetEncoders();
+        FakeCameraXHost.addAacEncoder();
+        try {
+            assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+                    CameraXModule.newRecorderBuilder().build().getAudioMimeType());
+        } finally {
+            FakeCameraXHost.forgetEncoders();
+        }
+    }
+
+    /**
+     * Where CameraX lists no AAC encoder, the sound stays CameraX's choice, as a plain recorder's
+     * is: CameraX refuses to bind a recorder that asks for a type it cannot encode.
+     */
+    @Test
+    public void withoutAnAacEncoderTheSoundIsCameraXsChoice() {
+        FakeCameraXHost.forgetEncoders();
+
+        assertEquals(new Recorder.Builder().build().getAudioMimeType(),
+                CameraXModule.newRecorderBuilder().build().getAudioMimeType());
     }
 }

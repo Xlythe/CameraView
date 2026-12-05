@@ -6,6 +6,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.graphics.ColorSpace;
@@ -13,13 +17,17 @@ import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.FakeImage;
 import android.media.ImageReader;
+import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
@@ -28,8 +36,11 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.extensions.ExtensionMode;
+import androidx.camera.video.Recording;
 
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
@@ -44,6 +55,8 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.MotionRecorderAccess;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
@@ -58,22 +71,28 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
+import java.util.function.Predicate;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 
 
@@ -146,6 +165,38 @@ public class CameraXHarnessTest {
                     CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES,
                     displayP3ForJpeg());
         }
+        // Only the back camera lists processing levels and OIS, for exerciseProcessing.
+        int[] everyLevel = {CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+                CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+                CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY};
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, everyLevel);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, everyLevel);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                new int[] {CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON});
+        // The back camera exposes by hand, for exerciseLongExposure.
+        int[] capabilities = application.getSystemService(CameraManager.class)
+                .getCameraCharacteristics(FakeCamera2.BACK_ID)
+                .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        int[] manual = capabilities == null ? new int[1]
+                : Arrays.copyOf(capabilities, capabilities.length + 1);
+        manual[manual.length - 1] = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, manual);
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE, new Range<>(50, 3200));
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE,
+                new Range<>(100_000L, TimeUnit.SECONDS.toNanos(30)));
+        // And balances white for presets, for exerciseWhiteBalanceWithManualExposure.
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, new int[] {
+                        CameraMetadata.CONTROL_AWB_MODE_AUTO,
+                        CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+                        CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT});
         CameraXModule module = new CameraXModule(host.getCameraView());
         try {
             // The scale is fixed, so it answers before anything is bound.
@@ -169,8 +220,9 @@ public class CameraXHarnessTest {
             // throwing, which publishSnapshot used to do from inside a callback.
             assertTrue(module.isDynamicRangeSupported(CameraView.DynamicRange.SDR));
             assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
-            assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
-            assertFalse(module.isExtensionSupported(CameraView.Extension.BOKEH));
+            assertTrue(module.isPhotoModeSupported(CameraView.PhotoMode.NONE));
+            assertTrue("the library blurs the background itself where the camera cannot",
+                    module.isPhotoModeSupported(CameraView.PhotoMode.BACKGROUND_BLUR));
             exerciseSlowMotionRefusal(module, host);
 
             // Pausing is a flag on this backend, for the reason recorded on pause().
@@ -191,6 +243,7 @@ public class CameraXHarnessTest {
             exerciseControls(module);
             exerciseQueries(module);
             exerciseFrameEffectFallback(module);
+            exercisePhotoMode(module);
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
             exerciseFrameStreamThroughAnalysis(module);
@@ -200,10 +253,14 @@ public class CameraXHarnessTest {
             exerciseBurst(module);
             exerciseLensToggle(module);
             exercisePausedOperations(module);
+            exerciseRecordingPause(module);
 
             exerciseResize(module, host);
             exerciseExposureAcrossARebind(module);
+            exerciseProcessing(module);
             exerciseExposureLock(module);
+            exerciseLongExposure(module);
+            exerciseWhiteBalanceWithManualExposure(module);
             exerciseSubjectArea(module);
             exerciseColorSpace(module);
             exerciseCloseDuringAPicture(module, host);
@@ -220,6 +277,34 @@ public class CameraXHarnessTest {
         }
         exerciseLateRecordingEnd(module, host);
         FakeCameraXHost.shutDownCameraX();
+    }
+
+    /**
+     * Where the device lists an AAC encoder, the recorders CameraX is given ask for AAC sound,
+     * and CameraX binds them: the camera opens, and the query whether a still can be taken beside
+     * a recording binds a recorder that asks for AAC too.
+     */
+    @Test
+    public void aRecorderThatAsksForAacBindsWhereTheDeviceEncodesIt() throws Exception {
+        FakeCameraXHost.shutDownCameraX();
+        FakeCameraXHost host = new FakeCameraXHost();
+        FakeCameraXHost.addAacEncoder();
+        CameraXModule module = new CameraXModule(host.getCameraView());
+        try {
+            assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC,
+                    CameraXModule.newRecorderBuilder().build().getAudioMimeType());
+            module.open();
+            assertTrue("CameraX should bind against the shadowed camera service",
+                    FakeCameraXHost.awaitBind(module));
+            assertTrue("the fake camera can hold a preview, a recording and a still",
+                    module.isSnapshotWhileRecordingSupported());
+        } finally {
+            module.close();
+            FakeCameraXHost.idle();
+            host.release();
+            FakeCameraXHost.forgetEncoders();
+            FakeCameraXHost.shutDownCameraX();
+        }
     }
 
     /**
@@ -388,6 +473,68 @@ public class CameraXHarnessTest {
     }
 
     /**
+     * Pausing reaches CameraX's recording, once each way however often it is asked, and with no
+     * recording there is nothing to pause. No recording can start here (see the class comment),
+     * so a stand-in takes the place of CameraX's. The camera's motion leaves the pause out as
+     * CameraX's Recorder leaves out its frames: all of it.
+     */
+    private static void exerciseRecordingPause(CameraXModule module) {
+        assertTrue("CameraX pauses on every API level it runs on",
+                module.isRecordingPauseSupported());
+        module.pauseRecording();
+        assertFalse("nothing is recording to pause", module.isRecordingPaused());
+
+        Recording recording = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", recording);
+        MotionRecorderAccess.startRecordingMotion(module);
+        try {
+            long before = SystemClock.elapsedRealtimeNanos();
+            MotionRecorderAccess.read(module, before);
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10));
+            long paused = SystemClock.elapsedRealtimeNanos();
+            module.pauseRecording();
+            module.pauseRecording();
+            verify(recording, times(1)).pause();
+            assertTrue(module.isRecordingPaused());
+            ShadowSystemClock.advanceBy(Duration.ofMillis(200));
+            MotionRecorderAccess.read(module, paused + 100_000_000L);
+
+            long resumed = SystemClock.elapsedRealtimeNanos();
+            module.resumeRecording();
+            module.resumeRecording();
+            verify(recording, times(1)).resume();
+            assertFalse(module.isRecordingPaused());
+            MotionRecorderAccess.read(module, resumed + 50_000_000L);
+            assertArrayEquals(new long[] {before, paused + 50_000_000L},
+                    MotionRecorderAccess.takeReadingTimes(module));
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertFalse(module.isRecording());
+
+        // A time-lapse doesn't pause. The next recording's speed answers until one runs, and then
+        // the speed the running one started at.
+        module.setTimeLapseSpeed(10);
+        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        module.setTimeLapseSpeed(1);
+        Recording timeLapse = mock(Recording.class);
+        ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
+        ReflectionHelpers.setField(module, "mTimeLapse", new TimeLapse(10, 30));
+        try {
+            assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+            module.pauseRecording();
+            verify(timeLapse, never()).pause();
+            assertFalse(module.isRecordingPaused());
+        } finally {
+            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.setField(module, "mTimeLapse", null);
+            ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
+        }
+        assertTrue(module.isRecordingPauseSupported());
+    }
+
+    /**
      * A resize leaves the preview's buffers at the resolution CameraX asked for, rather than the
      * view's size TextureView resets them to. CameraX reads that size when it configures the
      * session, so a resize as the camera opens would otherwise decide the preview stream's size.
@@ -492,6 +639,12 @@ public class CameraXHarnessTest {
 
         // HDR is refused for the same reason, leaving the range at SDR.
         module.setDynamicRange(CameraView.DynamicRange.HDR);
+        FakeCameraXHost.idle();
+        assertEquals(CameraView.DynamicRange.SDR, module.getDynamicRange());
+
+        // Log is never offered here: CameraX's effects hand the library SDR frames.
+        assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+        module.setDynamicRange(CameraView.DynamicRange.LOG);
         FakeCameraXHost.idle();
         assertEquals(CameraView.DynamicRange.SDR, module.getDynamicRange());
 
@@ -852,6 +1005,56 @@ public class CameraXHarnessTest {
         assertNull("nor a texture provider", module.getCameraTextureProvider());
     }
 
+    /**
+     * While a photo mode is on the still is a JPEG with the flash off, and the camera's own mode
+     * is named to CameraX as its extension. The view is not open, so the library's blur does not
+     * start, and nothing here needs GL. The library's night is on as the camera's would be.
+     */
+    private static void exercisePhotoMode(CameraXModule module) throws Exception {
+        assertEquals(ExtensionMode.BOKEH,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.BACKGROUND_BLUR));
+        assertEquals(ExtensionMode.HDR, CameraXModule.toExtensionMode(CameraView.PhotoMode.HDR));
+        assertEquals(ExtensionMode.NIGHT,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.NIGHT));
+        assertEquals(ExtensionMode.FACE_RETOUCH,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.FACE_RETOUCH));
+        assertEquals(ExtensionMode.AUTO, CameraXModule.toExtensionMode(CameraView.PhotoMode.AUTO));
+        assertEquals(ExtensionMode.NONE, CameraXModule.toExtensionMode(CameraView.PhotoMode.NONE));
+
+        module.setFlash(CameraView.Flash.ON);
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        assertTrue("a new mode rebinds", FakeCameraXHost.awaitBind(module));
+        assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
+        assertTrue(module.isPictureFormatSupported(CameraView.PictureFormat.JPEG));
+
+        // The fake camera has no modes of its own, so each is the library's, on any lens.
+        for (int photoMode = CameraView.PhotoMode.NONE; photoMode <= CameraView.PhotoMode.AUTO;
+                photoMode++) {
+            assertTrue("mode " + photoMode, module.isPhotoModeSupported(photoMode));
+        }
+        module.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        assertTrue("the library's night rebinds too", FakeCameraXHost.awaitBind(module));
+        assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
+
+        module.setPhotoMode(CameraView.PhotoMode.NONE);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals("the flash is back once the mode is off",
+                ImageCapture.FLASH_MODE_ON, boundImageCapture(module).getFlashMode());
+        module.setFlash(CameraView.Flash.AUTO);
+        FakeCameraXHost.idle();
+    }
+
+    /** The still use case the module last bound, which it keeps private. */
+    private static ImageCapture boundImageCapture(CameraXModule module) throws Exception {
+        Field field = CameraXModule.class.getDeclaredField("mImageCapture");
+        field.setAccessible(true);
+        ImageCapture imageCapture = (ImageCapture) field.get(module);
+        assertNotNull("expected a still use case", imageCapture);
+        return imageCapture;
+    }
+
     /** Toggling is the shorthand an app's flip button calls, and it has to rebind. */
     private static void exerciseLensToggle(CameraXModule module) {
         boolean wasFront = module.isUsingFrontFacingCamera();
@@ -924,6 +1127,61 @@ public class CameraXHarnessTest {
     }
 
     /**
+     * Noise reduction, sharpening and a picked optical stabilization reach the repeating request
+     * through Camera2 interop, on the back camera, which lists them. A level it lacks is refused
+     * while it is open, and AUTO asks for nothing again.
+     */
+    private static void exerciseProcessing(CameraXModule module) throws Exception {
+        assertFalse("exerciseExposureAcrossARebind leaves the back camera",
+                module.isUsingFrontFacingCamera());
+        assertTrue("the back camera lists every level", FakeCameraXHost.await(() ->
+                module.getSupportedNoiseReductions().size() == 4));
+        assertEquals(EnumSet.allOf(CameraView.ProcessingLevel.class),
+                module.getSupportedSharpenings());
+        assertTrue(module.getSupportedStabilizationModes()
+                .contains(CameraView.StabilizationMode.OPTICAL));
+
+        module.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        module.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+        module.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        CaptureRequest request = awaitRepeating(r -> Integer.valueOf(
+                CaptureRequest.NOISE_REDUCTION_MODE_OFF).equals(
+                r.get(CaptureRequest.NOISE_REDUCTION_MODE)));
+        assertNotNull("the noise reduction never reached the camera", request);
+        assertEquals(Integer.valueOf(CaptureRequest.EDGE_MODE_HIGH_QUALITY),
+                request.get(CaptureRequest.EDGE_MODE));
+        assertEquals(Integer.valueOf(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON),
+                request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE));
+        assertTrue(module.isStabilizationEnabled());
+
+        module.setNoiseReduction(CameraView.ProcessingLevel.AUTO);
+        module.setSharpening(CameraView.ProcessingLevel.AUTO);
+        module.setStabilizationEnabled(false);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        request = awaitRepeating(r -> r.get(CaptureRequest.NOISE_REDUCTION_MODE) == null);
+        assertNotNull("AUTO should leave CameraX's own noise reduction", request);
+        assertNull(request.get(CaptureRequest.EDGE_MODE));
+        assertNull(request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE));
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+    }
+
+    /** The latest repeating request once one matches, or null if none does within a while. */
+    @Nullable
+    private static CaptureRequest awaitRepeating(
+            Predicate<CaptureRequest> matches) throws InterruptedException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (!requests.isEmpty() && matches.test(requests.get(requests.size() - 1))) {
+                return requests.get(requests.size() - 1);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Holding exposure and white balance reaches every repeating request, through Camera2
      * interop, survives a rebind, and lets go again.
      */
@@ -961,11 +1219,14 @@ public class CameraXHarnessTest {
     private static void exerciseExposureLock(CameraXModule module) throws Exception {
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
+        // A bound camera has a moment to settle before a hold keeps what it reached.
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(2));
         assertEquals("held", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
         module.setQuality(module.getQuality() == CameraView.Quality.LOW
                 ? CameraView.Quality.HIGH : CameraView.Quality.LOW);
         assertTrue(FakeCameraXHost.awaitBind(module));
-        assertEquals("held across a rebind", Boolean.TRUE, awaitLock(module, Boolean.TRUE));
+        assertEquals("held across a rebind of the same lens, without settling again",
+                Boolean.TRUE, awaitLock(module, Boolean.TRUE));
         module.setExposureLocked(false);
         assertFalse(module.isExposureLocked());
         assertEquals("let go", Boolean.FALSE, awaitLock(module, Boolean.FALSE));
@@ -1094,6 +1355,117 @@ public class CameraXHarnessTest {
         return seen;
     }
 
+    /**
+     * A manual exposure longer than a preview frame: the camera's whole range is offered, the
+     * preview is held to a fifteenth of a second with the ISO making up the light, and a picture
+     * would take the whole exposure through options of its own.
+     */
+    private static void exerciseLongExposure(CameraXModule module) throws Exception {
+        assertFalse("starts on the back camera", module.isUsingFrontFacingCamera());
+        assertTrue(module.isManualExposureSupported());
+        assertEquals("a picture may take the camera's longest", TimeUnit.SECONDS.toNanos(30),
+                module.getMaxExposureTimeNanos());
+
+        long fifth = TimeUnit.MILLISECONDS.toNanos(200);
+        module.setIso(100);
+        module.setExposureTimeNanos(fifth);
+        Long previewTime = null;
+        Integer previewIso = null;
+        for (int attempt = 0; attempt < 100 && !Long.valueOf(66_666_667L).equals(previewTime);
+                attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (!requests.isEmpty()) {
+                CaptureRequest last = requests.get(requests.size() - 1);
+                previewTime = last.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                previewIso = last.get(CaptureRequest.SENSOR_SENSITIVITY);
+            }
+        }
+        assertEquals("the preview is held to a fifteenth", Long.valueOf(66_666_667L), previewTime);
+        assertEquals("and makes up the light with ISO", Integer.valueOf(300), previewIso);
+        assertNotNull("a picture takes options of its own", module.longStillExposure());
+        assertEquals(fifth, module.longStillExposure().exposureTimeNanos);
+        assertEquals(100, module.longStillExposure().iso);
+
+        module.setExposureTimeNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        assertNull("a picture within a preview frame takes the preview's",
+                module.longStillExposure());
+        module.setIso(0);
+        module.setExposureTimeNanos(0);
+        settle();
+    }
+
+    /**
+     * A white balance and a manual exposure reach the camera together, since CameraX takes one
+     * set of options for every request of a bind: neither drops the other. A long picture's own
+     * options keep the white balance and the lock, and a white balance changed while one is
+     * taken keeps the picture's exposure until it settles.
+     */
+    private static void exerciseWhiteBalanceWithManualExposure(CameraXModule module)
+            throws Exception {
+        module.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+        module.setExposureLocked(true);
+        module.setIso(100);
+        module.setExposureTimeNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        CaptureRequest preview = awaitRequest(request ->
+                Integer.valueOf(100).equals(request.get(CaptureRequest.SENSOR_SENSITIVITY))
+                        && Integer.valueOf(CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT)
+                                .equals(request.get(CaptureRequest.CONTROL_AWB_MODE)));
+        assertEquals("the exposure", Long.valueOf(TimeUnit.MILLISECONDS.toNanos(10)),
+                preview.get(CaptureRequest.SENSOR_EXPOSURE_TIME));
+        assertEquals("beside the white balance", Integer.valueOf(
+                        CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
+                preview.get(CaptureRequest.CONTROL_AWB_MODE));
+        assertEquals("and the lock", Boolean.TRUE, preview.get(CaptureRequest.CONTROL_AE_LOCK));
+
+        // A long picture's options, as takePicture swaps them in while it waits for its frame.
+        long fifth = TimeUnit.MILLISECONDS.toNanos(200);
+        module.setExposureTimeNanos(fifth);
+        ReflectionHelpers.setField(module, "mLongExposureApplied", true);
+        module.setWhiteBalance(CameraView.WhiteBalance.DAYLIGHT);
+        CaptureRequest picture = awaitRequest(request ->
+                Integer.valueOf(CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT)
+                        .equals(request.get(CaptureRequest.CONTROL_AWB_MODE)));
+        assertEquals("a white balance changed mid-picture keeps the picture's exposure",
+                Long.valueOf(fifth), picture.get(CaptureRequest.SENSOR_EXPOSURE_TIME));
+        assertEquals(Boolean.TRUE, picture.get(CaptureRequest.CONTROL_AWB_LOCK));
+
+        ReflectionHelpers.setField(module, "mLongExposureApplied", false);
+        module.setExposureLocked(false);
+        CaptureRequest settled = awaitRequest(request ->
+                Boolean.FALSE.equals(request.get(CaptureRequest.CONTROL_AE_LOCK)));
+        assertEquals("once settled, the preview is held to a fifteenth again",
+                Long.valueOf(66_666_667L), settled.get(CaptureRequest.SENSOR_EXPOSURE_TIME));
+        assertEquals("with the white balance", Integer.valueOf(
+                        CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
+                settled.get(CaptureRequest.CONTROL_AWB_MODE));
+
+        module.setWhiteBalance(CameraView.WhiteBalance.AUTO);
+        module.setIso(0);
+        module.setExposureTimeNanos(0);
+        settle();
+    }
+
+    /** The latest repeating request once one matches, failing if none does in time. */
+    private static CaptureRequest awaitRequest(Predicate<CaptureRequest> wanted)
+            throws Exception {
+        CaptureRequest last = null;
+        for (int attempt = 0; attempt < 100; attempt++) {
+            settle();
+            List<CaptureRequest> requests =
+                    ShadowCallbackCameraCaptureSession.getRepeatingRequests();
+            if (requests.isEmpty()) {
+                continue;
+            }
+            last = requests.get(requests.size() - 1);
+            if (wanted.test(last)) {
+                return last;
+            }
+        }
+        throw new AssertionError("no repeating request matched; the last was " + last);
+    }
+
     /** Lets CameraX's own threads catch up, since idling the main looper alone does not. */
     private static void settle() throws InterruptedException {
         FakeCameraXHost.idle();
@@ -1114,8 +1486,13 @@ public class CameraXHarnessTest {
                 module.isMatchPreviewAspectRatioEnabled()), rebound);
         reboundBy(module, "dynamic range",
                 () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        // No mode is no mode, whether it was last asked for as a photo mode or an extension.
+        reboundBy(module, "photo mode", () -> module.setPhotoMode(module.getPhotoMode()),
+                rebound);
         reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
                 rebound);
+        reboundBy(module, "photo mode after an extension",
+                () -> module.setPhotoMode(module.getPhotoMode()), rebound);
         reboundBy(module, "stabilization",
                 () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
         assertEquals("settings given their own value rebound the camera",

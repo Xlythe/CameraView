@@ -48,6 +48,7 @@ import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestRule;
+import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 
 import java.util.ArrayList;
@@ -78,6 +79,8 @@ public final class TextRecognitionDeviceTest {
     private static final long LIVE_SECONDS = 45;
     /** How many words a live report has to read before its places are checked. */
     private static final int MIN_WORDS = 3;
+    /** The longest any test here takes, three backends' worth of live reading included. */
+    private static final long TEST_MINUTES = 5;
 
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
@@ -88,6 +91,17 @@ public final class TextRecognitionDeviceTest {
     /** Skips, rather than fails, a test that the emulator's camera HAL stalled under. */
     @Rule
     public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
+
+    /**
+     * Fails a test that runs past {@link #TEST_MINUTES}, with where it was stuck, rather than
+     * holding up every test after it: ActivityScenario waits for the main thread to go idle with
+     * no limit of its own.
+     */
+    @Rule
+    public final Timeout timeout = Timeout.builder()
+            .withTimeout(TEST_MINUTES, TimeUnit.MINUTES)
+            .withLookingForStuckThread(true)
+            .build();
 
     @After
     public void restoreTheDefault() {
@@ -256,8 +270,10 @@ public final class TextRecognitionDeviceTest {
         // which would take a press on a word printed at its top.
         Matrix down = new Matrix();
         down.setTranslate(0, 900);
-        RecognizedText text = recognize(printed("PRESS HERE", textPaint())).transform(down);
-        RecognizedText.Word here = text.getBlocks().get(0).getLines().get(0).getWords().get(1);
+        // Words ML Kit's Latin model reads apart on API 28 and 37 alike: on API 28 it reads
+        // "PRESS HERE", printed the same way, as the one word PRESSHERE.
+        RecognizedText text = recognize(printed("HELLO WORLD", textPaint())).transform(down);
+        RecognizedText.Word world = word(text, "WORLD");
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             AtomicReference<TextSelectionView> view = new AtomicReference<>();
@@ -273,7 +289,7 @@ public final class TextRecognitionDeviceTest {
             DeviceState.awaitInputFocus(scenario);
             int[] origin = new int[2];
             scenario.onActivity(activity -> view.get().getLocationOnScreen(origin));
-            RectF box = here.getBoundingBox();
+            RectF box = world.getBoundingBox();
             longPress(origin[0] + box.centerX(), origin[1] + box.centerY());
 
             // The toolbar floats in a window of its own, which the automation reads only when
@@ -290,7 +306,7 @@ public final class TextRecognitionDeviceTest {
             scenario.onActivity(activity -> selected.set(view.get().getSelectedText()));
             assertNotNull("the toolbar should offer Copy; pressed " + box + " from "
                     + Arrays.toString(origin) + ", selected \"" + selected.get() + "\"", copy);
-            assertEquals("HERE", selected.get().trim().toUpperCase(Locale.US));
+            assertEquals("WORLD", selected.get().trim().toUpperCase(Locale.US));
             Rect toolbar = new Rect();
             copy.getBoundsInScreen(toolbar);
             assertTrue("the toolbar should float near the word: " + toolbar,
@@ -301,12 +317,12 @@ public final class TextRecognitionDeviceTest {
             tap(automation, toolbar.centerX(), toolbar.centerY());
             long deadline = SystemClock.uptimeMillis() + 5000;
             String copied = clipboardText(scenario);
-            while (!"HERE".equalsIgnoreCase(copied.trim())
+            while (!"WORLD".equalsIgnoreCase(copied.trim())
                     && SystemClock.uptimeMillis() < deadline) {
                 SystemClock.sleep(100);
                 copied = clipboardText(scenario);
             }
-            assertEquals("HERE", copied.trim().toUpperCase(Locale.US));
+            assertEquals("WORLD", copied.trim().toUpperCase(Locale.US));
         }
     }
 
@@ -484,6 +500,36 @@ public final class TextRecognitionDeviceTest {
             }
         }
         return placement;
+    }
+
+    /**
+     * The word read as this one, in whichever block and line the model put it, failing with
+     * everything it read where it read no such word, as when it runs two words together.
+     */
+    @NonNull
+    private static RecognizedText.Word word(@NonNull RecognizedText text,
+            @NonNull String wanted) {
+        for (RecognizedText.Word word : words(text, false)) {
+            if (wanted.equalsIgnoreCase(word.getText().trim())) {
+                return word;
+            }
+        }
+        throw new AssertionError("ML Kit should read \"" + wanted + "\" as a word of its own: "
+                + describe(text));
+    }
+
+    /** Each block, line and word that was read, for a failure to say what the model saw. */
+    @NonNull
+    private static String describe(@NonNull RecognizedText text) {
+        StringBuilder read = new StringBuilder();
+        for (RecognizedText.Block block : text.getBlocks()) {
+            read.append(block).append(':');
+            for (RecognizedText.Line line : block.getLines()) {
+                read.append(' ').append(line).append(line.getWords());
+            }
+            read.append("; ");
+        }
+        return read.toString();
     }
 
     /** Every word, or only those of three letters or more, which both reads agree on. */

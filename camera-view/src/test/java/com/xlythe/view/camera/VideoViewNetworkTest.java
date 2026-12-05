@@ -68,6 +68,9 @@ public class VideoViewNetworkTest {
         }
 
         videoView = new VideoView(activity);
+        // The platform player's path, as it plays every feed where media3's modules are missing.
+        // These tests include them; VideoViewFeedPlayerTest covers a feed through media3.
+        videoView.setFeedPlayerFactory((context, uri) -> null);
         activity.setContentView(videoView, new ViewGroup.LayoutParams(640, 480));
         videoView.layout(0, 0, 640, 480);
         videoView.setPrepareListener(new VideoView.PrepareListener() {
