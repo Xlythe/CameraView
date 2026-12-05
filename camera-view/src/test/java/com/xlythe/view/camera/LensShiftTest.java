@@ -136,6 +136,18 @@ public class LensShiftTest {
     }
 
     @Test
+    public void theReadingsAreHandedOverWithoutTheShifts() {
+        recorder.start(90, false, 1, 90);
+        recorder.record(MediaTags.MotionSample.TYPE_GYROSCOPE, 1_000, new float[] {1, 0, 0});
+        recorder.onLensShifts(new long[] {2_000}, new float[] {1}, new float[] {2},
+                REGION_WIDTH, REGION_HEIGHT, 0, 0);
+
+        // As a finished recording takes them: the readings first, then the shifts.
+        assertEquals(1, recorder.takeReadings().size());
+        assertEquals(1, recorder.takeLensShifts().size());
+    }
+
+    @Test
     public void shiftsWithoutARegionAreLeftOut() {
         recorder.start(90, false, 1, 90);
         recorder.onLensShifts(new long[] {1}, new float[] {1}, new float[] {1}, 0, REGION_HEIGHT,

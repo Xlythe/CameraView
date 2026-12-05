@@ -7,6 +7,8 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.VideoView
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -222,6 +224,166 @@ class VideoComposableTest {
 
         assertEquals(expected, Shadows.shadowOf(requireVideoView().mediaPlayer).dataSource)
         assertEquals("a uri replaces any file", null, requireVideoView().file)
+    }
+
+    /** A hoisted controller exists before any video does, and drops calls until one shows it. */
+    @Test
+    fun aHoistedControllerWaitsForAVideo() {
+        lateinit var controller: VideoController
+        compose.setContent { controller = rememberVideoController() }
+        compose.waitForIdle()
+
+        controller.play()
+        controller.pause()
+        controller.seekToFirstFrame()
+        compose.waitForIdle()
+
+        assertFalse(controller.isPlaying)
+    }
+
+    /** The hoisted controller drives the video it is handed to. */
+    @Test
+    fun aHoistedControllerDrivesTheVideo() {
+        lateinit var controller: VideoController
+        compose.setContent {
+            controller = rememberVideoController()
+            Video(file = file, controller = controller)
+        }
+        compose.waitForIdle()
+        awaitPrepared(requireVideoView())
+
+        controller.play()
+        compose.waitForIdle()
+        assertTrue(requireVideoView().isPlaying)
+
+        controller.pause()
+        compose.waitForIdle()
+        assertFalse(requireVideoView().isPlaying)
+    }
+
+    /**
+     * isPlaying is state: a composable that reads it is recomposed as the video plays and
+     * pauses, whether the controller or the view's own tap started it.
+     */
+    @Test
+    fun isPlayingIsStateThatFollowsTheVideo() {
+        lateinit var controller: VideoController
+        val seen = mutableListOf<Boolean>()
+        compose.setContent {
+            controller = rememberVideoController()
+            Video(file = file, controller = controller)
+            seen.add(controller.isPlaying)
+        }
+        compose.waitForIdle()
+        awaitPrepared(requireVideoView())
+        assertEquals(false, seen.last())
+
+        controller.play()
+        compose.waitForIdle()
+        assertTrue(controller.isPlaying)
+        assertEquals(true, seen.last())
+
+        requireVideoView().pause()
+        compose.waitForIdle()
+        assertFalse(controller.isPlaying)
+        assertEquals(false, seen.last())
+    }
+
+    /**
+     * A rotation, or process death, brings a file back at the moment it had reached, playing as
+     * it was, in a new view.
+     */
+    @Test
+    fun aRestoredVideoResumesWhereItWas() {
+        val restoration = StateRestorationTester(compose)
+        lateinit var controller: VideoController
+        restoration.setContent {
+            controller = rememberVideoController()
+            Video(file = file, controller = controller)
+        }
+        compose.waitForIdle()
+        val before = requireVideoView()
+        awaitPrepared(before)
+        controller.play()
+        compose.waitForIdle()
+        Shadows.shadowOf(before.mediaPlayer).setCurrentPosition(2_000)
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        val after = requireVideoView()
+        assertTrue("the restore builds the view again", before !== after)
+        awaitPrepared(after)
+        compose.waitForIdle()
+        val shadow = Shadows.shadowOf(after.mediaPlayer)
+        // Where it had reached by the save: playing, the stand-in player moves on a little.
+        val resumed = maxOf(shadow.currentPositionRaw, shadow.pendingSeek)
+        assertTrue("resumed at $resumed", resumed in 2_000..2_500)
+        assertTrue(after.isPlaying)
+        assertTrue(controller.isPlaying)
+    }
+
+    /** A paused video comes back paused, at its moment. */
+    @Test
+    fun aRestoredPausedVideoStaysPaused() {
+        val restoration = StateRestorationTester(compose)
+        lateinit var controller: VideoController
+        restoration.setContent {
+            controller = rememberVideoController()
+            Video(file = file, controller = controller)
+        }
+        compose.waitForIdle()
+        val before = requireVideoView()
+        awaitPrepared(before)
+        Shadows.shadowOf(before.mediaPlayer).setCurrentPosition(1_500)
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        val after = requireVideoView()
+        awaitPrepared(after)
+        compose.waitForIdle()
+        val shadow = Shadows.shadowOf(after.mediaPlayer)
+        assertEquals(1_500, maxOf(shadow.currentPositionRaw, shadow.pendingSeek))
+        assertFalse(after.isPlaying)
+        assertFalse(controller.isPlaying)
+    }
+
+    /**
+     * A stream plays live, so nothing of it is saved, and a restore makes a new controller with
+     * nothing to resume.
+     */
+    @Test
+    fun nothingOfAStreamIsSaved() {
+        val controller = HoistedVideoController()
+        controller.position = { null }
+        val saved = with(HoistedVideoController.Saver) {
+            SaverScope { true }.save(controller)
+        }
+        assertEquals(null, saved)
+    }
+
+    /** A video not yet back from a restore keeps the moment it is to resume from. */
+    @Test
+    fun aPendingResumeIsSavedAgain() {
+        val controller = HoistedVideoController()
+        controller.restored = 3_000L to true
+        val saved = with(HoistedVideoController.Saver) {
+            SaverScope { true }.save(controller)
+        }
+        val restored = HoistedVideoController.Saver.restore(requireNotNull(saved))!!
+        assertEquals(3_000L to true, restored.restored)
+        assertTrue(restored.isPlaying)
+    }
+
+    /** Waits for a view's file to be ready, which the fakes report on the main looper. */
+    private fun awaitPrepared(view: VideoView) {
+        val deadline = System.currentTimeMillis() + 30_000
+        while (!view.isPrepared && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(10)
+        }
+        assertTrue("the video never became ready", view.isPrepared)
     }
 
     private fun requireVideoView(): VideoView {

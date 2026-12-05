@@ -33,6 +33,8 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.core.view.accessibility.AccessibilityNodeProviderCompat;
 import androidx.test.core.app.ApplicationProvider;
 
+import com.xlythe.view.camera.ui.ActionButtons;
+import com.xlythe.view.camera.ui.ActionLayout;
 import com.xlythe.view.camera.ui.Haptics;
 import com.xlythe.view.camera.ui.Motion;
 
@@ -497,7 +499,7 @@ public class BarcodeHighlightTest {
         assertEquals(3, view.getActions().size());
         assertArrayEquals("none before it lands", new float[3], growth, 0f);
 
-        idle(LANDING + BarcodeHighlight.ACTION_STAGGER_MILLIS / 2);
+        idle(LANDING + ActionButtons.STAGGER_MILLIS / 2);
         view.actionsAt(now(), centres, growth);
         assertTrue("the first starts as it lands", growth[0] > 0f);
         assertEquals("the next a moment later", 0f, growth[1], 0f);
@@ -506,10 +508,10 @@ public class BarcodeHighlightTest {
         float top = Math.min(Math.min(card[1], card[3]), Math.min(card[5], card[7]));
         assertEquals("growing out of the card's top edge", top, centres[1], 3f);
 
-        idle(Motion.MORPH_MILLIS + 2 * BarcodeHighlight.ACTION_STAGGER_MILLIS);
+        idle(Motion.MORPH_MILLIS + 2 * ActionButtons.STAGGER_MILLIS);
         int side = view.actionsAt(now(), centres, growth);
 
-        assertEquals(BarcodeActionLayout.ABOVE, side);
+        assertEquals(ActionLayout.ABOVE, side);
         // The card is 648 across, centred: its top at 636. A row of three 40 px buttons, 12
         // apart, 16 above it.
         assertArrayEquals(new float[] {488, 600, 540, 600, 592, 600}, centres, 0.5f);
@@ -530,11 +532,11 @@ public class BarcodeHighlightTest {
         chooseOne();
 
         List<Integer> shown = new ArrayList<>();
-        for (BarcodeHighlight.Action action : view.getActions()) {
+        for (ActionButtons.Action action : view.getActions()) {
             shown.add(action.item.getItemId());
         }
         assertEquals(java.util.Arrays.asList(1, 4, 5, 6, 7, 8), shown);
-        assertEquals(BarcodeHighlight.MAX_ACTIONS, shown.size());
+        assertEquals(ActionButtons.MAX_ACTIONS, shown.size());
     }
 
     @Test

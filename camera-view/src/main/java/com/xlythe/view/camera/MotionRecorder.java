@@ -249,6 +249,13 @@ final class MotionRecorder implements SensorEventListener {
     private long mHeardFromNs = -1;
 
     /**
+     * Whether the recorder pauses and resumes on its own thread, a moment after it is told to,
+     * as one that says only later that it started does. Where it left each pause out is then
+     * found from its frames. Guarded by this recorder.
+     */
+    private boolean mPausesOnItsOwn;
+
+    /**
      * When the camera captured the video's first frame, the first it captured once the recorder
      * started, on the elapsed-realtime clock, in nanoseconds, or -1 until it has. Guarded by
      * this recorder.
@@ -461,6 +468,18 @@ final class MotionRecorder implements SensorEventListener {
          */
         final long pausedNs;
 
+        /**
+         * Where a recorder that pauses on its own thread was told to pause, after its first
+         * frame and before it was told to stop, each on the recording's own clock, rising. Empty
+         * for any other recorder, whose pauses are left out as they were noted.
+         */
+        @NonNull
+        final long[] pausesNs;
+
+        /** How much of each of {@link #pausesNs} was noted as left out, in nanoseconds. */
+        @NonNull
+        final long[] leftOutNs;
+
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
                 long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
                 @NonNull long[] frames) {
@@ -478,7 +497,17 @@ final class MotionRecorder implements SensorEventListener {
         Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
                 long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
                 @NonNull long[] frames, long readoutNs, long pausedNs) {
+            this(firstFrameNs, lastFrameNs, stopNs, framesShown, earliestNs, timeScale,
+                    uprightTurn, mirrored, frames, readoutNs, pausedNs, new long[0], new long[0]);
+        }
+
+        Anchors(long firstFrameNs, long lastFrameNs, long stopNs, boolean framesShown,
+                long earliestNs, double timeScale, int uprightTurn, boolean mirrored,
+                @NonNull long[] frames, long readoutNs, long pausedNs, @NonNull long[] pausesNs,
+                @NonNull long[] leftOutNs) {
             this.pausedNs = pausedNs;
+            this.pausesNs = pausesNs;
+            this.leftOutNs = leftOutNs;
             this.firstFrameNs = firstFrameNs;
             this.lastFrameNs = lastFrameNs;
             this.stopNs = stopNs;
@@ -572,6 +601,7 @@ final class MotionRecorder implements SensorEventListener {
         mStartNs = now();
         mRecorderStartNs = -1;
         mHeardFromNs = -1;
+        mPausesOnItsOwn = false;
         mFirstFrameNs = -1;
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
@@ -787,6 +817,7 @@ final class MotionRecorder implements SensorEventListener {
     @VisibleForTesting
     synchronized void onRecorderStarting(long elapsedNs) {
         mHeardFromNs = elapsedNs;
+        mPausesOnItsOwn = true;
         mFramesShown = false;
         mFrameCount = 0;
     }
@@ -1000,6 +1031,8 @@ final class MotionRecorder implements SensorEventListener {
         long stopNs = stopKnown ? mRecorderStopNs : -1;
         long earliestNs = mStartNs;
         long pausedNs = Long.MAX_VALUE;
+        long[] pausesNs = new long[0];
+        long[] leftOutNs = new long[0];
         if (!mPauses.isEmpty()) {
             long[] recorded = recordedFrames(mPauses, frames);
             // Paused as it started, the recorder's first frame is the first after the pause.
@@ -1033,9 +1066,27 @@ final class MotionRecorder implements SensorEventListener {
             }
             Log.d(TAG, "Leaving the recorder's pauses out of the camera's motion:" + pauses);
             frames = recorded;
+            if (mPausesOnItsOwn) {
+                int count = 0;
+                pausesNs = new long[mPauses.size()];
+                leftOutNs = new long[mPauses.size()];
+                for (Pause pause : mPauses) {
+                    long startNs = recordedNs(mPauses, pause.startNs, true);
+                    // A pause still open at the stop has no frames after it to place.
+                    if (startNs > firstFrameNs && !pause.isOpen()
+                            && (stopNs < 0 || startNs < stopNs)) {
+                        pausesNs[count] = startNs;
+                        leftOutNs[count] = pause.endNs - pause.startNs - pause.keptNs;
+                        count++;
+                    }
+                }
+                pausesNs = Arrays.copyOf(pausesNs, count);
+                leftOutNs = Arrays.copyOf(leftOutNs, count);
+            }
         }
         return new Anchors(firstFrameNs, lastFrameNs, stopNs, mFramesShown, earliestNs,
-                mTimeScale, mUprightTurn, mFront && frontMirrored, frames, mReadoutNs, pausedNs);
+                mTimeScale, mUprightTurn, mFront && frontMirrored, frames, mReadoutNs, pausedNs,
+                pausesNs, leftOutNs);
     }
 
     /**
@@ -1168,6 +1219,11 @@ final class MotionRecorder implements SensorEventListener {
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long countedNs = firstFrameNs(anchors, spanUs, frameUs);
             long firstFrameNs = firstFrameNs(anchors, frameTimesUs);
+            long[] pauseShiftsNs = anchors.framesShown || frameTimesUs == null ? new long[0]
+                    : pauseShiftsNs(anchors, frameTimesUs, firstFrameNs);
+            List<Reading> placed = alongThePauses(readings, anchors, pauseShiftsNs);
+            List<LensShift> placedShifts = lensShiftsAlongThePauses(shifts, anchors,
+                    pauseShiftsNs);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
@@ -1180,12 +1236,12 @@ final class MotionRecorder implements SensorEventListener {
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
                     + anchors.timeScale + "x, or the first frame after the recorder started, "
                     + anchors.firstFrameNs + " ns");
-            boolean written = !readings.isEmpty()
-                    && write(video, readings, firstFrameNs, anchors.timeScale, pictureTurn);
+            boolean written = !placed.isEmpty()
+                    && write(video, placed, firstFrameNs, anchors.timeScale, pictureTurn);
             if (written) {
                 describeReadout(video, anchors.readoutNs, pictureTurn);
             }
-            if (!shifts.isEmpty() && !writeLensShifts(video, shifts, firstFrameNs,
+            if (!placedShifts.isEmpty() && !writeLensShifts(video, placedShifts, firstFrameNs,
                     anchors.timeScale, pictureTurn, anchors.mirrored)) {
                 Log.d(TAG, "Wrote none of the " + shifts.size() + " lens shifts into " + video);
             }
@@ -1802,6 +1858,217 @@ final class MotionRecorder implements SensorEventListener {
             count++;
         }
         return count == frameTimesUs.length ? frameTimesUs : Arrays.copyOf(frameTimesUs, count);
+    }
+
+    /**
+     * How much more a recorder that pauses on its own thread left out by each of its pauses than
+     * was noted, in nanoseconds, by where the movie shows its frames: one for each of
+     * {@link Anchors#pausesNs}, and none for any other recorder. Such a recorder, as CameraX's
+     * is, leaves out of each pause the time between when it handled the pause and when it
+     * handled the resume, not the time noted here, and leaves none of it out where no frame came
+     * while it was paused. The movie's frames after each pause are placed among the frames heard
+     * of by {@link #pauseShiftNs}; a pause whose frames can't be placed clearly is taken as the
+     * pause before it was, or as noted for the first.
+     *
+     * @param frameTimesUs where the movie shows each frame, rising, from its first
+     * @param firstFrameNs when the movie's first frame was captured, on the recording's clock
+     */
+    @VisibleForTesting
+    @NonNull
+    static long[] pauseShiftsNs(@NonNull Anchors anchors, @NonNull long[] frameTimesUs,
+            long firstFrameNs) {
+        int pauses = anchors.pausesNs.length;
+        long[] shiftsNs = new long[frameTimesUs.length == 0 ? 0 : pauses];
+        long leftOutNs = 0;
+        for (int i = 0; i < shiftsNs.length; i++) {
+            leftOutNs += anchors.leftOutNs[i];
+            long endNs = i + 1 < pauses ? anchors.pausesNs[i + 1] : Long.MAX_VALUE;
+            long shiftNs = pauseShiftNs(anchors.frames, frameTimesUs, firstFrameNs,
+                    anchors.pausesNs[i], endNs, leftOutNs, anchors.timeScale);
+            shiftsNs[i] = shiftNs != NO_SHIFT ? shiftNs : i > 0 ? shiftsNs[i - 1] : 0;
+            if (shiftsNs[i] != 0) {
+                Log.d(TAG, "The recorder left " + shiftsNs[i] + " ns more out by its pause at "
+                        + anchors.pausesNs[i] + " ns than was noted, by where its frames land");
+            }
+        }
+        return shiftsNs;
+    }
+
+    /**
+     * The readings, with those after each of a recorder's pauses moved to where the movie shows
+     * the frames captured with them, as {@link #pauseShiftsNs} places the pauses.
+     */
+    @VisibleForTesting
+    @NonNull
+    static List<Reading> alongThePauses(@NonNull List<Reading> readings, @NonNull Anchors anchors,
+            @NonNull long[] frameTimesUs, long firstFrameNs) {
+        return alongThePauses(readings, anchors,
+                pauseShiftsNs(anchors, frameTimesUs, firstFrameNs));
+    }
+
+    /** The readings, with those after each pause moved by its shift; see {@link #placedNs}. */
+    @NonNull
+    private static List<Reading> alongThePauses(@NonNull List<Reading> readings,
+            @NonNull Anchors anchors, @NonNull long[] shiftsNs) {
+        if (shiftsNs.length == 0) {
+            return readings;
+        }
+        List<Reading> placed = new ArrayList<>(readings.size());
+        for (Reading reading : readings) {
+            long timeNs = placedNs(reading.timeNs, anchors, shiftsNs);
+            if (timeNs == reading.timeNs) {
+                placed.add(reading);
+            } else if (timeNs != PAUSED) {
+                placed.add(new Reading(reading.type, timeNs, reading.values));
+            }
+        }
+        return placed;
+    }
+
+    /**
+     * The lens shifts, with those after each of a recorder's pauses moved to where the movie
+     * shows the frames measured with them, as {@link #pauseShiftsNs} places the pauses.
+     */
+    @VisibleForTesting
+    @NonNull
+    static List<LensShift> lensShiftsAlongThePauses(@NonNull List<LensShift> shifts,
+            @NonNull Anchors anchors, @NonNull long[] frameTimesUs, long firstFrameNs) {
+        return lensShiftsAlongThePauses(shifts, anchors,
+                pauseShiftsNs(anchors, frameTimesUs, firstFrameNs));
+    }
+
+    /** The lens shifts, with those after each pause moved by its shift; see {@link #placedNs}. */
+    @NonNull
+    private static List<LensShift> lensShiftsAlongThePauses(@NonNull List<LensShift> shifts,
+            @NonNull Anchors anchors, @NonNull long[] shiftsNs) {
+        if (shiftsNs.length == 0) {
+            return shifts;
+        }
+        List<LensShift> placed = new ArrayList<>(shifts.size());
+        for (LensShift shift : shifts) {
+            long timeNs = placedNs(shift.timeNs, anchors, shiftsNs);
+            if (timeNs == shift.timeNs) {
+                placed.add(shift);
+            } else if (timeNs != PAUSED) {
+                placed.add(new LensShift(timeNs, shift.x, shift.y, shift.regionWidth,
+                        shift.regionHeight));
+            }
+        }
+        return placed;
+    }
+
+    /**
+     * Where something measured at a moment on the recording's own clock goes once the pauses
+     * before it are moved by their shifts, or {@link #PAUSED} where that is before the end of
+     * what came ahead of the pause, which the recorder left out with its frames.
+     */
+    private static long placedNs(long timeNs, @NonNull Anchors anchors,
+            @NonNull long[] shiftsNs) {
+        int pause = shiftsNs.length - 1;
+        while (pause >= 0 && timeNs < anchors.pausesNs[pause]) {
+            pause--;
+        }
+        if (pause < 0 || shiftsNs[pause] == 0) {
+            return timeNs;
+        }
+        long placedNs = timeNs - shiftsNs[pause];
+        // What came ahead of the pause ends where it began, moved as it was.
+        long aheadEndNs = anchors.pausesNs[pause] - (pause > 0 ? shiftsNs[pause - 1] : 0);
+        return placedNs >= aheadEndNs ? placedNs : PAUSED;
+    }
+
+    /** What {@link #pauseShiftNs} says when it can't place a pause's frames clearly. */
+    private static final long NO_SHIFT = Long.MIN_VALUE;
+
+    /**
+     * How many of the movie's first frames after a pause each try every frame heard of near
+     * them as theirs: more than the frames a recorder that handles a pause late keeps after it
+     * was noted, which were left out of those heard of with the pause.
+     */
+    private static final int PAUSE_SEEDS = 8;
+
+    /**
+     * How much later the frames heard of after a pause sit than where the movie shows them, on
+     * the recording's own clock, as the pause was noted: the movie's frames between this pause
+     * and the next, matched against the frames heard of at every offset that puts one of the
+     * first {@link #PAUSE_SEEDS} of them on one, from all of the pause kept to a second either
+     * way. The offset that lands most of them wins, if it lands at least half of them and a
+     * third more than any other does; otherwise, as for frames that come evenly, which land as
+     * many a whole frame off, {@link #NO_SHIFT}. An emulator's frames come unevenly, but often
+     * enough a frame apart that half of them land a frame off.
+     *
+     * @param heardNs when each frame heard of was captured, on the recording's own clock, rising
+     * @param frameTimesUs where the movie shows each frame, rising, from its first
+     * @param firstFrameNs when the movie's first frame was captured, on the recording's clock
+     * @param pauseNs where the recorder was told to pause, on the recording's own clock
+     * @param endNs where it was next told to pause, or {@link Long#MAX_VALUE}
+     * @param leftOutNs how much of this pause and those before it was noted as left out
+     * @param timeScale how much longer the movie shows a moment than it took
+     */
+    @VisibleForTesting
+    static long pauseShiftNs(@NonNull long[] heardNs, @NonNull long[] frameTimesUs,
+            long firstFrameNs, long pauseNs, long endNs, long leftOutNs, double timeScale) {
+        // Where counting from the first frame puts each of the movie's frames after the pause.
+        long[] countedNs = new long[frameTimesUs.length];
+        int count = 0;
+        for (long frameUs : frameTimesUs) {
+            long frameNs = firstFrameNs + captureNs(frameUs - frameTimesUs[0], timeScale);
+            if (frameNs >= pauseNs && frameNs < endNs) {
+                countedNs[count++] = frameNs;
+            }
+        }
+        if (count < 2 || heardNs.length == 0) {
+            return NO_SHIFT;
+        }
+        int step = Math.max(1, count / MATCH_FRAMES);
+        int matched = (count + step - 1) / step;
+        long bestNs = NO_SHIFT;
+        int bestScore = 0;
+        int nextScore = 0;
+        for (int seed = 0; seed < Math.min(count, PAUSE_SEEDS); seed++) {
+            long seedNs = countedNs[seed];
+            int from = lowerBound(heardNs, seedNs - leftOutNs - MATCH_REACH_NS);
+            for (int j = from; j < heardNs.length && heardNs[j] <= seedNs + MATCH_REACH_NS;
+                    j++) {
+                long shiftNs = heardNs[j] - seedNs;
+                int score = 0;
+                for (int i = 0; i < count; i += step) {
+                    if (isHeard(heardNs, countedNs[i] + shiftNs)) {
+                        score++;
+                    }
+                }
+                boolean nearBest = bestNs != NO_SHIFT
+                        && Math.abs(shiftNs - bestNs) <= 2 * MATCH_TOLERANCE_NS;
+                if (score > bestScore) {
+                    if (!nearBest) {
+                        nextScore = bestScore;
+                    }
+                    bestScore = score;
+                    bestNs = shiftNs;
+                } else if (!nearBest && score > nextScore) {
+                    nextScore = score;
+                }
+            }
+        }
+        Log.d(TAG, "The movie's frames after the pause at " + pauseNs + " ns: " + bestScore
+                + " of " + matched + " land on frames heard of at " + bestNs + " ns, the next most "
+                + nextScore);
+        if (bestScore < 2 || 2 * bestScore < matched || 3 * bestScore < 4 * nextScore) {
+            return NO_SHIFT;
+        }
+        // Any offset within the tolerance of the right one lands as many, so the one found is
+        // moved by how far, in the middle, the frames it lands sit from those heard of.
+        long[] missesNs = new long[bestScore];
+        int misses = 0;
+        for (int i = 0; i < count && misses < missesNs.length; i += step) {
+            long timeNs = countedNs[i] + bestNs;
+            int at = lowerBound(heardNs, timeNs - MATCH_TOLERANCE_NS);
+            if (at < heardNs.length && heardNs[at] <= timeNs + MATCH_TOLERANCE_NS) {
+                missesNs[misses++] = heardNs[at] - timeNs;
+            }
+        }
+        Arrays.sort(missesNs, 0, misses);
+        return bestNs + missesNs[misses / 2];
     }
 
     /** Whether a frame heard of was captured within {@link #MATCH_TOLERANCE_NS} of a time. */
