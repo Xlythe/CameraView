@@ -603,7 +603,7 @@ public final class PauseRecordingDeviceTest {
             long[] sampleNs = new long[gyro.size()];
             double[] sampleSpeeds = new double[gyro.size()];
             for (int i = 0; i < sampleNs.length; i++) {
-                sampleNs[i] = gyro.get(i).getTimeUs() * 1000;
+                sampleNs[i] = gyro.get(i).getTime(TimeUnit.NANOSECONDS);
                 sampleSpeeds[i] = length(gyro.get(i).getValues());
             }
             return new MotionFile(frameNs, sampleNs, sampleSpeeds);

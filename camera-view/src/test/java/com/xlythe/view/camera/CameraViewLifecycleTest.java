@@ -453,7 +453,8 @@ public class CameraViewLifecycleTest {
         assertFalse(cameraView.isLowLightBoostSupported());
         assertFalse(cameraView.isStabilizationSupported());
         assertTrue(cameraView.isDynamicRangeSupported(CameraView.DynamicRange.SDR));
-        assertFalse(cameraView.isExtensionSupported(CameraView.Extension.BOKEH));
+        assertTrue("the library's night, which every camera has",
+                cameraView.isPhotoModeSupported(CameraView.PhotoMode.NIGHT));
         assertNotNull(cameraView.getQuality());
     }
 
