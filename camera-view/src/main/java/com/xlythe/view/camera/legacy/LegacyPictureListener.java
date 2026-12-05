@@ -15,6 +15,7 @@ import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
+import com.xlythe.view.camera.PictureCrop;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -64,6 +65,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
     // The listener to notify when we're done.
     private final Callback mCallback;
 
+    // The upright width of the shape the picture is cut to, the view's, or 0 to keep it whole
+    private final int mShapeWidth;
+
+    // Its upright height, or 0 to keep the picture whole
+    private final int mShapeHeight;
+
+    // The quality a cut picture is encoded again at, which is the one the caller asked for
+    private final int mQuality;
+
     /** Saves a picture from takePicture, which the module shows for confirmation or fails. */
     LegacyPictureListener(File file, int orientation, boolean mirrored,
             ExifCaptureParameters exifParameters, LegacyCameraModule module) {
@@ -95,6 +105,10 @@ class LegacyPictureListener implements Camera.PictureCallback {
         mModule = module;
         mExecutor = executor;
         mCallback = callback;
+        boolean shaped = module.isMatchPreviewAspectRatioEnabled();
+        mShapeWidth = shaped ? module.getWidth() : 0;
+        mShapeHeight = shaped ? module.getHeight() : 0;
+        mQuality = module.getPictureQuality();
     }
 
     @Override
@@ -107,8 +121,9 @@ class LegacyPictureListener implements Camera.PictureCallback {
             @WorkerThread
             @Override
             protected Boolean doInBackground(Void... params) {
+                byte[] picture = cropToShape(data);
                 try (FileOutputStream output = new FileOutputStream(mFile)) {
-                    output.write(data);
+                    output.write(picture);
                 } catch (IOException e) {
                     Log.e(TAG, "Failed to write the file", e);
                     mError = e;
@@ -161,6 +176,21 @@ class LegacyPictureListener implements Camera.PictureCallback {
             restarted = false;
         }
         mCallback.onPreviewRestarted(restarted);
+    }
+
+    /**
+     * The picture cut down to the view's shape, or whole when it cannot be: a picture that is
+     * not cropped is better than no picture.
+     */
+    @WorkerThread
+    @NonNull
+    private byte[] cropToShape(@NonNull byte[] data) {
+        try {
+            return PictureCrop.cropJpeg(data, mOrientation, mShapeWidth, mShapeHeight, mQuality);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            Log.e(TAG, "Failed to crop the picture to the view's shape", e);
+            return data;
+        }
     }
 
     /**

@@ -346,6 +346,40 @@ public class FrameEffectSessionTest {
     }
 
     /**
+     * Through a landscape view with the device upright, as on a TV, the renderer draws the
+     * picture at the view's shape, filling it from the middle of the frame, as CameraX's view
+     * port cuts it.
+     */
+    @Test
+    public void aPictureIsDrawnAtTheViewsShape() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        SurfaceTexture still = stillInput(effect);
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        ShadowFrameSurfaceTexture.deliverFrame(still);
+
+        ImageReader drawn = ShadowInjectableImageReader.latestReader();
+        assertNotNull(drawn);
+        assertEquals("the upright frame's width", 1080, drawn.getWidth());
+        assertEquals("cut to the view's shape", 608, drawn.getHeight());
+        ShadowInjectableImageReader.offerImage(drawn, FakeImage.rgba(1080, 608, 16, MAGENTA));
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(output, captured.get());
+        Bitmap written = BitmapFactory.decodeFile(output.getPath());
+        assertNotNull("a JPEG was written", written);
+        assertEquals(1080, written.getWidth());
+        assertEquals(608, written.getHeight());
+    }
+
+    /**
      * RAW is withdrawn while a renderer draws, as Ultra HDR is: a drawn picture is a JPEG. A RAW
      * format chosen before the renderer was set leaves the session without a sensor reader, and a
      * picture asked for in it is refused rather than quietly written as a JPEG.
