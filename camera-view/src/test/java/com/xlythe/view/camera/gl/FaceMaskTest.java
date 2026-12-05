@@ -23,6 +23,7 @@ import org.robolectric.shadows.ShadowSystemClock;
 import java.io.File;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -70,6 +71,78 @@ public class FaceMaskTest {
 
         assertEquals(1, ShadowRecordingGles20.draws().size());
         assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    /** An expression's texture goes up, and fades in as far as the face makes it. */
+    @Test
+    public void anExpressionFadesInAsFarAsTheFaceMakesIt() {
+        Bitmap smile = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, smile);
+        mask.onRendererStarted();
+        mask.setFaces(withExpressions(new float[] {0.9f, 0.7f, 0.4f, 0f}));
+
+        mask.onDrawFrame(frame);
+
+        assertNotZero("the smile's texture goes up",
+                mask.expressionTextureName(FaceMask.EXPRESSION_SMILE));
+        assertEquals("and only the smile's", 0,
+                mask.expressionTextureName(FaceMask.EXPRESSION_BLINK));
+        assertArrayEquals("only the expression with a texture shows",
+                new float[] {0f, 0.7f, 0f, 0f}, ShadowRecordingGles20.uniform("uStrengths"),
+                1e-6f);
+        assertSame(smile, mask.getExpressionTexture(FaceMask.EXPRESSION_SMILE));
+    }
+
+    /** With no expression textures, a face's expressions change nothing. */
+    @Test
+    public void withoutExpressionTexturesNothingFades() {
+        mask.onRendererStarted();
+        mask.setFaces(withExpressions(new float[] {1f, 1f, 1f, 1f}));
+
+        mask.onDrawFrame(frame);
+
+        assertArrayEquals(new float[4], ShadowRecordingGles20.uniform("uStrengths"), 0f);
+    }
+
+    /** Taking an expression's texture away deletes it, and the expression shows no more. */
+    @Test
+    public void takingAnExpressionAwayDeletesItsTexture() {
+        mask.setExpressionTexture(FaceMask.EXPRESSION_BLINK,
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
+        mask.onRendererStarted();
+        mask.setFaces(withExpressions(new float[] {1f, 0f, 0f, 0f}));
+        mask.onDrawFrame(frame);
+        int blink = mask.expressionTextureName(FaceMask.EXPRESSION_BLINK);
+        assertNotZero("the blink's texture went up", blink);
+
+        mask.setExpressionTexture(FaceMask.EXPRESSION_BLINK, null);
+        mask.onDrawFrame(frame);
+
+        assertTrue(ShadowRecordingGles20.isTextureDeleted(blink));
+        assertEquals(0, mask.expressionTextureName(FaceMask.EXPRESSION_BLINK));
+        assertArrayEquals(new float[4], ShadowRecordingGles20.uniform("uStrengths"), 0f);
+        assertNull(mask.getExpressionTexture(FaceMask.EXPRESSION_BLINK));
+    }
+
+    /** A renderer that starts again uploads each expression's texture again. */
+    @Test
+    public void aRestartedRendererUploadsTheExpressionsAgain() {
+        mask.setExpressionTexture(FaceMask.EXPRESSION_MOUTH_OPEN,
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888));
+        mask.onRendererStarted();
+        mask.setFaces(withExpressions(new float[] {0f, 0f, 1f, 0f}));
+        mask.onDrawFrame(frame);
+        mask.onRendererStopped();
+        ShadowRecordingGles20.reset();
+
+        mask.onRendererStarted();
+        mask.setFaces(withExpressions(new float[] {0f, 0f, 1f, 0f}));
+        mask.onDrawFrame(frame);
+
+        assertNotZero("uploaded again",
+                mask.expressionTextureName(FaceMask.EXPRESSION_MOUTH_OPEN));
+        assertArrayEquals(new float[] {0f, 0f, 1f, 0f},
+                ShadowRecordingGles20.uniform("uStrengths"), 0f);
     }
 
     @Test
@@ -298,6 +371,13 @@ public class FaceMaskTest {
         ShadowRecordingGles20.reset();
         mask.onDrawFrame(frame);
         assertTrue(ShadowRecordingGles20.elementDraws().isEmpty());
+    }
+
+    /** One face found at the frame's own moment, making these expressions. */
+    private static TrackedFaces withExpressions(float[] expressions) {
+        return new TrackedFaces(FaceMeshFixtures.topology(),
+                Collections.singletonList(FaceMeshFixtures.face(1f)),
+                Collections.singletonList(expressions), 360, 640, false, 5_000L);
     }
 
     private int[] blendFunctionFor(@FaceMask.BlendMode int mode) {

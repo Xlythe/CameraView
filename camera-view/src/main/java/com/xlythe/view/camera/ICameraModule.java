@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.MediaActionSound;
 import android.os.Build;
 import android.os.Handler;
@@ -92,6 +93,22 @@ public abstract class ICameraModule {
      * Read once when a recording starts. See {@link CameraView#setTimeLapseSpeed}.
      */
     private int mTimeLapseSpeed = 1;
+
+    /** The stabilization mode picked, or null for the best available. Guarded by this. */
+    @Nullable
+    private CameraView.StabilizationMode mStabilizationMode;
+
+    /**
+     * How much the camera reduces noise. Volatile, as the sessions read it off the main thread.
+     * See {@link CameraView.ProcessingLevel}.
+     */
+    private volatile CameraView.ProcessingLevel mNoiseReduction = CameraView.ProcessingLevel.AUTO;
+
+    /**
+     * How much the camera sharpens edges. Volatile, as the sessions read it off the main thread.
+     * See {@link CameraView.ProcessingLevel}.
+     */
+    private volatile CameraView.ProcessingLevel mSharpening = CameraView.ProcessingLevel.AUTO;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /** The white balance preset asked for. See {@link CameraView#setWhiteBalance}. */
@@ -105,6 +122,16 @@ public abstract class ICameraModule {
     private int mColorTint;
     /** Whether auto-exposure and auto white balance are held where they settled. */
     private boolean mExposureLocked;
+    /** Whether the app holds auto-exposure. See {@link CameraView#setExposureLocked}. */
+    private boolean mAppExposureLocked;
+    /** Whether the app holds auto white balance. See {@link CameraView#setWhiteBalanceLocked}. */
+    private boolean mAppWhiteBalanceLocked;
+    /** Whether the app holds focus. See {@link CameraView#setFocusLocked}. */
+    private boolean mAppFocusLocked;
+    /** Whether a long press holds exposure and focus until the next tap. */
+    private boolean mLongPressLocked;
+    /** How auto-exposure meters the scene. See {@link CameraView#setMetering}. */
+    @NonNull private CameraView.Metering mMetering = CameraView.Metering.MATRIX;
     /** The ISO the app asked for, or {@link ManualExposure#AUTO_ISO}. */
     private int mIso = ManualExposure.AUTO_ISO;
     /** The exposure time the app asked for, in nanoseconds, or {@link ManualExposure#AUTO_TIME}. */
@@ -190,6 +217,21 @@ public abstract class ICameraModule {
 
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
+
+    /**
+     * The files of the pictures being taken as HEIF, by path. Each is written as the camera's
+     * JPEG, then rewritten as it is handed over. Marked as the picture is taken, so changing the
+     * format meanwhile doesn't change it. Touched on the main thread only.
+     */
+    private final Set<String> mHeifPictures = new HashSet<>();
+
+    /**
+     * The sound of the recording under way, recorded apart from its picture because the
+     * backend's recorder can't give it what the app asked, or null for a recording whose
+     * recorder records its own sound.
+     */
+    @Nullable
+    private volatile ProAudioRecorder mOwnSound;
 
     /** How many captures' attitudes are kept at most: more than are ever in flight at once. */
     private static final int MAX_CAPTURE_ATTITUDES = 16;
@@ -440,6 +482,21 @@ public abstract class ICameraModule {
                     + " picture has no clip");
         }
         return begun;
+    }
+
+    /**
+     * Notes the format of a picture about to be taken into a file: one taken as HEIF is
+     * rewritten from the camera's JPEG once it is written.
+     */
+    @MainThread
+    void beginPicture(@NonNull File file) {
+        if (getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)) {
+            mHeifPictures.add(file.getPath());
+        } else {
+            // A file named again, as takePicture(File) may be, is a new picture.
+            mHeifPictures.remove(file.getPath());
+        }
     }
 
     @NonNull
@@ -778,8 +835,9 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        File heif = mHeifPictures.remove(file.getPath()) ? file : null;
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(file, files, () -> {
+        attachAmbientConditions(file, files, heif, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
             if (motionPhotos != null
                     && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -1011,36 +1069,56 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
-        List<MotionRecorder.Reading> motion = mMotion == null || file == null
-                ? null : mMotion.takeReadings();
+        ProAudioRecorder sound = Build.VERSION.SDK_INT >= 16 ? mOwnSound : null;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+        }
+        MotionRecorder recorder = mMotion;
+        List<MotionRecorder.Reading> motion = recorder == null || file == null
+                ? null : recorder.takeReadings();
+        List<MotionRecorder.LensShift> shifts = recorder == null || file == null
+                ? null : recorder.takeLensShifts();
+        boolean hasMotion = (motion != null && !motion.isEmpty())
+                || (shifts != null && !shifts.isEmpty());
         long startedMillisOfDay = mRecorderStartedMillisOfDay;
         mRecorderStartedMillisOfDay = -1;
         int timecodeFrameRate = getVideoFrameRate();
         boolean timecode = file != null && isTimecodeEnabled() && startedMillisOfDay >= 0;
-        if (timecode && (motion == null || motion.isEmpty())) {
-            // Written off the thread the recording ended on, and the view hears of the video
-            // once its file is finished.
-            Runnable confirmation = videoConfirmation(file);
-            MOTION_WRITER.execute(() -> {
-                VideoFormats.writeTimecodeQuietly(file, timecodeFrameRate, startedMillisOfDay);
-                onMainThread(confirmation);
-            });
-            return;
-        }
-        if (motion == null || motion.isEmpty()) {
+        if ((!hasMotion && sound == null) || recorder == null || file == null) {
+            if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                sound.discard();
+            }
+            if (timecode) {
+                // Written off the thread the recording ended on, and the view hears of the video
+                // once its file is finished.
+                Runnable confirmation = videoConfirmation(file);
+                MOTION_WRITER.execute(() -> {
+                    VideoFormats.writeTimecodeQuietly(file, timecodeFrameRate, startedMillisOfDay);
+                    onMainThread(confirmation);
+                });
+                return;
+            }
             videoConfirmation(file).run();
             return;
         }
-        // The motion track is written off the thread the recording ended on, before the ambient
-        // conditions, and the view hears of the video once its file is finished. Where the track
-        // is timed from is read on the main thread's next turn: frames captured before the stop
-        // can still be queued there behind it, and the last of them is the video's last.
-        MotionRecorder recorder = mMotion;
+        // The sound recorded apart from the picture and the motion tracks are written off the
+        // thread the recording ended on, before the ambient conditions, and the view hears of
+        // the video once its file is finished. Where they are timed from is read on the main
+        // thread's next turn: frames captured before the stop can still be queued there behind
+        // it, and the last of them is the video's last.
         Runnable confirmation = videoConfirmation(file);
         new Handler(Looper.getMainLooper()).post(() -> {
             MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
             MOTION_WRITER.execute(() -> {
-                MotionRecorder.writeQuietly(file, motion, anchors);
+                if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                    writeSound(sound, file, anchors);
+                }
+                if (hasMotion) {
+                    MotionRecorder.writeQuietly(file, motion == null
+                            ? Collections.emptyList() : motion, shifts == null
+                            ? Collections.emptyList() : shifts, anchors);
+                }
                 if (timecode) {
                     VideoFormats.writeTimecodeQuietly(file, timecodeFrameRate,
                             startedMillisOfDay);
@@ -1050,6 +1128,146 @@ public abstract class ICameraModule {
         });
     }
 
+    /** Writes the sound recorded apart from a finished movie into it, at its first frame. */
+    @RequiresApi(16)
+    @WorkerThread
+    private static void writeSound(@NonNull ProAudioRecorder sound, @NonNull File file,
+            @NonNull MotionRecorder.Anchors anchors) {
+        long firstFrameNs;
+        try {
+            firstFrameNs = MotionRecorder.firstFrameNs(file, anchors);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to find when " + file + " started; its sound is left out", e);
+            sound.discard();
+            return;
+        }
+        sound.writeInto(firstFrameNs);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mView.getProAudio();
+    }
+
+    /**
+     * Whether this backend's recorder gives the next recording the sound the app asked for by
+     * itself: processed, when {@code processing}, and from the chosen input, when {@code input}.
+     * Where it can't, the recording's sound is recorded apart from its picture. The platform's
+     * MediaRecorder processes nothing, and takes an input from API 28.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !processing && (!input || Build.VERSION.SDK_INT >= 28);
+    }
+
+    /**
+     * Opens the microphone for the recording starting now, apart from the recorder, if the
+     * backend's recorder can't give it the sound the app asked for; see
+     * {@link #recordsOwnSound()}. Each backend calls it before it sets its recorder up, and
+     * then leaves the sound out of that recorder if it returns true.
+     *
+     * @param file the movie being recorded, which the sound is written into once finished
+     * @return whether the sound is being recorded apart from the picture
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    @MainThread
+    protected final boolean prepareRecordingSound(@NonNull File file) {
+        discardOwnSound();
+        if (Build.VERSION.SDK_INT < 16 || !wantsSoundApart()) {
+            return false;
+        }
+        ProAudio audio = getProAudio();
+        File frames;
+        try {
+            frames = File.createTempFile("sound", ".aac", getContext().getCacheDir());
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to make room for the recording's sound", e);
+            return false;
+        }
+        ProAudioRecorder sound = new ProAudioRecorder(audio, frames, file,
+                getMaxVideoSize(), () -> onMainThread(() -> {
+                    if (isRecording()) {
+                        mView.stopRecording();
+                    }
+                }));
+        if (!sound.start()) {
+            // The recorder records its own sound, as it would have without the options.
+            sound.discard();
+            return false;
+        }
+        mOwnSound = sound;
+        return true;
+    }
+
+    /**
+     * Whether a recording started now would have its sound recorded apart from its picture: the
+     * app asked for sound the backend's recorder can't give it. A slow-motion or a time-lapse
+     * recording has no sound to record.
+     */
+    @MainThread
+    private boolean wantsSoundApart() {
+        ProAudio audio = getProAudio();
+        boolean processing = audio.needsProcessing();
+        boolean input = audio.hasInput();
+        return (processing || input) && getSlowMotionFrameRate() == 0 && getTimeLapseSpeed() == 1
+                && Build.VERSION.SDK_INT >= 16 && !recordsSoundItself(processing, input);
+    }
+
+    /**
+     * Whether the recording under way, or else one started now, has its sound recorded apart
+     * from its picture, which has no pause to keep the two in step.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final boolean recordsSoundApart() {
+        return isRecording() ? recordsOwnSound() : wantsSoundApart();
+    }
+
+    /**
+     * Whether the recording under way has its sound recorded apart from its picture, so the
+     * backend's recorder records the picture alone.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final boolean recordsOwnSound() {
+        return mOwnSound != null;
+    }
+
+    /**
+     * The processors for a recording whose backend reads the microphone itself, or null when the
+     * app asked for nothing a processor does.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    public final PcmProcessor newSoundProcessor() {
+        ProAudio audio = getProAudio();
+        return audio.needsProcessing() ? audio.newChain() : null;
+    }
+
+    /** The audio input the app chose for recordings, or null for the camera's own choice. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresApi(23)
+    @AnyThread
+    @Nullable
+    public final AudioDeviceInfo getAudioInput() {
+        return getProAudio().getInput();
+    }
+
+    /** Lets go of sound recorded apart from a recording that didn't finish. */
+    @AnyThread
+    private void discardOwnSound() {
+        ProAudioRecorder sound = mOwnSound;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+            sound.discard();
+        }
+    }
+
     /**
      * Records the ambient conditions in a finished video and then shows it, as a task for the
      * main thread, made apart from the writer's task that posts it so each runs on the thread it
@@ -1057,7 +1275,7 @@ public abstract class ICameraModule {
      */
     @NonNull
     private Runnable videoConfirmation(@Nullable File file) {
-        return () -> attachAmbientConditions(file, Collections.singletonList(file),
+        return () -> attachAmbientConditions(file, Collections.singletonList(file), null,
                 () -> mView.showVideoConfirmation(file));
     }
 
@@ -1281,6 +1499,26 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes how far optical stabilisation moved the lens's optical centre while the camera
+     * captured a frame, as a camera that reports it says with each frame while recording: each
+     * shift in pixels of the sensor's active array, along its rows and down its columns, at the
+     * moment it was measured, on the camera's clock.
+     *
+     * @param regionWidth the width of the part of the active array the frame's picture was cut
+     *     from, in its pixels
+     * @param regionHeight that part's height
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts, float regionWidth, float regionHeight) {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onLensShifts(timestampsNs, xShifts, yShifts, regionWidth, regionHeight);
+        }
+    }
+
+    /**
      * Notes when the camera captured a frame the preview has just shown, by its timestamp, for a
      * backend that hears of frames only that way. The preview shows frames late and skips some,
      * so the frames it never showed before the recorder's stop are counted along the frame rate.
@@ -1352,15 +1590,15 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Records the conditions a capture was taken in, from the ambient sensors, and the way its
-     * lens pointed as it started, in each of its files that can keep them, then hands the capture
-     * on, on the main thread.
+     * Rewrites a picture taken as HEIF from the camera's JPEG, and records the conditions a
+     * capture was taken in, from the ambient sensors, and the way its lens pointed as it started,
+     * in each of its files that can keep them, then hands the capture on, on the main thread.
      *
-     * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
-     * thread of its own rather than the main one, one capture at a time and in the order they
-     * arrived. A device with none of the sensors leaves the files as they are and hands the
-     * capture on at once, unless one before it is still being written, which it waits behind
-     * to keep the order.</p>
+     * <p>A HEIF is encoded, and a picture gains an XMP segment, which rewrites the file, so the
+     * writing is done on a thread of its own rather than the main one, one capture at a time
+     * and in the order they arrived. A JPEG on a device with none of the sensors is left as it
+     * is and handed on at once, unless one before it is still being written, which it waits
+     * behind to keep the order.</p>
      *
      * <p>It runs on the thread the capture is handed over on, which is the main one, and has no
      * thread annotation of its own. A video is handed over from inside the recorder's
@@ -1369,20 +1607,27 @@ public abstract class ICameraModule {
      * thread by the view's own {@code showImageConfirmation}.</p>
      *
      * @param capture the file the capture is reported as, which its attitude is noted under
+     * @param heif the picture to rewrite as HEIF, or null
      */
     private void attachAmbientConditions(@Nullable File capture, @NonNull List<File> files,
-            @NonNull Runnable then) {
+            @Nullable File heif, @NonNull Runnable then) {
         CameraAttitude.Reading attitude = attitudeOf(capture);
         AmbientConditions conditions = withElevation(getAmbientConditions(),
                 attitude == null ? Double.NaN : attitude.elevation);
         float heading = attitude == null ? Float.NaN : attitude.heading;
         boolean magnetic = attitude != null && attitude.magnetic;
-        if (conditions == null && Float.isNaN(heading) && mPendingAmbientWrites.get() == 0) {
+        if (conditions == null && Float.isNaN(heading) && heif == null
+                && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
+        int quality = getPictureQuality();
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
+            // Only a device that can encode one marks a picture as HEIF.
+            if (heif != null && Build.VERSION.SDK_INT >= 28) {
+                HeifPictures.rewrite(heif, quality);
+            }
             writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
@@ -1485,6 +1730,7 @@ public abstract class ICameraModule {
         if (mMotion != null) {
             mMotion.discard();
         }
+        discardOwnSound();
         mView.onVideoFailed(error);
     }
 
@@ -1639,6 +1885,9 @@ public abstract class ICameraModule {
     /** The JPEG quality every backend is asked for unless the app says otherwise. */
     public static final int DEFAULT_PICTURE_QUALITY = 95;
 
+    /** The quality of a JPEG that is to be encoded as HEIF: the highest. */
+    private static final int HEIF_SOURCE_QUALITY = 100;
+
     /**
      * How hard a still capture is compressed, from 1 to 100.
      *
@@ -1746,11 +1995,112 @@ public abstract class ICameraModule {
     }
 
     public synchronized void setStabilizationEnabled(boolean enabled) {
+        // Back to the best available.
+        mStabilizationMode = null;
         mStabilizationEnabled = enabled;
     }
 
     public synchronized boolean isStabilizationEnabled() {
         return mStabilizationEnabled;
+    }
+
+    /**
+     * Picks a stabilization mode: OFF turns stabilization off, any other turns it on in that
+     * mode. An open camera without the mode refuses it, as it refuses stabilization turned on.
+     * Picked while closed, it is kept, and a lens that lacks it applies the best it has. Backends
+     * that apply the mode to a session override this to reconfigure.
+     */
+    public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        if (hasActiveCamera() && !getSupportedStabilizationModes().contains(mode)) {
+            Log.w(TAG, "Ignoring " + mode + " stabilization, which the active camera lacks");
+            return;
+        }
+        synchronized (this) {
+            mStabilizationMode = mode;
+            mStabilizationEnabled = mode != CameraView.StabilizationMode.OFF;
+        }
+    }
+
+    /**
+     * Whether a camera is open, whose answers to the supported sets are its own. A setting it
+     * lacks is refused then, and kept while closed, for the camera that opens to apply as far as
+     * it can.
+     */
+    protected boolean hasActiveCamera() {
+        return false;
+    }
+
+    /** The mode picked, or null where stabilization follows its switch to the best available. */
+    @Nullable
+    protected final synchronized CameraView.StabilizationMode getPickedStabilizationMode() {
+        return mStabilizationMode;
+    }
+
+    @NonNull
+    public CameraView.StabilizationMode getStabilizationMode() {
+        CameraView.StabilizationMode picked = getPickedStabilizationMode();
+        if (picked != null) {
+            return picked;
+        }
+        return isStabilizationEnabled() ? bestStabilizationMode() : CameraView.StabilizationMode.OFF;
+    }
+
+    /** The mode stabilization turned on applies on this camera: OFF where it has none. */
+    @NonNull
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    /** The stabilization modes this camera has, always with OFF. */
+    @NonNull
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        return Collections.singleton(CameraView.StabilizationMode.OFF);
+    }
+
+    /**
+     * How much the camera reduces noise. An open camera without the level refuses it. Set while
+     * closed, it is kept, and a lens that lacks it leaves its own, as AUTO does.
+     */
+    public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        if (hasActiveCamera() && !getSupportedNoiseReductions().contains(level)) {
+            Log.w(TAG, "Ignoring " + level + " noise reduction, which the active camera lacks");
+            return;
+        }
+        mNoiseReduction = level;
+    }
+
+    @NonNull
+    public CameraView.ProcessingLevel getNoiseReduction() {
+        return mNoiseReduction;
+    }
+
+    /** The noise reduction levels this camera has, always with AUTO. */
+    @NonNull
+    public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        return Collections.singleton(CameraView.ProcessingLevel.AUTO);
+    }
+
+    /**
+     * How much the camera sharpens edges. An open camera without the level refuses it. Set while
+     * closed, it is kept, and a lens that lacks it leaves its own, as AUTO does.
+     */
+    public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        if (hasActiveCamera() && !getSupportedSharpenings().contains(level)) {
+            Log.w(TAG, "Ignoring " + level + " sharpening, which the active camera lacks");
+            return;
+        }
+        mSharpening = level;
+    }
+
+    @NonNull
+    public CameraView.ProcessingLevel getSharpening() {
+        return mSharpening;
+    }
+
+    /** The sharpening levels this camera has, always with AUTO. */
+    @NonNull
+    public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        return Collections.singleton(CameraView.ProcessingLevel.AUTO);
     }
 
     public synchronized boolean isStabilizationSupported() {
@@ -1872,8 +2222,14 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public synchronized void setExposureLocked(boolean locked) {
-        mExposureLocked = locked;
+    public final void setExposureLocked(boolean locked) {
+        synchronized (this) {
+            if (mExposureLocked == locked) {
+                return;
+            }
+            mExposureLocked = locked;
+        }
+        onLocksChanged();
     }
 
     /** Whether auto-exposure and auto white balance are being held. */
@@ -1881,6 +2237,160 @@ public abstract class ICameraModule {
     @AnyThread
     public synchronized boolean isExposureLocked() {
         return mExposureLocked;
+    }
+
+    /** Holds auto-exposure for the app, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppExposureLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppExposureLocked == locked) {
+                return;
+            }
+            mAppExposureLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds auto-exposure. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppExposureLocked() {
+        return mAppExposureLocked;
+    }
+
+    /** Holds auto white balance for the app, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppWhiteBalanceLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppWhiteBalanceLocked == locked) {
+                return;
+            }
+            mAppWhiteBalanceLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds auto white balance. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppWhiteBalanceLocked() {
+        return mAppWhiteBalanceLocked;
+    }
+
+    /** Holds focus for the app where it is, or lets it run again. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setAppFocusLocked(boolean locked) {
+        synchronized (this) {
+            if (mAppFocusLocked == locked) {
+                return;
+            }
+            mAppFocusLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether the app holds focus. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isAppFocusLocked() {
+        return mAppFocusLocked;
+    }
+
+    /**
+     * Holds exposure and focus for a long press on the preview, or lets them go at the next tap.
+     * Kept apart from the app's own locks, which a tap leaves alone.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setLongPressLocked(boolean locked) {
+        synchronized (this) {
+            if (mLongPressLocked == locked) {
+                return;
+            }
+            mLongPressLocked = locked;
+        }
+        onLocksChanged();
+    }
+
+    /** Whether a long press holds exposure and focus. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean isLongPressLocked() {
+        return mLongPressLocked;
+    }
+
+    /** Whether auto-exposure is held, for a sweep, the app or a long press. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsAutoExposure() {
+        return mExposureLocked || mAppExposureLocked || mLongPressLocked;
+    }
+
+    /** Whether auto white balance is held, for a sweep or the app. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsAutoWhiteBalance() {
+        return mExposureLocked || mAppWhiteBalanceLocked;
+    }
+
+    /** Whether focus is held, for the app or a long press. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public synchronized boolean holdsFocus() {
+        return mAppFocusLocked || mLongPressLocked;
+    }
+
+    /**
+     * Called on the main thread when what is held changes, for the backend to apply to the open
+     * camera. A camera that opens later applies whatever is held then.
+     */
+    @MainThread
+    protected void onLocksChanged() {}
+
+    /** Whether the open camera can hold auto white balance. False when no camera is open. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean canLockWhiteBalance() {
+        return false;
+    }
+
+    /** Meters auto-exposure this way. See {@link CameraView#setMetering}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void setMetering(@NonNull CameraView.Metering metering) {
+        synchronized (this) {
+            if (mMetering == metering) {
+                return;
+            }
+            mMetering = metering;
+        }
+        onMeteringChanged();
+    }
+
+    /** How auto-exposure meters the scene. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @NonNull
+    public synchronized CameraView.Metering getMetering() {
+        return mMetering;
+    }
+
+    /** Called on the main thread when the metering changes, for the backend to apply. */
+    @MainThread
+    protected void onMeteringChanged() {}
+
+    /**
+     * The ways the open camera can meter: {@link CameraView.Metering#MATRIX} always, and the
+     * others where it takes metering regions.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @NonNull
+    public Set<CameraView.Metering> getSupportedMetering() {
+        return Collections.singleton(CameraView.Metering.MATRIX);
     }
 
     /** Exposes at this ISO, or as worked out for {@link ManualExposure#AUTO_ISO}. */
@@ -2077,8 +2587,15 @@ public abstract class ICameraModule {
         return mColorSpace;
     }
 
-    /** Whether this camera can write pictures in a given format. JPEG it always can. */
+    /**
+     * Whether this camera can write pictures in a given format. JPEG it always can, and HEIF
+     * wherever the device has an HEVC encoder to rewrite the JPEG with, in sRGB: the encoder
+     * takes the JPEG's colours as sRGB, so a wide-gamut picture stays a JPEG.
+     */
     public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+        if (format == CameraView.PictureFormat.HEIF) {
+            return getColorSpace() == CameraView.ColorSpace.SRGB && HeifPictures.isSupported();
+        }
         return format == CameraView.PictureFormat.JPEG;
     }
 
@@ -2092,6 +2609,29 @@ public abstract class ICameraModule {
 
     public CameraView.PictureFormat getPictureFormat() {
         return mPictureFormat;
+    }
+
+    /**
+     * The quality the camera's JPEG is written at: the highest where it is to be encoded as
+     * HEIF, so the picture is compressed at the picture quality once, and otherwise the picture
+     * quality.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public int stillJpegQuality() {
+        return getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)
+                ? HEIF_SOURCE_QUALITY : getPictureQuality();
+    }
+
+    /**
+     * The format the camera itself writes a picture in: HEIF is the camera's JPEG, rewritten
+     * once written, so switching between the two needs no new session.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    protected static CameraView.PictureFormat capturedFormat(
+            @NonNull CameraView.PictureFormat format) {
+        return format == CameraView.PictureFormat.HEIF ? CameraView.PictureFormat.JPEG : format;
     }
 
     /**

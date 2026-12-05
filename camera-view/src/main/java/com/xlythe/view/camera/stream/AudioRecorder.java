@@ -176,8 +176,9 @@ public class AudioRecorder {
               public void run() {
                 setThreadPriority(THREAD_PRIORITY_AUDIO);
 
-                PcmSource source = mSourceFactory.open(
-                        mPreferredSampleRate, mPreferredChannelCount, mOptions);
+                PcmSource source = VoicedSource.of(mSourceFactory.open(
+                        mPreferredSampleRate, mPreferredChannelCount, mOptions),
+                        mOptions.getVoice(), mOptions.getPitch());
                 if (source == null) {
                   Log.w(TAG, "Failed to start recording audio");
                   mIsAlive = false;
@@ -499,14 +500,34 @@ public class AudioRecorder {
     /** Measures the reader, for the bit rate to follow; null when nothing is measured. */
     @Nullable private final DeliveryMeter mDeliveryMeter;
 
+    /** The effect on the voice, applied to the microphone before it is encoded. */
+    @VideoStream.Voice private final int mVoice;
+
+    /** The pitch of the voice as a ratio, 1 as spoken, applied ahead of {@link #mVoice}. */
+    private final float mPitch;
+
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter) {
+      this(playbackCapabilities, noiseSuppression, echoCancellation, automaticGainControl,
+          deliveryMeter, VideoStream.VOICE_NONE, 1f);
+    }
+
+    /**
+     * The options, with an effect on the voice and its pitch, as {@link VideoStream.Params}
+     * carries them.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
+        boolean echoCancellation, boolean automaticGainControl,
+        @Nullable DeliveryMeter deliveryMeter, @VideoStream.Voice int voice, float pitch) {
       mPlaybackCapabilities = playbackCapabilities == null ? null : playbackCapabilities.clone();
       mNoiseSuppression = noiseSuppression;
       mEchoCancellation = echoCancellation;
       mAutomaticGainControl = automaticGainControl;
       mDeliveryMeter = deliveryMeter;
+      mVoice = voice;
+      mPitch = pitch;
     }
 
     @Nullable
@@ -529,6 +550,98 @@ public class AudioRecorder {
     @Nullable
     DeliveryMeter getDeliveryMeter() {
       return mDeliveryMeter;
+    }
+
+    @VideoStream.Voice
+    int getVoice() {
+      return mVoice;
+    }
+
+    float getPitch() {
+      return mPitch;
+    }
+  }
+
+  /**
+   * A source whose PCM goes through voice effects as it is read, so whatever the stream does
+   * with it next, sending it as it is or encoding it, carries the changed voice.
+   */
+  static final class VoicedSource implements PcmSource {
+    /** Where the PCM comes from. */
+    @NonNull private final PcmSource mSource;
+
+    /**
+     * The effects it goes through in turn, each prepared for the source's rate and channels:
+     * the pitch first, then the voice, as a video export orders them.
+     */
+    @NonNull private final VoiceEffects.Effect[] mEffects;
+
+    private VoicedSource(@NonNull PcmSource source, @NonNull VoiceEffects.Effect... effects) {
+      mSource = source;
+      mEffects = effects;
+      for (VoiceEffects.Effect effect : effects) {
+        effect.prepare(source.getSampleRate(), source.getChannelCount());
+      }
+    }
+
+    /**
+     * A source changed by a pitch and a voice, or the source as it is for neither, or null for
+     * null.
+     */
+    @Nullable
+    static PcmSource of(@Nullable PcmSource source, @VideoStream.Voice int voice, float pitch) {
+      if (source == null) {
+        return null;
+      }
+      VoiceEffects.Effect pitched = VoiceEffects.pitch(pitch);
+      VoiceEffects.Effect voiced = VoiceEffects.of(voice);
+      if (pitched != null && voiced != null) {
+        return new VoicedSource(source, pitched, voiced);
+      } else if (pitched != null) {
+        return new VoicedSource(source, pitched);
+      } else if (voiced != null) {
+        return new VoicedSource(source, voiced);
+      }
+      return source;
+    }
+
+    /** The effects, in the order the PCM goes through them. */
+    @NonNull
+    VoiceEffects.Effect[] getEffects() {
+      return mEffects.clone();
+    }
+
+    @Override
+    public int getSampleRate() {
+      return mSource.getSampleRate();
+    }
+
+    @Override
+    public int getChannelCount() {
+      return mSource.getChannelCount();
+    }
+
+    @Override
+    public int getBufferSize() {
+      return mSource.getBufferSize();
+    }
+
+    @WorkerThread
+    @Override
+    public int read(@NonNull byte[] buffer, int offset, int length) {
+      int read = mSource.read(buffer, offset, length);
+      if (read > 0 && read <= length) {
+        for (VoiceEffects.Effect effect : mEffects) {
+          effect.processPcm16(buffer, offset, read);
+        }
+      }
+      return read;
+    }
+
+    @WorkerThread
+    @Override
+    public void close() {
+      mSource.close();
     }
   }
 

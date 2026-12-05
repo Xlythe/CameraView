@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -65,6 +66,15 @@ public final class Burst {
     /** The most pictures this burst takes. */
     private final int mMaxCount;
 
+    /**
+     * Whether each picture is a HEIF: the camera's own, or encoded from its JPEG before it is
+     * reported.
+     */
+    private final boolean mHeif;
+
+    /** The quality a JPEG is encoded into HEIF at, 1 to 100. */
+    private final int mHeifQuality;
+
     /** Hears each picture and the end; CameraView, which delivers them to the app. */
     private final Callback mCallback;
 
@@ -102,12 +112,24 @@ public final class Burst {
      */
     public Burst(@NonNull File directory, @NonNull String name, int maxCount,
             @NonNull Callback callback) {
+        this(directory, name, maxCount, false /* heif */, 0 /* heifQuality */, callback);
+    }
+
+    /**
+     * @param heif whether each picture is to be a HEIF, named {@code .heic}: a JPEG the camera
+     *     wrote is encoded as one before it is reported
+     * @param heifQuality the quality to encode at, 1 to 100
+     */
+    public Burst(@NonNull File directory, @NonNull String name, int maxCount, boolean heif,
+            int heifQuality, @NonNull Callback callback) {
         if (maxCount < 1) {
             throw new IllegalArgumentException("A burst takes at least one picture");
         }
         mDirectory = directory;
         mName = name;
         mMaxCount = maxCount;
+        mHeif = heif;
+        mHeifQuality = heifQuality;
         mCallback = callback;
     }
 
@@ -127,11 +149,27 @@ public final class Burst {
             mEnded = true;
         }
         restartStallTimeout();
-        return new File(mDirectory, String.format(Locale.US, "%s_%03d.jpg", mName, mRequested));
+        return new File(mDirectory, String.format(Locale.US, "%s_%03d.%s", mName, mRequested,
+                mHeif ? "heic" : "jpg"));
     }
 
     /** Reports a picture written to a file from {@link #nextFile}. */
     public void onPictureTaken(@NonNull File file) {
+        if (mHeif && !mFinished && Build.VERSION.SDK_INT >= 28) {
+            // On the saving thread, so the pictures still land in the order they were taken,
+            // and still pending meanwhile, so the burst doesn't finish before its last one.
+            EXECUTOR.execute(() -> {
+                HeifPictures.rewrite(file, mHeifQuality);
+                mHandler.post(() -> report(file));
+            });
+            restartStallTimeout();
+            return;
+        }
+        report(file);
+    }
+
+    /** Hands a picture written to a file from {@link #nextFile} on to the callback. */
+    private void report(@NonNull File file) {
         if (mFinished) {
             // Landed after the burst gave up on it, and after the app was told how many there
             // were, so it is not one of them.

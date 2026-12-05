@@ -1,14 +1,20 @@
 package com.xlythe.view.camera.gl;
 
+import android.content.Context;
+import android.net.Uri;
+
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +42,10 @@ public final class ColorLut {
     private static final int MAX_1D_SIZE = 65536;
     /** The most samples a 3D table may have along each side, from the specification. */
     private static final int MAX_3D_SIZE = 256;
+    /** What {@link #logLut} names its copy of the log LUT in the app's cache. */
+    private static final String LOG_LUT_FILE = "cameraview-log-to-srgb.cube";
+    /** Held while the log LUT is copied, so two callers never write it at once. */
+    private static final Object LOG_LUT_LOCK = new Object();
 
     /** The file's title, or null when it gives none. */
     @Nullable private final String mTitle;
@@ -65,6 +75,42 @@ public final class ColorLut {
         m1d = table1d;
         m3dSize = size3d;
         m3d = table3d;
+    }
+
+    /**
+     * The LUT that grades a {@link com.xlythe.view.camera.CameraView.DynamicRange#LOG LOG}
+     * recording, the one its preview is shown through: a {@code .cube} file, 33 samples a side,
+     * from Apple Log's curve in BT.2020's primaries to sRGB in BT.709's primaries, clipped, so the
+     * graded recording looks as the same scene recorded in SDR would. Hand it to a grading tool
+     * or an editor with the recording, or read it with {@link #fromCube}.
+     *
+     * <p>The library bundles it; this copies it into the app's cache directory, as
+     * {@code cameraview-log-to-srgb.cube}, the first time, and returns the same {@code file://}
+     * Uri every time after.</p>
+     *
+     * @throws IOException if the file can't be written there
+     */
+    @WorkerThread
+    @NonNull
+    public static Uri logLut(@NonNull Context context) throws IOException {
+        File lut = new File(context.getCacheDir(), LOG_LUT_FILE);
+        synchronized (LOG_LUT_LOCK) {
+            if (!lut.exists() || lut.length() == 0) {
+                File partial = new File(lut.getPath() + ".partial");
+                try (InputStream in = context.getAssets().open(LogCurve.LUT_ASSET);
+                     OutputStream out = new FileOutputStream(partial)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                if (!partial.renameTo(lut)) {
+                    throw new IOException("Unable to keep the log LUT at " + lut);
+                }
+            }
+        }
+        return Uri.fromFile(lut);
     }
 
     /**

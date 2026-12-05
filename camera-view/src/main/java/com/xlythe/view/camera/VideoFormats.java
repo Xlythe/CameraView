@@ -159,11 +159,23 @@ public final class VideoFormats {
      */
     public static void setProfile(@NonNull MediaRecorder recorder,
             @NonNull CamcorderProfile profile, int encoder, int frameRate) {
+        setProfile(recorder, profile, encoder, frameRate, true);
+    }
+
+    /**
+     * {@link #setProfile(MediaRecorder, CamcorderProfile, int, int)}, with the profile's sound
+     * when {@code sound}, or the picture alone, for a recording whose sound is recorded apart.
+     */
+    public static void setProfile(@NonNull MediaRecorder recorder,
+            @NonNull CamcorderProfile profile, int encoder, int frameRate, boolean sound) {
         recorder.setOutputFormat(profile.fileFormat);
         recorder.setVideoFrameRate(frameRate > 0 ? frameRate : profile.videoFrameRate);
         recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
         recorder.setVideoEncodingBitRate(profile.videoBitRate);
         recorder.setVideoEncoder(encoder);
+        if (!sound) {
+            return;
+        }
         recorder.setAudioEncodingBitRate(profile.audioBitRate);
         recorder.setAudioChannels(profile.audioChannels);
         recorder.setAudioSamplingRate(profile.audioSampleRate);
