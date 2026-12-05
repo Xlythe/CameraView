@@ -2887,7 +2887,8 @@ public class CameraView extends FrameLayout {
      * ISO and exposure time on a camera with {@link #isManualExposureSupported()}, and otherwise
      * through exposure compensation; a focus distance with {@link #setFocusDistance}. A focus
      * bracket needs {@link #isManualFocusSupported()}. Image confirmation does not apply, and no
-     * other picture, burst or bracket can start until it ends.</p>
+     * other picture, burst or bracket can start until it ends, and none starts while a
+     * {@link #setPhotoMode photo mode} is on, which takes pictures of its own.</p>
      *
      * <p>A bracket that can't start finishes at once with a count of 0. Below API 29, filing needs
      * {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}, as it does for {@link #takePicture()}.</p>
@@ -2917,7 +2918,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         if (mBracketRun != null || mBurst != null || !isOpen() || isRecording()
-                || isImageConfirmationPending()) {
+                || isImageConfirmationPending() || mCameraModule.isPhotoModeOn()) {
             Log.w(TAG, "Cannot take a bracket in the camera's current state");
             callback.onBracketFinished(0);
             return;
