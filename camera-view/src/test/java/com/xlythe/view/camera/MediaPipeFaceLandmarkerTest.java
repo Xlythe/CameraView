@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -14,8 +15,10 @@ import androidx.annotation.NonNull;
 
 import com.google.mediapipe.framework.image.BitmapExtractor;
 import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
+import com.xlythe.view.camera.gl.FaceMask;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,7 +28,10 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * MediaPipe's answer becomes the library's own: every face's landmarks, in order, as x, y and z.
@@ -64,13 +70,51 @@ public class MediaPipeFaceLandmarkerTest {
                 NormalizedLandmark.create(0.25f, 0.75f, 0f))));
         MediaPipeFaceLandmarker landmarker = new MediaPipeFaceLandmarker(detector);
 
-        List<float[]> faces = landmarker.detect(picture, 42L);
+        List<float[]> faces = landmarker.detect(picture, 42L).landmarks;
 
         assertSame("the picture itself, not a copy", picture,
                 BitmapExtractor.extract(detector.images.get(0)));
         assertEquals(42L, detector.timestamps.get(0).longValue());
         assertArrayEquals(new float[] {0.25f, 0.75f, 0f}, faces.get(0), TOLERANCE);
         assertFalse("and left for the caller to recycle", picture.isRecycled());
+    }
+
+    /** Each face's blendshapes become its expressions, eased from rest to full. */
+    @Test
+    public void blendshapesBecomeEachFacesExpressions() {
+        FaceLandmarkerResult result = result(Collections.singletonList(
+                NormalizedLandmark.create(0.5f, 0.5f, 0f)));
+        when(result.faceBlendshapes()).thenReturn(Optional.of(Collections.singletonList(
+                Arrays.asList(category("eyeBlinkLeft", 0.9f), category("eyeBlinkRight", 0.95f),
+                        category("mouthSmileLeft", 0.6f), category("mouthSmileRight", 0.7f),
+                        category("jawOpen", 0.05f), category("browInnerUp", 0.4f),
+                        category("browOuterUpLeft", 0.4f), category("browOuterUpRight", 0.4f)))));
+
+        List<float[]> expressions = MediaPipeFaceLandmarker.toExpressions(result);
+
+        assertEquals(1, expressions.size());
+        float[] face = expressions.get(0);
+        assertEquals("both eyes shut", 1f, face[FaceMask.EXPRESSION_BLINK], TOLERANCE);
+        assertEquals("a full smile", 1f, face[FaceMask.EXPRESSION_SMILE], TOLERANCE);
+        assertEquals("a closed mouth", 0f, face[FaceMask.EXPRESSION_MOUTH_OPEN], TOLERANCE);
+        assertEquals("brows halfway", 0.5f, face[FaceMask.EXPRESSION_BROWS_RAISED], TOLERANCE);
+    }
+
+    /** A wink is one eye, so it isn't a blink. */
+    @Test
+    public void aWinkIsNotABlink() {
+        Map<String, Float> scores = new HashMap<>();
+        scores.put("eyeBlinkLeft", 0.9f);
+        scores.put("eyeBlinkRight", 0.05f);
+
+        assertEquals(0f, MediaPipeFaceLandmarker.expressions(scores)[FaceMask.EXPRESSION_BLINK],
+                TOLERANCE);
+    }
+
+    /** A result with no blendshapes says nothing of expressions. */
+    @Test
+    public void noBlendshapesNoExpressions() {
+        assertNull(MediaPipeFaceLandmarker.toExpressions(result()));
     }
 
     @Test
@@ -80,6 +124,10 @@ public class MediaPipeFaceLandmarkerTest {
         new MediaPipeFaceLandmarker(detector).close();
 
         assertEquals(1, detector.closes);
+    }
+
+    private static Category category(String name, float score) {
+        return Category.create(score, 0, name, name);
     }
 
     @SafeVarargs

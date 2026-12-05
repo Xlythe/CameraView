@@ -103,4 +103,17 @@ public class VideoStreamTest {
     public void negativeEncodingValuesAreRejected() {
         new VideoStream.Params.Builder().setFrameRate(-1).build();
     }
+
+    /** A stream sends the voice as it is unless asked for another, which it keeps. */
+    @Test
+    public void paramsCarryAVoice() {
+        assertEquals(VideoStream.VOICE_NONE, new VideoStream.Params.Builder().build().getVoice());
+        assertEquals(VideoStream.VOICE_ECHO, new VideoStream.Params.Builder()
+                .setVoice(VideoStream.VOICE_ECHO).build().getVoice());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void anUnknownVoiceIsRejected() {
+        new VideoStream.Params.Builder().setVoice(7).build();
+    }
 }
