@@ -57,6 +57,11 @@ class StreamSession extends PictureSession {
         return mStreamSurface.mSurfaceProvider;
     }
 
+    @Override
+    boolean feedsFrameStream() {
+        return getSurfaceProvider() instanceof FrameStream.FrameSurfaceProvider;
+    }
+
     /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
     @Override
     protected boolean framesHdr() {
@@ -119,6 +124,13 @@ class StreamSession extends PictureSession {
     }
 
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
+        return newRepeatingRequestBuilder(device).build();
+    }
+
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
         // Frames for analysis repeat as the preview alone would, and only an encoder's stream
         // takes the record template. Beside the record template a camera may take its pictures
         // as video snapshots rather than from the frames it already holds: a Pixel 6 Pro took
@@ -133,18 +145,18 @@ class StreamSession extends PictureSession {
         applyAeMode(builder, false /* withFlashStrategy */);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
+        applyOisData(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
-        return builder.build();
+        return builder;
     }
 
     @Override
