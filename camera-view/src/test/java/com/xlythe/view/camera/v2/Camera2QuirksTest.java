@@ -1,11 +1,14 @@
 package com.xlythe.view.camera.v2;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.util.Range;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -316,6 +319,97 @@ public class Camera2QuirksTest {
         phone("samsung", "samsung", "SM-S938B");
         assertFalse("the Galaxy S25 Ultra",
                 Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(back));
+    }
+
+    @Test
+    public void aSamsungLegacyCameraWaitsForOneFrameBeforeAStill() {
+        phone("samsung", "samsung", "SM-J120H");
+        assertFalse("not at the FULL level", Camera2Quirks.STILL_FAILS_BEFORE_THE_FIRST_FRAME
+                .matches(back));
+        assertEquals(0, Camera2Quirks.repeatingFramesBeforeStill(back));
+        legacy(FakeCamera2.BACK_ID);
+        assertTrue(Camera2Quirks.STILL_FAILS_BEFORE_THE_FIRST_FRAME.matches(back));
+        assertEquals(1, Camera2Quirks.repeatingFramesBeforeStill(back));
+        phone("motorola", "motorola", "moto g(5)");
+        assertFalse("another maker's LEGACY camera",
+                Camera2Quirks.STILL_FAILS_BEFORE_THE_FIRST_FRAME.matches(back));
+        assertEquals(0, Camera2Quirks.repeatingFramesBeforeStill(back));
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void aPixel6Or7WaitsForTenFramesBeforeAStillBeforeApi34() {
+        for (String device : new String[] {"oriole", "raven", "bluejay", "panther", "cheetah",
+                "lynx"}) {
+            phone("Google", "google", "Pixel", device);
+            assertTrue(device, Camera2Quirks.STILL_FAILS_BEFORE_TEN_FRAMES.matches(back));
+            assertEquals(device, 10, Camera2Quirks.repeatingFramesBeforeStill(back));
+        }
+        phone("Google", "google", "Pixel 8 Pro", "husky");
+        assertEquals("the Pixel 8 Pro", 0, Camera2Quirks.repeatingFramesBeforeStill(back));
+    }
+
+    @Test
+    public void aPixel6WaitsForNoFramesFromApi34() {
+        phone("Google", "google", "Pixel 6", "oriole");
+        assertFalse(Camera2Quirks.STILL_FAILS_BEFORE_TEN_FRAMES.matches(back));
+        assertEquals(0, Camera2Quirks.repeatingFramesBeforeStill(back));
+    }
+
+    @Test
+    public void aLegacyCameraAsksForTheRangeThatReachesLowestAt30() {
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, new Range[] {
+                        new Range<>(15, 15), new Range<>(15, 30), new Range<>(7, 30),
+                        new Range<>(30, 30), new Range<>(24, 24)});
+        assertNull("not at the FULL level", Camera2Quirks.aeTargetFpsRange(back));
+        legacy(FakeCamera2.BACK_ID);
+        assertEquals(new Range<>(7, 30), Camera2Quirks.aeTargetFpsRange(back));
+        assertNull("without the camera", Camera2Quirks.aeTargetFpsRange(null));
+    }
+
+    @Test
+    public void aLegacyCameraOnAndroid5PublishesItsRangesInThousands() {
+        legacy(FakeCamera2.BACK_ID);
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, new Range[] {
+                        new Range<>(30000, 30000), new Range<>(10000, 30000)});
+        assertEquals(new Range<>(10, 30), Camera2Quirks.aeTargetFpsRange(back));
+    }
+
+    @Test
+    public void aLegacyCameraWithNoRangeAt30AsksForNone() {
+        legacy(FakeCamera2.BACK_ID);
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), FakeCamera2.BACK_ID,
+                CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, new Range[] {
+                        new Range<>(15, 15), new Range<>(15, 24)});
+        assertNull(Camera2Quirks.aeTargetFpsRange(back));
+    }
+
+    @Test
+    @Config(sdk = 32)
+    public void aSamsungFrontCameraMirrorsItsFocusRegionBeforeApi33() throws Exception {
+        phone("samsung", "samsung", "SM-G991B");
+        assertTrue(Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(front()));
+        assertFalse("not its back camera",
+                Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(back));
+        phone("Google", "google", "Pixel 6");
+        assertFalse("another maker's front camera",
+                Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(front()));
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void aSamsungFrontCameraFocusesWhereAskedFromApi33() throws Exception {
+        phone("samsung", "samsung", "SM-G991B");
+        assertFalse(Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(front()));
+    }
+
+    /** Has a camera report the LEGACY hardware level. */
+    private static void legacy(String cameraId) {
+        FakeCamera2.setCharacteristic(RuntimeEnvironment.getApplication(), cameraId,
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL,
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY);
     }
 
     /** The front camera's characteristics. */

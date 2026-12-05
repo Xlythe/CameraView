@@ -145,6 +145,7 @@ class StreamSession extends PictureSession {
         }
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        applyAeTargetFpsRange(builder);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
         applyManualFocus(builder);

@@ -109,6 +109,13 @@ class PictureSession extends PreviewSession {
     private static final int TORCH_LIT_FRAMES = 3;
 
     /**
+     * How long a picture waits for the preview's first frames, on a phone where a still sent too
+     * soon fails, before it is sent regardless. Ten frames take a third of a second.
+     */
+    @VisibleForTesting
+    static final long REPEATING_FRAMES_TIMEOUT_MILLIS = 1_000;
+
+    /**
      * How many burst pictures of the camera's own frames are asked for at once: enough that the
      * next is always queued while the last is encoded, and few enough that little is still to
      * come once the burst is stopped. A drawn burst asks for one at a time, since the renderer
@@ -140,6 +147,16 @@ class PictureSession extends PreviewSession {
 
     /** Whether the preview stopped repeating for a flash picture, and waits for it to be in. */
     private boolean mPreviewStoppedForFlash;
+
+    /** A picture or burst waiting for the preview's first frames, or null. */
+    @Nullable
+    private HeldStill mHeldStill;
+
+    /**
+     * Whether a picture has waited for the preview's first frames in this session already, by
+     * getting them or by timing out; none waits again after.
+     */
+    private boolean mRepeatingFramesAwaited;
 
     /**
      * The picture whose shutter has fired and which has not been reported yet, which a closing
@@ -409,6 +426,10 @@ class PictureSession extends PreviewSession {
             mTorchSettle = null;
             getHandler().removeCallbacks(settle);
         }
+        HeldStill held = mHeldStill;
+        if (held != null) {
+            held.abandon();
+        }
         mPictureSurface.close();
         mRawSurface.close();
         if (mMotionSurface != null) {
@@ -493,6 +514,10 @@ class PictureSession extends PreviewSession {
         if (settle != null) {
             settle.onResult(result);
         }
+        HeldStill held = mHeldStill;
+        if (held != null) {
+            held.onFrame();
+        }
     }
 
     void takePicture(@NonNull File file, @NonNull CameraDevice device, @NonNull CameraCaptureSession session) {
@@ -502,9 +527,13 @@ class PictureSession extends PreviewSession {
                     "This camera cannot take a picture in its current configuration"));
             return;
         }
-        if (mMetering != null || mTorchSettle != null) {
+        if (mMetering != null || mTorchSettle != null || mHeldStill != null) {
             Log.w(TAG, "Ignoring a picture asked for while another meters for its flash");
             onImageFailed(new CameraError.Cancelled("Another picture is being taken"));
+            return;
+        }
+        if (holdForRepeatingFrames(() -> takePicture(file, device, session),
+                () -> onImageFailed(getModule().closedError()))) {
             return;
         }
         CameraView.PictureFormat format = getPictureFormat();
@@ -801,7 +830,8 @@ class PictureSession extends PreviewSession {
         applyExposureCompensation(builder);
         applyManualFocus(builder);
         applyWhiteBalance(builder);
-        MeteringRectangle metering = mMeteringRectangle;
+        MeteringRectangle metering =
+                mMeteringRectangle == null ? null : focusRegion(mMeteringRectangle);
         Rect cropRegion = mCropRegion;
         if (Build.VERSION.SDK_INT >= 31 && mPictureSurface.isMaximumResolution()) {
             builder.set(CaptureRequest.SENSOR_PIXEL_MODE,
@@ -885,9 +915,13 @@ class PictureSession extends PreviewSession {
     void startBurst(@NonNull Burst burst, @NonNull CameraDevice device,
             @NonNull CameraCaptureSession session) {
         if (!hasStillCapture() || mBurstCapture != null || mMetering != null
+                || mTorchSettle != null || mHeldStill != null
                 || mDrawnPicture != null || mPictureSurface.hasPicture()) {
             Log.w(TAG, "This camera cannot take a burst in its current configuration");
             burst.end();
+            return;
+        }
+        if (holdForRepeatingFrames(() -> startBurst(burst, device, session), burst::end)) {
             return;
         }
         FrameRenderThread effect = getModule().getEffect();
@@ -1086,6 +1120,86 @@ class PictureSession extends PreviewSession {
                 Log.w(TAG, "The camera dropped a burst picture");
                 mBurst.onPictureFailed(file);
             }
+        }
+    }
+
+    /**
+     * Holds a picture or burst until the preview has given the frames it waits for, on a phone
+     * where a still sent too soon after the preview starts fails. Once one has waited, by getting
+     * them or by timing out, none waits again in this session.
+     *
+     * @param send sends the picture or burst, once it may go
+     * @param abandon tells its caller it never went, should the session close first
+     * @return whether it is held, and is sent later rather than now
+     */
+    @MainThread
+    private boolean holdForRepeatingFrames(@NonNull Runnable send, @NonNull Runnable abandon) {
+        if (mRepeatingFramesAwaited || !awaitsRepeatingFrames()) {
+            return false;
+        }
+        HeldStill held = new HeldStill(send, abandon);
+        mHeldStill = held;
+        getHandler().postDelayed(held, REPEATING_FRAMES_TIMEOUT_MILLIS);
+        return true;
+    }
+
+    /**
+     * A picture or burst waiting for the preview's first frames. Runs as the timeout too, so it
+     * goes late rather than never.
+     */
+    private final class HeldStill implements Runnable {
+        /** Sends the picture or burst. */
+        private final Runnable mSend;
+
+        /** Tells the caller the picture or burst never went. */
+        private final Runnable mAbandon;
+
+        HeldStill(@NonNull Runnable send, @NonNull Runnable abandon) {
+            mSend = send;
+            mAbandon = abandon;
+        }
+
+        /** Hears that the preview gave another frame. */
+        @MainThread
+        void onFrame() {
+            if (!awaitsRepeatingFrames()) {
+                send();
+            }
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (mHeldStill == this) {
+                Log.w(TAG, "The preview never gave the frames a picture waits for; sending it");
+                send();
+            }
+        }
+
+        @MainThread
+        private void send() {
+            if (mHeldStill != this) {
+                return;
+            }
+            release();
+            mSend.run();
+        }
+
+        /** Gives the picture or burst up, for a session that closes before it goes. */
+        @MainThread
+        void abandon() {
+            if (mHeldStill != this) {
+                return;
+            }
+            release();
+            mAbandon.run();
+        }
+
+        @MainThread
+        private void release() {
+            mHeldStill = null;
+            mRepeatingFramesAwaited = true;
+            getHandler().removeCallbacks(this);
         }
     }
 
