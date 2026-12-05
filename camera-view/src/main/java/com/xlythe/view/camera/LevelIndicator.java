@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -17,7 +19,6 @@ import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
-import android.view.HapticFeedbackConstants;
 import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
@@ -29,6 +30,9 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.Motion;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -54,9 +58,14 @@ import java.lang.annotation.RetentionPolicy;
  * drops into the target and they light, with the same tick.</p>
  *
  * <p>Everything eases towards the sensor with critically damped springs, stepped on every frame,
- * and jumps straight to where it is heading when the system turns animation off. It reads the
- * rotation vector, or gravity where there is none, or the accelerometer, and only while it is
- * attached, shown and its window is visible.</p>
+ * and jumps straight to where it is heading when the system turns animation off. The springs
+ * don't overshoot, as the library's pull does, since a line that swung past level would say it
+ * was level when it isn't. It reads the rotation vector, or gravity where there is none, or the
+ * accelerometer, and only while it is attached, shown and its window is visible.</p>
+ *
+ * <p>In the library's visual language it is chrome, like the grid: plain lines with no light of
+ * their own, which fade in and out with the language's fade. Aligning is what it finds, so that
+ * ticks with the language's one tick.</p>
  */
 final class LevelIndicator extends View implements SensorEventListener {
     /**
@@ -231,6 +240,29 @@ final class LevelIndicator extends View implements SensorEventListener {
 
     /** Draws the lines. */
     private final Paint mLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Hides the level once it has faded out, unless the fade was cut short to show it again. */
+    private final AnimatorListenerAdapter mHideWhenFaded = new AnimatorListenerAdapter() {
+        /** Whether the fade now ending was cut short. */
+        private boolean mCancelled;
+
+        @Override
+        public void onAnimationStart(Animator animation) {
+            mCancelled = false;
+        }
+
+        @Override
+        public void onAnimationCancel(Animator animation) {
+            mCancelled = true;
+        }
+
+        @Override
+        public void onAnimationEnd(Animator animation) {
+            if (!mCancelled) {
+                setVisibility(GONE);
+            }
+        }
+    };
 
     /** Draws the soft shadow under the lines. */
     private final StrokeShadow mShadow;
@@ -446,6 +478,25 @@ final class LevelIndicator extends View implements SensorEventListener {
             }
         }
         return null;
+    }
+
+    /**
+     * Shows or hides the level, fading it with the language's fade. The system's animator duration
+     * scale sets its pace, so with animations off it is shown or gone at once.
+     */
+    @UiThread
+    void setShown(boolean shown) {
+        animate().cancel();
+        if (shown) {
+            if (getVisibility() != VISIBLE) {
+                setAlpha(0f);
+                setVisibility(VISIBLE);
+            }
+            animate().alpha(1f).setDuration(Motion.FADE_MILLIS).setListener(null).start();
+        } else if (getVisibility() == VISIBLE) {
+            animate().alpha(0f).setDuration(Motion.FADE_MILLIS).setListener(mHideWhenFaded)
+                    .start();
+        }
     }
 
     /** Sets the lines' colour while not level, and while level. */
@@ -761,10 +812,9 @@ final class LevelIndicator extends View implements SensorEventListener {
         mOffsetY.setTarget(down);
     }
 
-    /** One light tick, through the view so the user's touch feedback setting decides. */
+    /** The language's one tick, through the view so the user's touch feedback setting decides. */
     private void tick() {
-        performHapticFeedback(Build.VERSION.SDK_INT >= 21
-                ? HapticFeedbackConstants.CLOCK_TICK : HapticFeedbackConstants.VIRTUAL_KEY);
+        Haptics.found(this);
     }
 
     /** How much the upright level shows at a roll from level, from 0 to 1: its fade. */

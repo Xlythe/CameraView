@@ -9,6 +9,7 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import kotlin.math.abs
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -116,6 +117,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Bracket
 import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
@@ -454,6 +456,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     // The sample's face mask, where MediaPipe runs and the camera can draw on its frames.
     val faceMaskSupported = FaceMasks.isAvailable() && cameraState?.isFrameEffectSupported == true
     var faceMaskOn by remember { mutableStateOf(false) }
+    // The physical lenses behind this camera, widest first, where it has a choice.
+    val lenses = cameraState?.lenses.orEmpty()
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -808,6 +812,30 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 }
             }
 
+            // Three pictures two stops apart, filed in the gallery, for an HDR merge. The metered
+            // one is the one View opens.
+            var bracketing by remember { mutableStateOf(false) }
+            TextButton(
+                onClick = {
+                    bracketing = true
+                    cameraController.takeBracket(
+                        Bracket.exposure(-2f, 0f, 2f),
+                        onImageSaved = { uri, step ->
+                            if (abs(step) < 0.1f || lastSaved == null) lastSaved = uri
+                        },
+                        onFinished = { count ->
+                            bracketing = false
+                            Toast.makeText(context, "Bracketed $count pictures", Toast.LENGTH_SHORT)
+                                .show()
+                        }
+                    )
+                },
+                enabled = cameraState != null && !bracketing,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Text("±2 EV", fontWeight = FontWeight.SemiBold)
+            }
+
             // The recording's sound: mute, wind reduction, gain and the input.
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -950,6 +978,29 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                             AspectRatio.VIEW -> "View"
                             AspectRatio.RATIO_4_3 -> "4:3"
                             AspectRatio.RATIO_16_9 -> "16:9"
+                            AspectRatio.RATIO_1_1 -> "1:1"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (lenses.isNotEmpty()) {
+                // Auto, then each lens from the widest, then auto again. A lens of the other
+                // camera is kept for when it is back, and shown as auto meanwhile.
+                val lens = settings.lens?.takeIf { it in lenses }
+                TextButton(
+                    onClick = {
+                        val index = lens?.let { lenses.indexOf(it) } ?: -1
+                        settings.lens = lenses.getOrNull(index + 1)
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        when {
+                            lens == null -> "Lens: auto"
+                            lens.equivalentFocalLength > 0 -> "Lens: ${lens.equivalentFocalLength} mm"
+                            else -> "Lens: %.1fx".format(lens.zoomRatio)
                         },
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1299,7 +1350,8 @@ fun QrCodeDemoScreen() {
                                     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.url))) } catch (_: Exception) {}
                                 }
                                 wifi != null && wifi.ssid != null -> "Connect Wi-Fi: ${wifi.ssid}" to {
-                                    Toast.makeText(context, "Connecting to Wi-Fi: ${wifi.ssid}", Toast.LENGTH_SHORT).show()
+                                    // The system's own panel saves the network, filled in.
+                                    try { wifi.createJoinIntent()?.let { context.startActivity(it) } } catch (_: Exception) {}
                                 }
                                 phone != null && phone.number != null -> "Call: ${phone.number}" to {
                                     try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.number}"))) } catch (_: Exception) {}
