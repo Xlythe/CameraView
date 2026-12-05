@@ -1,8 +1,10 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -11,6 +13,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 
+import androidx.exifinterface.media.ExifInterface;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -18,7 +22,9 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 
 /**
  * A picture cut down to the shape of the view that showed it, as CameraX's view port cuts it:
@@ -79,11 +85,11 @@ public class PictureCropTest {
      */
     @Test
     public void aJpegIsCutToTheMiddleOfTheFrame() throws IOException {
-        byte[] jpeg = bands(96, 54);
+        File jpeg = write(bands(96, 54));
 
-        byte[] cropped = PictureCrop.cropJpeg(jpeg, 90, 16, 9, 95);
+        assertTrue(PictureCrop.cropJpeg(jpeg, 90, 16, 9, 95));
 
-        Bitmap picture = BitmapFactory.decodeByteArray(cropped, 0, cropped.length);
+        Bitmap picture = BitmapFactory.decodeFile(jpeg.getPath());
         // Stored as the sensor sees it: 30 wide by 54 tall, which is 54 by 30 upright.
         assertEquals(30, picture.getWidth());
         assertEquals(54, picture.getHeight());
@@ -93,13 +99,69 @@ public class PictureCropTest {
         assertEquals(0, Color.blue(middle), 24);
     }
 
-    /** A JPEG already the view's shape is handed back untouched, without encoding it again. */
+    /** A JPEG already the view's shape is left untouched, without encoding it again. */
     @Test
     public void aJpegOfTheViewsShapeIsNotEncodedAgain() throws IOException {
-        byte[] jpeg = bands(96, 54);
+        byte[] bytes = bands(96, 54);
+        File jpeg = write(bytes);
 
-        assertSame(jpeg, PictureCrop.cropJpeg(jpeg, 0, 16, 9, 95));
-        assertSame("nor without a shape", jpeg, PictureCrop.cropJpeg(jpeg, 90, 0, 0, 95));
+        assertFalse(PictureCrop.cropJpeg(jpeg, 0, 16, 9, 95));
+        assertFalse("nor without a shape", PictureCrop.cropJpeg(jpeg, 90, 0, 0, 95));
+        assertArrayEquals(bytes, Files.readAllBytes(jpeg.toPath()));
+    }
+
+    /**
+     * A cut picture keeps what the camera wrote about it: the exposure and white balance the
+     * camera reports only in its own Exif, its make and its XMP. Its size is the cut's, not the
+     * frame's.
+     */
+    @Test
+    public void aCutJpegKeepsTheCamerasMetadata() throws IOException {
+        File jpeg = write(cameraJpeg(96, 54));
+
+        assertTrue(PictureCrop.cropJpeg(jpeg, 90, 16, 9, 95));
+
+        ExifInterface exif = new ExifInterface(jpeg.getPath());
+        assertEquals(0.2, exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), 1e-9);
+        assertEquals(ExifInterface.WHITE_BALANCE_MANUAL,
+                exif.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, -1));
+        assertEquals("Camera maker", exif.getAttribute(ExifInterface.TAG_MAKE));
+        assertEquals(30, exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 30));
+        assertEquals(54, exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 54));
+        assertEquals("the camera's XMP", "Camera title",
+                MediaTags.open(jpeg).getTitle());
+        File[] left = jpeg.getParentFile().listFiles((dir, name) -> name.startsWith("crop-"));
+        assertEquals("no scratch file is left beside it", 0, left == null ? 0 : left.length);
+    }
+
+    /**
+     * {@link #bands} as a camera writes it: tagged with an exposure, a white balance set by hand,
+     * a make, its size, and a title in its XMP.
+     */
+    public static byte[] cameraJpeg(int width, int height) throws IOException {
+        File file = write(bands(width, height));
+        ExifInterface exif = new ExifInterface(file.getPath());
+        exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, "0.2");
+        exif.setAttribute(ExifInterface.TAG_WHITE_BALANCE,
+                Integer.toString(ExifInterface.WHITE_BALANCE_MANUAL));
+        exif.setAttribute(ExifInterface.TAG_MAKE, "Camera maker");
+        exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, Integer.toString(width));
+        exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, Integer.toString(height));
+        exif.saveAttributes();
+        MediaTags tags = MediaTags.open(file);
+        tags.setTitle("Camera title");
+        tags.save();
+        return Files.readAllBytes(file.toPath());
+    }
+
+    /** A JPEG in a folder of its own, so a scratch file left beside it can be seen. */
+    private static File write(byte[] jpeg) throws IOException {
+        File folder = Files.createTempDirectory("picture-crop").toFile();
+        folder.deleteOnExit();
+        File file = new File(folder, "picture.jpg");
+        file.deleteOnExit();
+        Files.write(file.toPath(), jpeg);
+        return file;
     }
 
     /**

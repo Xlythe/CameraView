@@ -1571,7 +1571,6 @@ class PictureSession extends PreviewSession {
                 Log.e(TAG, "Failed to get bytes from image");
                 return false;
             }
-            bytes = cropToShape(bytes);
             try (FileOutputStream output = new FileOutputStream(mFile)) {
                 output.write(bytes);
             } catch (IOException | RuntimeException e) {
@@ -1582,6 +1581,8 @@ class PictureSession extends PreviewSession {
                 }
                 return false;
             }
+            // Cut once it is on disk, where the camera's Exif can be copied onto the cut.
+            cropToShape();
 
             try {
                 if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
@@ -1604,22 +1605,20 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * The picture cut down to {@link #mShape}, or the whole frame when it cannot be: a
-         * picture that is not cropped is better than no picture.
+         * Cuts the picture down to {@link #mShape}, or leaves the whole frame when it cannot be:
+         * a picture that is not cropped is better than no picture.
          */
         @WorkerThread
-        @NonNull
-        private byte[] cropToShape(@NonNull byte[] bytes) {
+        private void cropToShape() {
             Size shape = mShape;
             if (shape == null) {
-                return bytes;
+                return;
             }
             try {
-                return PictureCrop.cropJpeg(bytes, mOrientation, shape.getWidth(),
-                        shape.getHeight(), mQuality);
+                PictureCrop.cropJpeg(mFile, mOrientation, shape.getWidth(), shape.getHeight(),
+                        mQuality);
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 Log.e(TAG, "Failed to crop the picture to the view's shape", e);
-                return bytes;
             }
         }
 
