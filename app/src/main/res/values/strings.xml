@@ -184,19 +184,19 @@
     <string name="call_captions_failed">Captions stopped</string>
     <string name="call_hang_up">Hang up</string>
 
-    <!-- The chat and its quick photo -->
+    <!-- The chat, and its camera in place of the keyboard -->
     <string name="home_chat">Chat</string>
-    <string name="home_chat_summary">Send a quick photo</string>
+    <string name="home_chat_summary">Send a photo or a short video</string>
     <string name="chat_contact">Alex</string>
     <string name="chat_received_1">Are you at the market yet?</string>
     <string name="chat_sent_1">Just got here</string>
     <string name="chat_received_2">Send me a picture of the flowers!</string>
     <string name="chat_hint">Message</string>
     <string name="chat_send">Send message</string>
-    <string name="chat_quick_photo">Take a photo</string>
-    <string name="chat_picture">A picture you sent</string>
-    <string name="quick_photo_title">Photo</string>
-    <string name="quick_photo_close">Close</string>
-    <string name="quick_photo_retake">Take another</string>
-    <string name="quick_photo_send">Send</string>
+    <string name="chat_camera">Camera</string>
+    <string name="chat_picture">A photo you sent</string>
+    <string name="chat_video">A video you sent</string>
+    <string name="chat_camera_capture">Take a photo, or hold to record a video</string>
+    <string name="chat_camera_send">Send</string>
+    <string name="chat_camera_cancel">Throw away</string>
 </resources>

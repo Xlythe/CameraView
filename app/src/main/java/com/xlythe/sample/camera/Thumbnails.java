@@ -27,16 +27,14 @@ final class Thumbnails {
 
     /**
      * A picture or video at about the size given, or null if it can't be read. The platform
-     * makes it from Android 10; otherwise a picture is decoded small, and a video gives its first
-     * frame.
+     * makes it from Android 10; before that a picture is decoded small, and a video gives its
+     * first frame.
      */
     @WorkerThread
     @Nullable
     static Bitmap load(@NonNull Context context, @NonNull Uri uri, int size) {
         try {
-            // The platform's thumbnails are for content, such as the gallery's; a file of the
-            // app's own, such as a picture sent in the chat, is decoded small.
-            if (Build.VERSION.SDK_INT >= 29 && "content".equals(uri.getScheme())) {
+            if (Build.VERSION.SDK_INT >= 29) {
                 return context.getContentResolver().loadThumbnail(uri, new Size(size, size), null);
             }
             String type = context.getContentResolver().getType(uri);

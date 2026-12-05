@@ -15,13 +15,12 @@ import java.io.IOException
 
 /**
  * A picture or video at about the size given, or null if it can't be read. The platform makes it
- * from Android 10 for content, such as the gallery's; otherwise, as for a file of the app's own,
- * a picture is decoded small, and a video gives its first frame.
+ * from Android 10; before that a picture is decoded small, and a video gives its first frame.
  */
 @WorkerThread
 fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
     when {
-        Build.VERSION.SDK_INT >= 29 && uri.scheme == "content" ->
+        Build.VERSION.SDK_INT >= 29 ->
             context.contentResolver.loadThumbnail(uri, Size(size, size), null)
         context.contentResolver.getType(uri)?.startsWith("video/") == true ->
             MediaMetadataRetriever().run {

@@ -1,6 +1,5 @@
 package com.xlythe.sample.camera;
 
-import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -17,58 +16,71 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.NestedScrollView;
 import androidx.fragment.app.Fragment;
 import androidx.navigation.fragment.NavHostFragment;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
 /**
- * A messaging app's conversation, with a camera button that takes a quick photo in a sheet
- * ({@link QuickPhotoSheet}) and sends it into the conversation. The rest is scenery: a few
- * messages, and a box to type more.
+ * A messaging app's conversation. The camera button opens the camera in place of the keyboard,
+ * at its height, as messaging apps do ({@link ChatCameraFragment}); a photo or video sent from it
+ * goes into the conversation. Tapping the message box brings the keyboard back, and back closes
+ * the camera. The rest is scenery: a few messages, and a box to type more.
  */
 public class ChatFragment extends Fragment {
-    /** Saved-state key for the messages sent, each text or a picture's path. */
+    /** Saved-state key for the messages sent, each text or a capture's uri. */
     private static final String EXTRA_SENT = "sent";
 
-    /** Marks a sent message that's a picture's path rather than text. */
-    private static final String PICTURE = "picture:";
+    /** Marks a sent message that's a photo's uri rather than text. */
+    private static final String PHOTO = "photo:";
 
-    /** The quick photo sheet's tag. */
-    private static final String TAG_QUICK_PHOTO = "quick_photo";
+    /** Marks a sent message that's a video's uri rather than text. */
+    private static final String VIDEO = "video:";
 
-    /** Makes a sent picture's thumbnail off the main thread. */
+    /** Makes a sent capture's thumbnail off the main thread. */
     private static final Executor THUMBNAILS = Executors.newSingleThreadExecutor();
 
     /** Brings a thumbnail back to the main thread. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
-    /** Asks for the camera, then opens the sheet. A photo needs no microphone. */
-    private final ActivityResultLauncher<String> mCameraPermission = registerForActivityResult(
-            new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) {
-                    openQuickPhoto();
-                }
-            });
+    /** Closes the camera on back, while it's open. */
+    private final OnBackPressedCallback mCloseCamera = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackPressed() {
+            closeCamera();
+        }
+    };
 
     /** What's been sent, in order, so it survives a rotation. */
     private final ArrayList<String> mSent = new ArrayList<>();
+
+    /** The keyboard's height, as it last opened, or 0 until it has. */
+    private int mKeyboardHeight;
 
     /** The conversation's bubbles. */
     private LinearLayout mMessages;
 
     /** Scrolls the conversation to its latest message. */
     private NestedScrollView mScroll;
+
+    /** The message box. */
+    private EditText mMessage;
+
+    /** Opens the camera; lit while it's open. */
+    private View mOpenCamera;
+
+    /** Where the camera opens, in place of the keyboard. */
+    private View mPanel;
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
@@ -81,25 +93,48 @@ public class ChatFragment extends Fragment {
         super.onViewCreated(view, savedInstanceState);
         mMessages = view.findViewById(R.id.messages);
         mScroll = view.findViewById(R.id.chat_scroll);
-        EditText message = view.findViewById(R.id.message);
+        mMessage = view.findViewById(R.id.message);
+        mOpenCamera = view.findViewById(R.id.open_camera);
+        mPanel = view.findViewById(R.id.panel);
+
         view.findViewById(R.id.send_message).setOnClickListener(v -> {
-            if (!TextUtils.isEmpty(message.getText())) {
-                send(message.getText().toString());
-                message.setText(null);
+            if (!TextUtils.isEmpty(mMessage.getText())) {
+                send(mMessage.getText().toString());
+                mMessage.setText(null);
             }
         });
-        view.findViewById(R.id.quick_photo).setOnClickListener(v -> {
-            if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED) {
-                openQuickPhoto();
-            } else {
-                mCameraPermission.launch(Manifest.permission.CAMERA);
+        // Tapping the box, focused or not, brings the keyboard back in place of the camera.
+        mMessage.setOnClickListener(v -> closeCamera());
+        mMessage.setOnFocusChangeListener((v, focused) -> {
+            if (focused) {
+                closeCamera();
             }
         });
-        // The sheet hands back the picture it took, once it's sent.
-        getChildFragmentManager().setFragmentResultListener(QuickPhotoSheet.RESULT_PICTURE,
-                getViewLifecycleOwner(), (key, result) -> send(PICTURE
-                        + result.getString(QuickPhotoSheet.EXTRA_FILE)));
+        mOpenCamera.setVisibility(requireContext().getPackageManager()
+                .hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ? View.VISIBLE : View.GONE);
+        mOpenCamera.setOnClickListener(v -> openCamera());
+        requireActivity().getOnBackPressedDispatcher()
+                .addCallback(getViewLifecycleOwner(), mCloseCamera);
+        // The camera hands back each capture once it's sent.
+        getChildFragmentManager().setFragmentResultListener(ChatCameraFragment.RESULT_CAPTURE,
+                getViewLifecycleOwner(), (key, result) -> send(
+                        (result.getBoolean(ChatCameraFragment.EXTRA_VIDEO) ? VIDEO : PHOTO)
+                                + result.getString(ChatCameraFragment.EXTRA_URI)));
+
+        // The keyboard draws over the window, so the chat makes room for it, and learns its
+        // height for the camera. The activity has made room for the navigation bar already.
+        ViewCompat.setOnApplyWindowInsetsListener(view, (v, insets) -> {
+            int keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    - insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
+            if (keyboard > 0) {
+                mKeyboardHeight = keyboard;
+            }
+            v.setPadding(0, 0, 0, Math.max(keyboard, 0));
+            return insets;
+        });
+
+        // The camera comes back by itself after a rotation; the panel shows it.
+        showPanel(getChildFragmentManager().findFragmentById(R.id.panel) != null);
 
         if (savedInstanceState != null) {
             ArrayList<String> sent = savedInstanceState.getStringArrayList(EXTRA_SENT);
@@ -117,23 +152,52 @@ public class ChatFragment extends Fragment {
         outState.putStringArrayList(EXTRA_SENT, mSent);
     }
 
+    /** Puts the camera where the keyboard was, at the keyboard's height. */
     @MainThread
-    private void openQuickPhoto() {
-        if (getChildFragmentManager().findFragmentByTag(TAG_QUICK_PHOTO) == null) {
-            new QuickPhotoSheet().show(getChildFragmentManager(), TAG_QUICK_PHOTO);
+    private void openCamera() {
+        mMessage.clearFocus();
+        WindowCompat.getInsetsController(requireActivity().getWindow(), mMessage)
+                .hide(WindowInsetsCompat.Type.ime());
+        if (mKeyboardHeight > 0) {
+            mPanel.getLayoutParams().height = mKeyboardHeight;
+        }
+        showPanel(true);
+        if (getChildFragmentManager().findFragmentById(R.id.panel) == null) {
+            getChildFragmentManager().beginTransaction()
+                    .replace(R.id.panel, new ChatCameraFragment())
+                    .commit();
         }
     }
 
-    /** Adds a sent message to the conversation: text, or a picture to open in the viewer. */
+    /** Closes the camera, if it's open. */
+    @MainThread
+    private void closeCamera() {
+        Fragment camera = getChildFragmentManager().findFragmentById(R.id.panel);
+        if (camera != null) {
+            getChildFragmentManager().beginTransaction().remove(camera).commit();
+        }
+        showPanel(false);
+    }
+
+    /** Shows the camera's panel or hides it, with the button and back to match. */
+    @MainThread
+    private void showPanel(boolean shown) {
+        mPanel.setVisibility(shown ? View.VISIBLE : View.GONE);
+        mOpenCamera.setActivated(shown);
+        mCloseCamera.setEnabled(shown);
+    }
+
+    /** Adds a sent message to the conversation: text, or a capture to open in the viewer. */
     @MainThread
     private void send(@NonNull String message) {
         mSent.add(message);
         LayoutInflater inflater = getLayoutInflater();
-        if (message.startsWith(PICTURE)) {
-            File file = new File(message.substring(PICTURE.length()));
-            ImageView bubble = (ImageView) inflater.inflate(
-                    R.layout.chat_picture, mMessages, false);
-            Uri uri = Uri.fromFile(file);
+        if (message.startsWith(PHOTO) || message.startsWith(VIDEO)) {
+            boolean video = message.startsWith(VIDEO);
+            Uri uri = Uri.parse(message.substring((video ? VIDEO : PHOTO).length()));
+            View bubble = inflater.inflate(video ? R.layout.chat_video : R.layout.chat_picture,
+                    mMessages, false);
+            ImageView thumbnail = video ? bubble.findViewById(R.id.thumbnail) : (ImageView) bubble;
             bubble.setOnClickListener(v -> NavHostFragment.findNavController(this)
                     .navigate(R.id.viewer_fragment, ViewerFragment.arguments(uri)));
             mMessages.addView(bubble);
@@ -141,7 +205,7 @@ public class ChatFragment extends Fragment {
             int size = getResources().getDimensionPixelSize(R.dimen.chat_picture_width);
             THUMBNAILS.execute(() -> {
                 Bitmap picture = Thumbnails.load(context, uri, size);
-                mHandler.post(() -> bubble.setImageBitmap(picture));
+                mHandler.post(() -> thumbnail.setImageBitmap(picture));
             });
         } else {
             TextView bubble = (TextView) inflater.inflate(R.layout.chat_sent, mMessages, false);

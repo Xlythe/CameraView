@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A conversation, and a box to write in, with the quick photo's camera button beside it. -->
+<!--
+    A conversation, and a box to write in with the camera button beside it. The camera opens in
+    @id/panel, in place of the keyboard and at its height.
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
@@ -44,9 +47,9 @@
         android:padding="8dp">
 
         <ImageButton
-            android:id="@+id/quick_photo"
+            android:id="@+id/open_camera"
             style="@style/ChatButton"
-            android:contentDescription="@string/chat_quick_photo"
+            android:contentDescription="@string/chat_camera"
             android:src="@drawable/ic_photo_camera" />
 
         <EditText
@@ -68,5 +71,11 @@
             android:src="@drawable/ic_send" />
 
     </LinearLayout>
+
+    <androidx.fragment.app.FragmentContainerView
+        android:id="@+id/panel"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/chat_panel_height"
+        android:visibility="gone" />
 
 </LinearLayout>
