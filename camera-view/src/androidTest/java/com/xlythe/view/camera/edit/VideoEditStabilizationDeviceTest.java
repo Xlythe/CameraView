@@ -48,8 +48,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * Steadying a video with no motion track from its frames, through a real export on a device: a
  * made-up scene is filmed by a shaking, slowly panning, rolling camera and written with the
  * device's own encoder, with nothing of the room it sits in. It is then exported through
- * {@link VideoEditor}'s whole pipeline, steadied from its frames, and again steadied as before,
- * which leaves a recording with no motion track as it is.
+ * {@link VideoEditor}'s whole pipeline with {@code setStabilized(true)}, which steadies a
+ * recording with no motion track from its frames, and again with {@code setStabilized(false)},
+ * which leaves it as it is.
  *
  * <p>Two balloons in the scene's sky, one magenta and one green, are found in every frame of
  * each file by their colour alone, so the shake is measured without the stabilizer's own
@@ -118,17 +119,17 @@ public final class VideoEditStabilizationDeviceTest {
         }
         assumeTrue(why, written);
 
-        File steadied = export(shaky, new VideoEdits.Builder().setStabilized(true)
-                .setStabilizedFromFrames(true).build(), "steadied.mp4");
-        File asBefore = export(shaky, new VideoEdits.Builder().setStabilized(true).build(),
-                "as-before.mp4");
+        File steadied = export(shaky, new VideoEdits.Builder().setStabilized(true).build(),
+                "steadied.mp4");
+        File notSteadied = export(shaky, new VideoEdits.Builder().setStabilized(false).build(),
+                "not-steadied.mp4");
 
         Motion input = measure(shaky);
         Motion output = measure(steadied);
-        Motion unchanged = measure(asBefore);
+        Motion unchanged = measure(notSteadied);
         Log.i(TAG, "shaky: " + input);
         Log.i(TAG, "steadied from its frames: " + output);
-        Log.i(TAG, "steadied as before: " + unchanged);
+        Log.i(TAG, "not steadied: " + unchanged);
 
         assertEquals("every frame is kept", input.frames, output.frames);
         assertTrue(output + " against " + input, output.shake < input.shake * 0.3);
@@ -136,7 +137,7 @@ public final class VideoEditStabilizationDeviceTest {
         // The pan is kept, a ninth larger for the crop.
         double kept = output.pan / input.pan;
         assertTrue(output + " against " + input, kept > 0.85 && kept < 1.35);
-        // Without being asked to, a recording with no motion track is left as it is.
+        // Not asked to steady it, the export leaves the shake as it is.
         assertEquals(unchanged + " against " + input, input.shake, unchanged.shake,
                 input.shake * 0.15);
         assertEquals(unchanged + " against " + input, input.pan, unchanged.pan, 3);

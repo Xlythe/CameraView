@@ -1280,18 +1280,17 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
-A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
-is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+A video can be steadied: the shake is taken out and the intended movement kept, with each frame
+cropped by 5% on every side.
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
-A video with no camera motion, such as one from another camera app, can be steadied from its own
-frames instead. The motion between frames is measured in the picture, which is less exact: a
-subject moving across most of the frame is taken for the camera. The clip is read through once
-before the export starts.
-```java
-new VideoEdits.Builder().setStabilized(true).setStabilizedFromFrames(true).build();
-```
+A recording from CameraView is steadied from the camera's motion recorded with it. A video
+without that motion, such as one from another camera app, is steadied from its own frames
+instead. The motion between frames is measured in the picture, which is less exact: a subject
+moving across most of the frame is taken for the camera. The clip is read through once before
+the export starts, so the export takes a few times as long.
+
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java

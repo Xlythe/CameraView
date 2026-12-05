@@ -28,14 +28,13 @@ import java.util.Arrays;
 /**
  * Steadies one recording's frames from its motion track, as {@link VideoStabilizer} works out:
  * each frame is drawn through its own homography, cropped by the stabilizer's margin and scaled
- * back to its size. A recording with no motion track is drawn as it is, or, where the edit asks
- * for it, steadied from the motion measured in its own frames, as {@link FrameStabilizer} works
- * out from {@link MeasuredMotion}.
+ * back to its size. A recording with no motion track is steadied from the motion measured in its
+ * own frames instead, as {@link FrameStabilizer} works out from {@link MeasuredMotion}.
  *
  * <p>Before steadying, the recording's gyroscope is matched against the motion in its own
  * frames ({@link MotionSync}), which finds how far the track is out of step and the picture's
- * focal length. Where the match is weak, the recording is drawn as it is: a track that does not
- * fit its frames would shake them more, not less.</p>
+ * focal length. Where the match is weak, the recording is steadied from its frames too: a track
+ * that does not fit its frames would shake them more, not less.</p>
  *
  * <p>The frames arrive with media3's timestamps, which start wherever the composition puts the
  * recording. The first frame to arrive is the recording's first at or after the clip's start,
@@ -58,16 +57,13 @@ final class StabilizeEffect implements GlEffect {
     /** How much faster than recorded the clip plays. */
     private final float mSpeed;
 
-    /** Whether a recording with no motion track is steadied from its frames. */
-    private final boolean mFromFrames;
-
     /**
      * @param file the recording whose frames these are
      * @param startUs where the clip of it starts, in microseconds
      * @param speed how much faster than recorded the clip plays
      */
     StabilizeEffect(@NonNull File file, long startUs, float speed) {
-        this(file, startUs, Long.MAX_VALUE, speed, false);
+        this(file, startUs, Long.MAX_VALUE, speed);
     }
 
     /**
@@ -76,15 +72,12 @@ final class StabilizeEffect implements GlEffect {
      * @param endUs where the clip of it ends, in microseconds, or {@link Long#MAX_VALUE} for the
      *     end of the recording
      * @param speed how much faster than recorded the clip plays
-     * @param fromFrames whether a recording with no motion track is steadied from its frames
      */
-    StabilizeEffect(@NonNull File file, long startUs, long endUs, float speed,
-            boolean fromFrames) {
+    StabilizeEffect(@NonNull File file, long startUs, long endUs, float speed) {
         mFile = file;
         mStartUs = startUs;
         mEndUs = endUs;
         mSpeed = speed;
-        mFromFrames = fromFrames;
     }
 
     @NonNull
@@ -102,10 +95,6 @@ final class StabilizeEffect implements GlEffect {
 
     float getSpeed() {
         return mSpeed;
-    }
-
-    boolean isFromFrames() {
-        return mFromFrames;
     }
 
     @NonNull
@@ -187,6 +176,22 @@ final class StabilizeEffect implements GlEffect {
             return sideways ? 0 : rotation;
         }
         return -1;
+    }
+
+    /**
+     * Whether a recording is steadied from its motion track: it has one, its frames arrive in a
+     * shape the track's picture turns to, and its gyroscope matches its frames. Otherwise it is
+     * steadied from the motion measured in its frames.
+     *
+     * @param motion the recording's motion track, or null for none
+     * @param turn how far its frames arrive turned, or -1 where the track's picture cannot turn
+     *     to their shape; see {@link #arrivalTurn(RecordedMotion, int, int)}
+     * @param sync how well its gyroscope matches its frames, or null where that was not tried
+     */
+    @VisibleForTesting
+    static boolean steadiesFromTrack(@Nullable RecordedMotion motion, int turn,
+            @Nullable MotionSync.Result sync) {
+        return motion != null && turn >= 0 && sync != null && sync.trusted;
     }
 
     /**
@@ -305,18 +310,15 @@ final class StabilizeEffect implements GlEffect {
                 Log.w(TAG, "Unable to read the motion of " + mEffect.getFile(), e);
                 motion = null;
             }
-            if (motion == null && mEffect.isFromFrames()) {
-                steadyFromFrames(inputWidth, inputHeight);
-                return new Size(inputWidth, inputHeight);
-            }
             int turn = motion == null ? -1 : arrivalTurn(motion, inputWidth, inputHeight);
             MotionSync.Result sync = motion == null || turn < 0 ? null
                     : sync(mEffect.getFile(), motion, mEffect.getStartUs());
-            if (motion == null || turn < 0 || !sync.trusted) {
-                Log.w(TAG, "Leaving " + mEffect.getFile() + " as it is: "
+            if (!steadiesFromTrack(motion, turn, sync)) {
+                Log.w(TAG, "Steadying " + mEffect.getFile() + " from its frames: "
                         + (motion == null ? "it has no motion track" : turn < 0
                         ? "its frames arrive at " + inputWidth + "x" + inputHeight
                         : "its gyroscope does not match its frames (" + sync + ")"));
+                steadyFromFrames(inputWidth, inputHeight);
             } else {
                 Log.d(TAG, "Matched " + mEffect.getFile().getName() + ": " + sync);
                 double[][][] homographies = VideoStabilizer.rowHomographies(motion, turn,

@@ -34,7 +34,6 @@ public class VideoEditsTest {
         assertFalse(edits.isAudioRemoved());
         assertNull(edits.getAudioSource());
         assertFalse(edits.isStabilized());
-        assertFalse(edits.isStabilizedFromFrames());
     }
 
     @Test
@@ -42,20 +41,6 @@ public class VideoEditsTest {
         assertTrue(new VideoEdits.Builder().setStabilized(true).build().isStabilized());
         assertFalse(new VideoEdits.Builder().setStabilized(true).setStabilized(false).build()
                 .isStabilized());
-    }
-
-    /** Steadying from the frames is asked for on its own, and leaves setStabilized alone. */
-    @Test
-    public void steadyingFromFramesIsKept() {
-        VideoEdits edits = new VideoEdits.Builder().setStabilized(true)
-                .setStabilizedFromFrames(true).build();
-        assertTrue(edits.isStabilized());
-        assertTrue(edits.isStabilizedFromFrames());
-        VideoEdits alone = new VideoEdits.Builder().setStabilizedFromFrames(true).build();
-        assertFalse(alone.isStabilized());
-        assertTrue(alone.isStabilizedFromFrames());
-        assertFalse(new VideoEdits.Builder().setStabilizedFromFrames(true)
-                .setStabilizedFromFrames(false).build().isStabilizedFromFrames());
     }
 
     @Test

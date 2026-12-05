@@ -488,7 +488,7 @@ public class VideoEditor {
         if (edits.isStabilized()) {
             effects.add(new StabilizeEffect(input, startMs * 1000,
                     endMs == VideoEdits.UNSET_TIME_MS ? Long.MAX_VALUE : endMs * 1000,
-                    edits.getSpeed(), edits.isStabilizedFromFrames()));
+                    edits.getSpeed()));
         }
 
         RectF crop = edits.getCrop();

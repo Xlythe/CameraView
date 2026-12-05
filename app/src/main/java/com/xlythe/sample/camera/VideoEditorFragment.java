@@ -76,6 +76,7 @@ public class VideoEditorFragment extends Fragment {
     private static final String ARG_URI = "uri";
     /** Where the playhead was, kept across a configuration change, in milliseconds. */
     private static final String STATE_TIME = "time";
+    /** Whether the saved video is to be steadied, kept across a configuration change. */
     private static final String STATE_STABILIZED = "stabilized";
 
     /** How opaque an app bar icon is while there is nothing for it to do. */
@@ -534,12 +535,9 @@ public class VideoEditorFragment extends Fragment {
     /** The edits as the screen stands: every tool adds its own. */
     @NonNull
     private VideoEdits edits() {
-        // A video from another camera app has no motion recorded with it, so it is steadied
-        // from its frames.
         return new VideoEdits.Builder()
                 .setOverlays(mOverlays.getOverlays(), mVideoWidth, mVideoHeight)
                 .setStabilized(mStabilized)
-                .setStabilizedFromFrames(mStabilized)
                 .build();
     }
 

@@ -24,6 +24,7 @@ import androidx.media3.transformer.EditedMediaItemSequence;
 import androidx.media3.transformer.Effects;
 
 import com.google.common.collect.ImmutableList;
+import com.xlythe.view.camera.RecordedMotion;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -597,7 +598,6 @@ public class VideoEditorTranslationTest {
             assertEquals(files[i], steadying.getFile());
             assertEquals(startsUs[i], steadying.getStartUs());
             assertEquals(2f, steadying.getSpeed(), 0f);
-            assertFalse("only from recorded motion, unless asked", steadying.isFromFrames());
             assertTrue(effects.get(1) instanceof Crop);
         }
 
@@ -610,16 +610,15 @@ public class VideoEditorTranslationTest {
     }
 
     /**
-     * Steadying from the frames reaches each recording's effect, with the clip's end for the
-     * frames to be measured up to, or none for a clip that runs to the end.
+     * Each recording's steadying knows where its clip ends, for its frames to be measured up to
+     * where it has no matching track, or that it runs to the end of the recording.
      */
     @Test
-    public void steadyingFromFramesReachesEachRecording() {
+    public void steadyingKnowsWhereEachClipEnds() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setTimeRangeMs(1_000, 3_000)
                 .addClip(SECOND, 500, VideoEdits.UNSET_TIME_MS)
                 .setStabilized(true)
-                .setStabilizedFromFrames(true)
                 .build());
 
         ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
@@ -628,16 +627,53 @@ public class VideoEditorTranslationTest {
         for (int i = 0; i < items.size(); i++) {
             StabilizeEffect steadying =
                     (StabilizeEffect) items.get(i).effects.videoEffects.get(0);
-            assertTrue(steadying.isFromFrames());
             assertEquals(endsUs[i], steadying.getEndUs());
         }
+    }
 
-        // Asked for alone, it steadies nothing: it only says how setStabilized steadies.
-        for (Effect effect : onlyItem(VideoEditor.toComposition(INPUT,
-                new VideoEdits.Builder().setStabilizedFromFrames(true).build()), 0)
-                .effects.videoEffects) {
-            assertFalse(effect instanceof StabilizeEffect);
-        }
+    /**
+     * setStabilized alone steadies a recording without a motion track, such as one from another
+     * camera app, from its own frames.
+     */
+    @Test
+    public void aRecordingWithoutATrackIsSteadiedFromItsFrames() {
+        assertTrue(onlyItem(VideoEditor.toComposition(INPUT,
+                new VideoEdits.Builder().setStabilized(true).build()), 0)
+                .effects.videoEffects.get(0) instanceof StabilizeEffect);
+
+        assertFalse(StabilizeEffect.steadiesFromTrack(null, -1, null));
+    }
+
+    /** A recording whose motion track matches its frames is steadied from the track. */
+    @Test
+    public void aRecordingWithAMatchingTrackIsSteadiedFromIt() {
+        RecordedMotion motion = recordedMotion();
+        int turn = StabilizeEffect.arrivalTurn(motion, 1920, 1080);
+
+        assertEquals(0, turn);
+        assertTrue(StabilizeEffect.steadiesFromTrack(motion, turn,
+                new MotionSync.Result(2_000, 0.9, 1, true, null)));
+    }
+
+    /**
+     * A recording whose gyroscope doesn't match its frames is steadied from its frames, as one
+     * with no track is, where it used to be left as it was. So is one whose frames arrive in a
+     * shape its track's picture doesn't turn to.
+     */
+    @Test
+    public void aTrackThatDoesNotMatchFallsBackToTheFrames() {
+        RecordedMotion motion = recordedMotion();
+
+        assertFalse(StabilizeEffect.steadiesFromTrack(motion, 0,
+                new MotionSync.Result(0, 0.2, 1, false, "the camera hardly moved")));
+        assertFalse(StabilizeEffect.steadiesFromTrack(motion,
+                StabilizeEffect.arrivalTurn(motion, 640, 480), null));
+    }
+
+    /** A landscape recording's motion track, standing still. */
+    private static RecordedMotion recordedMotion() {
+        return RecordedMotion.of(new long[] {0, 5_000}, new double[][] {{0, 0, 0}, {0, 0, 0}},
+                new long[] {0, 33_333, 66_666}, 1, 1920, 1080, 0, 27, false, false);
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
