@@ -40,6 +40,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -566,6 +567,60 @@ public class VideoEditorTranslationTest {
         assertTrue(onlyItem(composition, 0).effects.audioProcessors.get(0)
                 instanceof VideoEditVoices.Robot);
         assertTrue(onlyItem(composition, 1).effects.audioProcessors.isEmpty());
+    }
+
+    /**
+     * The app's audio processor runs once on the whole export, after the clips' voices and the
+     * crossfade are mixed with the music, never on a clip of its own.
+     */
+    @Test
+    public void anAudioProcessorHearsTheMixedSound() throws IOException {
+        com.xlythe.view.camera.AudioProcessor app = (samples, offset, count) -> { };
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .addClip(SECOND, 0, 2000)
+                .setCrossfadeMs(500)
+                .setVoice(CameraView.VOICE_ECHO)
+                .setBackgroundMusic(new File("/music/track.m4a"), 0.5f)
+                .setAudioProcessor(app)
+                .build(), file -> 3_000_000);
+
+        assertEquals(1, composition.effects.audioProcessors.size());
+        VideoEditAudioProcessor processor =
+                (VideoEditAudioProcessor) composition.effects.audioProcessors.get(0);
+        assertSame(app, processor.getProcessor());
+        assertTrue(composition.effects.videoEffects.isEmpty());
+        for (EditedMediaItemSequence sequence : composition.sequences) {
+            for (EditedMediaItem item : sequence.editedMediaItems) {
+                for (AudioProcessor each : item.effects.audioProcessors) {
+                    assertFalse("a clip runs it on its own",
+                            each instanceof VideoEditAudioProcessor);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void anAudioProcessorGoesBesideTheItemsDrawnOver() throws IOException {
+        com.xlythe.view.camera.AudioProcessor app = (samples, offset, count) -> { };
+        Composition composition = VideoEditor.toComposition(RuntimeEnvironment.getApplication(),
+                INPUT, new VideoEdits.Builder()
+                        .setOverlays(Collections.singletonList(
+                                Overlay.Builder.text("caption").build()), 1920, 1080)
+                        .setAudioProcessor(app)
+                        .build(), file -> 0);
+
+        assertTrue(composition.effects.videoEffects.get(0) instanceof OverlayEffect);
+        assertSame(app, ((VideoEditAudioProcessor) composition.effects.audioProcessors.get(0))
+                .getProcessor());
+    }
+
+    @Test
+    public void noAudioProcessorLeavesTheSoundAlone() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setVoice(CameraView.VOICE_ROBOT)
+                .build());
+
+        assertTrue(composition.effects.audioProcessors.isEmpty());
     }
 
     private static void assertGap(long durationUs, EditedMediaItem item) {
