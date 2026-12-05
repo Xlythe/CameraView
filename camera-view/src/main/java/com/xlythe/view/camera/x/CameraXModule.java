@@ -5512,6 +5512,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    @Override public int getMeteredIso() {
+        return mMeteredIso;
+    }
+
+    @Override public long getMeteredExposureTimeNanos() {
+        return mMeteredTimeNanos;
+    }
+
     /** Whether a frame stream is attached, whose frames are analyzed. */
     private boolean hasFrameStream() {
         for (VideoRecorder.SurfaceProvider provider : mSurfaceProviders) {

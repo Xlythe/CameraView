@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -494,6 +495,30 @@ interface CameraController {
     fun stopBurst()
 
     /**
+     * Takes one picture per step of [bracket], each a step apart in exposure or focus, and files
+     * each where the gallery looks, reporting it to [onImageSaved] with what it was taken at, then
+     * how many there were to [onFinished]. See [CameraView.takeBracket]. A bracket that can't
+     * start finishes at once with 0, as does one asked of a controller written before this.
+     */
+    fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
+
+    /** Takes a bracket into [directory] instead, reporting each picture's file to [onImageCaptured]. */
+    fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
+
+    /**
      * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
      * then calls [Camera]'s onCountdownCancelled. Does nothing when nothing is counting down.
      */
@@ -894,6 +919,51 @@ private class CameraControllerImpl(
     override fun stopBurst() {
         getView()?.stopBurst()
             ?: Log.e(TAG, "View not available for stopBurst")
+    }
+
+    override fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(bracket, object : Bracket.Callback {
+            override fun onBracketImageSaved(uri: Uri, step: Float) {
+                onImageSaved(uri, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
+    override fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(directory, bracket, object : Bracket.Callback {
+            override fun onBracketImageCaptured(file: File, step: Float) {
+                onImageCaptured(file, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
     }
 
     override suspend fun capturePicture(file: File?): CaptureResult {

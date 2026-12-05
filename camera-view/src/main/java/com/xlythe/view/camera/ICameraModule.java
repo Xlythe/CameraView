@@ -3548,6 +3548,23 @@ public abstract class ICameraModule {
     }
 
     /**
+     * The ISO the camera's own metering last chose, or 0 before it has or where the backend
+     * cannot say, which a bracket steps its exposure from.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMeteredIso() {
+        return 0;
+    }
+
+    /** The exposure time the camera's own metering last chose, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMeteredExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
      * Hands what the camera reports of a frame to the view's readings listener, at most four times
      * a second and only when something changed. Called on the main thread.
      */
