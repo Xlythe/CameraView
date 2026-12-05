@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -106,6 +107,8 @@ import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.Waveform
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
@@ -342,7 +345,12 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+        // Zebras from 90% of white, a little before clipping, to leave room to pull back.
+        zebraThreshold = 0.9f
     }
+    // The view's theme doesn't know this app's Material colours, so the zebras get them here.
+    val zebraColor = MaterialTheme.colorScheme.primary
+    LaunchedEffect(zebraColor) { settings.zebraColor = zebraColor }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
     // A DNG beside each JPEG, where the camera can write one.
@@ -394,6 +402,17 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             ProcessingLevel.OFF else ProcessingLevel.AUTO
         settings.sharpening = if (natural && ProcessingLevel.OFF in sharpenings)
             ProcessingLevel.OFF else ProcessingLevel.AUTO
+    }
+    // The exposure tool showing: the histogram or waveform drawn here from the camera's numbers,
+    // or the camera's own zebras or false colour, which the settings turn on.
+    var scopeMode by rememberSaveable { mutableStateOf(ScopeMode.OFF) }
+    var histogram by remember { mutableStateOf<Histogram?>(null) }
+    var waveform by remember { mutableStateOf<Waveform?>(null) }
+    LaunchedEffect(scopeMode) {
+        settings.zebraEnabled = scopeMode == ScopeMode.ZEBRAS
+        settings.falseColorEnabled = scopeMode == ScopeMode.FALSE_COLOR
+        histogram = null
+        waveform = null
     }
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
@@ -489,10 +508,21 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
                     onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
+                    onHistogram = if (scopeMode == ScopeMode.HISTOGRAM) ({ histogram = it }) else null,
+                    onWaveform = if (scopeMode == ScopeMode.WAVEFORM) ({ waveform = it }) else null,
                 )
                 if (recording) {
                     LevelMeter(audioLevel.first, audioLevel.second,
                         Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                }
+                val scopeModifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .size(width = 160.dp, height = 96.dp)
+                when (scopeMode) {
+                    ScopeMode.HISTOGRAM -> HistogramScope(histogram, scopeModifier)
+                    ScopeMode.WAVEFORM -> WaveformScope(waveform, scopeModifier)
+                    else -> {}
                 }
             }
 
@@ -665,6 +695,11 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         if (slowMotion != 0) "1/${slowMotion / SLOW_MOTION_PLAYBACK_FRAME_RATE}x" else "${settings.timeLapseSpeed}x",
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+                TextButton(onClick = { scopeMode = scopeMode.next() }) {
+                    Icon(Icons.Default.Exposure, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(scopeMode.label, fontWeight = FontWeight.SemiBold)
                 }
                 if (motionPhotoSupported) {
                     IconToggleButton(

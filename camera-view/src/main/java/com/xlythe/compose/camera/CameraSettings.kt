@@ -18,6 +18,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 import kotlin.time.Duration
@@ -282,7 +285,36 @@ class CameraSettings {
     /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
     var metering by mutableStateOf(Metering.MATRIX)
 
+    /**
+     * Whether zebra stripes mark the parts of the preview at or above [zebraThreshold]. They
+     * never reach a picture or a recording.
+     */
+    var zebraEnabled by mutableStateOf(false)
+
+    /**
+     * Where zebra stripes start, as a fraction of white from 0 to 1: 0.95, the default, marks
+     * highlights about to clip, and 0.7 marks where skin sits.
+     */
+    @get:FloatRange(from = 0.0, to = 1.0)
+    @setparam:FloatRange(from = 0.0, to = 1.0)
+    var zebraThreshold by mutableFloatStateOf(DEFAULT_ZEBRA_THRESHOLD)
+
+    /**
+     * The colour of the zebra stripes, or [Color.Unspecified] for the theme's `colorAccent`, or
+     * the `zebraColor` the view's style names.
+     */
+    var zebraColor by mutableStateOf(Color.Unspecified)
+
+    /**
+     * Whether the preview shows in false colour: grey, with the levels pros expose by in the
+     * usual scale's colours. It never reaches a picture or a recording.
+     */
+    var falseColorEnabled by mutableStateOf(false)
+
     companion object {
+        /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
+        const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
+
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
          * process death. Enums are saved by name, which outlasts a change in their order.
@@ -310,6 +342,9 @@ class CameraSettings {
                     it.noiseReduction.name,
                     it.sharpening.name,
                     it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
+                    it.zebraEnabled, it.zebraThreshold,
+                    if (it.zebraColor.isSpecified) it.zebraColor.toArgb() else null,
+                    it.falseColorEnabled,
                 )
             },
             restore = { saved ->
@@ -361,6 +396,10 @@ class CameraSettings {
                     whiteBalanceLocked = saved[43] as Boolean
                     focusLocked = saved[44] as Boolean
                     metering = Metering.valueOf(saved[45] as String)
+                    zebraEnabled = saved[46] as Boolean
+                    zebraThreshold = saved[47] as Float
+                    zebraColor = (saved[48] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    falseColorEnabled = saved[49] as Boolean
                 }
             },
         )

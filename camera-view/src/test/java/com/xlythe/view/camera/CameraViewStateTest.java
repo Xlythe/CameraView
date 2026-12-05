@@ -373,9 +373,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown
-        // and the focus reticle.
-        assertEquals(7, cameraView.getChildCount());
+        // The preview, the exposure tools, the confirmation view, the sweep guide, the grid, the
+        // level, the countdown and the focus reticle.
+        assertEquals(8, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

@@ -352,6 +352,10 @@ public class CameraView extends FrameLayout {
      * connected, as it does across a rotation.
      */
     private static final String EXTRA_AUDIO_INPUT = "audio_input";
+    /** Saved-state key for whether zebra stripes show. */
+    private static final String EXTRA_ZEBRA = "zebra";
+    /** Saved-state key for whether false colour shows. */
+    private static final String EXTRA_FALSE_COLOR = "false_color";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -680,6 +684,9 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.dispatchPreviewFrameShown();
+            if (mExposureTools != null) {
+                mExposureTools.onPreviewFrame();
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
@@ -803,6 +810,35 @@ public class CameraView extends FrameLayout {
     /** The level's pitch guide colour, from the layout, or {@link #UNSET_COLOR} for green. */
     @ColorInt
     private int mLevelGuideColor = UNSET_COLOR;
+    /**
+     * Counts the histogram and the waveform for the app's listeners, and draws zebras and false
+     * colour over the preview.
+     */
+    @Nullable
+    private ExposureTools mExposureTools;
+    /** Whether zebra stripes show. Off by default. */
+    private boolean mZebraEnabled;
+    /** Whether false colour shows. Off by default. */
+    private boolean mFalseColorEnabled;
+    /** Where zebras start, as a fraction of white, from the layout. */
+    private float mZebraThreshold = ExposureTools.DEFAULT_ZEBRA_THRESHOLD;
+    /** Where zebras start, from Compose's settings, or NaN to use {@link #mZebraThreshold}. */
+    private float mZebraSettingsThreshold = Float.NaN;
+    /** The zebras' colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mZebraColor = UNSET_COLOR;
+    /** The zebras' colour from Compose's settings, or {@link #UNSET_COLOR} for the layout's. */
+    @ColorInt
+    private int mZebraSettingsColor = UNSET_COLOR;
+    /** The zebras' colour from the theme, which neither the layout nor the settings changed. */
+    @ColorInt
+    private int mZebraThemeColor;
+    /** Hears the preview's histogram, kept until the tools are built in the constructor. */
+    @Nullable
+    private OnHistogramListener mOnHistogramListener;
+    /** Hears the preview's waveform, kept until the tools are built in the constructor. */
+    @Nullable
+    private OnWaveformListener mOnWaveformListener;
 
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
@@ -1161,6 +1197,9 @@ public class CameraView extends FrameLayout {
             mLevelActivatedColor = a.getColor(
                     R.styleable.CameraView_levelActivatedColor, UNSET_COLOR);
             mLevelGuideColor = a.getColor(R.styleable.CameraView_levelGuideColor, UNSET_COLOR);
+            mZebraThreshold = a.getFraction(R.styleable.CameraView_zebraThreshold, 1, 1,
+                    ExposureTools.DEFAULT_ZEBRA_THRESHOLD);
+            mZebraColor = a.getColor(R.styleable.CameraView_zebraColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -1190,6 +1229,16 @@ public class CameraView extends FrameLayout {
             return;
         }
         addView(mCameraView = new TextureView(getContext()));
+        // Zebras and false colour mark the preview itself, so they sit right on it, under the
+        // grid and the level, and under a capture awaiting confirmation.
+        addView(mExposureTools = new ExposureTools(getContext()));
+        mExposureTools.setPreview(mCameraView);
+        mZebraThemeColor = mExposureTools.getZebraColor();
+        applyZebraStyle();
+        mExposureTools.setOnHistogramListener(mOnHistogramListener);
+        mExposureTools.setOnWaveformListener(mOnWaveformListener);
+        mExposureTools.setZebraEnabled(mZebraEnabled);
+        mExposureTools.setFalseColorEnabled(mFalseColorEnabled);
         // The grid and the level are drawn over the preview and under a capture awaiting
         // confirmation, which covers them, since neither means anything over a still.
         addView(mGrid = new PreviewGrid(getContext()));
@@ -1289,6 +1338,8 @@ public class CameraView extends FrameLayout {
         if (Build.VERSION.SDK_INT >= 23 && getAudioInput() != null) {
             state.putInt(EXTRA_AUDIO_INPUT, getAudioInput().getId());
         }
+        state.putBoolean(EXTRA_ZEBRA, isZebraEnabled());
+        state.putBoolean(EXTRA_FALSE_COLOR, isFalseColorEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1363,6 +1414,8 @@ public class CameraView extends FrameLayout {
             if (Build.VERSION.SDK_INT >= 23 && state.containsKey(EXTRA_AUDIO_INPUT)) {
                 setAudioInput(AudioInputs.find(getContext(), state.getInt(EXTRA_AUDIO_INPUT)));
             }
+            setZebraEnabled(state.getBoolean(EXTRA_ZEBRA));
+            setFalseColorEnabled(state.getBoolean(EXTRA_FALSE_COLOR));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -2326,6 +2379,10 @@ public class CameraView extends FrameLayout {
             mask.setTrackedByCamera(false);
         }
 
+        if (mExposureTools != null) {
+            // Marks of a preview that has stopped would sit over whatever shows next.
+            mExposureTools.clear();
+        }
         if (!mHasSavedState && !mSurfaceDestroying) {
             // Destroy the TextureView we used for the previous round of camera activity. This is
             // because the TextureView will continue to show a bitmap of the old view until the camera
@@ -2334,6 +2391,9 @@ public class CameraView extends FrameLayout {
             removeView(mCameraView);
             addView(mCameraView = new TextureView(getContext()), 0 /* view position */);
             mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
+            if (mExposureTools != null) {
+                mExposureTools.setPreview(mCameraView);
+            }
         }
 
         if (mOnCameraStateChangedListener != null) {
@@ -4811,6 +4871,142 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Hands the preview's histogram to the listener, at most ten times a second, or stops with
+     * null. Each counts how many pixels of what the preview shows sit at each level of luma, red,
+     * green and blue, for the app to draw as it likes.
+     *
+     * <p>The preview is sampled at a reduced size, so the preview keeps its frame rate, and only
+     * while it is shown and the camera sends frames. It counts what the preview shows, a frame
+     * renderer's drawing included, on every camera.</p>
+     */
+    @MainThread
+    public void setOnHistogramListener(@Nullable OnHistogramListener listener) {
+        if (postedToMainThread("setOnHistogramListener",
+                () -> setOnHistogramListener(listener))) {
+            return;
+        }
+        mOnHistogramListener = listener;
+        if (mExposureTools != null) {
+            mExposureTools.setOnHistogramListener(listener);
+        }
+    }
+
+    /**
+     * Hands the preview's waveform to the listener, at most ten times a second, or stops with
+     * null. For each column of what the preview shows, left to right, it counts how many pixels
+     * sit at each level of luma, which drawn as brightness is a waveform monitor's trace.
+     *
+     * <p>Sampled as {@link #setOnHistogramListener} is, and alongside it when both listen.</p>
+     */
+    @MainThread
+    public void setOnWaveformListener(@Nullable OnWaveformListener listener) {
+        if (postedToMainThread("setOnWaveformListener",
+                () -> setOnWaveformListener(listener))) {
+            return;
+        }
+        mOnWaveformListener = listener;
+        if (mExposureTools != null) {
+            mExposureTools.setOnWaveformListener(listener);
+        }
+    }
+
+    /**
+     * Whether to draw zebra stripes over the parts of the preview at or above a brightness, as
+     * pro cameras mark highlights about to clip. Off by default. They never reach a picture or a
+     * recording.
+     *
+     * <p>The stripes are the theme's {@code colorAccent} over everything from 95% of white up.
+     * The {@code zebraColor} and {@code zebraThreshold} attributes change them; a threshold of
+     * {@code 70%} marks where skin sits instead. They are saved with the view's state.</p>
+     */
+    @MainThread
+    public void setZebraEnabled(boolean enabled) {
+        if (postedToMainThread("setZebraEnabled", () -> setZebraEnabled(enabled))) {
+            return;
+        }
+        mZebraEnabled = enabled;
+        if (mExposureTools != null) {
+            mExposureTools.setZebraEnabled(enabled);
+        }
+    }
+
+    /** Returns whether zebra stripes show. See {@link #setZebraEnabled}. */
+    @MainThread
+    public boolean isZebraEnabled() {
+        return mZebraEnabled;
+    }
+
+    /**
+     * Whether to show the preview in false colour: grey, with the parts at the levels pros
+     * expose by in the colours of the usual scale. Off by default. It never reaches a picture or
+     * a recording.
+     *
+     * <p>Purple is crushed black, 2.5% of white and below; blue is just above it, to 4%; green
+     * is 18% grey, 38% to 42%; pink is a stop over grey, 52% to 56%, where skin sits; yellow is
+     * just below white, 97% to 99%; and red is clipped white. Everything else shows in grey. The
+     * scale is fixed, so it reads the same in every app. It is saved with the view's state.</p>
+     */
+    @MainThread
+    public void setFalseColorEnabled(boolean enabled) {
+        if (postedToMainThread("setFalseColorEnabled", () -> setFalseColorEnabled(enabled))) {
+            return;
+        }
+        mFalseColorEnabled = enabled;
+        if (mExposureTools != null) {
+            mExposureTools.setFalseColorEnabled(enabled);
+        }
+    }
+
+    /** Returns whether false colour shows. See {@link #setFalseColorEnabled}. */
+    @MainThread
+    public boolean isFalseColorEnabled() {
+        return mFalseColorEnabled;
+    }
+
+    /**
+     * Starts zebras at the fraction of white Compose's {@code CameraSettings.zebraThreshold}
+     * names, or, for null, at the layout's {@code zebraThreshold} again. A View app sets it with
+     * the attribute.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void applyZebraThreshold(@Nullable Float threshold) {
+        mZebraSettingsThreshold = threshold == null ? Float.NaN : threshold;
+        applyZebraStyle();
+    }
+
+    /**
+     * Draws zebras in the colour Compose's {@code CameraSettings.zebraColor} names, or, for null,
+     * in the layout's {@code zebraColor} or the theme's again. A View app sets the colour with
+     * the attribute.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void applyZebraColor(@Nullable @ColorInt Integer color) {
+        mZebraSettingsColor = color == null ? UNSET_COLOR : color;
+        applyZebraStyle();
+    }
+
+    /** Gives the zebras the threshold and colour the settings, the layout or the theme name. */
+    @MainThread
+    private void applyZebraStyle() {
+        if (mExposureTools == null) {
+            return;
+        }
+        float threshold = !Float.isNaN(mZebraSettingsThreshold)
+                ? mZebraSettingsThreshold : mZebraThreshold;
+        if (mExposureTools.getZebraThreshold() != threshold) {
+            mExposureTools.setZebraThreshold(threshold);
+        }
+        int color = mZebraSettingsColor != UNSET_COLOR ? mZebraSettingsColor
+                : mZebraColor != UNSET_COLOR ? mZebraColor
+                : mZebraThemeColor;
+        if (mExposureTools.getZebraColor() != color) {
+            mExposureTools.setZebraColor(color);
+        }
+    }
+
+    /**
      * Plays the platform's camera sounds: a click as a picture is taken, and a tone as a
      * recording starts and stops. A burst plays its own: a click looped while it runs, and a tone
      * once it ends. On by default, as in the platform's own camera app.
@@ -6879,6 +7075,20 @@ public class CameraView extends FrameLayout {
          */
         @MainThread
         void onAudioLevel(float peakDbfs, float rmsDbfs);
+    }
+
+    /** Hears the preview's histogram. See {@link #setOnHistogramListener}. */
+    public interface OnHistogramListener {
+        /** Called on the main thread, at most ten times a second. */
+        @MainThread
+        void onHistogram(@NonNull Histogram histogram);
+    }
+
+    /** Hears the preview's waveform. See {@link #setOnWaveformListener}. */
+    public interface OnWaveformListener {
+        /** Called on the main thread, at most ten times a second. */
+        @MainThread
+        void onWaveform(@NonNull Waveform waveform);
     }
 
     private class PinchToZoomGestureDetector extends ScaleGestureDetector implements ScaleGestureDetector.OnScaleGestureListener {
