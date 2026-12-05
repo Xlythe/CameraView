@@ -39,6 +39,12 @@ import java.util.Arrays;
  * of the two. The steady camera has no rolling shutter. Where the file does not say, each frame
  * is turned as a whole.</p>
  *
+ * <p>Optical stabilisation: where the file says how far the lens's optical centre had moved as
+ * each row was read, the real picture's K has its centre moved by as much, so the warp takes
+ * off only the motion the lens left in the picture, rather than fighting the lens. The shifts
+ * are stamped on the frames' own clock, so the gyroscope's offset from the frames does not apply
+ * to them.</p>
+ *
  * <p>Pictures are in pixels with x to the right and y down, and the camera's axes are x to the
  * right, y down and z out of the lens, as the motion track has them. Quaternions are
  * {w, x, y, z} and turn the camera's axes into those of the camera at the first reading.</p>
@@ -58,6 +64,9 @@ final class VideoStabilizer {
 
     /** The diagonal of the 36 by 24 mm frame 35 mm equivalents are measured against. */
     private static final double FULL_FRAME_DIAGONAL_MM = Math.hypot(36, 24);
+
+    /** No move of the optical centre, for a lens the file says nothing of. */
+    private static final double[] NO_SHIFT = {0, 0};
 
     private VideoStabilizer() {}
 
@@ -87,6 +96,8 @@ final class VideoStabilizer {
         for (int i = 0; i < exposures.length; i++) {
             exposures[i] -= offsetUs;
         }
+        double[][] shifts = lensShiftsAt(motion, exposureTimesUs(motion.getFrameTimesUs()),
+                arrivalTurn, width, height);
         double[][] real = orientationsAt(motion.getGyroscopeTimesUs(), integrate(
                 motion.getGyroscopeTimesUs(), rates, motion.getTimeScale()), exposures);
         double focal = focalLengthPixels(motion.getFocalLength35mm(), width, height) * lensRatio;
@@ -95,7 +106,9 @@ final class VideoStabilizer {
                 focal, zoom, width, height);
         double[][] homographies = new double[real.length][];
         for (int i = 0; i < real.length; i++) {
-            homographies[i] = homography(real[i], steady[i], focal, zoom, width, height);
+            double[] kept = withinBudget(real[i], steady[i], focal, zoom, width, height,
+                    shifts[i]);
+            homographies[i] = homography(real[i], kept, focal, zoom, width, height, shifts[i]);
         }
         return homographies;
     }
@@ -120,9 +133,15 @@ final class VideoStabilizer {
         long[] firstRows = new long[exposures.length];
         long[] lastRows = new long[exposures.length];
         for (int i = 0; i < exposures.length; i++) {
-            exposures[i] -= offsetUs;
             firstRows[i] = exposures[i] - halfReadoutUs;
             lastRows[i] = exposures[i] + halfReadoutUs;
+        }
+        double[][] firstShifts = lensShiftsAt(motion, firstRows, arrivalTurn, width, height);
+        double[][] lastShifts = lensShiftsAt(motion, lastRows, arrivalTurn, width, height);
+        for (int i = 0; i < exposures.length; i++) {
+            exposures[i] -= offsetUs;
+            firstRows[i] -= offsetUs;
+            lastRows[i] -= offsetUs;
         }
         long[] times = motion.getGyroscopeTimesUs();
         double[][] real = orientationsAt(times, path, exposures);
@@ -135,13 +154,68 @@ final class VideoStabilizer {
         double[][][] homographies = new double[real.length][][];
         for (int i = 0; i < real.length; i++) {
             double[] kept = withinBudget(last[i],
-                    withinBudget(first[i], steady[i], focal, zoom, width, height),
-                    focal, zoom, width, height);
+                    withinBudget(first[i], steady[i], focal, zoom, width, height,
+                            firstShifts[i]),
+                    focal, zoom, width, height, lastShifts[i]);
             homographies[i] = new double[][] {
-                    homography(first[i], kept, focal, zoom, width, height),
-                    homography(last[i], kept, focal, zoom, width, height)};
+                    homography(first[i], kept, focal, zoom, width, height, firstShifts[i]),
+                    homography(last[i], kept, focal, zoom, width, height, lastShifts[i])};
         }
         return homographies;
+    }
+
+    /**
+     * How far the lens's optical centre had moved at each of the given times, in pixels of the
+     * picture as it arrives, along its x and y: the file's shifts in the stored picture's pixels,
+     * interpolated between the two nearest and held beyond the first and last, then turned and
+     * scaled with the picture. All 0 where the file says nothing of its lens.
+     *
+     * @param timesUs the times, in microseconds on the movie's clock
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[][] lensShiftsAt(@NonNull RecordedMotion motion, @NonNull long[] timesUs,
+            int arrivalTurn, int width, int height) {
+        double[][] shifts = new double[timesUs.length][2];
+        long[] shiftTimes = motion.getLensShiftTimesUs();
+        double[][] stored = motion.getLensShifts();
+        if (shiftTimes.length == 0 || stored.length < shiftTimes.length) {
+            return shifts;
+        }
+        int quarters = ((Math.round(arrivalTurn / 90f) % 4) + 4) % 4;
+        int storedWidth = quarters % 2 == 0 ? motion.getWidth() : motion.getHeight();
+        double scale = storedWidth > 0 ? width / (double) storedWidth : 1;
+        int next = 0;
+        for (int i = 0; i < timesUs.length; i++) {
+            while (next < shiftTimes.length && shiftTimes[next] <= timesUs[i]) {
+                next++;
+            }
+            double x;
+            double y;
+            if (next == 0) {
+                x = stored[0][0];
+                y = stored[0][1];
+            } else if (next == shiftTimes.length) {
+                x = stored[next - 1][0];
+                y = stored[next - 1][1];
+            } else {
+                long span = shiftTimes[next] - shiftTimes[next - 1];
+                double fraction = span <= 0 ? 0
+                        : (timesUs[i] - shiftTimes[next - 1]) / (double) span;
+                x = stored[next - 1][0] + (stored[next][0] - stored[next - 1][0]) * fraction;
+                y = stored[next - 1][1] + (stored[next][1] - stored[next - 1][1]) * fraction;
+            }
+            // Turned as the picture turns, as a point of it is: each quarter turn clockwise
+            // takes x to y and y to -x.
+            for (int turn = 0; turn < quarters; turn++) {
+                double turned = -y;
+                y = x;
+                x = turned;
+            }
+            shifts[i][0] = x * scale;
+            shifts[i][1] = y * scale;
+        }
+        return shifts;
     }
 
     /**
@@ -364,7 +438,20 @@ final class VideoStabilizer {
     @NonNull
     static double[] withinBudget(@NonNull double[] real, @NonNull double[] steady, double focal,
             double zoom, int width, int height) {
-        if (covers(homography(real, steady, focal, zoom, width, height), width, height)) {
+        return withinBudget(real, steady, focal, zoom, width, height, NO_SHIFT);
+    }
+
+    /**
+     * The steady orientation kept within the crop budget, as {@link #withinBudget(double[],
+     * double[], double, double, int, int)} keeps it, for a real picture whose optical centre had
+     * moved by the given shift.
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[] withinBudget(@NonNull double[] real, @NonNull double[] steady, double focal,
+            double zoom, int width, int height, @NonNull double[] centreShift) {
+        if (covers(homography(real, steady, focal, zoom, width, height, centreShift), width,
+                height)) {
             return steady;
         }
         double[] turn = log(multiply(conjugate(real), steady));
@@ -373,7 +460,8 @@ final class VideoStabilizer {
         for (int step = 0; step < BUDGET_STEPS; step++) {
             double middle = (low + high) / 2;
             double[] tried = multiply(real, exp(scale(turn, middle)));
-            if (covers(homography(real, tried, focal, zoom, width, height), width, height)) {
+            if (covers(homography(real, tried, focal, zoom, width, height, centreShift), width,
+                    height)) {
                 low = middle;
             } else {
                 high = middle;
@@ -394,6 +482,19 @@ final class VideoStabilizer {
     @NonNull
     static double[] homography(@NonNull double[] real, @NonNull double[] steady, double focal,
             double zoom, int width, int height) {
+        return homography(real, steady, focal, zoom, width, height, NO_SHIFT);
+    }
+
+    /**
+     * The homography from a point of the steady picture to the point of the real picture that
+     * shows it, as {@link #homography(double[], double[], double, double, int, int)} works it
+     * out, for a real picture whose optical centre optical stabilisation had moved by the given
+     * shift, in pixels along x and y. The steady picture's centre stays where it is.
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[] homography(@NonNull double[] real, @NonNull double[] steady, double focal,
+            double zoom, int width, int height, @NonNull double[] centreShift) {
         double cx = width / 2.0;
         double cy = height / 2.0;
         double[] turn = matrix(multiply(conjugate(real), steady));
@@ -403,8 +504,8 @@ final class VideoStabilizer {
                 0, 1 / zoomed, -cy / zoomed,
                 0, 0, 1};
         double[] project = {
-                focal, 0, cx,
-                0, focal, cy,
+                focal, 0, cx + centreShift[0],
+                0, focal, cy + centreShift[1],
                 0, 0, 1};
         return times(project, times(turn, unproject));
     }

@@ -76,7 +76,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * back camera lying on a table, skips. {@code -e tap_lens back} or {@code front} measures just
  * one lens.</p>
  *
- * <p>Brightness is measured from screenshots held in memory, so only numbers are logged.</p>
+ * <p>Brightness is measured from screenshots held in memory, so only numbers are logged. The
+ * camera's own metering is used unless {@code -e tap_metering spot} asks for spot metering at the
+ * tap.</p>
  */
 @RunWith(Parameterized.class)
 public final class TapMeteringDeviceTest {
@@ -576,6 +578,7 @@ public final class TapMeteringDeviceTest {
                 measured[cell] = mean(cells(camera));
             }
             double[] after = withoutDrift(measured);
+            CameraView.Metering metering = onMain(camera::getMetering);
             scenario.onActivity(activity -> activity.getCameraView().close());
 
             double[] correlations = new double[TURNS.length];
@@ -593,9 +596,10 @@ public final class TapMeteringDeviceTest {
                 }
                 log.append(String.format(Locale.US, "%s %.2f; ", TURNS[turn], correlations[turn]));
             }
-            Log.i(TAG, String.format(Locale.US, "%s %s: middle cells %.1f to %.1f; frame after"
-                            + " each tap %s; correlation %s best: %s", backend, lens, darkest,
-                    lightest, Arrays.toString(round(measured)), log, TURNS[best]));
+            Log.i(TAG, String.format(Locale.US, "%s %s %s: middle cells %.1f to %.1f; frame"
+                            + " after each tap %s; correlation %s best: %s", backend, lens,
+                    metering, darkest, lightest, Arrays.toString(round(measured)), log,
+                    TURNS[best]));
             Assume.assumeTrue(backend + "'s exposure doesn't follow a tap at all",
                     range(after) >= MOVES && correlations[best] <= -FOLLOWS);
             assertEquals(backend + " " + lens + " metered somewhere other than the tap",
@@ -750,6 +754,9 @@ public final class TapMeteringDeviceTest {
                 camera.setLensFacing(CameraView.LensFacing.FRONT);
             }
             camera.setFocusReticleEnabled(false);
+            if ("spot".equals(InstrumentationRegistry.getArguments().getString("tap_metering"))) {
+                camera.setMetering(CameraView.Metering.SPOT);
+            }
             DeviceState.turnTheFlashOff(camera);
             camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
                 @Override public void onCameraOpened() {
