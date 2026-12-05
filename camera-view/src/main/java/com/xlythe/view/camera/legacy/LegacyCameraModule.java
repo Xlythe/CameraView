@@ -1654,12 +1654,18 @@ public class LegacyCameraModule extends ICameraModule {
         if (DEBUG) {
             Log.d(TAG, String.format("Focus: focus=%s, metering=%s", focus, metering));
         }
-        if (mCamera != null) {
+        if (mCamera == null) {
+            Log.w(TAG, "Attempted to set focus but no camera found");
+            return;
+        }
+        Rect focusedArea = mFocusedArea;
+        boolean focusable = false;
+        try {
             Camera.Parameters parameters = mCamera.getParameters();
             // A fixed-focus camera, as many front cameras are, still meters where it is asked.
             // Only the focus is left out, and with it the report, since no focus will answer it.
             List<String> focusModes = parameters.getSupportedFocusModes();
-            boolean focusable = focusModes != null
+            focusable = focusModes != null
                     && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
             boolean meterable = parameters.getMaxNumMeteringAreas() > 0;
             if (!focusable && !meterable) {
@@ -1683,10 +1689,10 @@ public class LegacyCameraModule extends ICameraModule {
             } else if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
-            // The scan below ends with the focus held there, in this mode.
-            mFocusHeld = holdsFocus() && mSettled;
 
             mCamera.setParameters(parameters);
+            // The scan below ends with the focus held there, in this mode.
+            mFocusHeld = holdsFocus() && mSettled;
             if (!focusable) {
                 return;
             }
@@ -1696,10 +1702,23 @@ public class LegacyCameraModule extends ICameraModule {
                 }
                 onFocusCompleted(success);
             });
+        } catch (RuntimeException e) {
+            // The camera service turns down parameters and autofocus while it is busy, as it can
+            // be under load, so the camera keeps the point it had.
+            Log.w(TAG, "The camera would not focus or meter there", e);
+            mFocusedArea = focusedArea;
+            if (!focusable) {
+                return;
+            }
+            // The scan cancelled above took any held focus with it.
+            mFocusHeld = false;
+            // Reported as a focus that came to nothing, as CameraX reports one its camera fails,
+            // so a reticle lets go now rather than wait out its timeout.
             onFocusRequested(focus);
-        } else {
-            Log.w(TAG, "Attempted to set focus but no camera found");
+            onFocusCompleted(false);
+            return;
         }
+        onFocusRequested(focus);
     }
 
     @Override
@@ -1707,8 +1726,13 @@ public class LegacyCameraModule extends ICameraModule {
         if (mCamera == null) {
             return false;
         }
-        List<String> modes = mCamera.getParameters().getSupportedFocusModes();
-        return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        try {
+            List<String> modes = mCamera.getParameters().getSupportedFocusModes();
+            return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera can focus", e);
+            return false;
+        }
     }
 
     /** Frames come from the preview callback, and the subject needs an area to focus or meter. */
