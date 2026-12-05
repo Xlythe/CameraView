@@ -227,6 +227,111 @@ public class TimeLapseTest {
         slowed.release();
     }
 
+    /**
+     * A pause keeps nothing, and the schedule carries on after it as though it had not happened:
+     * the frames either side play a frame apart, with nothing of the pause between them.
+     */
+    @Test
+    public void aPauseIsLeftOutOfTheSchedule() {
+        TimeLapse timeLapse = new TimeLapse(10, 30);
+        timeLapse.start(STARTED, STARTED + ASLEEP);
+        long lastBefore = keepFor(timeLapse, STARTED, 2 * SECOND);
+        long paused = STARTED + 2 * SECOND;
+        timeLapse.pause(paused, paused + ASLEEP);
+
+        for (long taken = paused; taken < paused + 7 * SECOND; taken += FRAME) {
+            assertEquals("kept while paused", TimeLapse.SKIP, stamp(timeLapse, taken, false));
+        }
+        long resumed = paused + 7 * SECOND;
+        timeLapse.resume(resumed, resumed + ASLEEP);
+
+        assertEquals("taken during the pause, arriving after it", TimeLapse.SKIP,
+                stamp(timeLapse, resumed - FRAME, false));
+        long firstAfter = TimeLapse.SKIP;
+        for (long taken = resumed; firstAfter == TimeLapse.SKIP; taken += FRAME) {
+            firstAfter = stamp(timeLapse, taken, false);
+        }
+        assertEquals("played a frame after the last before the pause", lastBefore + FRAME,
+                firstAfter, 10);
+    }
+
+    /**
+     * Each pause is left out once, so after two the schedule is where two seconds of recording
+     * put it, on either clock.
+     */
+    @Test
+    public void everyPauseIsLeftOutOnce() {
+        for (boolean realtimeClock : new boolean[] {false, true}) {
+            TimeLapse timeLapse = new TimeLapse(10, 30);
+            timeLapse.start(STARTED, STARTED + ASLEEP);
+            long offset = realtimeClock ? ASLEEP : 0;
+            assertEquals(STARTED + offset, stamp(timeLapse, STARTED + offset, realtimeClock));
+            long at = STARTED;
+            for (int pause = 0; pause < 2; pause++) {
+                at += SECOND;
+                timeLapse.pause(at, at + ASLEEP);
+                at += 5 * SECOND;
+                timeLapse.resume(at, at + ASLEEP);
+            }
+
+            // Two seconds recorded, which is six places at ten times and thirty frames a second.
+            assertEquals(STARTED + offset + 6 * FRAME,
+                    stamp(timeLapse, at + offset, realtimeClock), 10);
+        }
+    }
+
+    /**
+     * Paused before the encoder starts, the pause counts from the start, so the first frame after
+     * it is stamped no earlier than the start, which the encoder would otherwise drop.
+     */
+    @Test
+    public void aPauseBeforeTheStartCountsFromIt() {
+        TimeLapse timeLapse = new TimeLapse(10, 30);
+        timeLapse.pause(STARTED - SECOND, STARTED - SECOND + ASLEEP);
+        timeLapse.start(STARTED, STARTED + ASLEEP);
+        long resumed = STARTED + 3 * SECOND;
+        timeLapse.resume(resumed, resumed + ASLEEP);
+
+        assertEquals(STARTED, stamp(timeLapse, resumed, false));
+    }
+
+    /** A pause over before the encoder starts is no pause. */
+    @Test
+    public void aPauseOverBeforeTheStartIsNoPause() {
+        TimeLapse timeLapse = new TimeLapse(10, 30);
+        timeLapse.pause(STARTED - 2 * SECOND, STARTED - 2 * SECOND + ASLEEP);
+        timeLapse.resume(STARTED - SECOND, STARTED - SECOND + ASLEEP);
+        timeLapse.start(STARTED, STARTED + ASLEEP);
+
+        assertEquals(STARTED, stamp(timeLapse, STARTED, false));
+        assertEquals(STARTED + FRAME, stamp(timeLapse, STARTED + 10 * FRAME, false));
+    }
+
+    /** Stopping while paused still stamps the next frame now, which ends the encoder's wait. */
+    @Test
+    public void aTimeLapseStoppedWhilePausedStillStampsTheNextFrameNow() {
+        TimeLapse timeLapse = new TimeLapse(10, 30);
+        timeLapse.start(STARTED, STARTED + ASLEEP);
+        stamp(timeLapse, STARTED, false);
+        timeLapse.pause(STARTED + SECOND, STARTED + SECOND + ASLEEP);
+        timeLapse.finish();
+
+        long now = STARTED + 5 * SECOND;
+        assertEquals(now, timeLapse.presentationTime(now, false, now, now + ASLEEP));
+    }
+
+    /** Keeps the frames taken over a span, and returns the stamp of the last one kept. */
+    private static long keepFor(TimeLapse timeLapse, long from, long span) {
+        long last = TimeLapse.SKIP;
+        for (long taken = from; taken < from + span; taken += FRAME) {
+            long stamp = stamp(timeLapse, taken, false);
+            if (stamp != TimeLapse.SKIP) {
+                last = stamp;
+            }
+        }
+        return last;
+    }
+
     private static long stamp(TimeLapse timeLapse, long taken, boolean realtimeClock) {
         return timeLapse.presentationTime(taken, realtimeClock, taken, taken + ASLEEP);
     }
