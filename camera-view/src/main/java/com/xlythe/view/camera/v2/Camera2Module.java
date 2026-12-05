@@ -3165,6 +3165,12 @@ public class Camera2Module extends ICameraModule {
             // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
             return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
         }
+        if (format == CameraView.PictureFormat.HEIF) {
+            // The camera's own, or else encoded from its JPEG.
+            return (getColorSpace() == CameraView.ColorSpace.SRGB && !isDrawingFrames()
+                    && !isBesideOtherCameras() && listsHeic(getCameraCharacteristics()))
+                    || super.isPictureFormatSupported(format);
+        }
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
             return super.isPictureFormatSupported(format);
         }
@@ -3183,13 +3189,42 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void setPictureFormat(CameraView.PictureFormat format) {
         CameraView.PictureFormat before = getPictureFormat();
+        boolean ownHeicBefore = writesOwnHeic();
         super.setPictureFormat(format);
-        if (getPictureFormat() != before) {
+        // HEIF encoded from the camera's JPEG keeps the JPEG's reader; the camera's own HEIC
+        // needs one of its own.
+        if (capturedFormat(getPictureFormat()) != capturedFormat(before)
+                || writesOwnHeic() != ownHeicBefore) {
             // The format belongs to the still's reader, which the session is built around. Until
             // the camera configures the new session, a capture in this format has nowhere to go.
             mAwaitingStillSession = true;
             restartActiveSession();
         }
+    }
+
+    /**
+     * Whether pictures are the camera's own HEIC: HEIF is asked for, from API 29, on a camera
+     * that lists HEIC outputs, with nothing drawing and no other camera beside it, whose shared
+     * stream table promises JPEG only. Elsewhere HEIF is encoded from the camera's JPEG.
+     */
+    boolean writesOwnHeic() {
+        return Build.VERSION.SDK_INT >= 29
+                && getPictureFormat() == CameraView.PictureFormat.HEIF
+                && getColorSpace() == CameraView.ColorSpace.SRGB
+                && !isDrawingFrames() && !isBesideOtherCameras()
+                && listsHeic(getCameraCharacteristics());
+    }
+
+    /** Whether a camera lists HEIC outputs, which it writes from API 29. */
+    @VisibleForTesting
+    static boolean listsHeic(@Nullable CameraCharacteristics characteristics) {
+        if (Build.VERSION.SDK_INT < 29 || characteristics == null) {
+            return false;
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.HEIC);
+        return sizes != null && sizes.length > 0;
     }
 
     /**

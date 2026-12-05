@@ -102,6 +102,19 @@
                 android:contentDescription="@string/palm_timer"
                 android:visibility="gone" />
 
+            <!-- HEIF, shown by MainFragment where the device can encode HEIF pictures -->
+            <CheckBox
+                android:id="@+id/heif"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="144dp"
+                android:layout_marginEnd="16dp"
+                android:buttonTint="#FFFFFF"
+                android:text="@string/heif"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
+
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
             <LinearLayout
                 android:id="@+id/exposure_control"
