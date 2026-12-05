@@ -4,8 +4,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -32,6 +34,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -462,6 +465,146 @@ public class VideoRecorderTest {
                 && thread.getState() != Thread.State.TERMINATED
                 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
+        }
+    }
+
+    /**
+     * A camera that starts afresh on the stream, as after a lens switch, has the encoder send a
+     * key frame. One whose frames the encoder isn't set up for, from a lens turned and mirrored
+     * another way, writes into a bridge made for the stream's own size, turn and mirror, kept
+     * while that lens is, and let go as soon as the frames are the encoder's own again, or the
+     * stream ends.
+     */
+    @Test
+    public void anotherLensWritesThroughABridgeAndAsksForAKeyFrame() throws Exception {
+        SwitchingCanvas canvas = new SwitchingCanvas();
+        VideoRecorder recorder = new VideoRecorder(canvas, new ByteArrayOutputStream());
+        FakeBridges bridges = new FakeBridges();
+        recorder.setBridgeFactory(bridges);
+        recorder.start();
+        assertTrue(canvas.attached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        VideoRecorder.SurfaceProvider provider = canvas.provider.get();
+
+        Surface back = ask(provider, 1280, 720, 90, false);
+        assertFalse("the first ask sets the encoder up", recorder.isKeyFrameWanted());
+        assertSame(back, ask(provider, 1280, 720, 90, false));
+        assertTrue("a camera starting afresh asks for a key frame", recorder.isKeyFrameWanted());
+        assertTrue(bridges.started.isEmpty());
+
+        Surface front = ask(provider, 1280, 720, 270, true);
+        assertEquals(1, bridges.started.size());
+        FakeBridge bridge = bridges.started.get(0);
+        assertSame(bridge.surface, front);
+        assertEquals(new VideoRecorder.Geometry(1280, 720, 90, false), bridge.stream);
+        assertEquals(new VideoRecorder.Geometry(1280, 720, 270, true), bridge.camera);
+        assertSame("the same lens keeps its bridge", front, ask(provider, 1280, 720, 270, true));
+        assertEquals(1, bridges.started.size());
+
+        assertSame(back, ask(provider, 1280, 720, 90, false));
+        assertTrue("going back lets the bridge go first", bridge.released.getCount() == 0);
+
+        ask(provider, 640, 480, 270, true);
+        FakeBridge second = bridges.started.get(1);
+        assertEquals(new VideoRecorder.Geometry(1280, 720, 90, false), second.stream);
+        recorder.stop();
+        assertTrue("the stream ending lets the bridge go",
+                second.released.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
+
+    /** Where no bridge can be made, the frames go to the encoder as they are, as before. */
+    @Test
+    public void withNoBridgeTheFramesGoAsTheyAre() throws Exception {
+        SwitchingCanvas canvas = new SwitchingCanvas();
+        VideoRecorder recorder = new VideoRecorder(canvas, new ByteArrayOutputStream());
+        recorder.setBridgeFactory((encoder, stream, camera) -> null);
+        recorder.start();
+        assertTrue(canvas.attached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        VideoRecorder.SurfaceProvider provider = canvas.provider.get();
+
+        Surface back = ask(provider, 1280, 720, 90, false);
+        assertSame(back, ask(provider, 1280, 720, 270, true));
+        recorder.stop();
+    }
+
+    /**
+     * A session's encoder takes the camera's size turned into the stream's own orientation, and
+     * the stream's turn and mirror, whichever lens it starts on.
+     */
+    @Test
+    public void aSessionIsEncodedTheStreamsWayUp() {
+        VideoRecorder.Geometry shape = new VideoRecorder.Geometry(1280, 720, 90, false);
+        assertEquals(new VideoRecorder.Geometry(640, 480, 90, false), VideoRecorder.encodedGeometry(
+                new VideoRecorder.Geometry(640, 480, 270, true), shape));
+        assertEquals(new VideoRecorder.Geometry(640, 480, 90, false), VideoRecorder.encodedGeometry(
+                new VideoRecorder.Geometry(480, 640, 0, false), shape));
+        assertEquals(shape, VideoRecorder.encodedGeometry(shape, shape));
+    }
+
+    /** Asks for a surface from a thread of its own, as a backend does, and waits for it. */
+    private static Surface ask(VideoRecorder.SurfaceProvider provider, int width, int height,
+            int orientation, boolean flipped) throws Exception {
+        AtomicReference<Surface> surface = new AtomicReference<>();
+        Thread camera = new Thread(() -> surface.set(
+                provider.getSurface(width, height, orientation, flipped)), "SwitchingCamera");
+        camera.start();
+        camera.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        assertFalse("the ask never came back", camera.isAlive());
+        return surface.get();
+    }
+
+    /** A canvas that keeps the stream's provider for the test to ask, as backends do on a switch. */
+    private static final class SwitchingCanvas implements VideoRecorder.Canvas {
+        final CountDownLatch attached = new CountDownLatch(1);
+        final AtomicReference<VideoRecorder.SurfaceProvider> provider = new AtomicReference<>();
+
+        @Override
+        public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            provider.set(surfaceProvider);
+            attached.countDown();
+        }
+
+        @Override
+        public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {}
+    }
+
+    /** Makes bridges that only note what they were made for and whether they were let go. */
+    private static final class FakeBridges implements VideoRecorder.BridgeFactory {
+        final List<FakeBridge> started = new CopyOnWriteArrayList<>();
+
+        @Override
+        public VideoRecorder.Bridge start(Surface encoder, VideoRecorder.Geometry stream,
+                VideoRecorder.Geometry camera) {
+            FakeBridge bridge = new FakeBridge(stream, camera);
+            started.add(bridge);
+            return bridge;
+        }
+    }
+
+    /** A bridge that draws nothing. */
+    private static final class FakeBridge implements VideoRecorder.Bridge {
+        final VideoRecorder.Geometry stream;
+        final VideoRecorder.Geometry camera;
+        final Surface surface = new Surface(new SurfaceTexture(0));
+        final CountDownLatch released = new CountDownLatch(1);
+
+        FakeBridge(VideoRecorder.Geometry stream, VideoRecorder.Geometry camera) {
+            this.stream = stream;
+            this.camera = camera;
+        }
+
+        @Override
+        public Surface getSurface() {
+            return surface;
+        }
+
+        @Override
+        public boolean isFor(VideoRecorder.Geometry asked) {
+            return camera.equals(asked);
+        }
+
+        @Override
+        public void release() {
+            released.countDown();
         }
     }
 

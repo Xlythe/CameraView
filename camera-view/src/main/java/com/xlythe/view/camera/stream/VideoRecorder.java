@@ -19,6 +19,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.CameraView;
@@ -134,6 +135,17 @@ public class VideoRecorder {
   private long mMeasuredFrames;
   /** The rate the camera was measured drawing at, or 0 before it has been. */
   private volatile float mMeasuredFrameRate;
+  /**
+   * How the stream's frames are turned and mirrored to be shown, as the header says: what the
+   * first session was first asked for, or null before then. Every frame after the header is
+   * shown this way, whichever lens it came from.
+   */
+  @Nullable private volatile Geometry mStreamShape;
+  /** Set when a camera starts afresh on the encoder, so it sends a key frame next. */
+  private final AtomicBoolean mKeyFrameWanted = new AtomicBoolean();
+  /** Starts the bridges that draw a camera's frames into the encoder, or null for none. */
+  @Nullable private volatile BridgeFactory mBridgeFactory =
+          Build.VERSION.SDK_INT >= 21 ? StreamBridge.FACTORY : null;
 
   /**
    * A simple video recorder.
@@ -305,17 +317,21 @@ public class VideoRecorder {
     int frameRate = sessionFrameRate(step.getFrameRateScale());
     Size sessionMaxSize = Build.VERSION.SDK_INT >= 21 ? sessionMaxSize(step.getAreaScale()) : null;
 
-    Handoff<CameraMetadata> requestedSizeFuture = new Handoff<>();
+    Handoff<Geometry> requestedSizeFuture = new Handoff<>();
     Handoff<Surface> providedSurface = new Handoff<>();
+    SessionInput input = new SessionInput(mBridgeFactory);
     SurfaceProvider surfaceProvider = new SurfaceProvider() {
       @Override
       public Surface getSurface(int width, int height, int orientation, boolean flipped) {
-        requestedSizeFuture.set(new CameraMetadata(width, height, orientation, flipped));
+        Geometry asked = new Geometry(width, height, orientation, flipped);
+        requestedSizeFuture.set(asked);
+        Surface encoder;
         try {
-          return providedSurface.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+          encoder = providedSurface.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException | TimeoutException e) {
           throw new RuntimeException(e);
         }
+        return input.surfaceFor(asked, encoder);
       }
 
       @Nullable
@@ -335,7 +351,16 @@ public class VideoRecorder {
     Surface surface = null;
     boolean restart = false;
     try {
-      CameraMetadata metadata = requestedSizeFuture.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      Geometry asked = requestedSizeFuture.get(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      Geometry shape = mStreamShape;
+      if (shape == null) {
+        shape = asked;
+        mStreamShape = asked;
+      }
+      // Every frame is shown as the header says, so a later session started on another lens
+      // encodes its frames turned and mirrored the stream's way, through a bridge.
+      Geometry metadata = encodedGeometry(asked, shape);
+      input.setEncoded(metadata);
       int bitRate = controller == null ? getBitRate() : controller.getBitRate();
       MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, metadata.getWidth(), metadata.getHeight());
 
@@ -412,6 +437,7 @@ public class VideoRecorder {
             write(data, info.presentationTimeUs, info.flags);
             encoder.releaseOutputBuffer(index, false);
             requestSyncFrameIfNeeded(encoder);
+            requestKeyFrameForNewCamera(encoder);
             if (first) {
               measureFrameRate(info.flags);
             }
@@ -439,6 +465,8 @@ public class VideoRecorder {
       return false;
     } finally {
       detachSurfaceProvider();
+      // After the camera has let go of it, so nothing still draws into the encoder through it.
+      input.release();
       if (restart) {
         closeEncoder();
       }
@@ -784,6 +812,52 @@ public class VideoRecorder {
     }
   }
 
+  /**
+   * Asks for a key frame once a camera has started afresh on the encoder, as after a lens switch:
+   * the frames after it are of another picture, and a receiver that lost one before it has
+   * nothing to pick the new picture up from until the next.
+   */
+  @WorkerThread
+  private void requestKeyFrameForNewCamera(MediaCodec encoder) {
+    if (Build.VERSION.SDK_INT < 19 || !mKeyFrameWanted.getAndSet(false)) {
+      return;
+    }
+    Bundle parameters = new Bundle();
+    parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+    try {
+      encoder.setParameters(parameters);
+      if (DEBUG) {
+        Log.d(TAG, "Requested a key frame for a camera that started afresh");
+      }
+    } catch (IllegalStateException error) {
+      Log.w(TAG, "Unable to request a key frame", error);
+    }
+  }
+
+  /**
+   * What a session's encoder is set up for, given what its camera first asked for: the camera's
+   * size, turned a quarter where the stream is shown a quarter turn from it, and the stream's own
+   * turn and mirror, which every frame after the header is shown with.
+   */
+  @NonNull
+  static Geometry encodedGeometry(@NonNull Geometry asked, @NonNull Geometry shape) {
+    boolean quarter = asked.isQuarterTurnedFrom(shape);
+    return new Geometry(quarter ? asked.height : asked.width,
+            quarter ? asked.width : asked.height, shape.orientation, shape.flipped);
+  }
+
+  /** Stands bridges of a test's own in for the GL ones. */
+  @VisibleForTesting
+  void setBridgeFactory(@Nullable BridgeFactory factory) {
+    mBridgeFactory = factory;
+  }
+
+  /** Whether a key frame is waiting to be asked for. */
+  @VisibleForTesting
+  boolean isKeyFrameWanted() {
+    return mKeyFrameWanted.get();
+  }
+
   private void stopInternal() {
     mIsAlive.set(false);
     if (mStopped.compareAndSet(false, true)) {
@@ -858,13 +932,22 @@ public class VideoRecorder {
     }
   }
 
-  private static class CameraMetadata {
+  /**
+   * A camera's frames as a backend asks the stream for a surface for them: their size, how far
+   * they are turned clockwise to be shown, and whether they are then mirrored, as a front
+   * camera's are. The first a stream is asked for is what its header says.
+   */
+  static final class Geometry {
+    /** The frame's width as the camera writes it. */
     final int width;
+    /** Its height. */
     final int height;
+    /** How far it is turned clockwise to be shown, in degrees. */
     final int orientation;
+    /** Whether it is then mirrored left to right. */
     final boolean flipped;
 
-    CameraMetadata(int width, int height, int orientation, boolean flipped) {
+    Geometry(int width, int height, int orientation, boolean flipped) {
       this.width = width;
       this.height = height;
       this.orientation = orientation;
@@ -887,15 +970,145 @@ public class VideoRecorder {
       return flipped;
     }
 
+    /** Whether these frames are turned a quarter more or less than another's. */
+    boolean isQuarterTurnedFrom(@NonNull Geometry other) {
+      return (((orientation - other.orientation) % 180) + 180) % 180 == 90;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+      if (!(o instanceof Geometry)) {
+        return false;
+      }
+      Geometry other = (Geometry) o;
+      return width == other.width && height == other.height
+              && (((orientation - other.orientation) % 360) + 360) % 360 == 0
+              && flipped == other.flipped;
+    }
+
+    @Override
+    public int hashCode() {
+      return ((width * 31 + height) * 31 + (((orientation % 360) + 360) % 360)) * 2
+              + (flipped ? 1 : 0);
+    }
+
     @NonNull
     @Override
     public String toString() {
-      return "CameraMetadata{" +
+      return "Geometry{" +
               "width=" + width +
               ", height=" + height +
               ", orientation=" + orientation +
               ", flipped=" + flipped +
               '}';
+    }
+  }
+
+  /** Draws one camera's frames into a session's encoder, the stream's way up and at its size. */
+  interface Bridge {
+    /** The surface the camera writes into. */
+    @NonNull
+    Surface getSurface();
+
+    /** Whether it was made for a camera's frames of this geometry. */
+    boolean isFor(@NonNull Geometry camera);
+
+    /** Stops drawing into the encoder, letting go of it, and of the camera's surface. */
+    void release();
+  }
+
+  /** Starts bridges. */
+  interface BridgeFactory {
+    /**
+     * Starts drawing a camera's frames into an encoder.
+     *
+     * @param encoder the encoder's input surface
+     * @param stream the encoder's size, and how the stream's header turns and mirrors it
+     * @param camera the size the camera writes, and how its frames are turned and mirrored
+     * @return the bridge, or null where one can't be made here
+     */
+    @Nullable
+    Bridge start(@NonNull Surface encoder, @NonNull Geometry stream, @NonNull Geometry camera);
+  }
+
+  /**
+   * What one session hands the camera each time a backend asks it for a surface.
+   *
+   * <p>A backend asks once for each camera session it builds, and again after a lens switch or a
+   * recording starts beside the stream. The first ask sets the encoder up. Each later one is a
+   * camera starting afresh, perhaps on another lens, so the encoder sends a key frame for the
+   * receiver to pick the new picture up from. Frames of the encoder's own geometry are written
+   * into it straight; others go through a bridge.</p>
+   */
+  final class SessionInput {
+    /** Starts the bridges, or null where none can be made. */
+    @Nullable private final BridgeFactory mFactory;
+    /** What the encoder was set up for, once it has been. */
+    @Nullable private Geometry mEncoded;
+    /** The bridge drawing into the encoder now, or null while the camera writes into it. */
+    @Nullable private Bridge mBridge;
+    /** How many times a backend has asked. */
+    private int mAsks;
+    /** Whether the session has ended, after which nothing more is bridged. */
+    private boolean mReleased;
+
+    SessionInput(@Nullable BridgeFactory factory) {
+      mFactory = factory;
+    }
+
+    /** Sets what the encoder is set up for, before the first ask is answered. */
+    synchronized void setEncoded(@NonNull Geometry encoded) {
+      mEncoded = encoded;
+    }
+
+    /**
+     * The surface to give a backend that asked for one for frames of a geometry: the encoder's
+     * own for frames it was set up for, and otherwise a bridge's. The bridge before is let go
+     * first, so that only one thing ever draws into the encoder.
+     */
+    synchronized Surface surfaceFor(@NonNull Geometry asked, @NonNull Surface encoder) {
+      if (mAsks++ > 0) {
+        mKeyFrameWanted.set(true);
+      }
+      Geometry encoded = mEncoded;
+      if (encoded == null || mReleased || asked.equals(encoded)) {
+        releaseBridge();
+        return encoder;
+      }
+      Bridge bridge = mBridge;
+      if (bridge != null && bridge.isFor(asked)) {
+        return bridge.getSurface();
+      }
+      releaseBridge();
+      bridge = mFactory == null ? null : mFactory.start(encoder, encoded, asked);
+      if (bridge == null) {
+        Log.w(TAG, "Unable to draw " + asked + " into a stream of " + encoded
+                + ", so its frames go to the encoder as they are");
+        return encoder;
+      }
+      Log.d(TAG, "Drawing " + asked + " into a stream of " + encoded);
+      mBridge = bridge;
+      return bridge.getSurface();
+    }
+
+    /** The bridge drawing into the encoder now, or null for none. */
+    @Nullable
+    synchronized Bridge getBridge() {
+      return mBridge;
+    }
+
+    /** Lets go of the bridge, once the camera has let go of its surface. */
+    synchronized void release() {
+      mReleased = true;
+      releaseBridge();
+    }
+
+    private void releaseBridge() {
+      Bridge bridge = mBridge;
+      mBridge = null;
+      if (bridge != null) {
+        bridge.release();
+      }
     }
   }
 }
