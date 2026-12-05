@@ -1272,6 +1272,8 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
+A stream carries on through a lens switch: the new lens's picture follows in the same stream, at
+the stream's size and the right way up, from a key frame, so whoever plays it goes on playing.
 A stream sends the voice and pitch the camera is set to as it starts (see
 [setVoice](#sound)), as a recording does. It keeps its timing, so it stays in step with
 the picture.

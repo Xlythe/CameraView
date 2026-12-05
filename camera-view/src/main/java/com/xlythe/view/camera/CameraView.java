@@ -3313,6 +3313,9 @@ public class CameraView extends FrameLayout {
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
      * Its sound takes the {@link #setVoice voice} and {@link #setPitch pitch} set as it starts.
      *
+     * <p>It carries on through a lens switch: the new lens's frames follow in the same stream, at
+     * its size and shown the right way up, from a key frame, so the receiver goes on playing.</p>
+     *
      * @return A stream that can be shared to a remote device.
      * @throws IllegalStateException if the stream has video and the camera is not open, or a
      *     {@link #setPhotoMode photo mode} is on

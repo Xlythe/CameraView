@@ -197,6 +197,10 @@ class StreamSession extends PictureSession {
         final VideoRecorder.SurfaceProvider mSurfaceProvider;
         /** The preview, whose size the stream takes when it sets no cap. */
         private final CameraSurface mPreviewSurface;
+        /** What the stream handed over for this session, or null before it is asked. */
+        @Nullable private Surface mSurface;
+        /** The size the stream was asked for {@link #mSurface} at. */
+        @Nullable private Size mAskedSize;
 
         StreamSurface(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider, CameraSurface previewSurface) {
             super(camera2Module);
@@ -258,9 +262,19 @@ class StreamSession extends PictureSession {
             return same;
         }
 
+        /**
+         * The surface for this session, asked for once: the stream takes another ask as a camera
+         * starting afresh, perhaps on another lens, and sends a key frame for it. Asked again only
+         * if the size changes.
+         */
         @Override
-        Surface getSurface() {
-            return mSurfaceProvider.getSurface(getWidth(), getHeight(), mCameraView.getSensorOrientation(), mCameraView.isUsingFrontFacingCamera());
+        synchronized Surface getSurface() {
+            if (mSurface == null || !mSize.equals(mAskedSize)) {
+                mSurface = mSurfaceProvider.getSurface(getWidth(), getHeight(),
+                        mCameraView.getSensorOrientation(), mCameraView.isUsingFrontFacingCamera());
+                mAskedSize = mSize;
+            }
+            return mSurface;
         }
 
         @Override
