@@ -6,9 +6,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-import com.xlythe.view.camera.VideoStream;
 
 import org.junit.Test;
+import com.xlythe.view.camera.CameraView;
 
 /**
  * The voice effects on 16-bit PCM, as a stream reads it from the microphone: what each does to
@@ -20,10 +20,10 @@ public class VoiceEffectsTest {
 
     @Test
     public void eachVoiceHasItsEffect() {
-        assertNull(VoiceEffects.of(VideoStream.VOICE_NONE));
-        assertTrue(VoiceEffects.of(VideoStream.VOICE_ROBOT) instanceof VoiceEffects.Robot);
-        assertTrue(VoiceEffects.of(VideoStream.VOICE_ECHO) instanceof VoiceEffects.Echo);
-        assertTrue(VoiceEffects.of(VideoStream.VOICE_PHONE) instanceof VoiceEffects.Phone);
+        assertNull(VoiceEffects.of(CameraView.VOICE_NONE));
+        assertTrue(VoiceEffects.of(CameraView.VOICE_ROBOT) instanceof VoiceEffects.Robot);
+        assertTrue(VoiceEffects.of(CameraView.VOICE_ECHO) instanceof VoiceEffects.Echo);
+        assertTrue(VoiceEffects.of(CameraView.VOICE_PHONE) instanceof VoiceEffects.Phone);
         assertNull("an unknown voice has none", VoiceEffects.of(42));
     }
 
@@ -73,8 +73,8 @@ public class VoiceEffectsTest {
      */
     @Test
     public void anEffectCarriesOnAcrossReads() {
-        for (int voice : new int[] {VideoStream.VOICE_ROBOT, VideoStream.VOICE_ECHO,
-                VideoStream.VOICE_PHONE}) {
+        for (int voice : new int[] {CameraView.VOICE_ROBOT, CameraView.VOICE_ECHO,
+                CameraView.VOICE_PHONE}) {
             byte[] whole = tone(440, SAMPLE_RATE, 1, 0.6);
             byte[] chunked = whole.clone();
             VoiceEffects.Effect once = VoiceEffects.of(voice);

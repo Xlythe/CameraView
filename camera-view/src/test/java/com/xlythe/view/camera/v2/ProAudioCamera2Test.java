@@ -158,6 +158,38 @@ public class ProAudioCamera2Test {
         settle();
     }
 
+    /** A voice or a pitch sends it apart too, so the voice can be changed as it is read. */
+    @Test
+    public void aVoiceRecordsTheSoundApart() {
+        cameraView.setVoice(CameraView.VOICE_ROBOT);
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+
+        assertTrue(module.recordsOwnSound());
+        assertEquals("no sound encoder", 0, lastRecorder().getAudioEncoder());
+        module.stopRecording();
+        settle();
+
+        cameraView.setVoice(CameraView.VOICE_NONE);
+        cameraView.setPitch(0.75f);
+        module.startRecording(output);
+        settle();
+        assertTrue("a pitch alone sends it apart", module.recordsOwnSound());
+        module.stopRecording();
+        settle();
+
+        cameraView.setPitch(1f);
+        module.startRecording(output);
+        settle();
+        assertFalse("the voice as spoken is MediaRecorder's again", module.recordsOwnSound());
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, lastRecorder().getAudioSource());
+        module.stopRecording();
+        settle();
+    }
+
     /** Mute, wind reduction and a level meter each send it apart too. */
     @Test
     public void muteWindAndLevelsRecordTheSoundApart() {

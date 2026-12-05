@@ -9,6 +9,7 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.util.Collections;
+import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -285,23 +286,23 @@ public class VideoEditsTest {
     @Test
     public void theVoiceIsKeptAsRecordedUnlessChanged() {
         VideoEdits plain = new VideoEdits.Builder().build();
-        assertEquals(VideoEdits.VOICE_NONE, plain.getVoice());
+        assertEquals(CameraView.VOICE_NONE, plain.getVoice());
         assertEquals(1f, plain.getPitch(), 0f);
 
         VideoEdits changed = new VideoEdits.Builder()
-                .setVoice(VideoEdits.VOICE_ECHO)
+                .setVoice(CameraView.VOICE_ECHO)
                 .setPitch(0.75f)
                 .build();
-        assertEquals(VideoEdits.VOICE_ECHO, changed.getVoice());
+        assertEquals(CameraView.VOICE_ECHO, changed.getVoice());
         assertEquals(0.75f, changed.getPitch(), 0f);
     }
 
     @Test
     public void aPitchStaysWithinAnOctave() {
-        assertEquals(VideoEdits.MAX_PITCH,
-                new VideoEdits.Builder().setPitch(VideoEdits.MAX_PITCH).build().getPitch(), 0f);
-        assertRejected(new VideoEdits.Builder().setPitch(VideoEdits.MAX_PITCH * 1.5f));
-        assertRejected(new VideoEdits.Builder().setPitch(VideoEdits.MIN_PITCH / 2));
+        assertEquals(CameraView.MAX_PITCH,
+                new VideoEdits.Builder().setPitch(CameraView.MAX_PITCH).build().getPitch(), 0f);
+        assertRejected(new VideoEdits.Builder().setPitch(CameraView.MAX_PITCH * 1.5f));
+        assertRejected(new VideoEdits.Builder().setPitch(CameraView.MIN_PITCH / 2));
         assertRejected(new VideoEdits.Builder().setPitch(Float.NaN));
         assertRejected(new VideoEdits.Builder().setVoice(42));
     }
@@ -309,7 +310,7 @@ public class VideoEditsTest {
     @Test
     public void aVoiceNeedsTheRecordedSound() {
         for (VideoEdits.Builder builder : new VideoEdits.Builder[] {
-                new VideoEdits.Builder().setVoice(VideoEdits.VOICE_ROBOT).setAudioRemoved(true),
+                new VideoEdits.Builder().setVoice(CameraView.VOICE_ROBOT).setAudioRemoved(true),
                 new VideoEdits.Builder().setPitch(2f).setAudioSource(new File("music.m4a"))}) {
             try {
                 builder.build();
