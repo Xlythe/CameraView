@@ -72,24 +72,34 @@ public class ChatFragmentTest {
         ViewCompat.dispatchApplyWindowInsets(chat, insets(900, 60));
         ShadowLooper.idleMainLooper();
         assertCameraOpen(false);
-        assertEquals(840, chat.getPaddingBottom());
+        assertEquals(900, chat.getPaddingBottom());
     }
 
     @Test
-    public void theChatMakesRoomForTheKeyboardAndTheCameraTakesItsHeight() {
+    public void theChatMakesRoomForTheKeyboardAndTheCameraTakesItsPlace() {
         View chat = chat().requireView();
+        ViewCompat.dispatchApplyWindowInsets(chat, insets(0, 60));
+        assertEquals(60, chat.getPaddingBottom());
         ViewCompat.dispatchApplyWindowInsets(chat, insets(900, 60));
-        assertEquals(840, chat.getPaddingBottom());
+        assertEquals(900, chat.getPaddingBottom());
 
-        // The camera takes the keyboard's room at once, and stays as the keyboard goes.
+        // The camera takes the keyboard's room at once, under the navigation bar as the keyboard
+        // was, and stays as the keyboard goes; its camera and controls stay above the bar.
         view(R.id.open_camera).performClick();
         ShadowLooper.idleMainLooper();
-        assertEquals(840, view(R.id.panel).getLayoutParams().height);
         assertEquals(0, chat.getPaddingBottom());
         ViewCompat.dispatchApplyWindowInsets(chat, insets(0, 60));
         ShadowLooper.idleMainLooper();
         assertCameraOpen(true);
         assertEquals(0, chat.getPaddingBottom());
+        assertEquals(840 + 60, view(R.id.panel).getLayoutParams().height);
+        Fragment camera = chat().getChildFragmentManager().findFragmentById(R.id.panel);
+        assertEquals(60, camera.requireView().getPaddingBottom());
+
+        // Closed, the box sits on the navigation bar again.
+        mController.get().getOnBackPressedDispatcher().onBackPressed();
+        ShadowLooper.idleMainLooper();
+        assertEquals(60, chat.getPaddingBottom());
     }
 
     @Test
@@ -154,7 +164,7 @@ public class ChatFragmentTest {
     private static WindowInsetsCompat insets(int keyboard, int navigationBar) {
         return new WindowInsetsCompat.Builder()
                 .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, keyboard))
-                .setInsets(WindowInsetsCompat.Type.systemBars(),
+                .setInsets(WindowInsetsCompat.Type.navigationBars(),
                         Insets.of(0, 0, 0, navigationBar))
                 .build();
     }

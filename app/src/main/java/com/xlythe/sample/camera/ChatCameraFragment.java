@@ -10,6 +10,8 @@ import android.widget.Toast;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.xlythe.fragment.camera.CameraFragment;
 
@@ -45,6 +47,13 @@ public class ChatCameraFragment extends CameraFragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         setMaxVideoDuration(MAX_VIDEO_DURATION_MILLIS);
+        // The panel's black reaches under the navigation bar, as the keyboard does; the camera
+        // and its controls stay above it.
+        ViewCompat.setOnApplyWindowInsetsListener(view, (v, insets) -> {
+            v.setPadding(0, 0, 0,
+                    insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom);
+            return insets;
+        });
     }
 
     @Override
