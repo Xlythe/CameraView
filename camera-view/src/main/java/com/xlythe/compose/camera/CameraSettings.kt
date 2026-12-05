@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 import com.xlythe.view.camera.Suggestion
@@ -401,6 +402,12 @@ class CameraSettings {
     var focusPeakingColor by mutableStateOf(Color.Unspecified)
 
     /**
+     * The lens every stream comes from, one of [CameraState.lenses], or null for the camera to
+     * switch lenses as it zooms. See [CameraView.setLens].
+     */
+    var lens by mutableStateOf<CameraLens?>(null)
+
+    /**
      * What the camera notices while a shot is framed, for [Camera]'s onSuggestions:
      * [Suggestion.BARCODE], [Suggestion.DOCUMENT], both, or 0 for nothing. See
      * [CameraView.setDetections].
@@ -450,6 +457,7 @@ class CameraSettings {
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                     it.voice, it.pitch,
+                    it.lens,
                     it.detections,
                 )
             },
@@ -517,7 +525,8 @@ class CameraSettings {
                     focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
                     voice = saved[59] as Int
                     pitch = saved[60] as Float
-                    detections = saved[61] as Int
+                    lens = saved[61] as CameraLens?
+                    detections = saved[62] as Int
                 }
             },
         )

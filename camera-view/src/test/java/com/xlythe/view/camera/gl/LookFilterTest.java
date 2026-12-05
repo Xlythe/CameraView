@@ -56,6 +56,87 @@ public class LookFilterTest {
         assertTrue(ShadowRecordingGles20.draws().isEmpty());
     }
 
+    /**
+     * A look with halation draws the frame's highlight map first, into a framebuffer an eighth
+     * of the output's size, then the frame through the look into the output it found.
+     */
+    @Test
+    public void halationDrawsTheHighlightMapFirst() {
+        Look look = new Look.Builder().setHalation(0.6f, 0.05f).build();
+        LookFilter filter = new LookFilter(look);
+        filter.onRendererStarted();
+
+        assertTrue(filter.onDrawFrame(frame));
+        assertTrue(filter.onDrawFrame(frame));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        assertEquals("two passes a frame", 4, draws.size());
+        ShadowRecordingGles20.Draw map = draws.get(0);
+        assertNotEquals("the map has a framebuffer of its own", 0, map.framebuffer);
+        assertArrayEquals(new int[] {0, 0, 80, 60}, map.viewport);
+        assertEquals(CAMERA_TEXTURE, map.externalTexture);
+        ShadowRecordingGles20.Draw looked = draws.get(1);
+        assertEquals("then the output it found", 0, looked.framebuffer);
+        assertArrayEquals(new int[] {0, 0, 640, 480}, looked.viewport);
+        assertEquals("the map is made once", 1, ShadowRecordingGles20.framebuffersCreated());
+        // 5% of the shorter side, 24 pixels: a share of each side.
+        assertArrayEquals(new float[] {0.6f, 24f / 640, 24f / 480, 0f},
+                ShadowRecordingGles20.uniform("uLookHalation"), TOLERANCE);
+    }
+
+    /** A look with none draws in one pass, and builds no map. */
+    @Test
+    public void withoutHalationThereIsOnePass() {
+        LookFilter filter = new LookFilter(
+                new Look.Builder().setColorMatrix(ColorMatrix.sepia()).build());
+        filter.onRendererStarted();
+
+        assertTrue(filter.onDrawFrame(frame));
+
+        assertEquals(1, ShadowRecordingGles20.draws().size());
+        assertEquals(0, ShadowRecordingGles20.framebuffersCreated());
+        assertEquals(0f, ShadowRecordingGles20.uniform("uLookHalation")[0], 0f);
+    }
+
+    /** Where a framebuffer can't be drawn into, the look still draws, without its halation. */
+    @Test
+    public void aMapThatCannotBeDrawnLeavesTheLookWithoutHalation() {
+        ShadowRecordingGles20.setFramebufferStatus(GLES20.GL_FRAMEBUFFER_UNSUPPORTED);
+        LookFilter filter = new LookFilter(new Look.Builder().setHalation(1f, 0.02f).build());
+        filter.onRendererStarted();
+
+        assertTrue(filter.onDrawFrame(frame));
+
+        assertEquals(1, ShadowRecordingGles20.draws().size());
+        assertEquals(0f, ShadowRecordingGles20.uniform("uLookHalation")[0], 0f);
+    }
+
+    /** Stopping gives back the map with the rest. */
+    @Test
+    public void stoppingGivesBackTheHighlightMap() {
+        LookFilter filter = new LookFilter(new Look.Builder().setHalation(1f, 0.02f).build());
+        filter.onRendererStarted();
+        filter.onDrawFrame(frame);
+        int map = ShadowRecordingGles20.uploads().get(0).texture;
+
+        filter.onRendererStopped();
+
+        assertTrue(ShadowRecordingGles20.isTextureDeleted(map));
+    }
+
+    /** One output pixel across and up, in the camera texture's coordinates, turned with it. */
+    @Test
+    public void theMapReadsAcrossAndUpTheOutputThroughTheCameraTurn() {
+        // A quarter turn: across the output is up the camera texture.
+        float[] turned = GlMath.identity();
+        turned[0] = 0;
+        turned[1] = 1;
+        turned[4] = -1;
+        turned[5] = 0;
+        assertArrayEquals(new float[] {0, 1 / 640f, -1 / 480f, 0},
+                HalationPass.axes(turned, 640, 480), TOLERANCE);
+    }
+
     /** The grade goes up once, as RGBA, its blue slices side by side. */
     @Test
     public void theGradeIsUploadedOnceAsATable() {
