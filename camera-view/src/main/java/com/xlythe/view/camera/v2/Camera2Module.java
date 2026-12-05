@@ -4448,6 +4448,10 @@ public class Camera2Module extends ICameraModule {
     @VisibleForTesting
     static boolean writesUltraHdr(
             CameraCharacteristics characteristics, CameraView.ColorSpace colorSpace) {
+        // A Pixel whose build doesn't report the fix gives its Ultra HDR an abnormal colour tone.
+        if (Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(characteristics)) {
+            return false;
+        }
         StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.JPEG_R);
