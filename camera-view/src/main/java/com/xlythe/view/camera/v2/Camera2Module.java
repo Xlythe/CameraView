@@ -54,6 +54,7 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.ManualExposure;
+import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.TransformMath;
@@ -72,6 +73,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -908,6 +910,35 @@ public class Camera2Module extends ICameraModule {
     private long mMeteredTimeNanos;
 
     /**
+     * Whether auto-exposure has settled in the running capture session, so that a hold keeps a
+     * settled exposure rather than a camera's first guess. Main thread.
+     */
+    private boolean mAutoExposureSettled;
+
+    /** Whether auto white balance has settled in the running capture session. Main thread. */
+    private boolean mAutoWhiteBalanceSettled;
+
+    /** Whether the running capture session has been asked to hold its focus. Main thread. */
+    private boolean mFocusTriggered;
+
+    /**
+     * The metering area of the point last focused on, in {@link CameraView#focus}'s coordinates,
+     * where a spot meters, or null for none since the camera opened. Main thread.
+     */
+    @Nullable
+    private Rect mFocusedArea;
+
+    /** Ends the wait for a session's auto-exposure and white balance to say they settled. */
+    private final Runnable mSettleTimeout = () -> onSettled(true, true);
+
+    /**
+     * The camera whose auto-exposure and white balance have been waited on, or null. A new
+     * session on that camera, for a recording say, keeps what it settled on.
+     */
+    @Nullable
+    private CameraDevice mSettledDevice;
+
+    /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
      * written into every session's requests, so it survives a session change, a lens switch and a
      * reopen.
@@ -1008,6 +1039,12 @@ public class Camera2Module extends ICameraModule {
 
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
+
+    /**
+     * How long a new session's auto-exposure and white balance have to settle before a hold keeps
+     * whatever they reached, for a camera that never says they settled.
+     */
+    private static final long SETTLE_TIMEOUT_MILLIS = 1500;
 
     /**
      * True between a change the still is built around - its format, or whether frames are drawn -
@@ -1304,6 +1341,13 @@ public class Camera2Module extends ICameraModule {
                             mRegisteringSession = null;
                         }
                         mReopenAttempts = 0;
+                        if (mSettledDevice != mCameraDevice) {
+                            mSettledDevice = mCameraDevice;
+                            startSettling();
+                        } else {
+                            // A new session's focus is not held until it is asked again.
+                            mFocusTriggered = false;
+                        }
                         clampExposureCompensation();
                         // Before the first request goes out, so the preview starts at the zoom it
                         // was asked for rather than showing a frame at 1x first.
@@ -2199,6 +2243,7 @@ public class Camera2Module extends ICameraModule {
                 Log.w(TAG, "Unable to load the active array size");
                 return;
             }
+            mFocusedArea = new Rect(metering);
             resize(metering, region);
 
             // Now we can update our request
@@ -2206,8 +2251,16 @@ public class Camera2Module extends ICameraModule {
             // Watched before the request goes out, because the result that answers it can arrive
             // on the very first frame the new request produces.
             mIsFocusPending = focusable;
+            // A held focus lets go for the new point, and holds again once it is there.
+            boolean held = holdsFocus() && mFocusTriggered;
+            if (held) {
+                triggerFocus(false);
+            }
             if (!mIsPaused) {
                 mActiveSession.onInvalidate(mCameraDevice, mCaptureSession);
+            }
+            if (held) {
+                triggerFocus(true);
             }
             if (focusable) {
                 onFocusRequested(focus);
@@ -2772,15 +2825,215 @@ public class Camera2Module extends ICameraModule {
                 .get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
     }
 
-    /** Rebuilds the repeating request with auto-exposure and white balance held or freed. */
+    /**
+     * Holds or frees focus on the running session, and rebuilds the repeating request with
+     * auto-exposure and white balance held or freed.
+     */
     @MainThread
     @Override
-    public void setExposureLocked(boolean locked) {
-        boolean changed = locked != isExposureLocked();
-        super.setExposureLocked(locked);
-        if (changed && mCameraDevice != null) {
-            reissueRepeatingRequest(locked ? "the exposure lock" : "the exposure unlock");
+    protected void onLocksChanged() {
+        if (mCameraDevice == null) {
+            return;
         }
+        boolean focus = holdsFocus();
+        if (focus != mFocusTriggered) {
+            triggerFocus(focus);
+        }
+        reissueRepeatingRequest("the locks");
+    }
+
+    /** What a camera that publishes no lock is asked for anyway, as for exposure. */
+    @MainThread
+    @Override
+    public boolean canLockWhiteBalance() {
+        if (mCameraDevice == null) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(getCameraCharacteristics()
+                .get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+    }
+
+    /** Every metering but the whole frame needs a camera that takes exposure regions. */
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.Metering> getSupportedMetering() {
+        if (mCameraDevice == null || maxExposureRegions() <= 0) {
+            return super.getSupportedMetering();
+        }
+        return Collections.unmodifiableSet(EnumSet.allOf(CameraView.Metering.class));
+    }
+
+    @MainThread
+    @Override
+    protected void onMeteringChanged() {
+        if (mCameraDevice != null) {
+            reissueRepeatingRequest("the metering");
+        }
+    }
+
+    /** How many exposure regions the active camera takes, or 0 for none or no camera. */
+    private int maxExposureRegions() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        Integer regions = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+        return regions == null ? 0 : regions;
+    }
+
+    /**
+     * The regions auto-exposure meters, in the active array, or null to leave it to the camera.
+     * With the whole frame metered, that is the point last focused on, if any, as it always was.
+     *
+     * @param focused the session's region for the point last focused on, or null
+     */
+    @Nullable
+    MeteringRectangle[] meteringRegions(@Nullable MeteringRectangle focused) {
+        CameraView.Metering metering = getMetering();
+        if (metering == CameraView.Metering.MATRIX) {
+            return focused == null ? null : new MeteringRectangle[] {focused};
+        }
+        // Placed on the region the preview shows, as a tap's focus and metering are.
+        Rect region = previewedRegion();
+        List<MeteringAreas.Area> areas = MeteringAreas.forMetering(metering, mFocusedArea,
+                maxExposureRegions());
+        if (region == null || areas.isEmpty()) {
+            return focused == null ? null : new MeteringRectangle[] {focused};
+        }
+        MeteringRectangle[] regions = new MeteringRectangle[areas.size()];
+        for (int i = 0; i < areas.size(); i++) {
+            Rect rect = new Rect(areas.get(i).rect);
+            resize(rect, region);
+            regions[i] = new MeteringRectangle(rect, areas.get(i).weight);
+        }
+        return regions;
+    }
+
+    /**
+     * Begins a newly opened camera's wait for auto-exposure and white balance to settle. A camera
+     * that never says they have is taken to have settled after a moment.
+     */
+    @MainThread
+    private void startSettling() {
+        mAutoExposureSettled = false;
+        mAutoWhiteBalanceSettled = false;
+        mFocusTriggered = false;
+        mHandler.removeCallbacks(mSettleTimeout);
+        mHandler.postDelayed(mSettleTimeout, SETTLE_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * Whether the repeating request needs results for a hold that waits on the session's controls
+     * to settle. With nothing held, the preview asks for no results, as before there were holds.
+     */
+    boolean wantsSettleResults() {
+        return (holdsAutoExposure() && !mAutoExposureSettled)
+                || (holdsAutoWhiteBalance() && !mAutoWhiteBalanceSettled)
+                || (holdsFocus() && !mFocusTriggered);
+    }
+
+    /** Whether auto-exposure is held, and has settled enough in this session to be. */
+    boolean holdsSettledAutoExposure() {
+        return holdsAutoExposure() && mAutoExposureSettled;
+    }
+
+    /** Whether auto white balance is held, and has settled enough in this session to be. */
+    boolean holdsSettledAutoWhiteBalance() {
+        return holdsAutoWhiteBalance() && mAutoWhiteBalanceSettled;
+    }
+
+    /** Reads whether a frame's auto-exposure and white balance have settled. */
+    @MainThread
+    void onSettleCaptured(@NonNull CaptureResult result) {
+        onSettled(exposureSettled(result.get(CaptureResult.CONTROL_AE_STATE)),
+                whiteBalanceSettled(result.get(CaptureResult.CONTROL_AWB_STATE)));
+    }
+
+    /**
+     * Whether a reported auto-exposure state has settled: converged, locked, or converged too dark
+     * for anything but the flash, or not reported at all by a camera that never will.
+     */
+    @VisibleForTesting
+    static boolean exposureSettled(@Nullable Integer state) {
+        return state == null
+                || state == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                || state == CaptureResult.CONTROL_AE_STATE_LOCKED
+                || state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED;
+    }
+
+    /** Whether a reported auto white balance state has settled, as for exposure. */
+    @VisibleForTesting
+    static boolean whiteBalanceSettled(@Nullable Integer state) {
+        return state == null
+                || state == CaptureResult.CONTROL_AWB_STATE_CONVERGED
+                || state == CaptureResult.CONTROL_AWB_STATE_LOCKED;
+    }
+
+    /**
+     * Marks what has settled, and applies a hold that was waiting for it. Focus is held from the
+     * first frame, since the camera finishes the scan it is in before it holds.
+     */
+    @MainThread
+    private void onSettled(boolean exposure, boolean whiteBalance) {
+        boolean reissue = (exposure && !mAutoExposureSettled && holdsAutoExposure())
+                || (whiteBalance && !mAutoWhiteBalanceSettled && holdsAutoWhiteBalance());
+        mAutoExposureSettled |= exposure;
+        mAutoWhiteBalanceSettled |= whiteBalance;
+        if (mAutoExposureSettled && mAutoWhiteBalanceSettled) {
+            mHandler.removeCallbacks(mSettleTimeout);
+        }
+        if (holdsFocus() && !mFocusTriggered) {
+            triggerFocus(true);
+        }
+        if (reissue) {
+            reissueRepeatingRequest("the held exposure");
+        }
+    }
+
+    /**
+     * Asks the running session to hold its focus where it is, or to focus continuously again.
+     * In continuous focus, the camera finishes the scan it is in and then holds until told
+     * otherwise.
+     */
+    @MainThread
+    private void triggerFocus(boolean hold) {
+        if (mCameraDevice == null || mCaptureSession == null || mIsPaused
+                || !(mActiveSession instanceof SessionImpl)) {
+            return;
+        }
+        if (!focusesAutomatically()) {
+            mFocusTriggered = hold;
+            return;
+        }
+        try {
+            CaptureRequest.Builder builder =
+                    ((SessionImpl) mActiveSession).newRepeatingRequestBuilder(mCameraDevice);
+            if (builder == null) {
+                return;
+            }
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, hold
+                    ? CaptureRequest.CONTROL_AF_TRIGGER_START
+                    : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+            mCaptureSession.capture(builder.build(), null, mHandler);
+            mFocusTriggered = hold;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "The camera would not " + (hold ? "hold" : "free") + " its focus", e);
+        }
+    }
+
+    /** Whether the active camera focuses by itself, so that it has a focus to hold. */
+    private boolean focusesAutomatically() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        int[] modes = characteristics == null ? null
+                : characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (modes == null) {
+            return false;
+        }
+        for (int mode : modes) {
+            if (mode != CaptureRequest.CONTROL_AF_MODE_OFF) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 0 for a camera that cannot compensate, whatever range it publishes. */
@@ -2992,7 +3245,9 @@ public class Camera2Module extends ICameraModule {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
         }
-        boolean changed = enabled != isStabilizationEnabled();
+        // Dropping a mode picked changes the requests too, even with the switch unchanged.
+        boolean changed = enabled != isStabilizationEnabled()
+                || getPickedStabilizationMode() != null;
         super.setStabilizationEnabled(enabled);
         if (changed) {
             restartActiveSession();
@@ -3013,6 +3268,134 @@ public class Camera2Module extends ICameraModule {
                 || offersVideoStabilization(characteristics);
     }
 
+    @Override
+    protected boolean hasActiveCamera() {
+        return mCameraDevice != null;
+    }
+
+    /** The stabilization mode picked, or null for the best available. For the sessions. */
+    @Nullable
+    CameraView.StabilizationMode getStabilizationModePicked() {
+        return getPickedStabilizationMode();
+    }
+
+    @Override
+    public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        // The pick, not the mode reported: OFF picked asks for more than the switch turned off.
+        CameraView.StabilizationMode before = getPickedStabilizationMode();
+        super.setStabilizationMode(mode);
+        if (getPickedStabilizationMode() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        Set<CameraView.StabilizationMode> modes = EnumSet.of(CameraView.StabilizationMode.OFF);
+        if (offersVideoStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.STANDARD);
+        }
+        if (offersPreviewStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.PREVIEW);
+        }
+        if (offersOpticalStabilization(characteristics)) {
+            modes.add(CameraView.StabilizationMode.OPTICAL);
+        }
+        return modes;
+    }
+
+    /** What turning stabilization on applies first: see {@link SessionImpl#applyStabilization}. */
+    @NonNull
+    @Override
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        if (offersPreviewStabilization(characteristics)) {
+            return CameraView.StabilizationMode.PREVIEW;
+        }
+        if (offersVideoStabilization(characteristics)) {
+            return CameraView.StabilizationMode.STANDARD;
+        }
+        if (offersOpticalStabilization(characteristics)) {
+            return CameraView.StabilizationMode.OPTICAL;
+        }
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    @Override
+    public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getNoiseReduction();
+        super.setNoiseReduction(level);
+        if (getNoiseReduction() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return processingLevels(characteristics == null ? null : characteristics.get(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES));
+    }
+
+    @Override
+    public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getSharpening();
+        super.setSharpening(level);
+        if (getSharpening() != before) {
+            restartActiveSession();
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        CameraCharacteristics characteristics = getCameraCharacteristics();
+        return processingLevels(characteristics == null ? null : characteristics.get(
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES));
+    }
+
+    /**
+     * The levels a camera's noise reduction or edge modes give: AUTO always, and each of OFF,
+     * FAST and HIGH_QUALITY it lists. The two keys number those three alike.
+     *
+     * <p>Public for the CameraX backend, which reads the same keys through the camera under it.</p>
+     */
+    @NonNull
+    public static Set<CameraView.ProcessingLevel> processingLevels(@Nullable int[] modes) {
+        Set<CameraView.ProcessingLevel> levels = EnumSet.of(CameraView.ProcessingLevel.AUTO);
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_OFF)) {
+            levels.add(CameraView.ProcessingLevel.OFF);
+        }
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
+            levels.add(CameraView.ProcessingLevel.FAST);
+        }
+        if (contains(modes, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
+            levels.add(CameraView.ProcessingLevel.HIGH_QUALITY);
+        }
+        return levels;
+    }
+
+    /**
+     * The noise reduction or edge mode a level asks a camera for, or null for AUTO, which leaves
+     * the request's template to choose. The two keys number OFF, FAST and HIGH_QUALITY alike.
+     */
+    @Nullable
+    public static Integer processingMode(@NonNull CameraView.ProcessingLevel level) {
+        switch (level) {
+            case OFF:
+                return CameraMetadata.NOISE_REDUCTION_MODE_OFF;
+            case FAST:
+                return CameraMetadata.NOISE_REDUCTION_MODE_FAST;
+            case HIGH_QUALITY:
+                return CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+            default:
+                return null;
+        }
+    }
+
     /** Whether a camera can steady the preview, and with it every other stream it outputs. */
     static boolean offersPreviewStabilization(@Nullable CameraCharacteristics characteristics) {
         return Build.VERSION.SDK_INT >= 33 && characteristics != null && contains(
@@ -3029,8 +3412,9 @@ public class Camera2Module extends ICameraModule {
                 CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON);
     }
 
-    /** Whether a camera has a lens it can steady optically. */
-    static boolean offersOpticalStabilization(@Nullable CameraCharacteristics characteristics) {
+    /** Whether a camera has a lens it can steady optically. Public for the CameraX backend. */
+    public static boolean offersOpticalStabilization(
+            @Nullable CameraCharacteristics characteristics) {
         return characteristics != null && contains(
                 characteristics.get(
                         CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),
@@ -3217,6 +3601,12 @@ public class Camera2Module extends ICameraModule {
             // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
             return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
         }
+        if (format == CameraView.PictureFormat.HEIF) {
+            // The camera's own, or else encoded from its JPEG.
+            return (getColorSpace() == CameraView.ColorSpace.SRGB && !isDrawingFrames()
+                    && !isBesideOtherCameras() && listsHeic(getCameraCharacteristics()))
+                    || super.isPictureFormatSupported(format);
+        }
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
             return super.isPictureFormatSupported(format);
         }
@@ -3235,13 +3625,42 @@ public class Camera2Module extends ICameraModule {
     @Override
     public void setPictureFormat(CameraView.PictureFormat format) {
         CameraView.PictureFormat before = getPictureFormat();
+        boolean ownHeicBefore = writesOwnHeic();
         super.setPictureFormat(format);
-        if (getPictureFormat() != before) {
+        // HEIF encoded from the camera's JPEG keeps the JPEG's reader; the camera's own HEIC
+        // needs one of its own.
+        if (capturedFormat(getPictureFormat()) != capturedFormat(before)
+                || writesOwnHeic() != ownHeicBefore) {
             // The format belongs to the still's reader, which the session is built around. Until
             // the camera configures the new session, a capture in this format has nowhere to go.
             mAwaitingStillSession = true;
             restartActiveSession();
         }
+    }
+
+    /**
+     * Whether pictures are the camera's own HEIC: HEIF is asked for, from API 29, on a camera
+     * that lists HEIC outputs, with nothing drawing and no other camera beside it, whose shared
+     * stream table promises JPEG only. Elsewhere HEIF is encoded from the camera's JPEG.
+     */
+    boolean writesOwnHeic() {
+        return Build.VERSION.SDK_INT >= 29
+                && getPictureFormat() == CameraView.PictureFormat.HEIF
+                && getColorSpace() == CameraView.ColorSpace.SRGB
+                && !isDrawingFrames() && !isBesideOtherCameras()
+                && listsHeic(getCameraCharacteristics());
+    }
+
+    /** Whether a camera lists HEIC outputs, which it writes from API 29. */
+    @VisibleForTesting
+    static boolean listsHeic(@Nullable CameraCharacteristics characteristics) {
+        if (Build.VERSION.SDK_INT < 29 || characteristics == null) {
+            return false;
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.HEIC);
+        return sizes != null && sizes.length > 0;
     }
 
     /**
@@ -3972,6 +4391,8 @@ public class Camera2Module extends ICameraModule {
             }
         }
 
+        // Before the session sets its recorder up, which leaves out sound recorded apart.
+        prepareRecordingSound(file);
         mIsRecording = true;
         mRecordingPaused = false;
         mRecordingRefusesPause = nextRecordingRefusesPause();
@@ -3980,6 +4401,18 @@ public class Camera2Module extends ICameraModule {
         // carried across, not snapped.
         expectPreviewTransition();
         setSession(new VideoSession(this, file, streamBesideRecording(), highSpeed));
+    }
+
+    /**
+     * An HDR recording drawn through an effect is written by an {@link HlgRecorder}, which
+     * reads the microphone itself, through the app's processors and from its input.
+     */
+    @Override
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        if (Build.VERSION.SDK_INT >= 34 && recordsHdr() && getEffect() != null) {
+            return true;
+        }
+        return super.recordsSoundItself(processing, input);
     }
 
     /** The stream a recording carries: the attached one, unless this camera has refused it. */

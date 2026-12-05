@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
@@ -159,10 +160,11 @@ abstract class SessionImpl implements Camera2Module.Session {
      */
     @Nullable
     CameraCaptureSession.CaptureCallback repeatingCallback() {
-        boolean locked = mCamera2Module.isExposureLocked();
+        boolean locked = mCamera2Module.holdsSettledAutoExposure();
+        boolean settling = mCamera2Module.wantsSettleResults();
         boolean results = mCamera2Module.wantsFrameResults();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
-                && !tracksExposure() && !locked && !results) {
+                && !tracksExposure() && !locked && !settling && !results) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -176,6 +178,9 @@ abstract class SessionImpl implements Camera2Module.Session {
                     mCamera2Module.onFacesCaptured(result);
                 }
                 mCamera2Module.onFocusCaptured(result);
+                if (settling) {
+                    mCamera2Module.onSettleCaptured(result);
+                }
                 if (results) {
                     mCamera2Module.onFrameResult(result);
                 }
@@ -374,22 +379,51 @@ abstract class SessionImpl implements Camera2Module.Session {
     }
 
     /**
-     * Holds auto-exposure and auto white balance where they have settled, while a sweep asks for
-     * it. A camera that publishes that it cannot lock one is not asked to.
+     * Holds auto-exposure and auto white balance where they have settled, while a sweep, the app
+     * or a long press asks for it. Each is held only once it has settled in this session, so a
+     * camera that has just opened holds what it reached rather than its first guess. A camera
+     * that publishes that it cannot lock one is not asked to.
      */
     void applyExposureLock(@NonNull CaptureRequest.Builder builder) {
-        if (!mCamera2Module.isExposureLocked()) {
+        boolean exposure = mCamera2Module.holdsSettledAutoExposure();
+        boolean whiteBalance = mCamera2Module.holdsSettledAutoWhiteBalance();
+        if (!exposure && !whiteBalance) {
             return;
         }
         CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
-        if (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
-                characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE))) {
+        if (exposure && (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
+                characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE)))) {
             builder.set(CaptureRequest.CONTROL_AE_LOCK, true);
         }
-        if (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
-                characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE))) {
+        if (whiteBalance && (Build.VERSION.SDK_INT < 23 || !Boolean.FALSE.equals(
+                characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)))) {
             builder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
         }
+    }
+
+    /**
+     * Where focus and auto-exposure look: focus on the point last focused on, and exposure as
+     * the app chose to meter. See {@link Camera2Module#meteringRegions}.
+     */
+    void applyRegions(@NonNull CaptureRequest.Builder builder) {
+        if (mMeteringRectangle != null) {
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS,
+                    new MeteringRectangle[]{mMeteringRectangle});
+        }
+        MeteringRectangle[] metering = mCamera2Module.meteringRegions(mMeteringRectangle);
+        if (metering != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, metering);
+        }
+    }
+
+    /**
+     * The repeating request as this session builds it, for a one-off request such as a focus
+     * trigger to start from, or null for a session that sends none.
+     */
+    @Nullable
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return null;
     }
 
     /**
@@ -405,6 +439,12 @@ abstract class SessionImpl implements Camera2Module.Session {
      * parameter on many cameras and changing it for one capture would reconfigure the stream.</p>
      */
     void applyStabilization(@NonNull CaptureRequest.Builder builder) {
+        CameraView.StabilizationMode picked = mCamera2Module.getStabilizationModePicked();
+        // A lens without the mode picked applies the best it has, as stabilization turned on.
+        if (picked != null && mCamera2Module.getSupportedStabilizationModes().contains(picked)) {
+            applyStabilizationMode(builder, picked);
+            return;
+        }
         if (!mCamera2Module.isStabilizationEnabled()) {
             return;
         }
@@ -419,6 +459,60 @@ abstract class SessionImpl implements Camera2Module.Session {
         } else if (Camera2Module.offersOpticalStabilization(characteristics)) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        }
+    }
+
+    /**
+     * Applies one stabilization mode this camera has, picked over the best available. The digital
+     * modes leave the lens to the camera, as CameraX does. The optical mode turns digital
+     * stabilization off, as the platform recommends, and OFF turns the lens's off too. STANDARD
+     * only steadies what goes to an encoder, so a session without one leaves it off.
+     */
+    private void applyStabilizationMode(@NonNull CaptureRequest.Builder builder,
+            @NonNull CameraView.StabilizationMode mode) {
+        switch (mode) {
+            case PREVIEW:
+                // Listed only from API 33; checked again for lint.
+                if (Build.VERSION.SDK_INT >= 33) {
+                    builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION);
+                }
+                break;
+            case STANDARD:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, feedsAnEncoder()
+                        ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                break;
+            case OPTICAL:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                break;
+            default:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+                break;
+        }
+    }
+
+    /**
+     * Applies the noise reduction and sharpening asked for, where either is not AUTO and this
+     * camera lists it. Otherwise the request's template chooses.
+     */
+    void applyProcessing(@NonNull CaptureRequest.Builder builder) {
+        CameraView.ProcessingLevel noiseReduction = mCamera2Module.getNoiseReduction();
+        Integer noiseReductionMode = Camera2Module.processingMode(noiseReduction);
+        if (noiseReductionMode != null
+                && mCamera2Module.getSupportedNoiseReductions().contains(noiseReduction)) {
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseReductionMode);
+        }
+        CameraView.ProcessingLevel sharpening = mCamera2Module.getSharpening();
+        Integer edgeMode = Camera2Module.processingMode(sharpening);
+        if (edgeMode != null && mCamera2Module.getSupportedSharpenings().contains(sharpening)) {
+            builder.set(CaptureRequest.EDGE_MODE, edgeMode);
         }
     }
 

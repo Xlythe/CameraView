@@ -16,6 +16,7 @@ import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.os.Build;
@@ -34,6 +35,7 @@ import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
@@ -49,6 +51,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +62,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.collection.ArrayMap;
@@ -186,6 +190,35 @@ public class LegacyCameraModule extends ICameraModule {
      */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
+    /**
+     * How long an opened camera's auto-exposure and white balance run before a hold keeps them.
+     * This API says nothing of when they settle.
+     */
+    @VisibleForTesting
+    static final long SETTLE_MILLIS = 1000;
+
+    /**
+     * Whether the open camera has had time to settle, so that a hold keeps a settled exposure
+     * rather than its first guess. Main thread.
+     */
+    private boolean mSettled;
+
+    /** Whether the open camera has been asked to hold its focus. Main thread. */
+    private boolean mFocusHeld;
+
+    /**
+     * The metering area of the point last focused on, in {@link CameraView#focus}'s coordinates,
+     * where a spot meters, or null for none. Main thread.
+     */
+    @Nullable
+    private Rect mFocusedArea;
+
+    /** Applies whatever is held once the open camera has had time to settle. */
+    private final Runnable mSettleRunnable = () -> {
+        mSettled = true;
+        onLocksChanged();
+    };
+
     /** The burst being taken, or null when none is. */
     @Nullable private Burst mBurst;
 
@@ -277,12 +310,15 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(), getWidth(), getHeight());
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
-            parameters.setJpegQuality(getPictureQuality());
+            parameters.setJpegQuality(stillJpegQuality());
             applyPictureSize(parameters);
             applyFlash(parameters);
             float zoomRatio = applyZoom(parameters, mZoomRatio);
             Integer exposureCompensation = applyExposureCompensation(parameters);
+            mSettled = false;
+            mFocusHeld = false;
             applyExposureLock(parameters);
+            applyMetering(parameters);
             applyWhiteBalance(parameters);
             mCamera.setParameters(parameters);
             if (exposureCompensation != null) {
@@ -299,6 +335,8 @@ public class LegacyCameraModule extends ICameraModule {
             }
 
             mCamera.startPreview();
+            mHandler.removeCallbacks(mSettleRunnable);
+            mHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
             onZoomRatioApplied(zoomRatio);
             // A camera reopened for a lens switch is a new camera, with no callback on it.
             installPreviewCallback();
@@ -352,6 +390,24 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isCameraReady() {
         return mCamera != null;
+    }
+
+    /** A picture to be encoded as HEIF is taken at the highest JPEG quality, so it is set anew. */
+    @Override
+    public void setPictureFormat(CameraView.PictureFormat format) {
+        super.setPictureFormat(format);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (parameters.getJpegQuality() != stillJpegQuality()) {
+                parameters.setJpegQuality(stillJpegQuality());
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not change its JPEG quality", e);
+        }
     }
 
     @Override
@@ -640,6 +696,7 @@ public class LegacyCameraModule extends ICameraModule {
         OpenCameras.release(mHolder);
         mOnPreviewFrame = null;
         mHandler.removeCallbacks(mPreviewFrameTimeout);
+        mHandler.removeCallbacks(mSettleRunnable);
         if (mBurst != null) {
             Burst burst = mBurst;
             File outstanding = mBurstFile;
@@ -1030,6 +1087,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     @Override
     public void startRecording(File file) {
         if (mCamera == null) {
@@ -1053,6 +1111,8 @@ public class LegacyCameraModule extends ICameraModule {
                     "The old camera API cannot record slow motion"));
             return;
         }
+        // Before the recorder is set up, which leaves out sound recorded apart.
+        boolean sound = !prepareRecordingSound(file);
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
         mRecordingPaused = false;
@@ -1062,7 +1122,9 @@ public class LegacyCameraModule extends ICameraModule {
 
         int timeLapseSpeed = getTimeLapseSpeed();
         mRecordingTimeLapse = timeLapseSpeed > 1;
-        if (timeLapseSpeed == 1) {
+        // A time-lapse has no sound, since sound sped up that far is noise.
+        sound &= timeLapseSpeed == 1;
+        if (sound) {
             // CAMCORDER rather than MIC: on a phone with several microphones it selects the
             // one facing the same way as the camera, and it applies the camcorder tuning
             // instead of the voice-call tuning. The voice tuning is automatic gain control and
@@ -1077,15 +1139,25 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed(recordingError("The recorder refused the microphone", file, e));
                 return;
             }
+            if (Build.VERSION.SDK_INT >= 28) {
+                Inputs.choose(mVideoRecorder, this);
+            }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
         CamcorderProfile profile = chooseProfile();
-        if (timeLapseSpeed == 1) {
-            mVideoRecorder.setProfile(profile);
-        } else {
+        if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
             TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
+        } else if (sound) {
+            mVideoRecorder.setProfile(profile);
+        } else {
+            // setProfile sets the sound up too, which MediaRecorder refuses without a source.
+            mVideoRecorder.setOutputFormat(profile.fileFormat);
+            mVideoRecorder.setVideoFrameRate(profile.videoFrameRate);
+            mVideoRecorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            mVideoRecorder.setVideoEncodingBitRate(profile.videoBitRate);
+            mVideoRecorder.setVideoEncoder(profile.videoCodec);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
@@ -1172,6 +1244,23 @@ public class LegacyCameraModule extends ICameraModule {
                 // Fall-through
             default:
                 return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW);
+        }
+    }
+
+    /**
+     * Chooses a recording's sound input, apart from this class so that it names no class the
+     * old API's oldest platforms lack.
+     */
+    @RequiresApi(28)
+    private static final class Inputs {
+        private Inputs() {}
+
+        /** Records from the sound input the app chose, if it chose one. */
+        static void choose(@NonNull MediaRecorder recorder, @NonNull ICameraModule module) {
+            AudioDeviceInfo input = module.getAudioInput();
+            if (input != null && !recorder.setPreferredDevice(input)) {
+                Log.w(TAG, "The audio input " + input.getProductName() + " was refused");
+            }
         }
     }
 
@@ -1315,9 +1404,15 @@ public class LegacyCameraModule extends ICameraModule {
                 }
             }
 
-            if (meterable) {
+            mFocusedArea = new Rect(metering);
+            if (getMetering() != CameraView.Metering.MATRIX) {
+                // The app's metering stands, with a spot moved to the new point.
+                applyMetering(parameters);
+            } else if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
+            // The scan below ends with the focus held there, in this mode.
+            mFocusHeld = holdsFocus() && mSettled;
 
             mCamera.setParameters(parameters);
             if (!focusable) {
@@ -1620,6 +1715,11 @@ public class LegacyCameraModule extends ICameraModule {
         super.setStabilizationEnabled(enabled);
     }
 
+    @Override
+    protected boolean hasActiveCamera() {
+        return mCamera != null;
+    }
+
     /** Refused while a camera without low-light boost is open, as on the other backends. */
     @MainThread
     @Override
@@ -1631,11 +1731,10 @@ public class LegacyCameraModule extends ICameraModule {
         super.setLowLightBoostEnabled(enabled);
     }
 
-    /** Holds auto-exposure and auto white balance, or frees them, on the open camera. */
+    /** Holds auto-exposure, white balance and focus, or frees them, on the open camera. */
     @MainThread
     @Override
-    public void setExposureLocked(boolean locked) {
-        super.setExposureLocked(locked);
+    protected void onLocksChanged() {
         if (mCamera == null) {
             return;
         }
@@ -1651,6 +1750,115 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException e) {
             Log.w(TAG, "The camera would not hold its exposure", e);
         }
+        boolean focus = holdsFocus() && mSettled;
+        if (focus != mFocusHeld) {
+            holdFocus(focus);
+        }
+    }
+
+    /**
+     * Holds the focus where it is, by finishing one focus scan and staying in a mode that does not
+     * scan again, or lets the camera focus continuously again where it can.
+     */
+    @MainThread
+    private void holdFocus(boolean hold) {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            List<String> modes = parameters.getSupportedFocusModes();
+            if (modes == null || !modes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                mFocusHeld = hold;
+                return;
+            }
+            mCamera.cancelAutoFocus();
+            if (hold) {
+                parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                mCamera.setParameters(parameters);
+                mCamera.autoFocus((success, camera) -> {
+                    if (DEBUG) Log.d(TAG, "Focus held, " + (success ? "in focus" : "unfocused"));
+                });
+            } else if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+                parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+                mCamera.setParameters(parameters);
+            }
+            mFocusHeld = hold;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not " + (hold ? "hold" : "free") + " its focus", e);
+        }
+    }
+
+    /** Whether the open camera can hold its white balance, as its parameters say. */
+    @MainThread
+    @Override
+    public boolean canLockWhiteBalance() {
+        if (mCamera == null) {
+            return false;
+        }
+        try {
+            return mCamera.getParameters().isAutoWhiteBalanceLockSupported();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera can hold its white balance", e);
+            return false;
+        }
+    }
+
+    /** Every metering but the whole frame needs a camera that takes metering areas. */
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.Metering> getSupportedMetering() {
+        if (mCamera == null) {
+            return super.getSupportedMetering();
+        }
+        try {
+            if (mCamera.getParameters().getMaxNumMeteringAreas() > 0) {
+                return Collections.unmodifiableSet(EnumSet.allOf(CameraView.Metering.class));
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera takes metering areas", e);
+        }
+        return super.getSupportedMetering();
+    }
+
+    @MainThread
+    @Override
+    protected void onMeteringChanged() {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (applyMetering(parameters)) {
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not meter as asked", e);
+        }
+    }
+
+    /**
+     * Writes the metering areas into a camera's parameters: none for the whole frame, so the
+     * camera meters as it does by itself or where it was last tapped.
+     *
+     * @return whether the camera takes metering areas
+     */
+    private boolean applyMetering(@NonNull Camera.Parameters parameters) {
+        int max = parameters.getMaxNumMeteringAreas();
+        if (max <= 0) {
+            return false;
+        }
+        if (getMetering() == CameraView.Metering.MATRIX) {
+            // Left as it is: the camera's own, or the tapped point's.
+            return false;
+        }
+        List<Camera.Area> areas = new ArrayList<>();
+        for (MeteringAreas.Area area : MeteringAreas.forMetering(getMetering(), mFocusedArea, max)) {
+            areas.add(new Camera.Area(area.rect, area.weight));
+        }
+        parameters.setMeteringAreas(areas);
+        return true;
     }
 
     /** Applies a new white balance preset to the open camera; colour temperatures it can't take. */
@@ -1756,14 +1964,13 @@ public class LegacyCameraModule extends ICameraModule {
      * @return whether the camera can hold either
      */
     private boolean applyExposureLock(@NonNull Camera.Parameters parameters) {
-        boolean locked = isExposureLocked();
         boolean any = false;
         if (parameters.isAutoExposureLockSupported()) {
-            parameters.setAutoExposureLock(locked);
+            parameters.setAutoExposureLock(holdsAutoExposure() && mSettled);
             any = true;
         }
         if (parameters.isAutoWhiteBalanceLockSupported()) {
-            parameters.setAutoWhiteBalanceLock(locked);
+            parameters.setAutoWhiteBalanceLock(holdsAutoWhiteBalance() && mSettled);
             any = true;
         }
         return any;

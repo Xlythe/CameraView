@@ -1048,6 +1048,48 @@ public final class FrameRenderThread {
     }
 
     /**
+     * Stops the renderer and lets it go, leaving the thread, the context and the camera's texture
+     * up: frames are drawn unchanged from then on.
+     *
+     * <p>Blocks until {@link FrameRenderer#onRendererStopped} has returned, so that the same
+     * renderer can be started on another thread next. A renderer keeps what it made in fields,
+     * and stopping it after another thread had started it would throw away what that thread
+     * made. Work posted before this, such as outputs being removed, has run by then too.</p>
+     */
+    public void stopFrameRenderer() {
+        Handler handler = mHandler;
+        if (handler == null) {
+            return;
+        }
+        CountDownLatch stopped = new CountDownLatch(1);
+        handler.post(() -> {
+            try {
+                // Drawn while the renderer is still up, rather than lost or drawn without it.
+                drawMaskedStillNow();
+                FrameRenderer renderer = mRenderer;
+                mRenderer = null;
+                EglCore egl = mEgl;
+                if (renderer != null && egl != null && mProgram != null) {
+                    egl.makeCurrent();
+                    renderer.onRendererStopped();
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "A frame renderer threw on the way out", error);
+            } finally {
+                stopped.countDown();
+            }
+        });
+        try {
+            if (!stopped.await(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Timed out stopping the frame renderer");
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            Log.w(TAG, "Interrupted stopping the frame renderer", error);
+        }
+    }
+
+    /**
      * Shuts the thread down and gives the context, the texture and every output back.
      *
      * <p>Blocks until the GL thread has finished, because what comes next is usually the camera

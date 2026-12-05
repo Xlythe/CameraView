@@ -15,6 +15,7 @@ import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
 import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
@@ -309,6 +310,21 @@ class VideoSession extends PictureSession {
         if (mHighSpeed != null) {
             return createHighSpeedRequest(device, mHighSpeed);
         }
+        return newRecordingRequest(device).build();
+    }
+
+    /** A high-speed session takes requests only in bursts, so it sends no one-off trigger. */
+    @Nullable
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return mHighSpeed != null ? null : newRecordingRequest(device);
+    }
+
+    /** The recording's repeating request, to every output the recording feeds. */
+    @NonNull
+    private CaptureRequest.Builder newRecordingRequest(@NonNull CameraDevice device)
+            throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
@@ -317,12 +333,10 @@ class VideoSession extends PictureSession {
         applyExposureCompensation(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
@@ -334,7 +348,7 @@ class VideoSession extends PictureSession {
         } else if (mStreamTarget != null) {
             builder.setTag(WITHOUT_STREAM);
         }
-        return builder.build();
+        return builder;
     }
 
     /**
@@ -349,10 +363,7 @@ class VideoSession extends PictureSession {
         applyExposureCompensation(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mVideoSurface.getSurface());
@@ -982,13 +993,21 @@ class VideoSession extends PictureSession {
                 mSessionDurationLimitMillis = sessionDurationLimitMillis(
                         mTimeLapseSpeed, maxDuration, Build.VERSION.SDK_INT);
                 mMediaRecorder = new MediaRecorder();
-                if (!timeLapse && mHighSpeed == null) {
+                // Sound the app asked for more of than MediaRecorder gives is recorded apart from
+                // the picture, which MediaRecorder then records alone. A time-lapse or slow
+                // motion records none.
+                boolean sound = !timeLapse && mHighSpeed == null
+                        && !mCameraView.recordsOwnSound();
+                if (sound) {
                     // CAMCORDER rather than MIC: on a phone with several microphones it selects
                     // the one facing the same way as the camera, and it applies the camcorder
                     // tuning instead of the voice-call tuning. The voice tuning is automatic gain
                     // control and noise suppression built for speech, which audibly pumps on
                     // music and on room ambience - exactly the material a camera records.
                     mMediaRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        chooseInput(mMediaRecorder, mCameraView.getAudioInput());
+                    }
                 }
                 mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 int intCameraId = getIntCameraId();
@@ -1002,9 +1021,11 @@ class VideoSession extends PictureSession {
                             ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate,
                                     mSessionDurationLimitMillis);
                 } else if (mHdr) {
-                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level());
-                } else {
+                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level(), sound);
+                } else if (sound) {
                     mMediaRecorder.setProfile(profile);
+                } else {
+                    setVideoProfile(mMediaRecorder, profile);
                 }
                 mMediaRecorder.setOutputFile(mFile.getAbsolutePath());
                 if (mSessionDurationLimitMillis == 0) {
@@ -1033,7 +1054,7 @@ class VideoSession extends PictureSession {
                         getWidth(), getHeight()));
                 // setProfile set the audio rate from the profile too, and it falls short in the
                 // same way.
-                int audioBitRate = timeLapse || mHighSpeed != null ? 0 : audioBitRateFor(
+                int audioBitRate = !sound ? 0 : audioBitRateFor(
                         profile, highestProfile(intCameraId), getWidth(), getHeight());
                 if (audioBitRate > 0) {
                     mMediaRecorder.setAudioEncodingBitRate(audioBitRate);
@@ -1136,12 +1157,37 @@ class VideoSession extends PictureSession {
                 return;
             }
             try {
+                recorder.setSound(mCameraView.newSoundProcessor(), mCameraView.getAudioInput());
                 recorder.prepare();
                 mHlgRecorder = recorder;
                 mRecorderSurface = recorder.getSurface();
                 mIsInitialized = true;
             } catch (IOException e) {
                 Log.e(TAG, "Failed to initialize an HLG recording", e);
+            }
+        }
+
+        /**
+         * Sets up a recorder the way {@link MediaRecorder#setProfile} would for the picture
+         * alone, for a recording whose sound is recorded apart from it: setProfile sets the sound
+         * up too, which MediaRecorder refuses without a sound source.
+         */
+        @VisibleForTesting
+        static void setVideoProfile(@NonNull MediaRecorder recorder,
+                @NonNull CamcorderProfile profile) {
+            recorder.setOutputFormat(profile.fileFormat);
+            recorder.setVideoFrameRate(profile.videoFrameRate);
+            recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            recorder.setVideoEncodingBitRate(profile.videoBitRate);
+            recorder.setVideoEncoder(profile.videoCodec);
+        }
+
+        /** Records from the sound input the app chose, if it chose one. */
+        @RequiresApi(28)
+        private static void chooseInput(@NonNull MediaRecorder recorder,
+                @Nullable AudioDeviceInfo input) {
+            if (input != null && !recorder.setPreferredDevice(input)) {
+                Log.w(TAG, "The audio input " + input.getProductName() + " was refused");
             }
         }
 
@@ -1153,6 +1199,15 @@ class VideoSession extends PictureSession {
         @VisibleForTesting
         static void setHdrProfile(@NonNull MediaRecorder recorder,
                 @NonNull CamcorderProfile profile, int level) {
+            setHdrProfile(recorder, profile, level, true);
+        }
+
+        /**
+         * {@link #setHdrProfile(MediaRecorder, CamcorderProfile, int)}, with the profile's sound
+         * when {@code sound}, or the picture alone.
+         */
+        static void setHdrProfile(@NonNull MediaRecorder recorder,
+                @NonNull CamcorderProfile profile, int level, boolean sound) {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setVideoFrameRate(profile.videoFrameRate);
             recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
@@ -1161,6 +1216,9 @@ class VideoSession extends PictureSession {
             if (Build.VERSION.SDK_INT >= 26) {
                 recorder.setVideoEncodingProfileLevel(
                         MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, level);
+            }
+            if (!sound) {
+                return;
             }
             recorder.setAudioEncodingBitRate(profile.audioBitRate);
             recorder.setAudioChannels(profile.audioChannels);
