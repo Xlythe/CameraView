@@ -85,7 +85,8 @@ final class MediaPipeFaceLandmarker implements FaceTracker.Landmarker {
                         .setNumFaces(MAX_FACES)
                         // A small second model, for FaceMask's expressions.
                         .setOutputFaceBlendshapes(true)
-                        .setOutputFacialTransformationMatrixes(false)
+                        // Each head's pose, which a FaceProp is worn on.
+                        .setOutputFacialTransformationMatrixes(true)
                         .build();
         FaceLandmarker landmarker = FaceLandmarker.createFromOptions(context, options);
         return new MediaPipeFaceLandmarker(new Detector() {
@@ -110,7 +111,8 @@ final class MediaPipeFaceLandmarker implements FaceTracker.Landmarker {
         // Left open: closing it recycles the bitmap, which stays the caller's.
         MPImage image = new BitmapImageBuilder(upright).build();
         FaceLandmarkerResult result = mDetector.detect(image, timestampMillis);
-        return new FaceTracker.Found(toFaces(result), toExpressions(result));
+        return new FaceTracker.Found(toFaces(result), toExpressions(result),
+                toTransforms(result));
     }
 
     @Override
@@ -138,6 +140,23 @@ final class MediaPipeFaceLandmarker implements FaceTracker.Landmarker {
             expressions.add(expressions(scores));
         }
         return expressions;
+    }
+
+    /**
+     * Each face's head pose, as MediaPipe's face geometry gives it: a 4x4 column-major matrix
+     * from the canonical face's space to the camera's, or null where the result has none.
+     */
+    @VisibleForTesting
+    @Nullable
+    static List<float[]> toTransforms(@NonNull FaceLandmarkerResult result) {
+        if (!result.facialTransformationMatrixes().isPresent()) {
+            return null;
+        }
+        List<float[]> transforms = new ArrayList<>();
+        for (float[] matrix : result.facialTransformationMatrixes().get()) {
+            transforms.add(matrix.length == TrackedFaces.MATRIX_SIZE ? matrix.clone() : null);
+        }
+        return transforms;
     }
 
     /**

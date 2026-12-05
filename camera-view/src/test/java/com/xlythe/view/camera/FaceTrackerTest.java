@@ -164,6 +164,22 @@ public class FaceTrackerTest {
     }
 
     @Test
+    public void eachHeadsPoseGoesWithItsFaceLiveAndOnPictures() {
+        float[] pose = new float[16];
+        pose[0] = pose[5] = pose[10] = pose[15] = 1f;
+        pose[14] = -40f;
+        landmarker.transforms = Collections.singletonList(pose);
+
+        tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false);
+        TrackedFaces picture = tracker.findFaces(Bitmap.createBitmap(30, 40,
+                Bitmap.Config.ARGB_8888));
+
+        assertEquals(1, reported.size());
+        assertArrayEquals(pose, reported.get(0).getTransforms().get(0), 0f);
+        assertArrayEquals(pose, picture.getTransforms().get(0), 0f);
+    }
+
+    @Test
     public void aPictureTheModelFailsOnHasNoFaces() {
         landmarker.fail = true;
 
@@ -226,6 +242,8 @@ public class FaceTrackerTest {
         List<float[]> faces = Collections.singletonList(FACE);
         /** What the model says of each face's expressions, or null for nothing. */
         List<float[]> expressions;
+        /** What the model says of each head's pose, or null for nothing. */
+        List<float[]> transforms;
         boolean fail;
         int closes;
 
@@ -239,7 +257,7 @@ public class FaceTrackerTest {
             widths.add(upright.getWidth());
             heights.add(upright.getHeight());
             timestamps.add(timestampMillis);
-            return new FaceTracker.Found(faces, expressions);
+            return new FaceTracker.Found(faces, expressions, transforms);
         }
 
         @Override
