@@ -637,6 +637,19 @@ val barcodes by controller.barcodes(Barcode.Format.QR_CODE)
     .collectAsStateWithLifecycle(initialValue = emptyList())
 ```
 
+To highlight something your app found in the same look, lay a HighlightView over the camera view
+at the same size and give it the area in the camera view's coordinates: a detector's box mapped
+through the frame's getFrameToViewTransform, or the corners text recognition reports. Brackets of
+light grow onto it, the rest of the preview dims, and the phone ticks as they land. A new area moves
+the highlight there; null lets it go. Its colour is the theme's colorControlActivated.
+```java
+mHighlightView.setHighlight(carBounds);
+mHighlightView.setHighlight(null);
+```
+```kotlin
+Highlight(area = carBounds, modifier = Modifier.fillMaxSize())
+```
+
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
 Add the model for each script you read to your own dependencies:
 `com.google.mlkit:text-recognition` for Latin script, or `text-recognition-chinese`,
