@@ -1325,7 +1325,8 @@ fun QrCodeDemoScreen() {
                                     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.url))) } catch (_: Exception) {}
                                 }
                                 wifi != null && wifi.ssid != null -> "Connect Wi-Fi: ${wifi.ssid}" to {
-                                    Toast.makeText(context, "Connecting to Wi-Fi: ${wifi.ssid}", Toast.LENGTH_SHORT).show()
+                                    // The system's own panel saves the network, filled in.
+                                    try { wifi.createJoinIntent()?.let { context.startActivity(it) } } catch (_: Exception) {}
                                 }
                                 phone != null && phone.number != null -> "Call: ${phone.number}" to {
                                     try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.number}"))) } catch (_: Exception) {}

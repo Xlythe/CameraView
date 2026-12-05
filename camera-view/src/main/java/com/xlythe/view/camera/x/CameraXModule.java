@@ -75,6 +75,7 @@ import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.MeteringPoint;
 import androidx.camera.core.MirrorMode;
 import androidx.camera.core.Preview;
+import androidx.camera.core.ResolutionInfo;
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory;
 import androidx.camera.core.SurfaceRequest;
 import androidx.camera.core.SessionConfig;
@@ -1573,6 +1574,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             onFocusCompleted(locked);
         }, mMainExecutor);
+    }
+
+    /**
+     * The preview's stream, which taps are placed on: a metering point spans the whole of the
+     * stream it is made for, in the sensor's orientation, and the view shows that stream
+     * center-cropped, so a view of another shape shows only part of it. The size is the one
+     * {@link SurfaceOrientedMeteringPointFactory} takes the stream's shape from. A view port's
+     * crop is that same center crop.
+     */
+    @MainThread
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Preview preview = mPreview;
+        ResolutionInfo information = preview == null ? null : preview.getResolutionInfo();
+        if (information == null) return null;
+        Size resolution = information.getResolution();
+        return new RectF(0, 0, resolution.getWidth(), resolution.getHeight());
     }
 
     @Override public boolean isFocusSupported() {
@@ -4026,17 +4045,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    /**
-     * CameraX's Recorder pauses on every API level CameraX runs on, but a time-lapse does not
-     * pause on any camera: it stamps the frames it keeps on a schedule, which the gap the Recorder
-     * takes out for a pause would put behind the frames before it. The recording in progress
-     * answers for itself, and the speed the next one takes otherwise.
-     */
+    /** CameraX's Recorder pauses on every API level CameraX runs on, and so does a time-lapse. */
     @MainThread
     @Override public boolean isRecordingPauseSupported() {
-        return mVideoRecording != null ? mTimeLapse == null : getTimeLapseSpeed() <= 1;
+        return true;
     }
 
+    /**
+     * Pauses the Recorder, or a time-lapse's schedule. A time-lapse stamps the frames it keeps on
+     * a compressed schedule, and the Recorder takes the time it was paused off the frames after
+     * it on the scale they were taken at, which would put them behind the frames before it. So
+     * the Recorder records on, given no frames while the schedule is paused.
+     */
     @MainThread
     @Override public void pauseRecording() {
         Recording recording = mVideoRecording;
@@ -4045,7 +4065,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // The Recorder reads its own clock for the pause a moment later, on its executor.
         long pausedNs = SystemClock.elapsedRealtimeNanos();
         try {
-            recording.pause();
+            if (mTimeLapse != null) {
+                mTimeLapse.pause();
+            } else {
+                recording.pause();
+            }
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to pause CameraX recording", error);
             return;
@@ -4064,7 +4088,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (recording == null || mState == State.STOPPING || !mRecordingPaused) return;
         long resumedNs = SystemClock.elapsedRealtimeNanos();
         try {
-            recording.resume();
+            if (mTimeLapse != null) {
+                mTimeLapse.resume();
+            } else {
+                recording.resume();
+            }
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to resume CameraX recording", error);
             return;
