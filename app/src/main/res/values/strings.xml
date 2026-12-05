@@ -7,6 +7,17 @@
     <string name="stream_captions">CC</string>
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
+    <string name="qr_action_open">Open link</string>
+    <string name="qr_action_wifi">Join Wi-Fi network</string>
+    <string name="qr_action_call">Call</string>
+    <string name="qr_action_email">Send email</string>
+    <string name="qr_action_sms">Send message</string>
+    <string name="qr_action_map">Show on map</string>
+    <string name="qr_action_search">Search the web</string>
+    <string name="qr_action_copy">Copy</string>
+    <string name="qr_action_share">Share</string>
+    <string name="qr_copied">Copied</string>
+    <string name="qr_joining_wifi">Joining %1$s</string>
     <string name="app_name_wear">Wear Companion</string>
     <string name="app_name_panorama">Panorama Demo</string>
     <string name="panorama_mode_flat">Panorama</string>
@@ -151,6 +162,22 @@
     <string name="exposure_compensation_none">0 EV</string>
     <!-- What the exposure compensation slider is, for accessibility services -->
     <string name="exposure_compensation_description">Exposure compensation</string>
+    <string name="white_balance_auto">AWB</string>
+    <string name="white_balance_daylight">Daylight</string>
+    <string name="white_balance_cloudy">Cloudy</string>
+    <string name="white_balance_shade">Shade</string>
+    <string name="white_balance_twilight">Twilight</string>
+    <string name="white_balance_tungsten">Tungsten</string>
+    <string name="white_balance_fluorescent">Fluorescent</string>
+    <string name="white_balance_warm_fluorescent">Warm fluorescent</string>
+    <!-- A colour temperature the camera balances white for, such as 3200 K -->
+    <string name="white_balance_kelvin">%1$d K</string>
+    <string name="iso_auto">ISO auto</string>
+    <string name="iso_value">ISO %1$d</string>
+    <string name="shutter_auto">Shutter auto</string>
+    <string name="shutter_value">1/%1$d s</string>
+    <string name="iso_auto_reading">Auto ISO %1$d</string>
+    <string name="shutter_auto_reading">Auto 1/%1$d s</string>
     <!-- How many times faster than real time the next recording plays back, such as 10x -->
     <string name="speed">%1$dx</string>
     <!-- How many times slower than real time the next recording plays back, such as 1/8x -->
