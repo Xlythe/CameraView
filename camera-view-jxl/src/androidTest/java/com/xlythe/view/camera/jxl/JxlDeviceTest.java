@@ -970,6 +970,178 @@ public class JxlDeviceTest {
     }
 
     /**
+     * Stage E1's test files, where the run script has put them: the fixture's 2048x1365 linear
+     * raw with a lens's shading and GainMaps on each plane that undo it, darkened by a vignette
+     * with the FixVignetteRadial that undoes it, with a WarpRectilinear, with a WarpRectilinear2,
+     * stored interleaved, and all at once; and the CFA fixture with a vignette and with a
+     * WarpRectilinear2. Each develops with its corrections at 1/1 and 1/2, kept losslessly for
+     * the host's reference with what an add-on that doesn't correct shows; regions develop exactly
+     * as that part of the whole. The interleaved raw is exactly the same samples stored plainly
+     * (the warped file's, its warp skipped), and the shaded ones the original but for rounding:
+     * the original's tiles are lossy, decoded as floats, and the test files hold them as 16-bit
+     * integers.
+     */
+    @Test
+    public void correctedLinearRawsDevelopAsTheyShould() throws IOException {
+        File input = new File(mContext.getFilesDir(), "jxl-develop-input");
+        Assume.assumeTrue("No Stage E1 files", new File(input, "linear-all.dng").isFile());
+        File folder = developFolder();
+        StringBuilder report = new StringBuilder();
+        File original = copy(DNG);
+        Bitmap plain = LinearRawProbe.develop(original, 1);
+        int[][] anywhere = {{0, 0, 300, 300}, {340, 340, 720, 700}, {1001, 603, 2048, 1365}};
+        int[][] onTheGrid = {{0, 0, 512, 512}, {1024, 512, 2048, 1365}, {512, 256, 1536, 1024}};
+        Bitmap sameSamples = TiledRawProbe.developLinearUncorrected(
+                new File(input, "linear-warp.dng"), 1);
+        for (String kind : new String[] {"gain", "vignette", "warp", "warp2", "interleave",
+                "all"}) {
+            File dng = new File(input, "linear-" + kind + ".dng");
+            assertTrue(kind, TiledRawProbe.isLinearCorrected(dng));
+            long start = SystemClock.elapsedRealtime();
+            Bitmap corrected = LinearRawProbe.develop(dng, 1);
+            long millis = SystemClock.elapsedRealtime() - start;
+            Bitmap half = LinearRawProbe.develop(dng, 2);
+            writePng(corrected, new File(folder, "linear-" + kind + ".png"));
+            writePng(half, new File(folder, "linear-" + kind + "-s2.png"));
+            Bitmap uncorrected = TiledRawProbe.developLinearUncorrected(dng, 1);
+            if (uncorrected != null) {
+                writePng(uncorrected, new File(folder, "linear-" + kind + "-uncorrected.png"));
+            }
+            for (int[] r : anywhere) {
+                assertSameAsWhole("linear " + kind, corrected, r, 1,
+                        TiledRawProbe.developRegion(dng, r[0], r[1], r[2], r[3], 1));
+            }
+            for (int[] r : onTheGrid) {
+                assertSameAsWhole("linear " + kind + " at 1/2", half, r, 2,
+                        TiledRawProbe.developRegion(dng, r[0], r[1], r[2], r[3], 2));
+            }
+            double[] difference = difference(corrected, plain);
+            report.append("linear ").append(kind).append(": developed in ").append(millis)
+                    .append(" ms; from the original, mean ").append(String.format(Locale.US,
+                            "%.3f", difference[0])).append(" and largest ")
+                    .append((int) difference[1]);
+            if (uncorrected != null) {
+                double[] skipped = difference(uncorrected, plain);
+                report.append("; uncorrected, ").append(String.format(Locale.US, "%.3f",
+                        skipped[0])).append(" and ").append((int) skipped[1]);
+            } else {
+                report.append("; refused uncorrected");
+            }
+            report.append('\n');
+            if (kind.equals("interleave")) {
+                double[] same = difference(corrected, sameSamples);
+                report.append("  from the same samples stored plainly, largest ")
+                        .append((int) same[1]).append('\n');
+                assertEquals("interleaved, largest difference", 0, (int) same[1]);
+            }
+            if (kind.equals("gain") || kind.equals("vignette") || kind.equals("interleave")) {
+                assertTrue(kind + ", largest " + difference[1], difference[1] <= 2);
+            }
+        }
+        File cfaOriginal = copy(CFA_DNG);
+        Bitmap cfaPlain = LinearRawProbe.developCfa(cfaOriginal, 1);
+        int[][] cfaAnywhere = {{0, 0, 200, 200}, {200, 200, 300, 300}, {3, 5, 486, 487}};
+        int[][] cfaOnTheGrid = {{0, 0, 256, 256}, {244, 244, 488, 488}, {100, 0, 300, 488}};
+        for (String kind : new String[] {"vignette", "warp2"}) {
+            File dng = new File(input, "cfa-" + kind + ".dng");
+            assertTrue(kind, TiledRawProbe.isCorrected(dng));
+            Bitmap corrected = LinearRawProbe.developCfa(dng, 1);
+            Bitmap half = LinearRawProbe.developCfa(dng, 2);
+            writePng(corrected, new File(folder, "cfa-" + kind + ".png"));
+            writePng(half, new File(folder, "cfa-" + kind + "-s2.png"));
+            Bitmap uncorrected = TiledRawProbe.developCfaUncorrected(dng, 1);
+            writePng(uncorrected, new File(folder, "cfa-" + kind + "-uncorrected.png"));
+            for (int[] r : cfaAnywhere) {
+                assertSameAsWhole("CFA " + kind, corrected, r, 1,
+                        TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3], 1));
+            }
+            for (int[] r : cfaOnTheGrid) {
+                assertSameAsWhole("CFA " + kind + " at 1/2", half, r, 2,
+                        TiledRawProbe.developCfaRegion(dng, r[0], r[1], r[2], r[3], 2));
+            }
+            double[] difference = difference(corrected, cfaPlain);
+            double[] skipped = difference(uncorrected, cfaPlain);
+            report.append("CFA ").append(kind).append(": from the original, mean ")
+                    .append(String.format(Locale.US, "%.3f", difference[0]))
+                    .append(" and largest ").append((int) difference[1])
+                    .append("; uncorrected, ").append(String.format(Locale.US, "%.3f",
+                            skipped[0])).append(" and ").append((int) skipped[1]).append('\n');
+            if (kind.equals("vignette")) {
+                assertTrue("CFA vignette, largest " + difference[1], difference[1] <= 2);
+            }
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "corrected-e1.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Stage E2's test files, where the run script has put them, and the fixtures themselves: each
+     * camera profile's look rendered, its ProfileHueSatMap, ProfileLookTable, ProfileToneCurve,
+     * their sRGB encodings and a negative exposure alone or together, kept losslessly for the
+     * host's reference with how an add-on without looks renders the fixtures. Regions of a linear
+     * and a CFA raw rendered with a look develop exactly as that part of the whole.
+     */
+    @Test
+    public void profileLooksRenderAsTheyShould() throws IOException {
+        File input = new File(mContext.getFilesDir(), "jxl-develop-input");
+        Assume.assumeTrue("No Stage E2 files", new File(input, "linear-look-all.dng").isFile());
+        File folder = developFolder();
+        StringBuilder report = new StringBuilder();
+        File linear = copy(DNG);
+        File cfa = copy(CFA_DNG);
+        assertTrue(LinearRawProbe.hasLook(linear));
+        writePng(LinearRawProbe.developWithoutLook(linear, 1), new File(folder,
+                "linear-plain.png"));
+        writePng(LinearRawProbe.developCfaWithoutLook(cfa, 1), new File(folder,
+                "cfa-plain.png"));
+        String[] kinds = {"", "-hsm", "-table", "-curve", "-srgb", "-dark", "-all"};
+        for (String kind : kinds) {
+            File linearDng = kind.isEmpty() ? linear : new File(input, "linear-look" + kind
+                    + ".dng");
+            File cfaDng = kind.isEmpty() ? cfa : new File(input, "cfa-look" + kind + ".dng");
+            long start = SystemClock.elapsedRealtime();
+            Bitmap linearLook = LinearRawProbe.develop(linearDng, 1);
+            long linearMillis = SystemClock.elapsedRealtime() - start;
+            start = SystemClock.elapsedRealtime();
+            Bitmap cfaLook = LinearRawProbe.developCfa(cfaDng, 1);
+            long cfaMillis = SystemClock.elapsedRealtime() - start;
+            writePng(linearLook, new File(folder, "linear-look" + kind + ".png"));
+            writePng(cfaLook, new File(folder, "cfa-look" + kind + ".png"));
+            report.append("look").append(kind.isEmpty() ? " (the fixture's)" : kind)
+                    .append(": linear raw in ").append(linearMillis).append(" ms, CFA raw in ")
+                    .append(cfaMillis).append(" ms\n");
+            if (kind.equals("-all")) {
+                Bitmap linearHalf = LinearRawProbe.develop(linearDng, 2);
+                Bitmap cfaHalf = LinearRawProbe.developCfa(cfaDng, 2);
+                writePng(linearHalf, new File(folder, "linear-look-all-s2.png"));
+                writePng(cfaHalf, new File(folder, "cfa-look-all-s2.png"));
+                int[][] linearRegions = {{0, 0, 300, 300}, {1001, 603, 2048, 1365}};
+                for (int[] r : linearRegions) {
+                    assertSameAsWhole("linear look", linearLook, r, 1,
+                            TiledRawProbe.developRegion(linearDng, r[0], r[1], r[2], r[3], 1));
+                }
+                int[] linearGrid = {512, 256, 1536, 1024};
+                assertSameAsWhole("linear look at 1/2", linearHalf, linearGrid, 2,
+                        TiledRawProbe.developRegion(linearDng, linearGrid[0], linearGrid[1],
+                                linearGrid[2], linearGrid[3], 2));
+                int[][] cfaRegions = {{0, 0, 200, 200}, {3, 5, 486, 487}};
+                for (int[] r : cfaRegions) {
+                    assertSameAsWhole("CFA look", cfaLook, r, 1,
+                            TiledRawProbe.developCfaRegion(cfaDng, r[0], r[1], r[2], r[3], 1));
+                }
+                int[] cfaGrid = {244, 244, 488, 488};
+                assertSameAsWhole("CFA look at 1/2", cfaHalf, cfaGrid, 2,
+                        TiledRawProbe.developCfaRegion(cfaDng, cfaGrid[0], cfaGrid[1], cfaGrid[2],
+                                cfaGrid[3], 2));
+            }
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "looks.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
      * Stage D's 50 MP raw with a phone's corrections (Android's GainMaps over a lens's shading,
      * bad pixels and a WarpRectilinear), where the run script has put it: as
      * {@link #aFiftyMegapixelRawDevelopsATileAtATime}, every tile gathered with its corrections.

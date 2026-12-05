@@ -54,6 +54,7 @@ import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -727,6 +728,7 @@ class PictureSession extends PreviewSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;
@@ -884,6 +886,13 @@ class PictureSession extends PreviewSession {
                     }
 
                     @Override
+                    public void onCaptureCompleted(@NonNull CameraCaptureSession session,
+                            @NonNull CaptureRequest request,
+                            @NonNull TotalCaptureResult result) {
+                        onPictureExposed(request, result);
+                    }
+
+                    @Override
                     public void onCaptureFailed(@NonNull CameraCaptureSession session,
                             @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
                         if (!failure.wasImageCaptured()) {
@@ -978,8 +987,21 @@ class PictureSession extends PreviewSession {
             if (drawn == null) {
                 return;
             }
+            drawn.noteExposure();
             captureStill(mDevice, mSession, new Targets(drawn, picture, null /* shutter */),
                     false /* fromBuffer */, false /* metered */, true /* burst */);
+        }
+
+        /**
+         * Tells the module how a burst picture was exposed, so its motion over the exposure can be
+         * picked out once it is written.
+         */
+        private void onPictureExposed(@NonNull CaptureRequest request,
+                @NonNull TotalCaptureResult result) {
+            Object tag = request.getTag();
+            if (tag instanceof File) {
+                noteBurstExposure((File) tag, result);
+            }
         }
 
         /** A picture of the camera's own frames that the camera dropped. */
@@ -1181,6 +1203,21 @@ class PictureSession extends PreviewSession {
         return drawn;
     }
 
+    /**
+     * Tells the module how a burst picture was exposed, from its frame's capture result, so its
+     * motion over the exposure can be picked out once it is written.
+     */
+    @AnyThread
+    private void noteBurstExposure(@NonNull File file, @NonNull CaptureResult result) {
+        Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        if (timestamp == null || exposure == null) {
+            return;
+        }
+        Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+        getModule().onPictureExposed(file, timestamp, exposure, skew == null ? 0 : skew);
+    }
+
     /** Gives up the drawn picture on its way, if there is one. */
     private void abandonDrawnPicture(@NonNull CameraError error) {
         DrawnPicture drawn = mDrawnPicture;
@@ -1229,6 +1266,12 @@ class PictureSession extends PreviewSession {
         /** Whether the picture has gone to its writer or been given up. */
         private boolean mFinished;
 
+        /**
+         * Whether the module hears how the frame was exposed, for a burst picture's motion over
+         * its exposure.
+         */
+        private boolean mNotesExposure;
+
         DrawnPicture(@NonNull FrameRenderThread effect, @NonNull Surface input,
                 @NonNull SafeCloseImageReader reader, @NonNull File file,
                 @NonNull ExifCaptureParameters exifParameters, @NonNull PendingPicture picture) {
@@ -1273,10 +1316,19 @@ class PictureSession extends PreviewSession {
             saveWhenReady();
         }
 
+        /** Has the module hear how the frame was exposed, as a burst picture's is. */
+        @MainThread
+        void noteExposure() {
+            mNotesExposure = true;
+        }
+
         @MainThread
         void onCaptureCompleted(@NonNull TotalCaptureResult result) {
             mResult = result;
             mCaptured = true;
+            if (mNotesExposure) {
+                noteBurstExposure(mFile, result);
+            }
             saveWhenReady();
         }
 

@@ -121,6 +121,7 @@ class PreviewSession extends SessionImpl {
         applyAeMode(builder, true /* withFlashStrategy */);
         applyManualExposure(builder, PREVIEW_FRAME_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
@@ -128,6 +129,7 @@ class PreviewSession extends SessionImpl {
         applyStabilization(builder);
         applyProcessing(builder);
         applyFaceDetection(builder);
+        applyOisData(builder);
         builder.addTarget(mPreviewSurface.getSurface());
         addRepeatingTargets(builder);
         return builder;

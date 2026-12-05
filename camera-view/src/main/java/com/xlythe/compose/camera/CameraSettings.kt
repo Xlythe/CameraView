@@ -18,6 +18,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
 import kotlin.time.Duration
@@ -80,6 +83,12 @@ class CameraSettings {
     var matchPreviewAspectRatioEnabled by mutableStateOf(true)
 
     /**
+     * The shape pictures and recordings are taken in, apart from the preview's. [AspectRatio.AUTO]
+     * leaves it to [matchPreviewAspectRatioEnabled]. See [CameraView.AspectRatio].
+     */
+    var aspectRatio by mutableStateOf(AspectRatio.AUTO)
+
+    /**
      * The zoom in the camera's own terms, where 1 is the main lens, from
      * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
      * A pinch writes the ratio it reaches here.
@@ -107,7 +116,29 @@ class CameraSettings {
     /** The dynamic range videos are recorded in. */
     var dynamicRange by mutableStateOf(DynamicRange.SDR)
 
-    /** An optional vendor photo-processing extension. */
+    /**
+     * A photo mode, such as night, on a camera that lists it in [CameraState.supportedPhotoModes]:
+     * through the phone maker's own processing where the camera has it, and the library's where
+     * it does not, as CameraView.setPhotoMode describes. While one is on, the camera shows a
+     * preview and takes pictures and does nothing else: a recording fails, frame analysis,
+     * barcode scanning, background replacement, face masks and sweeps are refused, a stream
+     * throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
+     * stabilization stay off, [Camera]'s frameRenderer and cameraTextureProvider are kept but not
+     * called, and pictures are JPEGs, but for the camera's own HDR with [PictureFormat.ULTRA_HDR]
+     * where it writes it. A mode set while one of those is running is refused. A mode can take a
+     * second or more to capture.
+     */
+    var photoMode by mutableStateOf(PhotoMode.NONE)
+
+    /**
+     * One of the phone maker's own photo modes, which runs only through the camera's own
+     * processing: a camera without it takes ordinary pictures. A [photoMode] other than
+     * [PhotoMode.NONE] takes its place.
+     */
+    @Deprecated("Use photoMode, where Extension.BOKEH is PhotoMode.BACKGROUND_BLUR and each " +
+        "other value keeps its name, and which runs through the library's processing where the " +
+        "camera has none.")
+    @Suppress("DEPRECATION")
     var extension by mutableStateOf(Extension.NONE)
 
     /** How hard a still is compressed, from 1 to 100. */
@@ -250,6 +281,24 @@ class CameraSettings {
      */
     var windNoiseReductionEnabled by mutableStateOf(false)
 
+    /**
+     * The voice the camera's microphone feeds: [CameraView.VOICE_NONE] for the voice as spoken,
+     * or a robot, an echo or a phone line, the same voices a video export gives. Read as each
+     * recording and each stream from [CameraController.stream] starts.
+     */
+    @get:CameraView.Voice
+    @setparam:CameraView.Voice
+    var voice by mutableIntStateOf(CameraView.VOICE_NONE)
+
+    /**
+     * The pitch of the voice the camera's microphone feeds, from [CameraView.MIN_PITCH] to
+     * [CameraView.MAX_PITCH]: 2 is an octave up, 0.5 an octave down, 1 the voice as spoken.
+     * [voice] is applied to the pitched sound. Read as each recording and each stream starts.
+     */
+    @get:FloatRange(from = 0.5, to = 2.0)
+    @setparam:FloatRange(from = 0.5, to = 2.0)
+    var pitch by mutableFloatStateOf(1f)
+
     /** The id of the input saved with the settings, found again once a camera shows them. */
     private var restoredAudioInputId: Int? = null
 
@@ -282,11 +331,83 @@ class CameraSettings {
     /** How the scene is metered for exposure, one of [CameraState.supportedMetering]. */
     var metering by mutableStateOf(Metering.MATRIX)
 
+    /**
+     * Whether zebra stripes mark the parts of the preview at or above [zebraThreshold]. They
+     * never reach a picture or a recording.
+     */
+    var zebraEnabled by mutableStateOf(false)
+
+    /**
+     * Where zebra stripes start, as a fraction of white from 0 to 1: 0.95, the default, marks
+     * highlights about to clip, and 0.7 marks where skin sits.
+     */
+    @get:FloatRange(from = 0.0, to = 1.0)
+    @setparam:FloatRange(from = 0.0, to = 1.0)
+    var zebraThreshold by mutableFloatStateOf(DEFAULT_ZEBRA_THRESHOLD)
+
+    /**
+     * The colour of the zebra stripes, or [Color.Unspecified] for the theme's `colorAccent`, or
+     * the `zebraColor` the view's style names.
+     */
+    var zebraColor by mutableStateOf(Color.Unspecified)
+
+    /**
+     * Whether the preview shows in false colour: grey, with the levels pros expose by in the
+     * usual scale's colours. It never reaches a picture or a recording.
+     */
+    var falseColorEnabled by mutableStateOf(false)
+
+    /**
+     * The steady frame rate recordings are taken at, one of
+     * [CameraState.supportedVideoFrameRates], or [CameraView.VIDEO_FRAME_RATE_AUTO] for the
+     * camera's own. A slow-motion recording takes its own rate instead.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoFrameRate by mutableIntStateOf(CameraView.VIDEO_FRAME_RATE_AUTO)
+
+    /** The codec recordings are encoded with, one of [CameraState.supportedVideoCodecs]. */
+    var videoCodec by mutableStateOf(VideoCodec.AUTO)
+
+    /**
+     * The bit rate recordings are encoded at, in bits a second, held to the encoder's range, or
+     * [CameraView.VIDEO_BIT_RATE_AUTO] for the camera's own.
+     */
+    @get:IntRange(from = 0)
+    @setparam:IntRange(from = 0)
+    var videoBitRate by mutableIntStateOf(CameraView.VIDEO_BIT_RATE_AUTO)
+
+    /**
+     * Whether each recording carries a timecode, the time of day of its first frame, which
+     * editors show as the clip's start.
+     */
+    var timecodeEnabled by mutableStateOf(false)
+
+    /**
+     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
+     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
+     * camera without [CameraState.isManualFocusSupported] ignores it.
+     */
+    var focusDistance by mutableStateOf<Float?>(null)
+
+    /** Whether the edges in focus are marked over the preview, on any camera. */
+    var focusPeakingEnabled by mutableStateOf(false)
+
+    /**
+     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
+     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     */
+    var focusPeakingColor by mutableStateOf(Color.Unspecified)
+
     companion object {
+        /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
+        const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
+
         /**
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
          * process death. Enums are saved by name, which outlasts a change in their order.
          */
+        @Suppress("DEPRECATION")
         val Saver: Saver<CameraSettings, *> = listSaver(
             save = {
                 listOf(
@@ -310,6 +431,15 @@ class CameraSettings {
                     it.noiseReduction.name,
                     it.sharpening.name,
                     it.exposureLocked, it.whiteBalanceLocked, it.focusLocked, it.metering.name,
+                    it.zebraEnabled, it.zebraThreshold,
+                    if (it.zebraColor.isSpecified) it.zebraColor.toArgb() else null,
+                    it.falseColorEnabled,
+                    it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
+                    it.aspectRatio.name,
+                    it.photoMode.name,
+                    it.focusDistance, it.focusPeakingEnabled,
+                    if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
+                    it.voice, it.pitch,
                 )
             },
             restore = { saved ->
@@ -361,6 +491,21 @@ class CameraSettings {
                     whiteBalanceLocked = saved[43] as Boolean
                     focusLocked = saved[44] as Boolean
                     metering = Metering.valueOf(saved[45] as String)
+                    zebraEnabled = saved[46] as Boolean
+                    zebraThreshold = saved[47] as Float
+                    zebraColor = (saved[48] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    falseColorEnabled = saved[49] as Boolean
+                    videoFrameRate = saved[50] as Int
+                    videoCodec = VideoCodec.valueOf(saved[51] as String)
+                    videoBitRate = saved[52] as Int
+                    timecodeEnabled = saved[53] as Boolean
+                    aspectRatio = AspectRatio.valueOf(saved[54] as String)
+                    photoMode = PhotoMode.valueOf(saved[55] as String)
+                    focusDistance = saved[56] as Float?
+                    focusPeakingEnabled = saved[57] as Boolean
+                    focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    voice = saved[59] as Int
+                    pitch = saved[60] as Float
                 }
             },
         )

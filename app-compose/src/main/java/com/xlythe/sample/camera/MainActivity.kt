@@ -37,18 +37,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Exposure
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
@@ -64,6 +72,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -98,25 +108,35 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xlythe.view.camera.Barcode
+import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.Waveform
 import com.xlythe.compose.camera.Camera
+import com.xlythe.compose.camera.barcodes
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.DynamicRange
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
+import com.xlythe.compose.camera.PhotoMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.ProcessingLevel
 import com.xlythe.compose.camera.StabilizationMode
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
+import com.xlythe.compose.camera.rememberVideoController
+import com.xlythe.compose.camera.VideoCodec
 import com.xlythe.compose.camera.VideoController
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.sample.camera.ui.theme.CameraViewTheme
@@ -128,6 +148,7 @@ import com.xlythe.compose.camera.Media
 import com.xlythe.view.camera.MediaTags
 import com.xlythe.view.camera.viewer.MediaView
 import java.io.File
+import java.io.IOException
 
 /** Where a held burst stops on its own, so a button held by accident does not fill the disk. */
 private const val MAX_BURST_PICTURES = 50
@@ -342,14 +363,38 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+        // Zebras from 90% of white, a little before clipping, to leave room to pull back.
+        zebraThreshold = 0.9f
     }
+    // The view's theme doesn't know this app's Material colours, so the zebras get them here.
+    val zebraColor = MaterialTheme.colorScheme.primary
+    LaunchedEffect(zebraColor) { settings.zebraColor = zebraColor }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
+    // The mode picked in the row; while none is, the HDR switch's mode applies.
+    var pickedPhotoMode by rememberSaveable { mutableStateOf(PhotoMode.NONE) }
     // A DNG beside each JPEG, where the camera can write one.
     val rawSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
-    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
-    val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    // means Ultra HDR pictures, through the HDR photo mode, which runs through the phone maker's
+    // HDR where it has one. The preview follows on its own where the display shows HDR.
+    var hdr by rememberSaveable { mutableStateOf(false) }
+    val ultraHdrSupported =
+        cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    val supportedPhotoModes = cameraState?.supportedPhotoModes.orEmpty()
+    val hdrSupported = ultraHdrSupported || PhotoMode.HDR in supportedPhotoModes
+    val photoMode = when {
+        pickedPhotoMode in supportedPhotoModes -> pickedPhotoMode
+        hdr && PhotoMode.HDR in supportedPhotoModes -> PhotoMode.HDR
+        else -> PhotoMode.NONE
+    }
+    // The settings take the mode once a camera is open and can say which it has, so a mode
+    // brought back after a rotation is not dropped before then.
+    LaunchedEffect(cameraState?.supportedPhotoModes, photoMode) {
+        if (cameraState?.supportedPhotoModes != null) {
+            settings.photoMode = photoMode
+        }
+    }
     // HEIF pictures, about half a JPEG's size, where the device can encode them.
     val heifSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.HEIF) == true
     // Pictures with the moments around the shutter, where the camera can take them.
@@ -395,6 +440,20 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
         settings.sharpening = if (natural && ProcessingLevel.OFF in sharpenings)
             ProcessingLevel.OFF else ProcessingLevel.AUTO
     }
+    // The exposure tool showing: the histogram or waveform drawn here from the camera's numbers,
+    // or the camera's own zebras or false colour, which the settings turn on.
+    var scopeMode by rememberSaveable { mutableStateOf(ScopeMode.OFF) }
+    var histogram by remember { mutableStateOf<Histogram?>(null) }
+    var waveform by remember { mutableStateOf<Waveform?>(null) }
+    LaunchedEffect(scopeMode) {
+        settings.zebraEnabled = scopeMode == ScopeMode.ZEBRAS
+        settings.falseColorEnabled = scopeMode == ScopeMode.FALSE_COLOR
+        histogram = null
+        waveform = null
+    }
+    // The sample's face mask, where MediaPipe runs and the camera can draw on its frames.
+    val faceMaskSupported = FaceMasks.isAvailable() && cameraState?.isFrameEffectSupported == true
+    var faceMaskOn by remember { mutableStateOf(false) }
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -489,11 +548,29 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
                     onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
+                    onHistogram = if (scopeMode == ScopeMode.HISTOGRAM) ({ histogram = it }) else null,
+                    onWaveform = if (scopeMode == ScopeMode.WAVEFORM) ({ waveform = it }) else null,
                 )
                 if (recording) {
                     LevelMeter(audioLevel.first, audioLevel.second,
                         Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
+                val scopeModifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .size(width = 160.dp, height = 96.dp)
+                when (scopeMode) {
+                    ScopeMode.HISTOGRAM -> HistogramScope(histogram, scopeModifier)
+                    ScopeMode.WAVEFORM -> WaveformScope(waveform, scopeModifier)
+                    else -> {}
+                }
+
+                PhotoModeToggles(
+                    supported = supportedPhotoModes,
+                    selected = pickedPhotoMode,
+                    onSelected = { pickedPhotoMode = it },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -593,6 +670,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                 onCheckedChange = {
                                     settings.pictureFormat =
                                         if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                                    // A DNG and an HDR picture are two different files.
+                                    if (it) hdr = false
                                 })
                             Text("RAW", color = Color.White)
                         }
@@ -600,10 +679,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     if (hdrSupported) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
-                                checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                                checked = hdr,
                                 onCheckedChange = {
-                                    settings.pictureFormat =
-                                        if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                                    hdr = it
+                                    settings.pictureFormat = if (it && ultraHdrSupported) {
+                                        PictureFormat.ULTRA_HDR
+                                    } else {
+                                        PictureFormat.JPEG
+                                    }
                                 })
                             Text("HDR", color = Color.White)
                         }
@@ -615,6 +698,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                 onCheckedChange = {
                                     settings.pictureFormat =
                                         if (it) PictureFormat.HEIF else PictureFormat.JPEG
+                                    if (it) hdr = false
                                 })
                             Text("HEIF", color = Color.White)
                         }
@@ -666,6 +750,42 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                TextButton(onClick = { scopeMode = scopeMode.next() }) {
+                    Icon(Icons.Default.Exposure, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(scopeMode.label, fontWeight = FontWeight.SemiBold)
+                }
+                if (faceMaskSupported) {
+                    IconToggleButton(
+                        checked = faceMaskOn,
+                        onCheckedChange = { on ->
+                            faceMaskOn = on
+                            if (!on) {
+                                cameraController.applyFaceMask(null)
+                                return@IconToggleButton
+                            }
+                            uiStatusText = "Loading the face mask"
+                            scope.launch {
+                                // The model is downloaded the first time, then kept.
+                                val mask = try {
+                                    FaceMasks.load(context)
+                                } catch (e: IOException) {
+                                    null
+                                }
+                                if (!faceMaskOn) return@launch
+                                val applied = mask != null && cameraController.state != null &&
+                                    cameraController.applyFaceMask(mask)
+                                faceMaskOn = applied
+                                uiStatusText = if (applied) "" else "The face mask is unavailable"
+                            }
+                        }) {
+                        Icon(
+                            Icons.Default.Face,
+                            contentDescription = "Face mask",
+                            tint = if (faceMaskOn) MaterialTheme.colorScheme.primary else Color.White
+                        )
+                    }
+                }
                 if (motionPhotoSupported) {
                     IconToggleButton(
                         checked = settings.motionPhotoEnabled,
@@ -710,6 +830,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Icon(Icons.Default.Air, contentDescription = "Wind cut",
                             tint = if (settings.windNoiseReductionEnabled) Color.White else Color.Gray)
                     }
+                }
+                IconToggleButton(
+                    checked = settings.voice == CameraView.VOICE_ROBOT,
+                    onCheckedChange = {
+                        settings.voice = if (it) CameraView.VOICE_ROBOT else CameraView.VOICE_NONE
+                    }) {
+                    Icon(Icons.Default.SmartToy, contentDescription = "Robot voice",
+                        tint = if (settings.voice == CameraView.VOICE_ROBOT) Color.White else Color.Gray)
                 }
                 TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
                     Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)
@@ -762,6 +890,71 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     }
                 }
             }
+
+            // The next recording's format, on a row of its own so the controls above keep their room.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // The next recording's frame rate, codec, bit rate and timecode, in a menu.
+                Box {
+                    var videoFormatOpen by remember { mutableStateOf(false) }
+                    TextButton(onClick = { videoFormatOpen = true }, enabled = !recording) {
+                        Text(
+                            if (settings.videoFrameRate == 0) "Auto fps" else "${settings.videoFrameRate} fps",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    DropdownMenu(expanded = videoFormatOpen, onDismissRequest = { videoFormatOpen = false }) {
+                        (listOf(0) + cameraState?.supportedVideoFrameRates.orEmpty()).forEach { rate ->
+                            DropdownMenuItem(
+                                text = { Text(if (rate == 0) "Auto fps" else "$rate fps") },
+                                onClick = { settings.videoFrameRate = rate; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoFrameRate == rate) Icon(Icons.Default.Check, null) })
+                        }
+                        cameraState?.supportedVideoCodecs.orEmpty().forEach { codec ->
+                            DropdownMenuItem(
+                                text = { Text(if (codec == VideoCodec.AUTO) "Codec: auto" else "Codec: ${codec.name}") },
+                                onClick = { settings.videoCodec = codec; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoCodec == codec) Icon(Icons.Default.Check, null) })
+                        }
+                        listOf(0, 10, 20, 50).forEach { megabits ->
+                            DropdownMenuItem(
+                                text = { Text(if (megabits == 0) "Bit rate: auto" else "Bit rate: $megabits Mbps") },
+                                onClick = { settings.videoBitRate = megabits * 1_000_000; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoBitRate == megabits * 1_000_000) Icon(Icons.Default.Check, null) })
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Timecode") },
+                            onClick = { settings.timecodeEnabled = !settings.timecodeEnabled; videoFormatOpen = false },
+                            trailingIcon = { if (settings.timecodeEnabled) Icon(Icons.Default.Check, null) })
+                    }
+                }
+            }
+
+            // The shape of pictures and recordings, on a row of its own so the controls above
+            // keep their room. A tap steps it.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = {
+                    val ratios = AspectRatio.entries
+                    settings.aspectRatio = ratios[(settings.aspectRatio.ordinal + 1) % ratios.size]
+                }) {
+                    Text(
+                        when (settings.aspectRatio) {
+                            AspectRatio.AUTO -> "Auto"
+                            AspectRatio.VIEW -> "View"
+                            AspectRatio.RATIO_4_3 -> "4:3"
+                            AspectRatio.RATIO_16_9 -> "16:9"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         } else {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Button(onClick = { permissionLauncher.launch(allPermissions) }) {
@@ -772,12 +965,50 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     }
 }
 
+/**
+ * An icon for each photo mode the camera has, but HDR, which is part of the HDR switch. Tapping
+ * one turns its mode on, and tapping it again turns it off; the one that is on takes the theme's
+ * primary colour.
+ */
+@Composable
+fun PhotoModeToggles(
+    supported: Set<PhotoMode>,
+    selected: PhotoMode,
+    onSelected: (PhotoMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier) {
+        PhotoMode.entries.filter {
+            it != PhotoMode.NONE && it != PhotoMode.HDR && it in supported
+        }.forEach { mode ->
+            IconToggleButton(
+                checked = mode == selected,
+                onCheckedChange = { checked -> onSelected(if (checked) mode else PhotoMode.NONE) }
+            ) {
+                Icon(
+                    imageVector = mode.icon(),
+                    contentDescription = mode.name,
+                    tint = if (mode == selected) MaterialTheme.colorScheme.primary else Color.White
+                )
+            }
+        }
+    }
+}
+
+/** The icon for a photo mode's button. */
+private fun PhotoMode.icon(): ImageVector = when (this) {
+    PhotoMode.BACKGROUND_BLUR -> Icons.Default.BlurOn
+    PhotoMode.NIGHT -> Icons.Default.Nightlight
+    PhotoMode.FACE_RETOUCH -> Icons.Default.FaceRetouchingNatural
+    PhotoMode.AUTO, PhotoMode.HDR, PhotoMode.NONE -> Icons.Default.AutoAwesome
+}
+
 @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
 @Composable
 fun StreamDemoScreen() {
     val context = LocalContext.current
     val cameraController = rememberCameraController()
-    val videoController = remember { mutableStateOf<VideoController?>(null) }
+    val videoController = rememberVideoController()
     var videoStream by remember { mutableStateOf<VideoStream?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
@@ -788,9 +1019,9 @@ fun StreamDemoScreen() {
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
 
-    LaunchedEffect(videoController.value, videoStream) {
-        if (videoStream != null && videoController.value != null) {
-            videoController.value?.play()
+    LaunchedEffect(videoStream) {
+        if (videoStream != null) {
+            videoController.play()
         }
     }
 
@@ -816,12 +1047,19 @@ fun StreamDemoScreen() {
                 )
             }
 
-            // PIP Secondary Live Stream
+            // PIP Secondary Live Stream, paused and played again with a tap.
             Card(
                 modifier = Modifier
                     .size(width = 180.dp, height = 120.dp)
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
+                    .padding(16.dp)
+                    .clickable {
+                        if (videoController.isPlaying) {
+                            videoController.pause()
+                        } else {
+                            videoController.play()
+                        }
+                    },
                 shape = RoundedCornerShape(12.dp),
                 elevation = CardDefaults.cardElevation(8.dp)
             ) {
@@ -1002,7 +1240,12 @@ fun PanoramaDemoScreen() {
 fun QrCodeDemoScreen() {
     val context = LocalContext.current
     val cameraController = rememberCameraController()
-    var detectedBarcodes by remember { mutableStateOf<List<Barcode>>(emptyList()) }
+    // Scans while this screen is shown and the camera is open, entering the scanner again each
+    // time the camera reopens.
+    val barcodes = remember(cameraController) {
+        cameraController.barcodes(Barcode.Format.ALL_FORMATS)
+    }
+    val detectedBarcodes by barcodes.collectAsStateWithLifecycle(initialValue = emptyList())
     var hasRequiredPermissions by remember { mutableStateOf(false) }
 
     val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
@@ -1011,21 +1254,6 @@ fun QrCodeDemoScreen() {
     }
 
     LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
-
-    // The scanner reads the camera's frames, so it starts once the camera is open.
-    val cameraOpen = cameraController.state != null
-    LaunchedEffect(cameraOpen) {
-        if (cameraOpen) {
-            cameraController.enterBarcodeScanner(
-                listener = { barcodes -> detectedBarcodes = barcodes },
-                com.xlythe.view.camera.Barcode.Format.ALL_FORMATS
-            )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { cameraController.exitBarcodeScanner() }
-    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
