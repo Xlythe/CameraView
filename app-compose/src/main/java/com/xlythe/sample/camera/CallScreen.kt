@@ -124,7 +124,12 @@ private fun Call(onHangUp: () -> Unit) {
             .setNoiseSuppressionEnabled(true)
             .setAutomaticGainControlEnabled(true)
             .build())
-        farSide.play()
+    }
+    // Plays each new stream once the far side's player has it.
+    LaunchedEffect(stream) {
+        if (stream != null) {
+            farSide.play()
+        }
     }
     DisposableEffect(Unit) { onDispose { stream?.close() } }
 
@@ -155,7 +160,10 @@ private fun Call(onHangUp: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Video(modifier = Modifier.fillMaxSize(), stream = stream, controller = farSide)
+        // A player for each stream, so a new one starts on a fresh surface.
+        key(stream) {
+            Video(modifier = Modifier.fillMaxSize(), stream = stream, controller = farSide)
+        }
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
             Box(Modifier.align(Alignment.TopEnd).size(width = 108.dp, height = 144.dp)
                 .clip(RoundedCornerShape(16.dp))) {

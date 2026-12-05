@@ -195,7 +195,8 @@ public class CallFragment extends CameraFragment {
         }
         mCaptionLines.clear();
         mCaptions.setText(null);
-        mCaptions.setVisibility(on ? View.VISIBLE : View.GONE);
+        // Shown once something is said.
+        mCaptions.setVisibility(View.GONE);
         mCaptionsButton.setActivated(on);
         mCaptionsButton.setImageResource(on
                 ? R.drawable.ic_closed_caption : R.drawable.ic_closed_caption_off);
@@ -227,6 +228,7 @@ public class CallFragment extends CameraFragment {
                     text.append('\n');
                 }
                 mCaptions.setText(text.toString().trim());
+                mCaptions.setVisibility(View.VISIBLE);
             }
 
             @Override
