@@ -146,6 +146,9 @@ public class FocusReticle extends View {
     /** The running animation, cancelled when a new one starts. */
     @Nullable private ValueAnimator mAnimator;
 
+    /** Whether the reticle stays up in the locked colour until let go: a long press held there. */
+    private boolean mHeld;
+
     public FocusReticle(@NonNull Context context) {
         super(context);
         mPaint.setStyle(Paint.Style.STROKE);
@@ -180,6 +183,7 @@ public class FocusReticle extends View {
         mSize = Math.max(dp(MIN_SIZE_DP),
                 Math.min(Math.min(area.width(), area.height()), dp(MAX_SIZE_DP)));
         mColor = mFocusingColor;
+        mHeld = false;
         mLetGo = 0f;
         mLockedAt = -1;
         // Restarted rather than continued: a new request is aimed somewhere else.
@@ -193,7 +197,7 @@ public class FocusReticle extends View {
      */
     @UiThread
     public void settle(boolean locked) {
-        if (mAlpha <= 0f && mConvergence <= 0f) {
+        if (mHeld || (mAlpha <= 0f && mConvergence <= 0f)) {
             return;
         }
         mColor = locked ? mLockedColor : mFocusingColor;
@@ -213,6 +217,45 @@ public class FocusReticle extends View {
         });
         // A lock's colour and bloom show now; nothing animates through the hold to draw them.
         invalidate();
+    }
+
+    /**
+     * Keeps the reticle up, at rest in the locked colour, where the focus and exposure are held,
+     * until {@link #release()}. A request shown meanwhile replaces it.
+     */
+    @UiThread
+    public void hold() {
+        mHeld = true;
+        // A lock the camera reported just before is waiting out its hold to let go, which would
+        // take the held reticle away with it.
+        cancelAnimation();
+        mColor = mLockedColor;
+        mConvergence = 1f;
+        mAlpha = 1f;
+        mLetGo = 0f;
+        invalidate();
+    }
+
+    /** Takes a held reticle away. */
+    @UiThread
+    public void release() {
+        if (!mHeld) {
+            return;
+        }
+        mHeld = false;
+        // Let go as a settled reticle is, opening part way back out as it fades.
+        mLetGo = 0f;
+        animate(lettingGo(), Motion.CLEAR_MILLIS, 0, () -> {
+            mConvergence = 0f;
+            mAlpha = 0f;
+            mLockedAt = -1;
+        });
+    }
+
+    /** Whether the reticle is held up. */
+    @VisibleForTesting
+    boolean isHeld() {
+        return mHeld;
     }
 
     /**
@@ -256,15 +299,21 @@ public class FocusReticle extends View {
         return animator;
     }
 
-    private void animate(@NonNull ValueAnimator animator, long duration, long delay,
-            @Nullable Runnable onEnd) {
+    /** Stops the running animation, and one still waiting out a hold to start. */
+    private void cancelAnimation() {
         if (mAnimator != null) {
             mAnimator.cancel();
+            mAnimator = null;
         }
         if (mPendingStart != null) {
             mMain.removeCallbacks(mPendingStart);
             mPendingStart = null;
         }
+    }
+
+    private void animate(@NonNull ValueAnimator animator, long duration, long delay,
+            @Nullable Runnable onEnd) {
+        cancelAnimation();
         animator.setDuration(duration);
         if (onEnd != null) {
             animator.addListener(new AnimatorListenerAdapter() {
