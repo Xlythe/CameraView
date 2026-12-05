@@ -1751,6 +1751,8 @@ fun Camera(
         audioGain = settings.audioGain,
         audioMuted = settings.audioMuted,
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        voice = settings.voice,
+        pitch = settings.pitch,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
@@ -2669,6 +2671,8 @@ private fun CameraImpl(
     audioGain: Float = 0f,
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
+    @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
+    pitch: Float = 1f,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
@@ -3007,6 +3011,8 @@ private fun CameraImpl(
         view.audioGain = audioGain
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.voice = voice
+        view.pitch = pitch
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked

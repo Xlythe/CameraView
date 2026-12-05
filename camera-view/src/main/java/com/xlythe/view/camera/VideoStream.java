@@ -7,13 +7,13 @@ import android.util.Log;
 import android.util.Size;
 
 import androidx.annotation.AnyThread;
-import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
+import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.stream.AudioBuffer;
 import com.xlythe.view.camera.stream.AudioRecorder;
@@ -76,12 +76,20 @@ public class VideoStream implements Closeable {
    */
   @Nullable private final DeliveryMeter mVideoDeliveryMeter;
 
+  /** The voice the stream sends, as its camera was set to when it started. */
+  @CameraView.Voice private final int mVoice;
+  /** The pitch of the voice the stream sends, likewise: 1 as spoken. */
+  private final float mPitch;
+
   @RequiresPermission(allOf = {
           Manifest.permission.CAMERA,
           Manifest.permission.RECORD_AUDIO
   })
-  private VideoStream(ICameraModule cameraModule, Params params) {
+  private VideoStream(ICameraModule cameraModule, Params params, @CameraView.Voice int voice,
+          float pitch) {
     mInputType = InputType.CAMERA_MODULE;
+    mVoice = voice;
+    mPitch = pitch;
 
     AudioRecorder audioRecorder = null;
     PipedInputStream audioInputStream = null;
@@ -104,8 +112,8 @@ public class VideoStream implements Closeable {
                         params.isEchoCancellationEnabled(),
                         params.isAutomaticGainControlEnabled(),
                         audioMeter,
-                        params.getVoice(),
-                        params.getPitch()));
+                        voice,
+                        pitch));
         audioRecorder.start();
       }
 
@@ -153,6 +161,9 @@ public class VideoStream implements Closeable {
   private VideoStream(@Nullable InputStream audioStream,
                       @Nullable InputStream videoStream) {
     mInputType = InputType.INPUT_STREAM;
+    // Another device's stream arrives with whatever voice it was sent with.
+    mVoice = CameraView.VOICE_NONE;
+    mPitch = 1f;
 
     mAudioRecorder = null;
     mVideoRecorder = null;
@@ -229,6 +240,19 @@ public class VideoStream implements Closeable {
     }
   }
 
+  /** The voice the stream sends, as its camera was set to when it started. */
+  @VisibleForTesting
+  @CameraView.Voice
+  int getVoice() {
+    return mVoice;
+  }
+
+  /** The pitch of the voice the stream sends, as its camera was set to when it started. */
+  @VisibleForTesting
+  float getPitch() {
+    return mPitch;
+  }
+
   public boolean hasAudio() {
     return mAudioInputStream != null;
   }
@@ -271,9 +295,20 @@ public class VideoStream implements Closeable {
     @Nullable private ICameraModule mCameraModule;
     @Nullable private InputStream mAudioStream;
     @Nullable private InputStream mVideoStream;
+    /** The voice the camera's microphone is set to, which a stream from it sends. */
+    @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
+    /** The pitch the camera's microphone is set to, likewise. */
+    private float mPitch = 1f;
 
     Builder setParams(Params params) {
       mParams = Objects.requireNonNull(params, "Stream params cannot be null");
+      return this;
+    }
+
+    /** The voice and pitch the camera's microphone is set to, which the stream sends. */
+    Builder setVoice(@CameraView.Voice int voice, float pitch) {
+      mVoice = voice;
+      mPitch = pitch;
       return this;
     }
 
@@ -312,7 +347,7 @@ public class VideoStream implements Closeable {
     public VideoStream build() {
       switch (mInputType) {
         case CAMERA_MODULE:
-          return new VideoStream(mCameraModule, mParams);
+          return new VideoStream(mCameraModule, mParams, mVoice, mPitch);
         case INPUT_STREAM:
           return new VideoStream(mAudioStream, mVideoStream);
         case UNKNOWN:
@@ -331,25 +366,6 @@ public class VideoStream implements Closeable {
   @Retention(RetentionPolicy.SOURCE)
   @IntDef({1, 2})
   public @interface ChannelCount {}
-
-  /** An effect on the voice the stream sends: one of the {@code VOICE_} constants. */
-  @Retention(RetentionPolicy.SOURCE)
-  @IntDef({VOICE_NONE, VOICE_ROBOT, VOICE_ECHO, VOICE_PHONE})
-  public @interface Voice {}
-
-  /** The voice as the microphone hears it. The default. */
-  public static final int VOICE_NONE = 0;
-  /** A metallic robot, the voice ring modulated by a low hum. */
-  public static final int VOICE_ROBOT = 1;
-  /** The voice coming back a quarter of a second later, fainter each time. */
-  public static final int VOICE_ECHO = 2;
-  /** The narrow band of a phone call, without the voice's lows and highs. */
-  public static final int VOICE_PHONE = 3;
-
-  /** The lowest {@link Params.Builder#setPitch pitch}: an octave down. */
-  public static final float MIN_PITCH = 0.5f;
-  /** The highest {@link Params.Builder#setPitch pitch}: an octave up. */
-  public static final float MAX_PITCH = 2f;
 
   public static class Params {
     /** Whether the stream carries an audio channel, which is what needs the microphone. */
@@ -379,10 +395,6 @@ public class VideoStream implements Closeable {
     private final boolean mEchoCancellationEnabled;
     /** Whether to even out the microphone's level, where the device can. */
     private final boolean mAutomaticGainControlEnabled;
-    /** The effect on the voice the stream sends. */
-    @Voice private final int mVoice;
-    /** The pitch of the voice the stream sends, as a ratio: 1 as spoken. */
-    private final float mPitch;
 
     private Params(boolean audioEnabled,
                    boolean videoEnabled,
@@ -396,12 +408,8 @@ public class VideoStream implements Closeable {
                    @Nullable byte[] playbackCapabilities,
                    boolean noiseSuppressionEnabled,
                    boolean echoCancellationEnabled,
-                   boolean automaticGainControlEnabled,
-                   @Voice int voice,
-                   float pitch) {
+                   boolean automaticGainControlEnabled) {
       this.mPlaybackCapabilities = playbackCapabilities;
-      this.mVoice = voice;
-      this.mPitch = pitch;
       this.mNoiseSuppressionEnabled = noiseSuppressionEnabled;
       this.mEchoCancellationEnabled = echoCancellationEnabled;
       this.mAutomaticGainControlEnabled = automaticGainControlEnabled;
@@ -478,15 +486,6 @@ public class VideoStream implements Closeable {
       return mAutomaticGainControlEnabled;
     }
 
-    @Voice
-    int getVoice() {
-      return mVoice;
-    }
-
-    float getPitch() {
-      return mPitch;
-    }
-
     public static class Builder {
       private int mAudioSampleRate = AudioBuffer.DEFAULT_SAMPLE_RATE;
       private int mAudioChannelCount = AudioBuffer.DEFAULT_CHANNEL_COUNT;
@@ -505,10 +504,6 @@ public class VideoStream implements Closeable {
       private boolean mEchoCancellationEnabled;
       /** Whether to ask for automatic gain control. */
       private boolean mAutomaticGainControlEnabled;
-      /** The effect on the voice the stream sends. */
-      @Voice private int mVoice = VOICE_NONE;
-      /** The pitch of the voice the stream sends, as a ratio: 1 as spoken. */
-      private float mPitch = 1f;
 
       public Builder setAudioEnabled(boolean audioEnabled) {
         this.mAudioEnabled = audioEnabled;
@@ -638,28 +633,6 @@ public class VideoStream implements Closeable {
         return this;
       }
 
-      /**
-       * Changes the voice the stream sends as it is spoken: a robot, an echo or a phone line,
-       * the same effects {@code VideoEdits.Builder.setVoice} gives an exported video. The sound
-       * keeps its timing, so it stays in step with the picture. {@link #VOICE_NONE} by default.
-       */
-      public Builder setVoice(@Voice int voice) {
-        mVoice = voice;
-        return this;
-      }
-
-      /**
-       * Raises or lowers the voice the stream sends as it is spoken, keeping its pace, from
-       * {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave down, and 1,
-       * the default, the voice as spoken. It goes with a {@link #setVoice voice}, which is applied
-       * to the pitched sound, as in a video export. The change delays the sound by a few tens of
-       * milliseconds.
-       */
-      public Builder setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
-        mPitch = pitch;
-        return this;
-      }
-
       public Params build() {
         if (!mAudioEnabled && !mVideoEnabled) {
           throw new IllegalStateException("Cannot create a stream with both audio and video disabled");
@@ -675,17 +648,9 @@ public class VideoStream implements Closeable {
           throw new IllegalArgumentException(
                   "Audio is mono or stereo, not " + mAudioChannelCount + " channels");
         }
-        if (mVoice < VOICE_NONE || mVoice > VOICE_PHONE) {
-          throw new IllegalArgumentException("No such voice: " + mVoice);
-        }
-        if (!(mPitch >= MIN_PITCH && mPitch <= MAX_PITCH)) {
-          throw new IllegalArgumentException(
-                  "Pitch must be " + MIN_PITCH + " to " + MAX_PITCH + ", not " + mPitch);
-        }
         return new Params(mAudioEnabled, mVideoEnabled, mBitRate, mFrameRate, mIFrameInterval,
                 mIsLossy, mMaxSize, mAudioSampleRate, mAudioChannelCount, mPlaybackCapabilities,
-                mNoiseSuppressionEnabled, mEchoCancellationEnabled, mAutomaticGainControlEnabled,
-                mVoice, mPitch);
+                mNoiseSuppressionEnabled, mEchoCancellationEnabled, mAutomaticGainControlEnabled);
       }
     }
   }
