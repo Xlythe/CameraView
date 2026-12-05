@@ -44,6 +44,8 @@ android {
 
 dependencies {
     implementation project(':camera-view')
+    // Every subject for the editor's select tool.
+    implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:+'
     implementation 'androidx.core:core-ktx:+'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:+'
     implementation 'androidx.activity:activity-compose:+'

@@ -21,6 +21,10 @@ dependencies {
 A few features use a library only if you add it, and report that they're unsupported without it:
 - **Object selection beyond people, and the palm timer:** `com.google.mediapipe:tasks-vision`, with
   Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
+- **Every subject in a picture, not only people:**
+  `com.google.android.gms:play-services-mlkit-subject-segmentation`, with this in your manifest's
+  `<application>` so Google Play services downloads its model as the app installs:
+  `<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment"/>`.
 - **The smile shutter:** `com.google.mlkit:face-detection`.
 - **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under JPEG XL below.
 
@@ -76,20 +80,25 @@ gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnable
 videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
-[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation
+[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
-torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
-auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
-timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
+torchEnabled [boolean], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch,
+auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
+for the best available], noiseReduction and sharpening [auto, off, fast, highQuality],
+lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean], timeLapseSpeed [1 or more],
+slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
 cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
 [kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
-50], iso [0 for auto, or minIso to maxIso] and exposureTime [a Duration from minExposureTime to
-maxExposureTime, or null for auto]. Camera also takes onReadings [CameraReadings: ISO, exposure
+50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
+maxExposureTime, or null for auto], exposureLocked [boolean], whiteBalanceLocked [boolean],
+focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
+null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and
+windNoiseReductionEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure
 time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
-Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can do
-all of these, so CameraState below says which this one supports.
+Filters and masks below], cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound
+below]. Not every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -117,7 +126,8 @@ horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRe
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
 supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
-minExposureTime and maxExposureTime.
+minExposureTime, maxExposureTime, audioInputs, isWindNoiseReductionSupported,
+supportedStabilizationModes, supportedNoiseReductions and supportedSharpenings.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -168,7 +178,8 @@ cameraController.stopRecording()
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
-doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn.
+doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
+sound takes a gain, a mute, wind reduction or a level listener.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -317,7 +328,7 @@ CameraView includes the optional attributes quality [max, high, medium, low],
 flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
-shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
+shutterSound [raw resource], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean],
 lowLightBoostEnabled [boolean] and motionPhotoEnabled [boolean].
 ```xml
@@ -337,9 +348,40 @@ each also has a companion that reports whether the camera now open supports it, 
 isDynamicRangeSupported(DynamicRange) or isLowLightBoostSupported(). Ask before relying on one; an
 unsupported request is logged and dropped rather than applied.
 
+Stabilization turned on picks the best the camera has. setStabilizationMode(StabilizationMode)
+picks one instead: STANDARD steadies recordings, PREVIEW steadies the preview and every output
+with it, OPTICAL moves the lens rather than cropping, and OFF turns every kind off, the lens's
+too. setNoiseReduction(ProcessingLevel) and setSharpening(ProcessingLevel) take AUTO, the camera's
+own choice, or OFF, FAST or HIGH_QUALITY, for the preview, pictures and recordings alike. Turning
+both off keeps detail for editing later. getSupportedStabilizationModes(),
+getSupportedNoiseReductions() and getSupportedSharpenings() say what the camera now open has.
+Picked while the camera is closed, a mode or level is kept, and a lens without it uses its own.
+```java
+if (cameraView.getSupportedStabilizationModes().contains(CameraView.StabilizationMode.OPTICAL)) {
+    cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+}
+if (cameraView.getSupportedNoiseReductions().contains(CameraView.ProcessingLevel.OFF)) {
+    cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+}
+```
+
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
+
+Holds exposure, white balance or focus where they have settled, as a camera app's AE/AF lock
+does, and chooses how the scene is metered: the whole frame (the default), the middle, or a spot
+where the preview was last tapped.
+```java
+if (mCameraView.isExposureLockSupported()) {
+  mCameraView.setExposureLocked(true);
+}
+mCameraView.setWhiteBalanceLocked(true);
+mCameraView.setFocusLocked(true);
+if (mCameraView.getSupportedMetering().contains(CameraView.Metering.SPOT)) {
+  mCameraView.setMetering(CameraView.Metering.SPOT);
+}
+```
 
 Balances white for a kind of light, or for a colour temperature in kelvin with an optional
 green-magenta tint, as a pro camera does. A temperature takes the place of the preset while it is
@@ -378,6 +420,21 @@ The preview is drawn as an SDR one is, so the view and its parents clip, turn an
 before. While the view or a parent is faded, or the window is translucent, the window keeps its
 own mode and the preview shows tone-mapped, exactly as before.
 
+dynamicRange set to LOG records a flat log recording for grading, in 10 bits: the camera's HLG
+encoded with Apple Log's published curve, in BT.2020's primaries, which grading tools read as
+Apple Log. The preview shows it through the LUT ColorLut.logLut(context) hands out, a 33-point
+.cube from the curve to sRGB, copied into the app's cache, so it looks as the graded recording
+will. Hand the LUT to an editor with the recording, or read it with ColorLut.fromCube. Pictures
+are taken as they would be in SDR.
+```java
+if (mCameraView.isDynamicRangeSupported(CameraView.DynamicRange.LOG)) {
+  mCameraView.setDynamicRange(CameraView.DynamicRange.LOG);
+}
+Uri lut = ColorLut.logLut(context); // off the main thread
+```
+In Compose, set settings.dynamicRange to DynamicRange.LOG, and ask the controller for the LUT with
+the suspending getLogLut().
+
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.
 Call them from the main thread, as you would any View's.
@@ -410,7 +467,12 @@ mCameraView.takePicture(result -> {
 Only these overloads without a file put anything in the gallery. Given a file,
 takePicture(file, listener) and startRecording(file, listener) write there instead, and the
 Success has the file. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under the
-same name, and the Success lists both uris: the JPEG, then the DNG. From Kotlin,
+same name, and the Success lists both uris: the JPEG, then the DNG. A HEIF picture is filed as a
+.heic, about half a JPEG's size at the same quality, in sRGB. On the camera2 backend it's the
+camera's own HEIC, from Android 10 on a camera that writes one. Elsewhere it's transcoded: the
+camera's JPEG is taken at the highest quality and encoded at the picture quality, from Android 9
+on a device with an HEVC encoder, with the same pixels, Exif and XMP. A picture that can't be
+encoded, such as one too large for memory, stays the JPEG and is filed as one. From Kotlin,
 capturePicture() and recordVideo() suspend for the same result.
 
 OnImageCapturedListener hears when a picture is waiting for confirmation, and the shutter.
@@ -460,7 +522,8 @@ mCameraView.stopRecording();
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn.
+on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
+mute, wind reduction or a level listener.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -560,7 +623,8 @@ it into a directory you pass first. The listener hears each one as it lands, the
 were. Each picture is the one takePicture would take, except that the flash stays off and no
 picture clicks: where the shutter sound is on or required, the burst plays a click looped at its
 rate while it runs, and a tone when it ends. Confirmation does not apply, and a burst does not
-start while the picture format is RAW or RAW_JPEG.
+start while the picture format is RAW or RAW_JPEG. In HEIF, where each picture is encoded from
+the camera's JPEG, they're reported as they're encoded, so more slowly than they're taken.
 ```java
 mCameraView.startBurst(50, new CameraView.OnBurstListener() {
   @Override public void onBurstImageSaved(Uri uri) { ... }
@@ -635,6 +699,24 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 ```
 See FocusReticleView in the sample app for one of these drawn.
 
+Sound
+-----------------
+Recordings take their sound from the microphone facing the camera unless you pick another input:
+getAudioInputs lists the built-in microphones and whatever is plugged in or paired, such as a USB
+microphone or a Bluetooth headset. setAudioGain raises or lowers the level from -60 to 30 dB,
+setAudioMuted silences a recording but keeps its sound track, and setWindNoiseReductionEnabled cuts
+the rumble wind makes, below about 100 Hz. setOnAudioLevelListener reports the peak and RMS level in
+dBFS twenty times a second while a recording runs, for a meter you draw.
+```java
+mCameraView.setAudioInput(mCameraView.getAudioInputs().get(1));
+mCameraView.setAudioGain(-6f);
+mCameraView.setOnAudioLevelListener((peakDbfs, rmsDbfs) -> meter.show(peakDbfs, rmsDbfs));
+mCameraView.startRecording();
+mCameraView.setAudioMuted(true);
+```
+Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
+in use, changes to the others reach the recording at once.
+
 Following a subject
 -----------------
 With setSubjectTrackingListener set, a tap follows what it lands on instead of focusing once: the
@@ -678,11 +760,17 @@ Gestures
 CameraView reports the gestures people know from other camera apps once you turn them on: a swipe
 up or down across the preview (Samsung's camera switches lenses on it) and a double tap (Instagram
 and Snapchat do). Each is off by default, and one left off leaves tap-to-focus, clicks and
-pinch-to-zoom exactly as they were. The view does nothing with a gesture itself.
+pinch-to-zoom exactly as they were. The view does nothing with these two itself.
 ```java
 mCameraView.setGestureEnabled(CameraView.Gesture.SWIPE_VERTICAL, true);
 mCameraView.setGestureEnabled(CameraView.Gesture.DOUBLE_TAP, true);
 mCameraView.setOnGestureListener(gesture -> mCameraView.toggleCamera());
+```
+A long press, once turned on, locks exposure and focus where the finger is, with the focus reticle
+kept up until the next tap lets go, as Samsung's and Pixel's cameras do. The listener hears it
+once both are held.
+```java
+mCameraView.setGestureEnabled(CameraView.Gesture.LONG_PRESS_LOCK, true);
 ```
 In Compose, put the gestures in the settings and pass onGesture to Camera.
 ```kotlin
@@ -859,12 +947,20 @@ mask.setModel("models/face_landmarker.task"); // if not at assets/face_landmarke
 mCameraView.applyFaceMask(mask);
 mCameraView.applyFaceMask(null);
 ```
+A mask can change with each face's expression. Give a blink, a smile, an open mouth or raised brows
+a texture of its own, in the same layout, and it fades in over the mask's texture as far as that
+face makes the expression, live and in pictures alike.
+```java
+mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, smilingTexture);
+mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, null); // off again
+```
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
 
 A picture taken while something is drawing is drawn as the preview shows it and written as a
-JPEG. isPictureFormatSupported reports every other format unsupported until nothing is drawing:
+JPEG, or as a HEIF encoded from it. isPictureFormatSupported reports every other format
+unsupported until nothing is drawing:
 Ultra HDR chosen beforehand falls back to JPEG, and a picture taken in RAW or RAW_JPEG chosen
 beforehand fails.
 
@@ -1000,6 +1096,14 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
 }
 String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
 String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
+```
+Where the camera reports how far optical stabilisation moved its lens, every video records that
+too, on the same clock, in pixels of the picture the video stores.
+```java
+for (MediaTags.LensShiftSample shift : tags.getLensShiftSamples()) {
+    long timeUs = shift.getTime(TimeUnit.MICROSECONDS);
+    float x = shift.getX();   // to the right; getY() is down
+}
 ```
 Any other Exif tag, MP4 tag or XMP property is there by name or number.
 ```java
@@ -1235,6 +1339,14 @@ listed under Where to Download, or pass the model's file. Then build the selecto
 MediaPipe or the model it selects people as above.
 ```java
 ObjectSelector selector = new ObjectSelector(context, picture);
+```
+To find every subject rather than people (pets, things and people, each apart even where they
+touch), add ML Kit's subject segmentation, as listed under Where to Download. `selectSubjects()`
+takes them all with no tap or loop, so the app can show them and let the user tap the one they
+want, which `selectAt` then picks out. Until Google Play services has its model, the subjects are
+the people the background segmenter finds.
+```java
+executor.execute(() -> show(selector.selectSubjects()));
 ```
 
 VideoEditor
