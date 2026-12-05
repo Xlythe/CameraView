@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -58,8 +60,12 @@ public final class TextEntitiesDeviceTest {
     private static final long RECOGNITION_SECONDS = 30;
     /** How long the extraction model is given to download and answer. */
     private static final long EXTRACTION_SECONDS = 120;
+    /** What this test logs under. */
+    private static final String TAG = "TextEntitiesTest";
     /** How long another app is given to show what it was opened on. */
     private static final long APP_SECONDS = 15;
+    /** How long the screen has to stay still for the home screen to count as having come up. */
+    private static final long SETTLED_MILLIS = 500;
 
     /** The card's name, printed largest. */
     private static final String NAME = "Robin Castellane";
@@ -77,6 +83,14 @@ public final class TextEntitiesDeviceTest {
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
         automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
         automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        // Both are only asked for here. Left to land on their own, the home screen can come up
+        // just after the next test has started its activity, which then never starts, and the
+        // run hangs there.
+        try {
+            automation.waitForIdle(SETTLED_MILLIS, TimeUnit.SECONDS.toMillis(APP_SECONDS));
+        } catch (TimeoutException busy) {
+            Log.w(TAG, "The screen did not settle after going home", busy);
+        }
     }
 
     /** The card's number, email address, web address and postal address are each found. */
