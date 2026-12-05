@@ -16,6 +16,9 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -42,6 +45,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -58,8 +62,18 @@ public final class TextEntitiesDeviceTest {
     private static final long RECOGNITION_SECONDS = 30;
     /** How long the extraction model is given to download and answer. */
     private static final long EXTRACTION_SECONDS = 120;
-    /** How long another app is given to show what it was opened on. */
-    private static final long APP_SECONDS = 15;
+    /** What this test logs under. */
+    private static final String TAG = "TextEntitiesTest";
+    /**
+     * How long another app is given to show what it was opened on. A cold start of the API 28
+     * emulator's contacts app on a busy host took 19 seconds.
+     */
+    private static final long APP_SECONDS = 30;
+    /**
+     * What the platform's own contacts app shows, in place of its editor, on a device with no
+     * account to keep contacts in.
+     */
+    private static final String ACCOUNT_PROMPT = "add an account";
 
     /** The card's name, printed largest. */
     private static final String NAME = "Robin Castellane";
@@ -72,11 +86,36 @@ public final class TextEntitiesDeviceTest {
     /** The card's postal address. */
     private static final String ADDRESS = "1600 Harbor Road, Portland, OR 97209";
 
+    /** Whether the test opened another app, which is left in front until the test goes home. */
+    private boolean openedAnotherApp;
+
+    /**
+     * Goes home from an app a test opened, and waits until the home screen is in front.
+     *
+     * <p>Going home is only asked for, and lands when the system gets to it. Landing just after
+     * the next test has started its activity leaves that activity behind the home screen, never
+     * created, and Instrumentation.startActivitySync, under ActivityScenario.launch, waits for it
+     * with no limit. So this waits for the home screen's own window, not for the screen to
+     * settle, which it can do before the system has acted at all.</p>
+     */
     @After
     public void leaveOtherApps() {
+        if (!openedAnotherApp) {
+            return;
+        }
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-        automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        CharSequence other = root == null ? null : root.getPackageName();
+        try {
+            automation.executeAndWaitForEvent(
+                    () -> automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME),
+                    event -> event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                            && event.getPackageName() != null
+                            && !TextUtils.equals(event.getPackageName(), other),
+                    TimeUnit.SECONDS.toMillis(APP_SECONDS));
+        } catch (TimeoutException stillThere) {
+            Log.w(TAG, "The home screen did not come up over " + other, stillThere);
+        }
     }
 
     /** The card's number, email address, web address and postal address are each found. */
@@ -133,8 +172,12 @@ public final class TextEntitiesDeviceTest {
 
         open(context, contact, "no contacts app");
 
-        // Contacts apps split the name into first and last.
-        assertNotNull("the contacts app should show the name", awaitText("Castellane"));
+        // Contacts apps split the name into first and last. The platform's own asks for an
+        // account first where the device has none, and this test adds none.
+        AccessibilityNodeInfo shown = awaitText("Castellane", ACCOUNT_PROMPT);
+        Assume.assumeFalse("the contacts app asks for an account before it edits",
+                shown != null && shown.getText().toString().contains(ACCOUNT_PROMPT));
+        assertNotNull("the contacts app should show the name", shown);
         assertNotNull("the contacts app should show the number", awaitText("555-0142"));
     }
 
@@ -155,9 +198,10 @@ public final class TextEntitiesDeviceTest {
      * Opens an intent, skipping the test where nothing handles it. Not asked of the package
      * manager first, which from API 30 sees only the apps this one declares it looks for.
      */
-    private static void open(@NonNull Context context, @NonNull Intent intent,
+    private void open(@NonNull Context context, @NonNull Intent intent,
             @NonNull String missing) {
         try {
+            openedAnotherApp = true;
             context.startActivity(intent);
         } catch (ActivityNotFoundException none) {
             Assume.assumeTrue(missing, false);
@@ -247,9 +291,9 @@ public final class TextEntitiesDeviceTest {
         return card;
     }
 
-    /** Waits for a node in any window whose text holds the given text. */
+    /** Waits for a node in any window whose text holds any of the given texts. */
     @Nullable
-    private static AccessibilityNodeInfo awaitText(@NonNull String text) {
+    private static AccessibilityNodeInfo awaitText(@NonNull String... texts) {
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
         AccessibilityServiceInfo info = automation.getServiceInfo();
         info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
@@ -261,9 +305,11 @@ public final class TextEntitiesDeviceTest {
                 roots.add(window.getRoot());
             }
             for (AccessibilityNodeInfo root : roots) {
-                AccessibilityNodeInfo found = find(root, text);
-                if (found != null) {
-                    return found;
+                for (String text : texts) {
+                    AccessibilityNodeInfo found = find(root, text);
+                    if (found != null) {
+                        return found;
+                    }
                 }
             }
             SystemClock.sleep(250);
