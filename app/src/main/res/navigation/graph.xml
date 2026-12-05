@@ -19,10 +19,10 @@
         tools:layout="@layout/fragment_main" />
 
     <fragment
-        android:id="@+id/stream_fragment"
-        android:name="com.xlythe.sample.camera.StreamFragment"
-        android:label="@string/home_stream"
-        tools:layout="@layout/fragment_stream" />
+        android:id="@+id/call_fragment"
+        android:name="com.xlythe.sample.camera.CallFragment"
+        android:label="@string/home_call"
+        tools:layout="@layout/fragment_call" />
 
     <fragment
         android:id="@+id/qr_code_fragment"

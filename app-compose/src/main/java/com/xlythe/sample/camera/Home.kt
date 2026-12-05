@@ -10,7 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +28,7 @@ internal data class UseCase(val screen: Screen, val icon: ImageVector, val summa
 /** The use cases, in the order home lists them. */
 internal val USE_CASES = listOf(
     UseCase(Screen.CAMERA, Icons.Default.CameraAlt, "Full-screen photo and video"),
-    UseCase(Screen.STREAM, Icons.Default.Videocam, "Play the camera's live stream"),
+    UseCase(Screen.CALL, Icons.Default.VideoCall, "Stream the front camera"),
     UseCase(Screen.SCAN, Icons.Default.QrCodeScanner, "Read QR codes and barcodes"),
 )
 
