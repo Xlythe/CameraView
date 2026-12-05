@@ -9,10 +9,11 @@ import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 
 /**
- * The library's haptics: a single tick when something is found and its highlight lands, and a
- * lighter one as a drag passes a detent. They go through {@link View#performHapticFeedback}, so
- * the system's touch feedback setting and the view's {@code android:hapticFeedbackEnabled}
- * decide whether they're felt.
+ * The library's haptics: a single tick when something is found and its highlight lands, a
+ * lighter one as a drag passes a detent, and a long press when a hold starts a recording. Each
+ * goes through {@link View#performHapticFeedback}, so the system's touch feedback setting and the
+ * view's {@code android:hapticFeedbackEnabled} decide whether it's felt, and no permission is
+ * needed.
  *
  * @hide
  */
@@ -50,5 +51,11 @@ public final class Haptics {
     @UiThread
     public static void detent(@NonNull View view) {
         view.performHapticFeedback(detentFeedback());
+    }
+
+    /** Feels like a long press, for a hold that starts a recording. */
+    @UiThread
+    public static void held(@NonNull View view) {
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
     }
 }

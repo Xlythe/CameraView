@@ -10,11 +10,12 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * What a recording says about how its camera moved, as the video editor steadies it: the
- * gyroscope readings of its motion track, when each of its frames is shown, the picture it
- * stores and the lens that took it.
+ * gyroscope readings of its motion track, how far optical stabilisation moved its lens, when each
+ * of its frames is shown, the picture it stores and the lens that took it.
  *
  * <p>Every time is on the movie's clock, in microseconds. The readings are in the axes of the
  * picture as the video stores it, before any turn a player gives it, as the motion track keeps
@@ -36,6 +37,12 @@ public final class RecordedMotion {
 
     /** Each gyroscope reading, in radians a second about x, y and z. */
     @NonNull private final double[][] mGyroscope;
+
+    /** When each lens shift was measured, rising; empty where the file has none. */
+    @NonNull private final long[] mLensShiftTimesUs;
+
+    /** Each lens shift, along the stored picture's x and y, in its pixels. */
+    @NonNull private final double[][] mLensShifts;
 
     /** When each frame is shown, rising. */
     @NonNull private final long[] mFrameTimesUs;
@@ -74,11 +81,14 @@ public final class RecordedMotion {
     private final int mPictureTurn;
 
     private RecordedMotion(@NonNull long[] gyroscopeTimesUs, @NonNull double[][] gyroscope,
+            @NonNull long[] lensShiftTimesUs, @NonNull double[][] lensShifts,
             @NonNull long[] frameTimesUs, double timeScale, int width, int height, int rotation,
             int focalLength35mm, boolean front, boolean mirrored, long readoutUs,
             int pictureTurn) {
         mGyroscopeTimesUs = gyroscopeTimesUs;
         mGyroscope = gyroscope;
+        mLensShiftTimesUs = lensShiftTimesUs;
+        mLensShifts = lensShifts;
         mFrameTimesUs = frameTimesUs;
         mTimeScale = timeScale;
         mWidth = width;
@@ -109,8 +119,25 @@ public final class RecordedMotion {
             @NonNull double[][] gyroscope, @NonNull long[] frameTimesUs, double timeScale,
             int width, int height, int rotation, int focalLength35mm, boolean front,
             boolean mirrored, long readoutUs, int pictureTurn) {
-        return new RecordedMotion(gyroscopeTimesUs, gyroscope, frameTimesUs, timeScale, width,
-                height, rotation, focalLength35mm, front, mirrored, readoutUs, pictureTurn);
+        return new RecordedMotion(gyroscopeTimesUs, gyroscope, new long[0], new double[0][],
+                frameTimesUs, timeScale, width, height, rotation, focalLength35mm, front,
+                mirrored, readoutUs, pictureTurn);
+    }
+
+    /**
+     * A recording's motion as given, with how far optical stabilisation moved its lens, for the
+     * steadying to be tested.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    @NonNull
+    public static RecordedMotion of(@NonNull long[] gyroscopeTimesUs,
+            @NonNull double[][] gyroscope, @NonNull long[] lensShiftTimesUs,
+            @NonNull double[][] lensShifts, @NonNull long[] frameTimesUs, double timeScale,
+            int width, int height, int rotation, int focalLength35mm, boolean front,
+            boolean mirrored, long readoutUs, int pictureTurn) {
+        return new RecordedMotion(gyroscopeTimesUs, gyroscope, lensShiftTimesUs, lensShifts,
+                frameTimesUs, timeScale, width, height, rotation, focalLength35mm, front,
+                mirrored, readoutUs, pictureTurn);
     }
 
     /**
@@ -125,7 +152,7 @@ public final class RecordedMotion {
         List<double[]> rates = new ArrayList<>();
         for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
             if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
-                times.add(new long[] {sample.getTimeUs()});
+                times.add(new long[] {sample.getTime(TimeUnit.MICROSECONDS)});
                 rates.add(sample.getValues());
             }
         }
@@ -142,10 +169,18 @@ public final class RecordedMotion {
         for (int i = 0; i < gyroscopeTimesUs.length; i++) {
             gyroscopeTimesUs[i] = times.get(i)[0];
         }
+        List<MediaTags.LensShiftSample> shifts = tags.getLensShiftSamples();
+        long[] lensShiftTimesUs = new long[shifts.size()];
+        double[][] lensShifts = new double[shifts.size()][];
+        for (int i = 0; i < lensShiftTimesUs.length; i++) {
+            lensShiftTimesUs[i] = shifts.get(i).getTime(TimeUnit.MICROSECONDS);
+            lensShifts[i] = new double[] {shifts.get(i).getX(), shifts.get(i).getY()};
+        }
         int rotation = tags.getRotation();
         boolean sideways = rotation % 180 != 0;
         boolean front = FRONT.equals(tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER));
-        return new RecordedMotion(gyroscopeTimesUs, rates.toArray(new double[0][]), frames,
+        return new RecordedMotion(gyroscopeTimesUs, rates.toArray(new double[0][]),
+                lensShiftTimesUs, lensShifts, frames,
                 timeScale(tags.getVideoTag(VideoMetadata.Tag.CAPTURE_FPS), frames),
                 sideways ? upright[1] : upright[0], sideways ? upright[0] : upright[1], rotation,
                 focalLength35mm(tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM)),
@@ -237,6 +272,24 @@ public final class RecordedMotion {
     @NonNull
     public double[][] getGyroscope() {
         return mGyroscope;
+    }
+
+    /**
+     * When each lens shift was measured, rising, in microseconds on the movie's clock; empty
+     * where the file says nothing of its lens.
+     */
+    @NonNull
+    public long[] getLensShiftTimesUs() {
+        return mLensShiftTimesUs;
+    }
+
+    /**
+     * How far optical stabilisation had moved the lens's optical centre at each lens shift's
+     * time, along the stored picture's x and y, in its pixels.
+     */
+    @NonNull
+    public double[][] getLensShifts() {
+        return mLensShifts;
     }
 
     /** When each frame is shown, rising, in microseconds on the movie's clock. */

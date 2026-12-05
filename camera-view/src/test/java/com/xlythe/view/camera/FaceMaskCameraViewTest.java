@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.RectF;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -24,6 +25,7 @@ import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.text.TextRecognizer;
 import com.xlythe.view.camera.v2.Camera2Module;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
@@ -96,6 +98,7 @@ public class FaceMaskCameraViewTest {
     public void tearDown() {
         cameraView.applyFaceMask(null);
         ReflectionHelpers.setField(cameraView, "mReplacingBackground", false);
+        ReflectionHelpers.setField(cameraView, "mUsingModuleTextRecognizer", false);
         cameraView.close();
         idle();
         cameraView.release();
@@ -134,6 +137,27 @@ public class FaceMaskCameraViewTest {
         assertNull(cameraView.getFrameRenderer());
         assertNull(faceStream());
         assertEquals(1, cameraView.landmarkers.get(0).closes);
+    }
+
+    /** The mask's tracker takes the frames subject tracking was reading, which gives way. */
+    @Test
+    public void aMaskTakesTheFramesSubjectTrackingWasReading() {
+        cameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
+            @Override
+            public void onSubjectTracked(@NonNull RectF bounds) {}
+
+            @Override
+            public void onSubjectLost() {}
+        });
+        idle();
+        SubjectTracking tracking = ReflectionHelpers.getField(cameraView, "mSubjectTracking");
+        assertTrue("a listener starts the frames", tracking.isReadingFrames());
+
+        assertTrue(cameraView.applyFaceMask(mask));
+
+        assertFalse("the mask's tracker takes them", tracking.isReadingFrames());
+        assertFalse("tracking does not take them back while the mask shows",
+                tracking.prepare());
     }
 
     @Test
@@ -349,15 +373,27 @@ public class FaceMaskCameraViewTest {
     }
 
     @Test
+    public void refusedWhileTextIsRecognised() {
+        ReflectionHelpers.setField(cameraView, "mUsingModuleTextRecognizer", true);
+
+        assertFalse(cameraView.applyFaceMask(mask));
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertTrue("no model was loaded", cameraView.trackers.isEmpty());
+    }
+
+    @Test
     public void theOtherFrameReadersAreRefusedWhileTheMaskIsShown() {
         assertTrue(cameraView.applyFaceMask(mask));
 
         assertFalse(cameraView.startFrameAnalysis(frame -> {}));
         assertFalse(cameraView.enterBarcodeScanner(barcodes -> {}, Barcode.Format.QR_CODE));
         assertFalse(cameraView.enterBackgroundReplacement(new BackgroundReplacer()));
+        assertFalse(cameraView.enterTextRecognizer(text -> {}, TextRecognizer.SCRIPT_LATIN));
 
         assertFalse(cameraView.isAnalyzingFrames());
         assertFalse(cameraView.isReplacingBackground());
+        assertFalse(cameraView.isRecognizingText());
         assertSame("the mask still draws", mask, cameraView.getFrameRenderer());
     }
 
@@ -441,8 +477,8 @@ public class FaceMaskCameraViewTest {
 
         @NonNull
         @Override
-        public List<float[]> detect(@NonNull Bitmap upright, long timestampMillis) {
-            return Collections.emptyList();
+        public FaceTracker.Found detect(@NonNull Bitmap upright, long timestampMillis) {
+            return new FaceTracker.Found(Collections.emptyList(), null);
         }
 
         @Override

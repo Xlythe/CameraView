@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -57,6 +58,9 @@ final class MediaStoreSaver {
     @VisibleForTesting
     static final String MIME_TYPE_JPEG = "image/jpeg";
 
+    /** What HEIF pictures are filed as. */
+    static final String MIME_TYPE_HEIC = "image/heic";
+
     /** What every video is filed as. */
     private static final String MIME_TYPE_MP4 = "video/mp4";
 
@@ -71,10 +75,10 @@ final class MediaStoreSaver {
     interface Callback {
         /**
          * Where each file was published, in the order they were given, or null if any of them
-         * could not be, in which case none of them was.
+         * could not be, in which case none of them was and {@code error} says why.
          */
         @MainThread
-        void onSaved(@Nullable List<Uri> uris);
+        void onSaved(@Nullable List<Uri> uris, @Nullable CameraError error);
     }
 
     private MediaStoreSaver() {}
@@ -91,55 +95,105 @@ final class MediaStoreSaver {
         Handler mainHandler = new Handler(Looper.getMainLooper());
         List<File> captures = new ArrayList<>(files);
         EXECUTOR.execute(() -> {
-            List<Uri> uris = Build.VERSION.SDK_INT >= 29
-                    ? insert(applicationContext.getContentResolver(), captures, isVideo)
-                    : copyToPublicDirectory(applicationContext, captures, isVideo);
+            List<Uri> uris = null;
+            CameraError error = null;
+            try {
+                uris = Build.VERSION.SDK_INT >= 29
+                        ? insert(applicationContext.getContentResolver(), captures, isVideo)
+                        : copyToPublicDirectory(applicationContext, captures, isVideo);
+            } catch (IOException | RuntimeException failure) {
+                Log.e(TAG, "Failed to file " + captures, failure);
+                error = filingError(applicationContext, captures.get(0), failure);
+            }
             for (File file : captures) {
                 if (file.exists() && !file.delete()) {
                     Log.w(TAG, "Could not delete " + file);
                 }
             }
-            mainHandler.post(() -> callback.onSaved(uris));
+            List<Uri> filed = uris;
+            CameraError why = error;
+            mainHandler.post(() -> callback.onSaved(filed, why));
         });
     }
 
-    /** The type a file is filed as, which follows its extension so a DNG is never a JPEG. */
+    /**
+     * Why a capture could not be filed. Below API 29 filing writes to shared storage, which
+     * needs {@link Manifest.permission#WRITE_EXTERNAL_STORAGE}; without it the write fails with
+     * nothing in the error to say so, so the permission is asked about first.
+     */
+    @VisibleForTesting
+    @NonNull
+    static CameraError filingError(@NonNull Context context, @NonNull File capture,
+            @NonNull Throwable failure) {
+        if (Build.VERSION.SDK_INT < 29 && !PermissionChecker.hasPermissions(
+                context, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            return new CameraError.PermissionDenied(
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE, failure);
+        }
+        // The capture is still in the cache here, on the volume it is being copied from, which is
+        // the one a phone fills: its internal storage.
+        return CameraErrors.writeFailed("Could not file the capture", capture, failure);
+    }
+
+    /**
+     * The type a file is filed as, which follows its extension so a DNG is never a JPEG. A
+     * {@code .heic} file is filed as a HEIF only if it is one: a picture that couldn't be
+     * encoded stays the camera's JPEG.
+     */
     @VisibleForTesting
     @NonNull
     static String mimeType(@NonNull File file, boolean isVideo) {
         if (isVideo) {
             return MIME_TYPE_MP4;
         }
-        return file.getName().toLowerCase(Locale.US).endsWith(".dng")
-                ? MIME_TYPE_DNG : MIME_TYPE_JPEG;
+        String name = file.getName().toLowerCase(Locale.US);
+        if (name.endsWith(".dng")) {
+            return MIME_TYPE_DNG;
+        }
+        if ((name.endsWith(".heic") || name.endsWith(".heif")) && isHeif(file)) {
+            return MIME_TYPE_HEIC;
+        }
+        return MIME_TYPE_JPEG;
+    }
+
+    /** Whether a file is a HEIF, by its first bytes. */
+    private static boolean isHeif(@NonNull File file) {
+        try {
+            return MediaTags.open(file).getFormat() == MediaTags.FORMAT_HEIF;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /**
      * Below API 29: copy into the public directory, which needs WRITE_EXTERNAL_STORAGE. Nothing is
      * announced until every copy is made, so a capture that fails halfway is never scanned.
+     *
+     * @throws IOException if any copy fails, after removing the copies already made
      */
-    @Nullable
+    @NonNull
     @WorkerThread
     @SuppressWarnings("deprecation")
     private static List<Uri> copyToPublicDirectory(
-            Context context, List<File> files, boolean isVideo) {
+            Context context, List<File> files, boolean isVideo) throws IOException {
         File directory = Environment.getExternalStoragePublicDirectory(
                 isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES);
         if (!directory.exists() && !directory.mkdirs()) {
-            Log.e(TAG, "Could not create " + directory);
-            return null;
+            throw new IOException("Could not create " + directory);
         }
 
         List<File> copies = new ArrayList<>(files.size());
         for (File file : files) {
             File destination = new File(directory, file.getName());
-            if (!copy(file, destination)) {
+            try {
+                copy(file, destination);
+            } catch (IOException error) {
                 for (File copied : copies) {
                     if (!copied.delete()) {
                         Log.w(TAG, "Could not remove " + copied + " after a failed save");
                     }
                 }
-                return null;
+                throw error;
             }
             copies.add(destination);
         }
@@ -152,23 +206,24 @@ final class MediaStoreSaver {
         return Collections.unmodifiableList(uris);
     }
 
-    /** Copies one file over whatever is at its destination, and says whether it got there. */
+    /**
+     * Copies one file over whatever is at its destination.
+     *
+     * @throws IOException if it did not get there, leaving no partial copy behind
+     */
     @WorkerThread
-    private static boolean copy(File file, File destination) {
+    private static void copy(File file, File destination) throws IOException {
         if (destination.exists() && !destination.delete()) {
-            Log.e(TAG, "Could not replace " + destination);
-            return false;
+            throw new IOException("Could not replace " + destination);
         }
         try (InputStream input = new FileInputStream(file);
              OutputStream output = new FileOutputStream(destination)) {
             copy(input, output);
-            return true;
         } catch (IOException error) {
-            Log.e(TAG, "Failed to copy " + file + " to " + destination, error);
             if (destination.exists() && !destination.delete()) {
                 Log.w(TAG, "Could not remove the partial copy " + destination);
             }
-            return false;
+            throw new IOException("Failed to copy " + file + " to " + destination, error);
         }
     }
 
@@ -195,11 +250,14 @@ final class MediaStoreSaver {
      * From API 29: hand the bytes to MediaStore, which needs no permission for the app's own
      * media. Every row stays pending until every copy finishes, so nothing reads half a file and
      * the gallery never shows half a capture.
+     *
+     * @throws IOException if any copy fails, after removing every row already made
      */
-    @Nullable
+    @NonNull
     @WorkerThread
     @RequiresApi(29)
-    private static List<Uri> insert(ContentResolver resolver, List<File> files, boolean isVideo) {
+    private static List<Uri> insert(ContentResolver resolver, List<File> files, boolean isVideo)
+            throws IOException {
         Uri collection = isVideo
                 ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
@@ -234,7 +292,6 @@ final class MediaStoreSaver {
             }
             return Collections.unmodifiableList(uris);
         } catch (IOException | RuntimeException error) {
-            Log.e(TAG, "Failed to save " + files + " to MediaStore", error);
             // A pending row left behind would stay invisible forever, and a published one would be
             // half of a capture the caller is told failed.
             for (Uri uri : uris) {
@@ -245,7 +302,7 @@ final class MediaStoreSaver {
                             cleanupError);
                 }
             }
-            return null;
+            throw error;
         }
     }
 

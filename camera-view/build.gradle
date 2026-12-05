@@ -51,16 +51,20 @@ android {
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect.java'
+        // Feeds play through media3 only where the full build has it.
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/Media3FeedPlayer.java'
         sourceSets.main.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXFrameAnalyzer.java'
+        sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXTextAnalyzer.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/x/**'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzerTest.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/TransformerExporter*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/PrimingEncoderFactory*.java'
         sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/edit/StabilizeEffect*.java'
+        sourceSets.test.java.filter.exclude '**/com/xlythe/view/camera/Media3FeedPlayer*.java'
         sourceSets.test.kotlin.filter.exclude '**/com/xlythe/compose/**'
         sourceSets.androidTest.java.filter.exclude '**/com/xlythe/view/camera/edit/VideoEdit*.java'
     }
@@ -218,6 +222,11 @@ def rangedModules = [
         'com.google.mlkit:barcode-scanning',
         'com.google.mlkit:face-detection',
         'com.google.mediapipe:tasks-vision',
+        'com.google.mlkit:text-recognition',
+        'com.google.mlkit:text-recognition-chinese',
+        'com.google.mlkit:text-recognition-devanagari',
+        'com.google.mlkit:text-recognition-japanese',
+        'com.google.mlkit:text-recognition-korean',
         'com.google.guava:guava',
         'androidx.camera:camera-core',
         'androidx.camera:camera-camera2',
@@ -228,6 +237,8 @@ def rangedModules = [
         'androidx.lifecycle:lifecycle-runtime-ktx',
         'androidx.media3:media3-transformer',
         'androidx.media3:media3-effect',
+        'androidx.media3:media3-exoplayer-hls',
+        'androidx.media3:media3-exoplayer-dash',
 ] as Set
 configurations.configureEach {
     resolutionStrategy.componentSelection.all { selection ->
@@ -289,12 +300,25 @@ dependencies {
         api 'androidx.lifecycle:lifecycle-runtime-ktx:[2.11.1,)'
         api 'androidx.media3:media3-transformer:[1.11.1,)'
         api 'androidx.media3:media3-effect:[1.11.1,)'
+        // HLS and DASH feeds play through media3 where the app adds these. The library compiles
+        // against neither: media3's default media source factory finds each by name, so the
+        // tests are the only ones to include them.
+        testImplementation 'androidx.media3:media3-exoplayer-hls:[1.11.1,)'
+        testImplementation 'androidx.media3:media3-exoplayer-dash:[1.11.1,)'
+        androidTestImplementation 'androidx.media3:media3-exoplayer-hls:[1.11.1,)'
+        androidTestImplementation 'androidx.media3:media3-exoplayer-dash:[1.11.1,)'
     }
     // SmileDetector's face detection is the app's to add in either build, as the bundled model or
     // as Play services' play-services-mlkit-face-detection, which share these classes; the
     // detector reports itself unavailable without one.
     compileOnly 'com.google.mlkit:face-detection:[16.1.7,)'
     testImplementation 'com.google.mlkit:face-detection:[16.1.7,)'
+    // ObjectSelector's subject segmentation, which finds every foreground subject without a tap,
+    // is the app's to add in either build, and selection falls back to the selfie segmenter
+    // without it. Left out of rangedModules like segmentation-selfie: it has only ever shipped
+    // betas. compileOnly, so no app resolves it through this library.
+    compileOnly 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
+    testImplementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
     // MediaPipe's vision tasks drive PalmDetector's gesture recognizer. Optional in both builds,
     // as ML Kit is in the core one: the app adds it, with the model, and the API that needs it
     // reports itself unavailable without it. Nothing of MediaPipe's appears in this library's own
@@ -305,7 +329,24 @@ dependencies {
         // The device tests load the real model, which is pushed to the device rather than kept
         // here. Not in the core build, whose test app's minSdk MediaPipe's is above.
         androidTestImplementation 'com.google.mediapipe:tasks-vision:[1.2.3,)'
+        // SubjectSelectionDeviceTest runs the real subject segmenter; Play services brings its
+        // model.
+        androidTestImplementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
     }
+    // Text recognition is optional in every build: each script is a model of several megabytes,
+    // so the app adds the ones it reads, and TextRecognizer#isAvailable says which it has. Both
+    // the bundled artifacts and Play services' thin ones provide these classes.
+    compileOnly 'com.google.mlkit:text-recognition:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-chinese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-devanagari:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-japanese:[16.0.1,)'
+    compileOnly 'com.google.mlkit:text-recognition-korean:[16.0.1,)'
+    testImplementation 'com.google.mlkit:text-recognition:16.0.1'
+    // Entity extraction is the app's to add, like the text models. It downloads its models at
+    // run time and has only ever shipped betas, so it is left out of rangedModules, as
+    // segmentation-selfie is.
+    compileOnly 'com.google.mlkit:entity-extraction:[16.0.0-beta6,)'
+    testImplementation 'com.google.mlkit:entity-extraction:16.0.0-beta6'
     // The test dependencies stay exact. They reach no consumer, and a suite that silently
     // changed runner underneath a failure is a worse trade than one that needs bumping.
     testImplementation 'org.robolectric:robolectric:4.18.1'
@@ -319,6 +360,10 @@ dependencies {
     androidTestImplementation 'androidx.test:rules:1.7.0'
     androidTestImplementation 'androidx.test:runner:1.7.0'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    // The Latin model, bundled, so the device tests read text with no download.
+    androidTestImplementation 'com.google.mlkit:text-recognition:16.0.1'
+    // Entity extraction, whose model the device tests download on first use.
+    androidTestImplementation 'com.google.mlkit:entity-extraction:16.0.0-beta6'
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.21") {
             because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib")

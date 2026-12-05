@@ -15,20 +15,28 @@ import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
 import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.FrameStream;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SlowMotion;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.File;
@@ -140,6 +148,18 @@ class VideoSession extends PictureSession {
     /** Whether this session was built to carry a stream beside the recording. */
     boolean carriesStream() {
         return mStreamSurface != null;
+    }
+
+    /** A recording keeps the lens's shifts beside the gyroscope, so it always asks for them. */
+    @Override
+    boolean asksForOisData() {
+        return true;
+    }
+
+    @Override
+    boolean feedsFrameStream() {
+        return mStreamSurface != null
+                && mStreamSurface.mSurfaceProvider instanceof FrameStream.FrameSurfaceProvider;
     }
 
     /**
@@ -281,13 +301,19 @@ class VideoSession extends PictureSession {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map)
             throws CameraAccessException {
+        // Settled before the recorder is set up, because a time-lapse the camera writes straight
+        // into the recorder is one the recorder has to keep the frames of itself.
+        FrameRenderThread renderer = chooseRecordingPath();
+        mVideoSurface.mWrittenByCamera = mPath == RecordingPath.CAMERA;
         mVideoSurface.initialize(map);
         if (!mVideoSurface.mIsInitialized) {
-            onVideoFailed();
+            stopRecordingRenderer();
+            onVideoFailed(getModule().recordingError("Could not prepare the recorder",
+                    mVideoSurface.mFile, mVideoSurface.mInitError));
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
         }
         // After the recorder has a size, which is what the renderer has to be told.
-        attachRecorderToRenderer();
+        attachRecorderToRenderer(renderer);
         if (mStreamSurface != null) {
             mStreamSurface.initialize(map);
             mStreamTarget = mStreamSurface.getSurface();
@@ -298,18 +324,42 @@ class VideoSession extends PictureSession {
         if (mHighSpeed != null) {
             return createHighSpeedRequest(device, mHighSpeed);
         }
+        return newRecordingRequest(device).build();
+    }
+
+    /** A high-speed session takes requests only in bursts, so it sends no one-off trigger. */
+    @Nullable
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return mHighSpeed != null ? null : newRecordingRequest(device);
+    }
+
+    /** The recording's repeating request, to every output the recording feeds. */
+    @NonNull
+    private CaptureRequest.Builder newRecordingRequest(@NonNull CameraDevice device)
+            throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        // A recording's frames are shown at 30 a second, so none is exposed for longer.
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
+        applyOisData(builder);
         applyFaceDetection(builder);
+        int frameRate = mVideoSurface.getFrameRate();
+        if (frameRate > 0) {
+            // Held steady, rather than slowed in the dark, to the rate the file is written at.
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    new Range<>(frameRate, frameRate));
+        }
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
         if (recording != null) {
@@ -320,7 +370,7 @@ class VideoSession extends PictureSession {
         } else if (mStreamTarget != null) {
             builder.setTag(WITHOUT_STREAM);
         }
-        return builder.build();
+        return builder;
     }
 
     /**
@@ -333,11 +383,10 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mVideoSurface.getSurface());
@@ -453,8 +502,7 @@ class VideoSession extends PictureSession {
         if (mRecordingRenderer != null) {
             // Stopped rather than told to let go of the recorder, because it is this
             // recording's alone, and stopping waits until it has let go.
-            mRecordingRenderer.stop();
-            mRecordingRenderer = null;
+            stopRecordingRenderer();
         } else if (mPath == RecordingPath.EFFECT) {
             FrameRenderThread effect = getModule().getEffect();
             if (effect != null) {
@@ -492,27 +540,32 @@ class VideoSession extends PictureSession {
         CAMERA,
         /** The effect's renderer, from the stream it is already drawing the preview from. */
         EFFECT,
-        /** A renderer of the recording's own, there only to mirror it like the preview. */
-        MIRROR
+        /**
+         * A renderer of the recording's own, there to mirror it like the preview or to keep the
+         * frames a time-lapse keeps.
+         */
+        RECORDING_RENDERER
     }
 
     /**
      * Who fills the recorder, given what is running.
      *
      * <p>A front recording goes through GL even with nothing to draw, because its preview is
-     * mirrored and an encoder ignores the mirror a camera asks for. Nothing else does: a back
-     * recording, or one on a device where GL will not run, stays on the camera, since a thread,
-     * a context and a copy of every frame would change nothing about the file.</p>
+     * mirrored and an encoder ignores the mirror a camera asks for. So does a time-lapse, whose
+     * renderer keeps one frame in many and stamps them to play back faster. Nothing else does:
+     * a normal back recording, or one on a device where GL will not run, stays on the camera,
+     * since a thread, a context and a copy of every frame would change nothing about the
+     * file.</p>
      */
     @NonNull
     @VisibleForTesting
     static RecordingPath recordingPath(boolean effectRunning, boolean frontFacing,
-            boolean glAvailable) {
+            boolean glAvailable, boolean timeLapse) {
         if (effectRunning) {
             return RecordingPath.EFFECT;
         }
-        if (frontFacing && glAvailable) {
-            return RecordingPath.MIRROR;
+        if ((frontFacing || timeLapse) && glAvailable) {
+            return RecordingPath.RECORDING_RENDERER;
         }
         return RecordingPath.CAMERA;
     }
@@ -520,8 +573,8 @@ class VideoSession extends PictureSession {
     /**
      * Who is filling the recorder.
      *
-     * <p>Decided once the sizes are known, in {@link #initialize}, because that is when there
-     * is a recorder surface to hand a renderer.</p>
+     * <p>Decided in {@link #onPreviewInitialized} before the recorder is set up, because a
+     * time-lapse is set up differently depending on who keeps its frames.</p>
      */
     @NonNull
     private RecordingPath mPath = RecordingPath.CAMERA;
@@ -534,7 +587,7 @@ class VideoSession extends PictureSession {
 
     /**
      * The renderer this recording has to itself, which is only there on the
-     * {@link RecordingPath#MIRROR} path.
+     * {@link RecordingPath#RECORDING_RENDERER} path.
      *
      * <p>It draws the recording and nothing else. The preview and the still keep their own
      * streams straight from the camera, and the camera writes this renderer frames at the
@@ -570,7 +623,7 @@ class VideoSession extends PictureSession {
         switch (mPath) {
             case EFFECT:
                 return null;
-            case MIRROR:
+            case RECORDING_RENDERER:
                 return mRecordingInput;
             case CAMERA:
             default:
@@ -579,38 +632,63 @@ class VideoSession extends PictureSession {
     }
 
     /**
-     * Hands the recorder to a renderer where one has to draw it, and tells the module whether
-     * the file is mirrored.
+     * Settles who fills the recorder, starting a renderer of the recording's own if that is who.
      *
-     * <p>An effect's renderer draws it so that a filter reaches the video as well as the preview
-     * and the photograph. A front recording with no effect gets a renderer of its own so that it
-     * is mirrored like its preview. Either way the frame is drawn as the camera would have
-     * written it, in the sensor's orientation, because the file is already tagged with the turn
-     * that shows it upright; the mirror is then taken across the frame as it is shown.</p>
+     * @return the renderer that draws the recording, or null when the camera writes it
      */
     @MainThread
-    private void attachRecorderToRenderer() {
-        Camera2Module module = getModule();
+    @Nullable
+    private FrameRenderThread chooseRecordingPath() {
         if (mHighSpeed != null) {
             // The camera writes a slow-motion recording itself: the session has room for nothing
             // between them, and the module refuses one from a front camera or while frames are
             // drawn.
             mPath = RecordingPath.CAMERA;
-            module.setRecordingMirrored(false);
-            return;
+            return null;
         }
-        boolean frontFacing = module.isUsingFrontFacingCamera();
+        Camera2Module module = getModule();
         FrameRenderThread effect = module.getEffect();
-        mPath = recordingPath(effect != null, frontFacing, module.isGlAvailable());
-        FrameRenderThread renderer = effect;
-        Size size = new Size(mVideoSurface.getWidth(), mVideoSurface.getHeight());
-        if (mPath == RecordingPath.MIRROR) {
-            renderer = startRecordingRenderer(size);
+        mPath = recordingPath(effect != null, module.isUsingFrontFacingCamera(),
+                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1);
+        switch (mPath) {
+            case EFFECT:
+                return effect;
+            case RECORDING_RENDERER:
+                FrameRenderThread renderer = startRecordingRenderer();
+                if (renderer == null) {
+                    mPath = RecordingPath.CAMERA;
+                }
+                return renderer;
+            case CAMERA:
+            default:
+                return null;
         }
+    }
+
+    /**
+     * Hands the recorder to the renderer that draws it, if one does, and tells the module whether
+     * the file is mirrored.
+     *
+     * <p>An effect's renderer draws it so that a filter reaches the video as well as the preview
+     * and the photograph. A front recording or a time-lapse with no effect gets a renderer of its
+     * own. Either way the frame is drawn as the camera would have written it, in the sensor's
+     * orientation, because the file is already tagged with the turn that shows it upright; the
+     * mirror is then taken across the frame as it is shown.</p>
+     */
+    @MainThread
+    private void attachRecorderToRenderer(@Nullable FrameRenderThread renderer) {
+        Camera2Module module = getModule();
+        boolean frontFacing = module.isUsingFrontFacingCamera();
         if (renderer == null) {
-            mPath = RecordingPath.CAMERA;
             module.setRecordingMirrored(false);
             return;
+        }
+        Size size = new Size(mVideoSurface.getWidth(), mVideoSurface.getHeight());
+        SurfaceTexture input = renderer.getInputSurfaceTexture();
+        if (mPath == RecordingPath.RECORDING_RENDERER && input != null) {
+            // The camera writes this renderer frames at the recording's size, not the preview's.
+            renderer.setInputBufferSize(size);
+            mRecordingInput = new Surface(input);
         }
         int orientation = mVideoSurface.mOrientationHint;
         // An HDR recording through the effect is drawn the camera's HLG as it is.
@@ -619,31 +697,39 @@ class VideoSession extends PictureSession {
                 (surfaceTextureMatrix, into) -> System.arraycopy(
                         GlMath.recordingMatrix(surfaceTextureMatrix, orientation, frontFacing),
                         0, into, 0, into.length),
-                orientation, frontFacing, hlg ? HdrEglSurface.HLG : HdrEglSurface.NONE);
+                orientation, frontFacing, hlg ? HdrEglSurface.HLG : HdrEglSurface.NONE,
+                mVideoSurface.mTimeLapse);
         module.setRecordingMirrored(frontFacing);
     }
 
     /**
-     * Starts the renderer a recording has to itself, with an input at the recording's size.
+     * Starts the renderer a recording has to itself.
      *
      * @return the renderer, or null when GL will not run here
      */
     @MainThread
     @Nullable
-    private FrameRenderThread startRecordingRenderer(@NonNull Size size) {
+    private FrameRenderThread startRecordingRenderer() {
         FrameRenderThread renderer = getModule().startRecordingRenderer();
         if (renderer == null) {
             return null;
         }
-        SurfaceTexture input = renderer.getInputSurfaceTexture();
-        if (input == null) {
+        if (renderer.getInputSurfaceTexture() == null) {
             renderer.stop();
             return null;
         }
-        renderer.setInputBufferSize(size);
-        mRecordingInput = new Surface(input);
         mRecordingRenderer = renderer;
         return renderer;
+    }
+
+    /** Stops the renderer this recording has to itself, if it has one. */
+    @MainThread
+    private void stopRecordingRenderer() {
+        FrameRenderThread renderer = mRecordingRenderer;
+        mRecordingRenderer = null;
+        if (renderer != null) {
+            renderer.stop();
+        }
     }
 
     public File getFile() {
@@ -654,8 +740,24 @@ class VideoSession extends PictureSession {
         return mVideoSurface.isRecording();
     }
 
-    /** Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder. */
-    @VisibleForTesting
+    /** Pauses the recorder. One that has not started yet starts paused. */
+    @RequiresApi(24)
+    @MainThread
+    void pauseRecording() {
+        mVideoSurface.pauseRecording();
+    }
+
+    /** Carries a paused recorder on into the same file. */
+    @RequiresApi(24)
+    @MainThread
+    void resumeRecording() {
+        mVideoSurface.resumeRecording();
+    }
+
+    /**
+     * Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder,
+     * which is known once the recorder is built.
+     */
     boolean recordsThroughHlgRecorder() {
         return mVideoSurface.mHlgRecorder != null;
     }
@@ -816,14 +918,54 @@ class VideoSession extends PictureSession {
         /** Whether the recording is HDR: HLG, encoded as HEVC Main 10. */
         private boolean mHdr;
         /**
+         * The steady frame rate the recording was set up at, which its requests hold the camera
+         * to, or 0 for the camera's own.
+         */
+        private int mFrameRate;
+        /**
          * The recorder's input, kept once asked for. The recorder hands out a new Surface object
          * each time, and the session tells its outputs apart by the object it was given.
          */
         @Nullable
         private Surface mRecorderSurface;
 
+        /** Why the recorder could not be prepared, or null if it was, or has not been tried. */
+        @Nullable
+        private Exception mInitError;
+
         /** Whether the recording has been stopped, so a second stop does not report it again. */
         private boolean mStopped;
+        /**
+         * How many times faster than it happened this recording plays, where 1 records normally.
+         * Read once, so a change made while recording waits for the next one.
+         */
+        private final int mTimeLapseSpeed;
+
+        /**
+         * Whether the camera writes straight into the recorder, which then keeps a time-lapse's
+         * frames itself. Set before {@link #initialize}.
+         */
+        private boolean mWrittenByCamera;
+
+        /**
+         * Which frames the renderer drawing this recording keeps, for a time-lapse a renderer
+         * draws. Started once the recorder has, since frames before then would be lost.
+         */
+        @Nullable
+        private TimeLapse mTimeLapse;
+
+        /**
+         * The maximum duration, in milliseconds of video, where this session ends the recording
+         * at it instead of the recorder; 0 where the recorder does, or there is none.
+         */
+        private long mSessionDurationLimitMillis;
+
+        /** Ends a recording whose maximum duration this session keeps, once it is reached. */
+        private final Runnable mSessionDurationLimitReached = () -> {
+            Log.w(TAG, "Max duration for recording reached");
+            finishLimitedRecording();
+        };
+
         /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
          * renderer drawing into the recorder mirrors across.
@@ -851,6 +993,8 @@ class VideoSession extends PictureSession {
             super(cameraView);
             mFile = file;
             mPreviewSurface = previewSurface;
+            // The module refuses a recording that asks for both, so slow motion is never sped up.
+            mTimeLapseSpeed = highSpeed == null ? cameraView.getTimeLapseSpeed() : 1;
             mHighSpeed = highSpeed;
         }
 
@@ -861,8 +1005,10 @@ class VideoSession extends PictureSession {
             super.initialize(mHighSpeed != null ? mHighSpeed.mSize
                     : chooseSize(getSizes(map), mPreviewSurface.mSize));
 
-            // A constrained high-speed session names no dynamic range, so slow motion is SDR.
-            mHdr = mHighSpeed == null && mCameraView.recordsHdr();
+            // A time-lapse records in SDR: its schedule of kept frames is proven only with the
+            // profile's own encoder, not with HEVC Main 10. A constrained high-speed session names
+            // no dynamic range, so slow motion is SDR too.
+            mHdr = mTimeLapseSpeed <= 1 && mHighSpeed == null && mCameraView.recordsHdr();
             if (mHdr && Build.VERSION.SDK_INT >= 34 && mCameraView.getEffect() != null) {
                 // Drawn through GL, which MediaRecorder would write as BT.601: see HlgRecorder.
                 initializeHlgRecorder();
@@ -870,27 +1016,60 @@ class VideoSession extends PictureSession {
             }
             try {
                 mRecorderSurface = null;
+                boolean timeLapse = mTimeLapseSpeed > 1;
+                // A time-lapse keeps its profile's frame rate, which its capture rate is worked
+                // out from; the codec asked for applies to it as to any other recording.
+                mFrameRate = mHighSpeed == null && !timeLapse ? steadyFrameRate() : 0;
+                CameraView.VideoCodec codec = videoCodec();
+                long maxDuration = mCameraView.getMaxVideoDuration();
+                mSessionDurationLimitMillis = sessionDurationLimitMillis(
+                        mTimeLapseSpeed, maxDuration, Build.VERSION.SDK_INT);
                 mMediaRecorder = new MediaRecorder();
-                if (mHighSpeed == null) {
+                // Sound the app asked for more of than MediaRecorder gives is recorded apart from
+                // the picture, which MediaRecorder then records alone. A time-lapse or slow
+                // motion records none.
+                boolean sound = !timeLapse && mHighSpeed == null
+                        && !mCameraView.recordsOwnSound();
+                if (sound) {
                     // CAMCORDER rather than MIC: on a phone with several microphones it selects
                     // the one facing the same way as the camera, and it applies the camcorder
                     // tuning instead of the voice-call tuning. The voice tuning is automatic gain
                     // control and noise suppression built for speech, which audibly pumps on
                     // music and on room ambience - exactly the material a camera records.
                     mMediaRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        chooseInput(mMediaRecorder, mCameraView.getAudioInput());
+                    }
                 }
                 mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 int intCameraId = getIntCameraId();
                 CamcorderProfile profile = chooseProfile(intCameraId, getQuality());
                 if (mHighSpeed != null) {
-                    setUpSlowMotion(profile, mHighSpeed);
+                    setUpSlowMotion(profile, mHighSpeed, codec);
+                } else if (timeLapse) {
+                    TimeLapse.setUpRecorder(mMediaRecorder, profile,
+                            mWrittenByCamera ? mTimeLapseSpeed : 1,
+                            codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                                    : VideoFormats.mediaRecorderEncoder(codec));
+                    mTimeLapse = mWrittenByCamera
+                            ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate,
+                                    mSessionDurationLimitMillis);
                 } else if (mHdr) {
-                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level());
-                } else {
+                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level(),
+                            mFrameRate, sound);
+                } else if (codec != CameraView.VideoCodec.AUTO || mFrameRate > 0) {
+                    VideoFormats.setProfile(mMediaRecorder, profile,
+                            codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                                    : VideoFormats.mediaRecorderEncoder(codec), mFrameRate, sound);
+                } else if (sound) {
                     mMediaRecorder.setProfile(profile);
+                } else {
+                    setVideoProfile(mMediaRecorder, profile);
                 }
                 mMediaRecorder.setOutputFile(mFile.getAbsolutePath());
-                mMediaRecorder.setMaxDuration((int) mCameraView.getMaxVideoDuration());
+                if (mSessionDurationLimitMillis == 0) {
+                    mMediaRecorder.setMaxDuration((int) maxDuration);
+                }
                 mMediaRecorder.setMaxFileSize(mCameraView.getMaxVideoSize());
                 mMediaRecorder.setOnInfoListener((mr, what, extra) -> {
                     switch (what) {
@@ -909,12 +1088,11 @@ class VideoSession extends PictureSession {
                 // above is chosen separately, from what the camera supports at this quality and
                 // at the preview's aspect ratio, so the two routinely disagree. Left alone, a
                 // smaller frame is written at a wastefully high rate and a larger one is starved.
-                mMediaRecorder.setVideoEncodingBitRate(scaleBitRate(
-                        profile.videoBitRate, profile.videoFrameWidth, profile.videoFrameHeight,
-                        getWidth(), getHeight()));
+                mMediaRecorder.setVideoEncodingBitRate(videoBitRate(profile,
+                        mHdr ? CameraView.VideoCodec.HEVC : codec));
                 // setProfile set the audio rate from the profile too, and it falls short in the
                 // same way.
-                int audioBitRate = mHighSpeed != null ? 0 : audioBitRateFor(
+                int audioBitRate = !sound ? 0 : audioBitRateFor(
                         profile, highestProfile(intCameraId), getWidth(), getHeight());
                 if (audioBitRate > 0) {
                     mMediaRecorder.setAudioEncodingBitRate(audioBitRate);
@@ -929,9 +1107,32 @@ class VideoSession extends PictureSession {
 
                 mMediaRecorder.prepare();
                 mIsInitialized = true;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // A RuntimeException as well: setAudioSource throws one without the microphone.
                 Log.e(TAG, "Failed to initialize", e);
+                mInitError = e;
             }
+        }
+
+        /**
+         * The maximum duration, in milliseconds of video, at which this session ends a recording
+         * itself rather than telling the recorder, or 0 to tell the recorder.
+         *
+         * <p>A time-lapse on Android 8 to 11. There, a surface recording that reaches its limit
+         * can crash mediaserver: the recorder stops its encoder, and the stop() that has to follow
+         * to finish the file hands that encoder a stop time, dereferencing it if it has already
+         * drained and been released. A time-lapse's frames come too far apart to keep the encoder
+         * busy, so it has drained by then every time.</p>
+         *
+         * @param maxDurationMillis the recording's maximum duration, 0 or less for none
+         */
+        @VisibleForTesting
+        static long sessionDurationLimitMillis(int timeLapseSpeed, long maxDurationMillis,
+                int sdkInt) {
+            if (timeLapseSpeed <= 1 || sdkInt < 26 || sdkInt >= 31) {
+                return 0;
+            }
+            return Math.max(maxDurationMillis, 0);
         }
 
         /**
@@ -945,9 +1146,10 @@ class VideoSession extends PictureSession {
          * the caller for its size.</p>
          */
         private void setUpSlowMotion(@NonNull CamcorderProfile profile,
-                @NonNull HighSpeed highSpeed) {
+                @NonNull HighSpeed highSpeed, @NonNull CameraView.VideoCodec codec) {
             mMediaRecorder.setOutputFormat(profile.fileFormat);
-            mMediaRecorder.setVideoEncoder(profile.videoCodec);
+            mMediaRecorder.setVideoEncoder(codec == CameraView.VideoCodec.AUTO
+                    ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec));
             mMediaRecorder.setVideoFrameRate(SlowMotion.PLAYBACK_FRAME_RATE);
             mMediaRecorder.setCaptureRate(highSpeed.getFrameRate());
         }
@@ -965,14 +1167,16 @@ class VideoSession extends PictureSession {
             int audioBitRate = audioBitRateFor(
                     profile, highestProfile(intCameraId), getWidth(), getHeight());
             mOrientationHint = mCameraView.getRelativeCameraOrientation();
+            mFrameRate = steadyFrameRate();
             HlgRecorder.Settings settings = new HlgRecorder.Settings(
-                    new Size(getWidth(), getHeight()), profile.videoFrameRate,
-                    scaleBitRate(profile.videoBitRate, profile.videoFrameWidth,
-                            profile.videoFrameHeight, getWidth(), getHeight()),
+                    new Size(getWidth(), getHeight()),
+                    mFrameRate > 0 ? mFrameRate : profile.videoFrameRate,
+                    videoBitRate(profile, CameraView.VideoCodec.HEVC),
                     Camera2Module.main10Level(), profile.audioSampleRate, profile.audioChannels,
                     audioBitRate > 0 ? audioBitRate : profile.audioBitRate, mOrientationHint,
                     getLocation(), mCameraView.getMaxVideoDuration(),
                     mCameraView.getMaxVideoSize());
+            settings.log = mCameraView.recordsLog();
             HlgRecorder recorder = new HlgRecorder(mFile, settings, new HlgRecorder.Listener() {
                 @Override
                 public void onLimitReached() {
@@ -993,6 +1197,7 @@ class VideoSession extends PictureSession {
                 return;
             }
             try {
+                recorder.setSound(mCameraView.newSoundProcessor(), mCameraView.getAudioInput());
                 recorder.prepare();
                 mHlgRecorder = recorder;
                 mRecorderSurface = recorder.getSurface();
@@ -1003,15 +1208,48 @@ class VideoSession extends PictureSession {
         }
 
         /**
+         * Sets up a recorder the way {@link MediaRecorder#setProfile} would for the picture
+         * alone, for a recording whose sound is recorded apart from it: setProfile sets the sound
+         * up too, which MediaRecorder refuses without a sound source.
+         */
+        @VisibleForTesting
+        static void setVideoProfile(@NonNull MediaRecorder recorder,
+                @NonNull CamcorderProfile profile) {
+            recorder.setOutputFormat(profile.fileFormat);
+            recorder.setVideoFrameRate(profile.videoFrameRate);
+            recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            recorder.setVideoEncodingBitRate(profile.videoBitRate);
+            recorder.setVideoEncoder(profile.videoCodec);
+        }
+
+        /** Records from the sound input the app chose, if it chose one. */
+        @RequiresApi(28)
+        private static void chooseInput(@NonNull MediaRecorder recorder,
+                @Nullable AudioDeviceInfo input) {
+            if (input != null && !recorder.setPreferredDevice(input)) {
+                Log.w(TAG, "The audio input " + input.getProductName() + " was refused");
+            }
+        }
+
+        /**
          * Sets up a recorder the way {@link MediaRecorder#setProfile} would, except that the
          * video is HEVC Main 10. The camera's 10-bit HLG frames then reach the file as HLG; a
          * profile's own encoder is 8-bit, and setProfile allows no other encoder after it.
          */
         @VisibleForTesting
         static void setHdrProfile(@NonNull MediaRecorder recorder,
-                @NonNull CamcorderProfile profile, int level) {
+                @NonNull CamcorderProfile profile, int level, int frameRate) {
+            setHdrProfile(recorder, profile, level, frameRate, true);
+        }
+
+        /**
+         * {@link #setHdrProfile(MediaRecorder, CamcorderProfile, int, int)}, with the profile's
+         * sound when {@code sound}, or the picture alone.
+         */
+        static void setHdrProfile(@NonNull MediaRecorder recorder,
+                @NonNull CamcorderProfile profile, int level, int frameRate, boolean sound) {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            recorder.setVideoFrameRate(profile.videoFrameRate);
+            recorder.setVideoFrameRate(frameRate > 0 ? frameRate : profile.videoFrameRate);
             recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
             recorder.setVideoEncodingBitRate(profile.videoBitRate);
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
@@ -1019,10 +1257,61 @@ class VideoSession extends PictureSession {
                 recorder.setVideoEncodingProfileLevel(
                         MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, level);
             }
+            if (!sound) {
+                return;
+            }
             recorder.setAudioEncodingBitRate(profile.audioBitRate);
             recorder.setAudioChannels(profile.audioChannels);
             recorder.setAudioSamplingRate(profile.audioSampleRate);
             recorder.setAudioEncoder(profile.audioCodec);
+        }
+
+        /**
+         * The steady frame rate asked for, where the camera holds that rate, or 0 for the
+         * camera's own.
+         */
+        private int steadyFrameRate() {
+            int asked = mCameraView.getVideoFrameRate();
+            if (asked > 0 && !mCameraView.getSupportedVideoFrameRates().contains(asked)) {
+                Log.w(TAG, "This camera doesn't hold " + asked + " frames a second; recording"
+                        + " at its own");
+                return 0;
+            }
+            return asked;
+        }
+
+        /** The codec asked for, where this device has an encoder for it, or AUTO. */
+        @NonNull
+        private CameraView.VideoCodec videoCodec() {
+            CameraView.VideoCodec asked = mCameraView.getVideoCodec();
+            if (!mCameraView.getSupportedVideoCodecs().contains(asked)) {
+                Log.w(TAG, "No encoder for " + asked + "; recording with the camera's own");
+                return CameraView.VideoCodec.AUTO;
+            }
+            return asked;
+        }
+
+        /**
+         * The bit rate to record at: the one asked for, held to the encoder's range, or else the
+         * profile's, scaled to the size chosen and the frame rate held.
+         */
+        private int videoBitRate(@NonNull CamcorderProfile profile,
+                @NonNull CameraView.VideoCodec codec) {
+            int asked = VideoFormats.clampBitRate(codec, mCameraView.getVideoBitRate());
+            if (asked > 0) {
+                return asked;
+            }
+            int scaled = scaleBitRate(profile.videoBitRate, profile.videoFrameWidth,
+                    profile.videoFrameHeight, getWidth(), getHeight());
+            return mFrameRate > 0 && profile.videoFrameRate > 0
+                    ? (int) Math.min(Integer.MAX_VALUE,
+                            (long) scaled * mFrameRate / profile.videoFrameRate)
+                    : scaled;
+        }
+
+        /** The steady frame rate the recording was set up at, or 0 for the camera's own. */
+        int getFrameRate() {
+            return mFrameRate;
         }
 
         @Override
@@ -1047,13 +1336,62 @@ class VideoSession extends PictureSession {
                 mCameraView.onRecordingStarting();
                 startRecorder();
                 mIsRecordingVideo = true;
+                if (mTimeLapse != null) {
+                    mTimeLapse.start();
+                }
+                if (mSessionDurationLimitMillis > 0) {
+                    // How long it takes to record that much of a time-lapse. A renderer's
+                    // time-lapse keeps no frame past the limit, so a late stop adds none.
+                    mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
+                            mSessionDurationLimitMillis * mTimeLapseSpeed);
+                }
+                // Paused before the first frame reached the recorder, or before this recorder
+                // was built again for the same file. An HlgRecorder has no pause, so the module
+                // refuses one for a recording it writes.
+                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()
+                        && mMediaRecorder != null) {
+                    long pausedNs = SystemClock.elapsedRealtimeNanos();
+                    mMediaRecorder.pause();
+                    mCameraView.onRecorderPaused(pausedNs);
+                }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
             } catch (RuntimeException e) {
                 // MediaRecorder can crash with 'start failed.'
                 Log.e(TAG, "Let me guess. 'start failed.'?", e);
-                onVideoFailed();
+                onVideoFailed(mCameraView.recordingError("Could not start the recorder", mFile, e));
+            }
+        }
+
+        /** Pauses the recorder once started; {@link #startRecording} pauses one that is not. */
+        @RequiresApi(24)
+        void pauseRecording() {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
+                return;
+            }
+            try {
+                long pausedNs = SystemClock.elapsedRealtimeNanos();
+                mMediaRecorder.pause();
+                mCameraView.onRecorderPaused(pausedNs);
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to pause the recording", e);
+            }
+        }
+
+        /** Carries a paused recorder on into the same file. */
+        @RequiresApi(24)
+        void resumeRecording() {
+            if (!mIsRecordingVideo || mMediaRecorder == null) {
+                return;
+            }
+            try {
+                long resumedNs = SystemClock.elapsedRealtimeNanos();
+                mMediaRecorder.resume();
+                mCameraView.onRecorderResumed(resumedNs,
+                        ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS);
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to resume the recording", e);
             }
         }
 
@@ -1103,6 +1441,7 @@ class VideoSession extends PictureSession {
         }
 
         void stopRecording() {
+            mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
             if (mStopped) {
                 return;
             }
@@ -1110,13 +1449,19 @@ class VideoSession extends PictureSession {
             if (mAwaitingRecording) {
                 mAwaitingRecording = false;
                 if (DEBUG) Log.d(TAG, "Cancelled recording before it started");
-                onVideoFailed();
+                onVideoFailed(new CameraError.Cancelled(
+                        "The recording was stopped before it started"));
                 return;
             }
             if (mIsRecordingVideo) {
                 mIsRecordingVideo = false;
                 boolean stopped = false;
                 try {
+                    // A time-lapse is not told to finish first, as CameraX's is. MediaRecorder
+                    // takes the moment it stops at inside stop(), so a frame stamped now could
+                    // land just before it and be kept, a gap of the whole recording's length.
+                    // Its frames all stamped behind that moment, it waits a short timeout
+                    // instead, and keeps the frames that arrive meanwhile on the schedule.
                     stopRecorder();
                     stopped = true;
                     mCameraView.onRecordingStopped();
@@ -1131,15 +1476,17 @@ class VideoSession extends PictureSession {
                         // The recording has ended all the same, so its tone still plays.
                         mCameraView.onRecordingStopped();
                     }
-                    onVideoFailed();
+                    onVideoFailed(CameraErrors.writeFailed(
+                            "Could not finish the recording", mFile, e));
                 }
             } else {
-                onVideoFailed();
+                onVideoFailed(new CameraError.Unknown("The recording never started"));
             }
         }
 
         @Override
         void close() {
+            mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
             mRecorderSurface = null;
             if (mMediaRecorder != null) {
                 mMediaRecorder.release();

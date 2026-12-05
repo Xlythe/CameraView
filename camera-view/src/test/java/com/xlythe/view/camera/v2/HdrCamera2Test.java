@@ -352,7 +352,7 @@ public class HdrCamera2Test {
         recorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
         recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         VideoSession.VideoSurface.setHdrProfile(recorder, profile,
-                MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+                MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51, 0);
         ShadowMediaRecorder shadow = Shadows.shadowOf(recorder);
         assertEquals(MediaRecorder.VideoEncoder.HEVC, shadow.getVideoEncoder());
         assertEquals(profile.videoFrameRate, shadow.getVideoFrameRate());

@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -62,8 +63,8 @@ public class CameraViewTest {
     @Test
     public void programmaticConstructionCreatesPreviewViews() {
         // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown,
-        // and the focus reticle over them.
-        assertEquals(7, cameraView.getChildCount());
+        // the exposure tools, focus peaking, and the focus reticle over them.
+        assertEquals(9, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
     }
 
@@ -96,6 +97,19 @@ public class CameraViewTest {
 
         cameraView.setPinchToZoomEnabled(false);
         assertFalse(cameraView.isPinchToZoomEnabled());
+    }
+
+    /** A time-lapse speed is kept for the next recording; 1 is normal, and below that is not. */
+    @Test
+    public void theTimeLapseSpeedRoundTrips() {
+        assertEquals("recordings play at the speed they happened", 1,
+                cameraView.getTimeLapseSpeed());
+
+        cameraView.setTimeLapseSpeed(120);
+
+        assertEquals(120, cameraView.getTimeLapseSpeed());
+        assertThrows(IllegalArgumentException.class, () -> cameraView.setTimeLapseSpeed(0));
+        assertEquals("a refused speed changes nothing", 120, cameraView.getTimeLapseSpeed());
     }
 
     @Test

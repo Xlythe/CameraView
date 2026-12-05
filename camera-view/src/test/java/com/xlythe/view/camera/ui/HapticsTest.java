@@ -14,7 +14,10 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
-/** The one haptic: a confirmation where the system has one, through the view's own feedback. */
+/**
+ * The library's haptics, each through the view's own feedback: a confirmation where the system has
+ * one for something found, a light tick for a detent, and a long press for a hold.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
 public class HapticsTest {
@@ -39,6 +42,16 @@ public class HapticsTest {
 
         assertEquals(HapticFeedbackConstants.CLOCK_TICK, Haptics.detentFeedback());
         assertEquals(HapticFeedbackConstants.CLOCK_TICK,
+                shadowOf(view).lastHapticFeedbackPerformed());
+    }
+
+    @Test
+    public void aHoldFeelsLikeALongPress() {
+        View view = new View(ApplicationProvider.getApplicationContext());
+
+        Haptics.held(view);
+
+        assertEquals(HapticFeedbackConstants.LONG_PRESS,
                 shadowOf(view).lastHapticFeedbackPerformed());
     }
 }

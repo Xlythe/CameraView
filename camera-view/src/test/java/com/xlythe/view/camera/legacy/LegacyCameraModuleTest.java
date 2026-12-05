@@ -3,8 +3,11 @@ package com.xlythe.view.camera.legacy;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.Matrix;
@@ -12,6 +15,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.os.Looper;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -27,14 +31,18 @@ import org.junit.runner.RunWith;
 import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
@@ -53,8 +61,16 @@ public class LegacyCameraModuleTest {
     private static class TestCameraView extends CameraView {
         private final SurfaceTexture mSurfaceTexture = new SurfaceTexture(0);
 
+        /** The rotation the device's screen is held at, as the module reads it. */
+        int displayRotation;
+
         TestCameraView(Context context) {
             super(context);
+        }
+
+        @Override
+        protected int getDisplayRotation() {
+            return displayRotation;
         }
 
         @Override
@@ -90,6 +106,29 @@ public class LegacyCameraModuleTest {
         info.facing = facing;
         info.orientation = orientation;
         ShadowCamera.addCameraInfo(id, info);
+    }
+
+    /**
+     * Turned a half turn while previewing, which changes no layout, the old API turns its
+     * preview by its display orientation, with the camera it has open.
+     */
+    @Test
+    public void turningTheDeviceTurnsThePreviewWithoutReopening() {
+        cameraView.displayRotation = 90;
+        module.open();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertEquals("the back camera, mounted at 90, held at 90",
+                0, Shadows.shadowOf(camera).getDisplayOrientation());
+
+        // Robolectric's camera writes each display orientation into the camera's own info, as if
+        // it were the sensor's; put the sensor back as a real camera never changes it.
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        cameraView.displayRotation = 270;
+        module.onDeviceTurned();
+
+        assertSame("the same camera, never reopened", camera,
+                ReflectionHelpers.getField(module, "mCamera"));
+        assertEquals(180, Shadows.shadowOf(camera).getDisplayOrientation());
     }
 
     @Test
@@ -304,12 +343,22 @@ public class LegacyCameraModuleTest {
         for (float[] tap : new float[][] {{100, 300}, {800, 400}, {300, 1700}, {900, 1900}}) {
             float[] driver = tap.clone();
             viewToDriver.mapPoints(driver);
-            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas, 0.1f);
+            Rect area = TransformMath.meteringArea(tap[0], tap[1], width, height, areas,
+                    module.isUsingFrontFacingCamera(), 0.1f);
             assertEquals("across, for a tap at " + Arrays.toString(tap), driver[0],
                     area.centerX(), 20);
             assertEquals("down, for a tap at " + Arrays.toString(tap), driver[1],
                     area.centerY(), 20);
         }
+    }
+
+    /** Taps are placed on the preview frame, which this API's areas span. */
+    @Test
+    public void tapsArePlacedOnThePreviewFrame() throws Exception {
+        module.open();
+        Camera.Size size = openCamera().getParameters().getPreviewSize();
+
+        assertEquals(new RectF(0, 0, size.width, size.height), module.getAreaFrame());
     }
 
     /** The back camera, which isn't mirrored, maps taps by the same turn as its preview. */
@@ -347,8 +396,35 @@ public class LegacyCameraModuleTest {
     }
 
     /**
-     * Holding exposure for a sweep reaches the camera's parameters, for whichever of the two
-     * locks the camera has, and so does letting go.
+     * The presets are the camera's own, a chosen one reaches its parameters by this API's name, one
+     * it lacks leaves it on auto, and no colour temperature is offered.
+     */
+    @Test
+    public void whiteBalancePresetsReachTheCamera() throws Exception {
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO), module.getSupportedWhiteBalances());
+        module.open();
+        Camera.Parameters parameters = openCamera().getParameters();
+        parameters.set("whitebalance-values", "auto,incandescent,daylight");
+        parameters.set("whitebalance", "auto");
+        assertEquals(EnumSet.of(CameraView.WhiteBalance.AUTO, CameraView.WhiteBalance.DAYLIGHT,
+                CameraView.WhiteBalance.TUNGSTEN), module.getSupportedWhiteBalances());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+        assertEquals("incandescent", openCamera().getParameters().getWhiteBalance());
+
+        module.setWhiteBalance(CameraView.WhiteBalance.SHADE);
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
+        assertEquals(CameraView.WhiteBalance.SHADE, module.getWhiteBalance());
+
+        module.setColorTemperature(3000);
+        assertFalse(module.isColorTemperatureSupported());
+        assertEquals(0, module.getMaxColorTemperature());
+        assertEquals("auto", openCamera().getParameters().getWhiteBalance());
+    }
+
+    /**
+     * Holding exposure for a sweep reaches the camera's parameters once a newly opened camera has
+     * had time to settle, for whichever of the two locks the camera has, and so does letting go.
      */
     @Test
     public void exposureLockReachesTheCamera_whereItCanHold() throws Exception {
@@ -361,6 +437,10 @@ public class LegacyCameraModuleTest {
         ShadowLog.reset();
         module.setExposureLocked(true);
         assertTrue(module.isExposureLocked());
+        assertFalse("not held before the camera has settled",
+                openCamera().getParameters().getAutoExposureLock());
+        shadowOf(Looper.getMainLooper())
+                .idleFor(Duration.ofMillis(LegacyCameraModule.SETTLE_MILLIS));
         assertTrue(openCamera().getParameters().getAutoExposureLock());
         boolean said = false;
         for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
@@ -462,6 +542,33 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isLowLightBoostEnabled());
     }
 
+    /**
+     * The old API offers no stabilization mode beyond OFF and no processing level beyond AUTO,
+     * and refuses the others while open, as the other backends refuse what a camera lacks.
+     */
+    @Test
+    public void onlyOffAndAutoAreOfferedAndTheRestRefusedWhileOpen() {
+        assertEquals(EnumSet.of(CameraView.StabilizationMode.OFF),
+                module.getSupportedStabilizationModes());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedNoiseReductions());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedSharpenings());
+        module.open();
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        module.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        module.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        assertFalse(module.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getSharpening());
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OFF);
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+    }
+
     /** A picture's Exif reports the index the camera took, times its step. */
     @Test
     public void aPictureRecordsTheExposureBias() throws Exception {
@@ -500,6 +607,56 @@ public class LegacyCameraModuleTest {
         assertEquals(1, requested.size());
         assertTrue("somewhere on the view: " + requested.get(0),
                 requested.get(0).centerX() > 0 && requested.get(0).centerX() < 1080);
+    }
+
+    /**
+     * A camera that can't focus, as a fixed-focus front camera can't, still meters where it is
+     * asked. No autofocus runs, and no focus request is reported, since nothing will answer it.
+     */
+    @Test
+    public void aCameraThatCannotFocusStillMetersWhereItIsAsked() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(1);
+        camera.setParameters(parameters);
+        assertFalse(module.isFocusSupported());
+        List<RectF> requested = new ArrayList<>();
+        cameraView.setFocusListener(new CameraView.FocusListener() {
+            @Override public void onFocusRequested(RectF area) { requested.add(area); }
+            @Override public void onFocusCompleted(RectF area, boolean locked) {}
+        });
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        List<Camera.Area> metered = camera.getParameters().getMeteringAreas();
+        assertNotNull("the area reaches the camera", metered);
+        assertEquals(new Rect(-600, 200, -200, 600), metered.get(0).rect);
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse("nothing to focus", shadowCamera.hasRequestedAutoFocus());
+        assertTrue("no focus is announced that nothing will answer", requested.isEmpty());
+    }
+
+    /** A camera that can neither focus nor meter an area is asked for neither. */
+    @Test
+    public void aCameraThatCanNeitherFocusNorMeterIsAskedNothing() throws Exception {
+        module.open();
+        Camera camera = openCamera();
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.setSupportedFocusModes(Camera.Parameters.FOCUS_MODE_FIXED);
+        shadow.setMaxNumFocusAreas(0);
+        shadow.setMaxNumMeteringAreas(0);
+        camera.setParameters(parameters);
+
+        module.focus(new Rect(-100, -100, 100, 100), new Rect(-600, 200, -200, 600));
+
+        assertNull(camera.getParameters().getMeteringAreas());
+        ShadowCamera shadowCamera = Shadow.extract(camera);
+        assertFalse(shadowCamera.hasRequestedAutoFocus());
     }
 
     /** A camera that was never opened cannot focus, and says so rather than guessing. */

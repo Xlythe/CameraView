@@ -87,6 +87,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * copy. The four most recent copies are kept. The same is done for any other format that cannot
  * be decoded in pieces.</p>
  *
+ * <p>A DNG whose raw is tiled JPEG XL, where the app includes the JPEG XL add-on, is the
+ * exception: its raw develops a tile at a time as it is panned and zoomed, and only an overview of
+ * at most 8 MP is decoded whole and cached.</p>
+ *
  * <p>Devices before Android 7.0 cannot decode DNG at all, and call
  * {@link ImageLoadListener#onImageFailed()} for one.</p>
  */
@@ -192,6 +196,19 @@ public class LargeImageView extends View {
     @Nullable
     private ImageLoadListener mListener;
 
+    /** Told each time the picture is drawn somewhere new, or null. */
+    @Nullable
+    private Runnable mOnPictureMoved;
+
+    /** Where the upright picture was last drawn: its pixels to this view's. */
+    private final Matrix mShownMatrix = new Matrix();
+
+    /** Whether the picture has been drawn since it opened, so the matrix above means something. */
+    private boolean mShown;
+
+    /** The shown matrix's values, read on each draw without allocating. */
+    private final float[] mShownValues = new float[9];
+
     /** The picture asked for, kept while detached so it can be shown again on return. */
     @Nullable
     private ImageLocation mLocation;
@@ -288,6 +305,26 @@ public class LargeImageView extends View {
     @MainThread
     public void setImageLoadListener(@Nullable ImageLoadListener listener) {
         mListener = listener;
+    }
+
+    /** Told whenever the picture is drawn somewhere new: zoomed, panned or first shown. */
+    @MainThread
+    void setOnPictureMovedListener(@Nullable Runnable listener) {
+        mOnPictureMoved = listener;
+    }
+
+    /**
+     * Where the upright picture is drawn, from its pixels to this view's, into a matrix.
+     *
+     * @return false, leaving the matrix alone, before the picture has been drawn
+     */
+    @MainThread
+    boolean getPictureToView(@NonNull Matrix out) {
+        if (!mShown) {
+            return false;
+        }
+        out.set(mShownMatrix);
+        return true;
     }
 
     @MainThread
@@ -702,6 +739,7 @@ public class LargeImageView extends View {
     private void release() {
         mGeneration++;
         mOpening = false;
+        mShown = false;
         for (Request request : mRequests.values()) {
             if (request.state.compareAndSet(REQUEST_PENDING, REQUEST_CANCELLED)) {
                 mReservedPixels -= request.expectedPixels;
@@ -749,6 +787,7 @@ public class LargeImageView extends View {
             return;
         }
         RegionSource source = opened.source;
+        notifyIfMoved();
         mDrawOrder.clear();
         mDrawOrder.addAll(mTiles.values());
         // Coarser tiles first, so finer ones land on top of them.
@@ -779,6 +818,24 @@ public class LargeImageView extends View {
         }
         mDrawOrder.clear();
         updateTiles();
+    }
+
+    /** Tells the listener where the upright picture is drawn, if that changed. */
+    private void notifyIfMoved() {
+        float scale = mViewport.getScale();
+        float x = mViewport.getX();
+        float y = mViewport.getY();
+        mShownMatrix.getValues(mShownValues);
+        if (mShown && mShownValues[Matrix.MSCALE_X] == scale
+                && mShownValues[Matrix.MTRANS_X] == x && mShownValues[Matrix.MTRANS_Y] == y) {
+            return;
+        }
+        mShownMatrix.setScale(scale, scale);
+        mShownMatrix.postTranslate(x, y);
+        mShown = true;
+        if (mOnPictureMoved != null) {
+            mOnPictureMoved.run();
+        }
     }
 
     /**
