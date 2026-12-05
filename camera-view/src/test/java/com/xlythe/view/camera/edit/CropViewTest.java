@@ -1,23 +1,31 @@
 package com.xlythe.view.camera.edit;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
 import com.xlythe.view.camera.gl.ColorMatrix;
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.Motion;
+import com.xlythe.view.camera.ui.Scrim;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,7 +33,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.util.ReflectionHelpers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -37,12 +47,21 @@ public class CropViewTest {
     private CropView view;
     private final List<PictureEdits> changes = new ArrayList<>();
 
+    /** A page photographed at an angle, as fractions of the 800x400 picture. */
+    private static final float[] PAGE = {0.18f, 0.12f, 0.80f, 0.20f, 0.86f, 0.90f, 0.12f, 0.82f};
+
     @Before
     public void setUp() {
+        setDurationScale(1f);
         view = new CropView(RuntimeEnvironment.getApplication());
         view.layout(0, 0, 448, 248);
         view.setPicture(Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888));
         view.setOnEditsChangedListener(changes::add);
+    }
+
+    @After
+    public void tearDown() {
+        setDurationScale(1f);
     }
 
     @Test
@@ -172,6 +191,8 @@ public class CropViewTest {
         RectF crop = view.getEdits().getCrop();
         assertNotNull(crop);
         assertEquals(63 / 1200f, crop.top, 0.002f);
+        assertEquals("a snap is a detent", Haptics.detentFeedback(),
+                shadowOf(view).lastHapticFeedbackPerformed());
         drag(224, 824, 224, 772);
         assertEquals(1 - 84 / 1200f, view.getEdits().getCrop().bottom, 0.002f);
         view.setSnappingEnabled(false);
@@ -238,6 +259,125 @@ public class CropViewTest {
         }
         view.undo();
         assertNull(view.getEdits().getPerspective());
+    }
+
+    @Test
+    public void aFoundPageIsOutlinedThenSquaredUpWithOneTick() {
+        view.setPicture(DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
+                PAGE));
+        changes.clear();
+        assertTrue(view.fitDocument());
+        assertNotNull("the edits change at once", view.getEdits().getPerspective());
+        assertEquals(1, changes.size());
+        assertTrue(view.isSettling());
+
+        // It starts on the frame: the whole picture, 400x200 from (24, 24).
+        float[] outline = view.shownOutline();
+        assertNotNull(outline);
+        float[][] frame = {{24, 24}, {424, 24}, {424, 224}, {24, 224}};
+        for (int i = 0; i < 4; i++) {
+            assertTrue("corner " + i + " on the frame", nearAny(outline[2 * i],
+                    outline[2 * i + 1], frame, 0.5f));
+        }
+        assertEquals("no tick before it lands", -1, shadowOf(view).lastHapticFeedbackPerformed());
+
+        // As it lands, it's on the page, and the phone ticks once.
+        idle(Math.round(DocumentFit.SQUARE_START_MILLIS) + 1);
+        assertEquals(Haptics.foundFeedback(), shadowOf(view).lastHapticFeedbackPerformed());
+        outline = view.shownOutline();
+        for (int i = 0; i < 4; i++) {
+            float[] page = cornerInView(PAGE, i);
+            assertEquals("on the page's corner " + i, page[0], outline[2 * i], 8);
+            assertEquals(page[1], outline[2 * i + 1], 8);
+        }
+
+        // Halfway through squaring up it draws the page inside the outline, the rest dimmed.
+        idle(450);
+        Bitmap drawn = draw();
+        assertTrue("the page shows in the middle",
+                Color.red(drawn.getPixel(224, 124)) > 200);
+        assertEquals("the scrim beyond the picture", Math.round(255 * scrimDim()),
+                Color.alpha(drawn.getPixel(4, 4)), 2);
+
+        // Squared up, it's a rectangle: the frame the view now draws.
+        idle(Math.round(DocumentFit.END_MILLIS));
+        assertFalse(view.isSettling());
+        outline = view.shownOutline();
+        assertEquals(outline[0], outline[6], 0.5f);
+        assertEquals(outline[1], outline[3], 0.5f);
+        assertEquals(outline[2], outline[4], 0.5f);
+        assertEquals(outline[5], outline[7], 0.5f);
+        // Robolectric keeps only the last tick, so it is cleared to see whether another comes.
+        ReflectionHelpers.setField(shadowOf(view), "hapticFeedbackPerformed", -1);
+        idle(2000);
+        assertEquals("only one tick", -1, shadowOf(view).lastHapticFeedbackPerformed());
+    }
+
+    @Test
+    public void withAnimationsOffAFitTicksAndShowsItsEndAtOnce() {
+        setDurationScale(0f);
+        view.setPicture(DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
+                PAGE));
+        assertTrue(view.fitDocument());
+        assertEquals(Haptics.foundFeedback(), shadowOf(view).lastHapticFeedbackPerformed());
+        assertFalse(view.isSettling());
+        assertNull(view.shownOutline());
+    }
+
+    @Test
+    public void aTouchPutsAFitAwayWithNoTick() {
+        view.setPicture(DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
+                PAGE));
+        assertTrue(view.fitDocument());
+        view.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 224, 124, 0));
+        assertFalse(view.isSettling());
+        idle(2000);
+        assertEquals(-1, shadowOf(view).lastHapticFeedbackPerformed());
+        assertNotNull("the fit itself stands", view.getEdits().getPerspective());
+    }
+
+    @Test
+    public void inPerspectiveModeTheHandlesPullOntoAFoundPage() {
+        view.setPicture(DocumentPictures.photographed(DocumentPictures.page(420, 594), 800, 400,
+                PAGE));
+        view.setPerspectiveMode(true);
+        assertTrue(view.isSettling());
+        float[] handles = view.shownHandles();
+        float[] whole = {24, 24, 424, 24, 424, 224, 24, 224};
+        for (int i = 0; i < 8; i++) {
+            assertEquals("from the picture's corners", whole[i], handles[i], 0.5f);
+        }
+
+        idle(Math.round(DocumentFit.SQUARE_START_MILLIS) + 1);
+        assertEquals(Haptics.foundFeedback(), shadowOf(view).lastHapticFeedbackPerformed());
+        idle(Motion.MORPH_MILLIS);
+        assertFalse(view.isSettling());
+        handles = view.shownHandles();
+        // The page is found to within 2% of the picture, as in
+        // aPhotographedPageIsSquaredUpInOneStep.
+        for (int i = 0; i < 4; i++) {
+            float[] page = cornerInView(PAGE, i);
+            assertEquals("onto the page's corner " + i, page[0], handles[2 * i], 8);
+            assertEquals(page[1], handles[2 * i + 1], 4);
+        }
+        float[] settled = handles.clone();
+        idle(1000);
+        assertArrayEquals("and still there", settled, view.shownHandles(), 0f);
+    }
+
+    @Test
+    public void theScrimIsTheLanguagesDim() {
+        view.setPicture(solid(800, 400, Color.WHITE));
+        drag(424, 224, 224, 124);
+        Bitmap drawn = draw();
+        assertEquals("black beyond the picture", Math.round(255 * scrimDim()),
+                Color.alpha(drawn.getPixel(4, 4)), 2);
+        assertEquals(0, Color.red(drawn.getPixel(4, 4)));
+        int outside = drawn.getPixel(400, 200);
+        assertEquals("the picture outside the frame, dimmed",
+                Math.round(255 * (1 - scrimDim())), Color.red(outside), 3);
+        assertEquals("the picture inside the frame, as it is", 255,
+                Color.red(drawn.getPixel(100, 100)));
     }
 
     @Test
@@ -372,6 +512,46 @@ public class CropViewTest {
     private static float[] cornerInView(float[] corners, int corner) {
         return new float[] {24 + corners[corner * 2] * 400, 24 + corners[corner * 2 + 1] * 200};
     }
+
+    private static boolean nearAny(float x, float y, float[][] points, float within) {
+        for (float[] point : points) {
+            if (Math.abs(point[0] - x) <= within && Math.abs(point[1] - y) <= within) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private float scrimDim() {
+        return new Scrim(RuntimeEnvironment.getApplication()).dim();
+    }
+
+    private Bitmap draw() {
+        Bitmap drawn = Bitmap.createBitmap(448, 248, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(drawn));
+        return drawn;
+    }
+
+    private static Bitmap solid(int width, int height, int color) {
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(color);
+        return bitmap;
+    }
+
+    /** Moves the clock on, running what falls due. */
+    private static void idle(long millis) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
+    }
+
+    /** Sets the animator duration scale the system's settings would, 0 turning animations off. */
+    private static void setDurationScale(float scale) {
+        try {
+            ValueAnimator.class.getMethod("setDurationScale", float.class).invoke(null, scale);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
 
     private void drag(float x0, float y0, float x1, float y1) {
         view.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, x0, y0, 0));

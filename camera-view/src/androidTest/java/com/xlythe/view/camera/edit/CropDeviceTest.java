@@ -185,7 +185,8 @@ public final class CropDeviceTest {
                 view.setPicture(photo);
                 view.setPerspectiveMode(true);
             });
-            SystemClock.sleep(800);
+            // Long enough for the handles to pull onto the page.
+            SystemClock.sleep(1600);
             assertTrue(onMain(scenario, view::hasDocument));
             screenshot(instrumentation, "crop-5-perspective-found");
             RectF whole = pictureOnScreen(view, 1600, 1200);
@@ -238,7 +239,8 @@ public final class CropDeviceTest {
             assertTrue("the page is found beneath the sticker",
                     onMain(scenario, view::hasDocument));
             assertTrue(onMain(scenario, view::fitDocument));
-            SystemClock.sleep(800);
+            // Long enough for the outline to land on the page and the page to square up.
+            SystemClock.sleep(2000);
             screenshot(instrumentation, "crop-11-squared-up-with-sticker");
             float[] under = onMain(scenario, view::getEdits).getPerspective();
             assertNotNull(under);

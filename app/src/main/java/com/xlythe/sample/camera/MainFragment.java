@@ -28,7 +28,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xlythe.fragment.camera.CameraFragment;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraReadings;
+import com.xlythe.view.camera.Bracket;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
@@ -224,6 +226,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mNatural;
 
+    /** Names the lens every stream comes from, and steps through the camera's lenses on a tap. */
+    @Nullable
+    private Button mLens;
+
     /** Shows the shape pictures and recordings are taken in, and steps it on a tap. */
     @Nullable
     private Button mAspectRatio;
@@ -294,6 +300,35 @@ public class MainFragment extends CameraFragment {
         mLock = view.findViewById(R.id.lock);
         mIso = view.findViewById(R.id.iso);
         mShutter = view.findViewById(R.id.shutter);
+        // Darker, metered and brighter, each filed in the gallery; the metered one opens in View.
+        view.findViewById(R.id.bracket).setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView == null) {
+                return;
+            }
+            v.setEnabled(false);
+            cameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+                @Override
+                public void onBracketImageSaved(@NonNull Uri uri, float step) {
+                    if (Math.abs(step) < 0.1f || mLastPicture == null) {
+                        mLastPicture = uri;
+                    }
+                }
+
+                @Override
+                public void onBracketFinished(int count) {
+                    v.setEnabled(true);
+                    if (mViewLast != null) {
+                        mViewLast.setEnabled(mLastPicture != null);
+                    }
+                    if (isAdded()) {
+                        Toast.makeText(requireContext(),
+                                getString(R.string.bracket_taken, count), Toast.LENGTH_SHORT)
+                                .show();
+                    }
+                }
+            });
+        });
         mIso.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
@@ -337,6 +372,7 @@ public class MainFragment extends CameraFragment {
         mSpeed = view.findViewById(R.id.speed);
         mStabilization = view.findViewById(R.id.stabilization);
         mNatural = view.findViewById(R.id.natural);
+        mLens = view.findViewById(R.id.lens);
         mVideoFormat = view.findViewById(R.id.video_format);
         mVideoFormat.setOnClickListener(this::showVideoFormatMenu);
         mAspectRatio = view.findViewById(R.id.aspect_ratio);
@@ -464,6 +500,16 @@ public class MainFragment extends CameraFragment {
         });
         mNatural.setOnCheckedChangeListener((button, checked) -> applyProcessing());
         showSpeed();
+        // Auto, then each lens from the widest, then auto again.
+        mLens.setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView != null) {
+                cameraView.setLens(nextLens(cameraView.getLenses(), cameraView.getLens()));
+                showLens();
+                // A lens picked holds the zoom at its own, so the presets change with it.
+                showZoomPresets();
+            }
+        });
         // The DNG of a RAW capture is filed last, so it is the one the viewer opens.
         mViewLast.setOnClickListener(v -> {
             if (mLastPicture != null) {
@@ -761,6 +807,7 @@ public class MainFragment extends CameraFragment {
         mSpeed = null;
         mStabilization = null;
         mNatural = null;
+        mLens = null;
         mVideoFormat = null;
         mAspectRatio = null;
         mViewLast = null;
@@ -817,9 +864,40 @@ public class MainFragment extends CameraFragment {
         showSpeed();
         showStabilization();
         showNatural();
+        showLens();
         showVideoFormat();
         showPhotoModes();
         applyCaptureFormat();
+    }
+
+    /**
+     * Offers the lens button where the camera in use has a choice of lenses, naming the lens
+     * picked, or auto where the camera switches as it zooms or the lens picked is the other
+     * camera's.
+     */
+    @MainThread
+    private void showLens() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mLens == null) {
+            return;
+        }
+        List<CameraLens> lenses = cameraView.getLenses();
+        CameraLens lens = cameraView.getLens();
+        if (lens == null || !lenses.contains(lens)) {
+            mLens.setText(R.string.lens_auto);
+        } else if (lens.getEquivalentFocalLength() > 0) {
+            mLens.setText(getString(R.string.lens_equivalent, lens.getEquivalentFocalLength()));
+        } else {
+            mLens.setText(getString(R.string.lens_ratio, lens.getZoomRatio()));
+        }
+        mLens.setVisibility(lenses.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** The lens after this one, widest first, from auto and back to auto after the last. */
+    @Nullable
+    private static CameraLens nextLens(List<CameraLens> lenses, @Nullable CameraLens lens) {
+        int next = lenses.indexOf(lens) + 1;
+        return next < lenses.size() ? lenses.get(next) : null;
     }
 
     /**
@@ -962,6 +1040,9 @@ public class MainFragment extends CameraFragment {
                 break;
             case RATIO_16_9:
                 mAspectRatio.setText(R.string.aspect_ratio_16_9);
+                break;
+            case RATIO_1_1:
+                mAspectRatio.setText(R.string.aspect_ratio_1_1);
                 break;
             default:
                 mAspectRatio.setText(R.string.aspect_ratio_auto);
