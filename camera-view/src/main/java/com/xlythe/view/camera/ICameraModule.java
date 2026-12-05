@@ -3869,6 +3869,16 @@ public abstract class ICameraModule {
     public void onLayoutSettled() {}
 
     /**
+     * Called on the main thread when the device's screen turns while the camera is open, which a
+     * half turn does without any layout pass. Re-aims the preview for the new rotation, as a
+     * layout pass does; a backend that fixed something by the rotation when it opened changes
+     * that too.
+     */
+    public void onDeviceTurned() {
+        onLayoutChanged();
+    }
+
+    /**
      * Called on the main thread each time the view shows a new preview frame. The old camera API's
      * burst waits for one before asking for its next picture.
      */
